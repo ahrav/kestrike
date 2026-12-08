@@ -248,35 +248,49 @@ fn the_kani_lane_runs_each_batch_in_order_in_its_own_process_and_records_it() {
         );
     }
     let planned = &fixture.scheduled;
-    let step = fixture.run("scheduled", &[("STUB_FAIL", &planned[0][0])]);
-    let report = fixture.report(&step);
-    assert_eq!(
-        &fixture.ran(),
-        planned,
-        "a failed batch stopped the batches after it"
-    );
-    assert_eq!(
-        (step.code, member(&report, "harnesses")),
-        (Some(1), &object(vec![])),
-        "{report:?}"
-    );
-    assert_eq!(member(&report, "code"), &count(1), "{report:?}");
-    assert!(
-        string(member(&report, "reason")).contains(&format!("(batch 1 of {})", planned.len())),
-        "{report:?}"
-    );
-    assert_eq!(
-        member(&fixture.record(RECORD), "complete"),
-        &Value::Bool(true)
-    );
-    fixture.dirty();
+    for dirty in [false, true] {
+        if dirty {
+            fixture.dirty();
+        }
+        let step = fixture.run("scheduled", &[("STUB_FAIL", &planned[0][0])]);
+        let report = fixture.report(&step);
+        assert_eq!(
+            &fixture.ran(),
+            planned,
+            "a failed batch stopped the batches after it"
+        );
+        assert_eq!(
+            (step.code, member(&report, "harnesses")),
+            (Some(1), &object(vec![])),
+            "{report:?}"
+        );
+        if dirty {
+            assert_changed_tree(&report);
+        } else {
+            assert_eq!(member(&report, "code"), &count(1), "{report:?}");
+            assert!(
+                string(member(&report, "reason"))
+                    .contains(&format!("(batch 1 of {})", planned.len())),
+                "{report:?}"
+            );
+        }
+        assert_eq!(
+            member(&fixture.record(RECORD), "complete"),
+            &Value::Bool(true)
+        );
+    }
     let step = fixture.run("pr", &[]);
-    let report = fixture.report(&step);
+    assert_changed_tree(&fixture.report(&step));
+}
+
+#[track_caller]
+fn assert_changed_tree(report: &Value) {
     assert!(
-        string(member(&report, "reason")).contains("records a tree whose tracked files differed"),
+        string(member(report, "reason")).contains("records a tree whose tracked files differed"),
         "{report:?}"
     );
 }
+
 #[test]
 fn the_kani_lane_states_what_each_batch_and_the_run_took_beside_their_limits() {
     let fixture = BatchLane::new();
@@ -341,12 +355,13 @@ fn the_kani_lane_states_what_each_batch_and_the_run_took_beside_their_limits() {
         overall >= 2,
         "the run's figure holds the first batch's two seconds"
     );
+    let limit = Regex::new(r"\A([0-9]+)s\z").expect("the pattern compiles");
     let limits: Vec<u64> = took[..batches.len()]
         .iter()
         .map(|line| {
-            line[3]
-                .strip_suffix('s')
-                .expect("a batch's limit is in seconds")
+            limit
+                .captures(&line[3])
+                .unwrap_or_else(|| panic!("a batch's limit is in whole seconds: {}", &line[3]))[1]
                 .parse()
                 .expect("seconds are a count")
         })
@@ -392,7 +407,16 @@ fn the_kani_scheduled_total_holds_twice_the_longest_scheduled_run_of_the_class_i
 
 #[test]
 fn a_kani_total_that_runs_out_in_a_later_batch_credits_nothing_and_leaves_no_process() {
+    for dirty in [false, true] {
+        assert_timed_out(dirty);
+    }
+}
+
+fn assert_timed_out(dirty: bool) {
     let fixture = BatchLane::new();
+    if dirty {
+        fixture.dirty();
+    }
     let planned = &fixture.scheduled;
     let evidence = &fixture.evidence;
     made(evidence);
@@ -443,11 +467,15 @@ fn a_kani_total_that_runs_out_in_a_later_batch_credits_nothing_and_leaves_no_pro
         (Some(1), &Value::Bool(false), &object(vec![])),
         "{report:?}"
     );
-    assert_eq!(member(&report, "code"), &count(3), "{report:?}");
-    assert!(
-        string(member(&report, "reason")).contains("interrupted (exit 124)"),
-        "{report:?}"
-    );
+    if dirty {
+        assert_changed_tree(&report);
+    } else {
+        assert_eq!(member(&report, "code"), &count(3), "{report:?}");
+        assert!(
+            string(member(&report, "reason")).contains("interrupted (exit 124)"),
+            "{report:?}"
+        );
+    }
     let batch = fixture.lane.read("evidence/kani-2.txt");
     let timer =
         Regex::new(r"deadline: cargo passed (\d+); stopping it").expect("the pattern compiles");
@@ -491,6 +519,7 @@ fn a_kani_total_that_runs_out_in_a_later_batch_credits_nothing_and_leaves_no_pro
         &Value::Bool(false)
     );
 }
+
 fn no_survivors(fixture: &BatchLane) {
     crate::rust_lane_deadline::await_untracked(&fixture.lane, 0);
     assert_eq!(
