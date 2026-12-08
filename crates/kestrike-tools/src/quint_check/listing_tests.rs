@@ -1,5 +1,5 @@
 use super::*;
-use crate::quint_check::CaseFields;
+use crate::quint_check::{CaseFields, Command};
 
 /// `listed` builds a listed case of `name` and `family` with each other member at its default.
 fn listed(name: &str, family: &str) -> Value {

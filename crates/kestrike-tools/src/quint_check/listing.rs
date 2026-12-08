@@ -10,8 +10,10 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 
+#[cfg(doc)]
+use super::Command;
 use super::dispatch::ORDER;
-use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE, bridge};
+use super::{Case, DISPATCH, Expected, InputTexts, RUN_TABLE, bridge};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::stream::emit;
 
@@ -184,12 +186,7 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     for (name, value) in inputs {
         texts.insert(name.as_str(), text(value));
     }
-    let command = match f.command {
-        Command::Tlc => "tlc",
-        Command::Typecheck => "typecheck",
-        Command::Replay => "replay",
-        Command::Simulate => "simulate",
-    };
+    let command = f.command.name();
     let expected = match f.expected {
         Expected::Ok => "ok",
         Expected::Violation => "violation",

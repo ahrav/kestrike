@@ -374,12 +374,7 @@ pub fn check_result(
     let fields = case.fields();
     let name = fields.name.as_str();
     let mut bounds = Object::new();
-    let command = match fields.command {
-        Command::Tlc => "tlc",
-        Command::Typecheck => "typecheck",
-        Command::Replay => "replay",
-        Command::Simulate => "simulate",
-    };
+    let command = fields.command.name();
     bounds.insert("command", Value::String(command.into()));
     bounds.insert("seconds", seconds);
     bounds.insert("constants", Value::Object(view.constants(case)?));

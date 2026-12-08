@@ -20,7 +20,8 @@ pub enum Command {
 }
 
 impl Command {
-    fn name(self) -> &'static str {
+    /// Case records, listings and refusals use this spelling for the command.
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Tlc => "tlc",
             Self::Typecheck => "typecheck",
@@ -145,9 +146,9 @@ impl Case {
 
 /// Validation reports the first conflict in this order: depth on a violation, trace or after on
 /// a pass, a step beside a recipe or on a session case, two properties, an invalid TLC property,
-/// `true` or `false` as the property of a case of another command, then a recipe on a session
-/// case. A zero count is set. Empty steps, properties and recipes count as unset during
-/// validation and retain their values in the resulting case.
+/// a recipe on a session case, then a property of another command whose every comma item is
+/// exactly `true` or `false`. Validation treats a zero count as present. Empty steps, properties
+/// and recipes count as unset during validation and retain their values in the resulting case.
 impl TryFrom<CaseFields> for Case {
     type Error = Refusal;
 
@@ -178,26 +179,24 @@ impl TryFrom<CaseFields> for Case {
         } else {
             invariant
         };
-        if f.command == Command::Tlc
-            && (!PROPERTY.is_match(prop) || matches!(prop, "true" | "false"))
-        {
+        let literal = |item: &str| matches!(item, "true" | "false");
+        if f.command == Command::Tlc && (!PROPERTY.is_match(prop) || literal(prop)) {
             return Err(refuse(&format!(
                 "a tlc case names one property, a model definition, as its invariant or temporal property, not {}",
                 property_repr(prop)
-            )));
-        }
-        if f.command != Command::Tlc && prop.split(',').all(|item| matches!(item, "true" | "false"))
-        {
-            return Err(refuse(&format!(
-                "the property {} of a {} case holds only Boolean literals, no model definition",
-                property_repr(prop),
-                f.command.name()
             )));
         }
         if !f.recipe.is_empty() && f.family == "session" {
             return Err(refuse(
                 "a recipe applies only to a family case, whose command steps under it",
             ));
+        }
+        if f.command != Command::Tlc && prop.split(',').all(literal) {
+            return Err(refuse(&format!(
+                "the property {} of a {} case holds only Boolean literals, no model definition",
+                property_repr(prop),
+                f.command.name()
+            )));
         }
         Ok(Self(f))
     }

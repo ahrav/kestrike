@@ -238,10 +238,29 @@ fn a_case_of_every_command_that_names_true_or_false_as_its_property_refuses() {
                 assert_eq!(seen, expected, "{command:?} {word}");
             }
         }
-        if command != Command::Tlc {
-            for near in ["True", "FALSE", "true_", "trueish", "safety"] {
-                let f = declared(command, Some(near), None);
-                assert!(Case::try_from(f).is_ok(), "{command:?} {near}");
+        for near in ["True", "FALSE", "true_", "trueish", "safety"] {
+            let f = declared(command, Some(near), None);
+            assert!(Case::try_from(f).is_ok(), "{command:?} {near}");
+        }
+        if command == Command::Tlc {
+            continue;
+        }
+        for list in ["true,true", "true,false", "false,true", "false,false,true"] {
+            let expected = format!("stray: {}", sentence.replace("{}", &format!("'{list}'")));
+            for f in [
+                declared(command, Some(list), None),
+                declared(command, None, Some(list)),
+            ] {
+                let seen = Case::try_from(f).unwrap_err().to_string();
+                assert_eq!(seen, expected, "{command:?} {list}");
+            }
+        }
+        for list in ["safety,true", "true,safety", "true,safety,false"] {
+            for f in [
+                declared(command, Some(list), None),
+                declared(command, None, Some(list)),
+            ] {
+                assert!(Case::try_from(f).is_ok(), "{command:?} {list}");
             }
         }
     }
@@ -250,6 +269,13 @@ fn a_case_of_every_command_that_names_true_or_false_as_its_property_refuses() {
     recipe.recipe = vec!["x".into()];
     assert_eq!(
         Case::try_from(recipe).unwrap_err().to_string(),
+        "stray: a recipe applies only to a family case, whose command steps under it"
+    );
+    let mut family = declared(Command::Simulate, Some("true"), None);
+    family.family = "burst".into();
+    family.recipe = vec!["x".into()];
+    assert_eq!(
+        Case::try_from(family).unwrap_err().to_string(),
         "stray: the property 'true' of a simulate case holds only Boolean literals, no model definition"
     );
     let both = declared(Command::Simulate, Some("false"), Some("t"));
@@ -257,18 +283,6 @@ fn a_case_of_every_command_that_names_true_or_false_as_its_property_refuses() {
         Case::try_from(both).unwrap_err().to_string(),
         "stray: a case checks one property, an invariant or a temporal property"
     );
-
-    for list in ["true,true", "true,false"] {
-        let f = declared(Command::Simulate, Some(list), None);
-        assert_eq!(
-            Case::try_from(f).unwrap_err().to_string(),
-            format!(
-                "stray: the property '{list}' of a simulate case holds only Boolean literals, no model definition"
-            )
-        );
-    }
-    let named = declared(Command::Simulate, Some("safety,true"), None);
-    assert!(Case::try_from(named).is_ok());
 }
 #[test]
 fn a_recipe_on_a_session_case_refuses() {
