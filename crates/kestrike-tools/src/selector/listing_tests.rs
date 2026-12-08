@@ -526,3 +526,38 @@ fn line_at_reads_no_code_point_past_its_line() {
         }));
     assert_eq!(line_at(codes, 0..4), Text::from("ab\u{e9}"));
 }
+
+const HEAD: &str = "{\"commit\": \"d53aec6deb7cc7561e47ce2677a48df2c5399f05\", \
+    \"interpreter\": \"CPython 3.9.25\", \"architecture\": \"aarch64\", \
+    \"command\": [\"python3\", \"-I\", \"-B\", \"-c\", \"<program>\", \
+    \"d53aec6deb7cc7561e47ce2677a48df2c5399f05\"], \
+    \"loaded\": [{\"path\": \"scripts/rust-lane.sh\", \
+    \"blob\": \"6317962a640b27c4fd9409834ab7e61f0e76aa01\"}, \
+    {\"path\": \"scripts/select-tests.py\", \
+    \"blob\": \"84629a5c5fe63e1706d18a49f043febe83d628e3\"}, \
+    {\"path\": \"scripts/test-inventory.json\", \
+    \"blob\": \"1f2cbda455125d9f6ae4ee1ec1dea054e6effdb6\"}, \
+    {\"path\": \"scripts/test-registry.json\", \
+    \"blob\": \"ebb4c627ebae623cd59336bcc70fc7532ed17f5a\"}, \
+    {\"path\": \"scripts/test-select-tests.py\", \
+    \"blob\": \"90f8d3d03a5f3b6c3329306b9ad2fe54a11a14ab\"}, \
+    {\"path\": \"scripts/verify-receipts.py\", \
+    \"blob\": \"8fff930e2d2b78ac0d9b951514e846dfb4b4e927\"}, \
+    {\"path\": \"verification/obligations.json\", \
+    \"blob\": \"ed65450863e9f17837dd5171281cbec33f544023\"}], \
+    \"program\": \"d9cce9c996b607d62c0fa8219b762aed20259caea05c847de7c75e89c5b0c024\"}";
+
+#[test]
+fn the_head_pins_the_commit_the_interpreter_the_machine_each_blob_and_the_program() {
+    use sha2::{Digest, Sha256};
+    let Value::Object(head) = at(&RECORDED, "recorded") else {
+        panic!("the head is a map");
+    };
+    let program = Sha256::digest(str_of(at(at(&RECORDED, "recorded"), "program")).as_bytes());
+    let mut pinned = head.clone();
+    pinned.insert(
+        "program",
+        Value::String(Text::from(crate::python::hex(&program))),
+    );
+    assert_eq!(json::line(&Value::Object(pinned)), HEAD);
+}
