@@ -9,6 +9,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
 
+use kestrike_tools::classes::NONSPACE;
 use regex::Regex;
 
 use super::{checkout, lane_run, made, member, parsed, read_file, string, written};
@@ -108,7 +109,8 @@ fn tlc_seconds(step: &Run) -> [i64; 4] {
         "{}",
         step.stdout
     );
-    let pattern = Regex::new(r"\A\S+ took (\d+) s(?: |\z)").expect("the pattern compiles");
+    let pattern =
+        Regex::new(&format!(r"\A{NONSPACE}+ took (\d+) s(?: |\z)")).expect("the pattern compiles");
     let figures: Vec<i64> = lines
         .iter()
         .map(|line| {
@@ -187,10 +189,12 @@ fn the_tlc_run_states_the_seconds_it_took_beside_the_limit_it_ran_under() {
     assert_eq!(tlc.limits.len(), 1, "{:?}", tlc.limits);
     let [_, identity, _, lane] = tlc_seconds(&tlc.step);
     let lines = took_lines(&tlc.step);
-    let found = Regex::new(r"\Atlc took (\d+) s of its (\S+) deadline\z")
-        .expect("the pattern compiles")
-        .captures(lines[2])
-        .unwrap_or_else(|| panic!("{:?} is no run line: {}", lines[2], tlc.step.stdout));
+    let found = Regex::new(&format!(
+        r"\Atlc took (\d+) s of its ({NONSPACE}+) deadline\z"
+    ))
+    .expect("the pattern compiles")
+    .captures(lines[2])
+    .unwrap_or_else(|| panic!("{:?} is no run line: {}", lines[2], tlc.step.stdout));
     let seconds: i64 = found[1].parse().expect("the seconds are a count");
     assert_eq!(
         &found[2], tlc.limits[0],

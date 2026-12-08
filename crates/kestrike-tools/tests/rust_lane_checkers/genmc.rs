@@ -1,20 +1,19 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use kestrike_tools::classes::SPACE;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::text::Text;
 use regex::Regex;
 
 use super::{
-    checkout, commands, digest, env_dump, exists, lane_run, made, member, parsed, read_file,
-    string, written,
+    borrowed, checkout, cleared, commands, digest, env_dump, exists, lane_run, made, member, names,
+    object, parsed, read_file, run_file, string, text, written,
 };
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::{bounded, executable};
@@ -69,30 +68,11 @@ struct Toolchain {
 }
 
 impl Toolchain {
-    fn env(&self) -> Vec<(&'static str, &OsStr)> {
-        self.env
-            .iter()
-            .map(|(name, value)| (*name, value.as_os_str()))
-            .collect()
-    }
-
     fn run(&self, words: &[&str], more: &[(&'static str, &OsStr)]) -> Run {
-        let mut env = self.env();
+        let mut env = borrowed(&self.env);
         env.extend_from_slice(more);
         lane_run(&self.lane, top(), words, &env, LIMIT)
     }
-}
-
-fn text(value: impl Into<String>) -> Value {
-    Value::String(Text::from(value.into()))
-}
-
-fn object(members: Vec<(&str, Value)>) -> Value {
-    let mut object = Object::new();
-    for (key, value) in members {
-        object.insert(key, value);
-    }
-    Value::Object(object)
 }
 
 fn patches() -> Vec<PathBuf> {
@@ -211,29 +191,6 @@ fn genmc_toolchain(key: &str) -> Toolchain {
     }
 }
 
-/// `names` returns the UTF-8 entry names in `directory` that start with `prefix` and end with
-/// `suffix`, in sorted order, and an empty vector when `fs::read_dir` reports `NotFound`.
-fn names(directory: &Path, prefix: &str, suffix: &str) -> Vec<String> {
-    let listing = match fs::read_dir(directory) {
-        Ok(listing) => listing,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => panic!("{}: {error}", directory.display()),
-    };
-    let mut found: Vec<String> = listing
-        .map(|entry| entry.expect("the entry is listed").file_name())
-        .filter_map(|name| name.into_string().ok())
-        .filter(|name| name.starts_with(prefix) && name.ends_with(suffix))
-        .collect();
-    found.sort();
-    found
-}
-
-fn run_file(chain: &Toolchain, line: &str) -> PathBuf {
-    let run = chain.lane.path("run");
-    written(&run, line);
-    run
-}
-
 #[test]
 fn cancelled_genmc_step_leaves_no_process() {
     let chain = genmc_toolchain(&key());
@@ -243,7 +200,7 @@ fn cancelled_genmc_step_leaves_no_process() {
         "genmc",
         commands().get("genmc"),
         top(),
-        &chain.env(),
+        &borrowed(&chain.env),
     );
     drop(held);
     assert_eq!(left, Vec::new());
@@ -268,7 +225,7 @@ fn a_cache_keyed_without_patch_names_is_provisioned_afresh() {
             .extend(fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())));
     }
     let chain = genmc_toolchain(&hexdigest(&contents)[..16]);
-    let run = run_file(&chain, "    Checking kernels v0.0.0\n");
+    let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
     let held = packages();
     let step = chain.run(&["genmc", "pr"], &[("STUB_RUN", run.as_os_str())]);
     drop(held);
@@ -293,7 +250,7 @@ fn a_narrower_genmc_profile_leaves_no_output_of_a_wider_one() {
     ] {
         written(&evidence.join(name), "stale\n");
     }
-    let run = run_file(&chain, "    Checking kernels v0.0.0\n");
+    let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
     let held = packages();
     chain.run(&["genmc", "pr"], &[("STUB_RUN", run.as_os_str())]);
     drop(held);
@@ -307,17 +264,18 @@ fn a_narrower_genmc_profile_leaves_no_output_of_a_wider_one() {
 }
 
 /// `GENMC_REBUILT` of `crates/kestrike-tools/src/orderings/verdicts.rs` holds the same pattern.
-const REBUILT: &str = r"(?m)^\s*(?:Checking|Compiling) genmc-kernels v";
-
-fn genmc_json(value: &Value) -> OsString {
-    OsString::from(json::line(value))
-}
+static REBUILT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?m)^{SPACE}*(?:Checking|Compiling) genmc-kernels v"
+    ))
+    .expect("the pattern compiles")
+});
 
 #[test]
 fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
     let chain = genmc_toolchain(&key());
     let evidence = chain.lane.path("evidence");
-    let run = run_file(&chain, "    Checking genmc-kernels v0.0.0\n");
+    let run = run_file(&chain.lane, "    Checking genmc-kernels v0.0.0\n");
     let stub: (&str, &OsStr) = ("STUB_RUN", run.as_os_str());
     let _held = packages();
     let listed = chain.run(&["genmc", "pr", "sb_sc", "join-production"], &[stub]);
@@ -326,7 +284,7 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
         names(&evidence, "genmc-", ".argv"),
         ["genmc-join-production.argv", "genmc-sb_sc.argv"]
     );
-    let rebuilt = Regex::new(REBUILT).expect("the pattern compiles");
+    let rebuilt = &*REBUILT;
     for case in ["sb_sc", "join-production"] {
         let log = evidence.join(format!("check-{case}.txt"));
         assert!(
@@ -389,7 +347,7 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
                 .path(&format!("shaped-{}-{key}", arguments.len()));
             let mut words = vec!["genmc", "pr"];
             words.extend_from_slice(arguments);
-            let config = genmc_json(&config);
+            let config = OsString::from(json::line(&config));
             let refused = chain.run(
                 &words,
                 &[
@@ -428,10 +386,7 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
         "a full-profile run records the judgment's exit"
     );
     fs::write(full.join("credit.json"), "{\"refusals\": []}").expect("the credit is written");
-    match fs::remove_file(chain.lane.path("summary.md")) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("summary.md: {error}"),
-        _ => {}
-    }
+    cleared(&chain.lane.path("summary.md"));
     let partial = chain.run(
         &["genmc", "pr", "sb_sc"],
         &[stub, ("EVIDENCE", full.as_os_str())],
@@ -460,7 +415,7 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
 #[test]
 fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
     let chain = genmc_toolchain(&key());
-    let ambient: [(&str, &str); 13] = [
+    let ambient: [(&str, &str); 14] = [
         ("RUSTC", "/elsewhere/rustc"),
         ("RUSTC_WRAPPER", "sccache"),
         ("RUSTC_WORKSPACE_WRAPPER", "sccache"),
@@ -477,12 +432,9 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
             "/elsewhere/ld",
         ),
         ("CARGO_TARGET_DIR", "/elsewhere/target"),
+        ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
     ];
-    let ambient: Vec<(&str, &str)> = ambient
-        .into_iter()
-        .chain([("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false")])
-        .collect();
-    let run = run_file(&chain, "    Checking kernels v0.0.0\n");
+    let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
     let dump = chain.lane.path("cargo-env-dump.txt");
     let mut env: Vec<(&str, &OsStr)> = ambient
         .iter()

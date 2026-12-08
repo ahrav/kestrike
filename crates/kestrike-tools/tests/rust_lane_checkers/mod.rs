@@ -13,15 +13,16 @@ mod rc11;
 mod tlc;
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kestrike_tools::json::{self, Value};
+use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::text::Text;
 
 use crate::pre_push_checks::push::{Run, top};
 use crate::rust_lane::Lane;
@@ -125,5 +126,59 @@ fn integer(value: &Value) -> i64 {
             .parse()
             .unwrap_or_else(|error| panic!("{number} fits an i64: {error}")),
         other => panic!("{other:?} is no integer"),
+    }
+}
+
+fn text(value: impl Into<String>) -> Value {
+    Value::String(Text::from(value.into()))
+}
+
+fn count(value: u64) -> Value {
+    Value::Integer(Integer::from(value))
+}
+
+fn object(members: Vec<(&str, Value)>) -> Value {
+    let mut object = Object::new();
+    for (key, value) in members {
+        object.insert(key, value);
+    }
+    Value::Object(object)
+}
+
+fn borrowed<'e>(env: &'e [(&'static str, OsString)]) -> Vec<(&'static str, &'e OsStr)> {
+    env.iter()
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .collect()
+}
+
+fn run_file(lane: &Lane, text: &str) -> PathBuf {
+    let run = lane.path("run");
+    fs::write(&run, text).unwrap_or_else(|error| panic!("{}: {error}", run.display()));
+    run
+}
+
+/// `names` returns the UTF-8 entry names in `directory` that start with `prefix` and end with
+/// `suffix`, in sorted order, and an empty vector when `fs::read_dir` reports `NotFound`.
+fn names(directory: &Path, prefix: &str, suffix: &str) -> Vec<String> {
+    let listing = match fs::read_dir(directory) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("{}: {error}", directory.display()),
+    };
+    let mut found: Vec<String> = listing
+        .map(|entry| entry.expect("the entry is listed").file_name())
+        .filter_map(|name| name.into_string().ok())
+        .filter(|name| name.starts_with(prefix) && name.ends_with(suffix))
+        .collect();
+    found.sort();
+    found
+}
+
+fn cleared(path: &Path) {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            panic!("{}: {error}", path.display())
+        }
+        _ => {}
     }
 }

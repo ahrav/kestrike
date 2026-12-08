@@ -5,13 +5,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use kestrike_tools::json::{self, Integer, Object, Value};
+use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::shell;
 use kestrike_tools::text::Text;
 
 use super::{
-    SCRIPT, checkout, commands, env_dump, exists, integer, items, made, member, parsed, read_file,
-    string, written,
+    SCRIPT, borrowed, checkout, cleared, commands, count, env_dump, exists, integer, items, made,
+    member, names, object, parsed, read_file, run_file, string, text, written,
 };
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
@@ -56,12 +56,6 @@ fn kani_toolchain(lane: &Lane) -> Vec<(&'static str, OsString)> {
     ]
 }
 
-fn borrowed<'e>(env: &'e [(&'static str, OsString)]) -> Vec<(&'static str, &'e OsStr)> {
-    env.iter()
-        .map(|(name, value)| (*name, value.as_os_str()))
-        .collect()
-}
-
 fn kani_lane(
     lane: &Lane,
     cwd: &Path,
@@ -75,12 +69,6 @@ fn kani_lane(
     }
     command.envs(env.iter().copied());
     lane.run_within(command, LIMIT)
-}
-
-fn run_file(lane: &Lane, text: &str) -> std::path::PathBuf {
-    let run = lane.path("run");
-    written(&run, text);
-    run
 }
 
 #[test]
@@ -116,11 +104,12 @@ fn quoted(path: &Path) -> String {
 /// toolchain, so the lane reruns setup if either `complete` or the linked toolchain is missing.
 #[test]
 fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
+    let lane = Lane::new();
     for broken in ["complete", "toolchain"] {
-        let lane = Lane::new();
         let env = kani_toolchain(&lane);
         let root = lane.path(&format!("home/.cache/kestrike-kani/{KANI}"));
         let log = lane.path("cargo-kani.log");
+        cleared(&log);
         executable(
             &root.join("bin/cargo-kani"),
             &format!(
@@ -150,6 +139,11 @@ fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
             !exists(&root.join(format!("home/kani-{KANI}/bin/cbmc"))),
             "the incomplete bundle survived the new setup"
         );
+        fs::remove_dir_all(&root).expect("the install is removed");
+        match fs::remove_dir_all(lane.path("home/.rustup")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("{error}"),
+            _ => {}
+        }
     }
 }
 
@@ -230,22 +224,6 @@ fn a_kani_deadline_is_a_positive_base_10_count() {
     }
 }
 
-fn text(value: &str) -> Value {
-    Value::String(Text::from(value))
-}
-
-fn count(value: u64) -> Value {
-    Value::Integer(Integer::from(value))
-}
-
-fn object(members: Vec<(&str, Value)>) -> Value {
-    let mut object = Object::new();
-    for (key, value) in members {
-        object.insert(key, value);
-    }
-    Value::Object(object)
-}
-
 fn declared_cbmc() -> Vec<String> {
     items(member(
         &parsed(&checkout("verification/kani/expected.json")),
@@ -254,17 +232,6 @@ fn declared_cbmc() -> Vec<String> {
     .iter()
     .map(string)
     .collect()
-}
-
-fn argv_names(evidence: &Path) -> Vec<String> {
-    let mut found: Vec<String> = fs::read_dir(evidence)
-        .unwrap_or_else(|error| panic!("{}: {error}", evidence.display()))
-        .map(|entry| entry.expect("the entry is listed").file_name())
-        .filter_map(|name| name.into_string().ok())
-        .filter(|name| name.starts_with("kani") && name.ends_with(".argv"))
-        .collect();
-    found.sort();
-    found
 }
 
 /// The case's fixture tree holds copies of the lane script and of the judges the Kani judge loads,
@@ -299,7 +266,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
         ("package", text("kestrike")),
         (
             "cbmc",
-            Value::Array(cbmc.iter().map(|word| text(word)).collect()),
+            Value::Array(cbmc.iter().map(text).collect()),
         ),
         ("sources", Value::Array(Vec::new())),
         (
@@ -382,10 +349,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
             )]),
         )]);
         fs::write(&listing, json::line(&harnesses)).expect("the listing is written");
-        match fs::remove_file(&dump) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("{error}"),
-            _ => {}
-        }
+        cleared(&dump);
         let mut env = base.clone();
         env.extend(set.iter().map(|(name, value)| (*name, OsStr::new(*value))));
         env.push(("STUB_ENV_DUMP", dump.as_os_str()));
@@ -459,7 +423,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
             "{set:?}"
         );
         assert_eq!(
-            argv_names(&evidence),
+            names(&evidence, "kani", ".argv"),
             Vec::<String>::new(),
             "a refused worker count recorded a batch"
         );
@@ -493,26 +457,28 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     let step = kani_lane(&lane, top(), &words, &first, &removed);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let target = lane.path("kani-target").display().to_string();
-    let mut head: Vec<String> = ["cargo", "kani", "-p", "kestrike", "--exact", "--harness"]
-        .map(str::to_owned)
-        .to_vec();
-    head.push(names[0].clone());
-    head.push("--harness".to_owned());
-    head.push(names[1].clone());
-    head.extend(
-        [
-            "-j",
-            "2",
-            "--output-format",
-            "terse",
-            "--target-dir",
-            &target,
-            "-Z",
-            "unstable-options",
-            "--export-json",
-        ]
-        .map(str::to_owned),
-    );
+    let head: Vec<String> = [
+        "cargo",
+        "kani",
+        "-p",
+        "kestrike",
+        "--exact",
+        "--harness",
+        &names[0],
+        "--harness",
+        &names[1],
+        "-j",
+        "2",
+        "--output-format",
+        "terse",
+        "--target-dir",
+        &target,
+        "-Z",
+        "unstable-options",
+        "--export-json",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     let arm = |name: &str| {
         read_file(&evidence.join(format!("compare-{name}.argv")))
             .lines()
