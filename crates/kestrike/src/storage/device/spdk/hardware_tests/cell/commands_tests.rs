@@ -4068,6 +4068,19 @@ fn stalled_child_reaped(
     }
 }
 
+const STALLED_CHILD_MARK: &str = "stalled-child";
+
+fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::path::PathBuf::from(std::env::var_os(name)?);
+    let passed = std::fs::metadata("/proc/self/fd/0").ok()?;
+    if !passed.is_file() {
+        return None;
+    }
+    let named = std::fs::symlink_metadata(root.join(STALLED_CHILD_MARK)).ok()?;
+    (named.is_file() && (named.dev(), named.ino()) == (passed.dev(), passed.ino())).then_some(root)
+}
+
 fn stalled<L>(
     case: &str,
     env: (&str, &Path),
@@ -4119,15 +4132,15 @@ fn stalled_with<L>(
         wrote
     };
     let filler = fill(&mut filling);
+    let marker = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(STALLED_CHILD_MARK))
+        .unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args([
-        "--exact",
-        case,
-        "--nocapture",
-        "--test-threads=1",
-        "--include-ignored",
-    ]);
-    command.env(name, root).stdin(Stdio::null()).stderr(out);
+    command.args(["--exact", case, "--nocapture", "--test-threads=1"]);
+    command.env(name, root).stdin(marker).stderr(out);
     let quiet = super::binding::spawn_quiet();
     let spawned = command.stdout(printed).spawn();
     drop(quiet);
@@ -4224,9 +4237,12 @@ const STALLED_OVERRUN: &str = "KESTRIKE_CELL_CASE_STALLED_OVERRUN";
 
 #[test]
 fn a_stalled_child_s_error_stream_rejects_bytes_past_its_limit() {
+    if let Some(root) = stalled_child_root(STALLED_OVERRUN) {
+        return stalled_overrun_child(&root);
+    }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "stalled_overrun_child",
+        "a_stalled_child_s_error_stream_rejects_bytes_past_its_limit",
     );
     let scratch = Scratch::new();
     let refused =
@@ -4241,12 +4257,8 @@ fn a_stalled_child_s_error_stream_rejects_bytes_past_its_limit() {
     );
 }
 
-#[test]
-#[ignore = "child of the stalled error stream case"]
-fn stalled_overrun_child() {
+fn stalled_overrun_child(root: &Path) {
     use std::io::Write;
-    let root = std::env::var_os(STALLED_OVERRUN).unwrap();
-    let root = Path::new(&root);
     super::owner_tests::put(&root.join("held"), b"").unwrap();
     let block = [b'x'; 4096];
     let mut stderr = std::io::stderr().lock();
@@ -4322,8 +4334,8 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
     use super::binding::{Binder, Host, INSTANCE, Manifest};
     use super::exercise::{SCAN_ENTRIES, START_RESERVE, USAGE};
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_START";
-    if let Some(root) = std::env::var_os(ROOT) {
-        let root = Path::new(&root);
+    if let Some(root) = stalled_child_root(ROOT) {
+        let root = root.as_path();
         let vars = launch_vars(root);
         let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
         let exercise = Exercise::read(&var).unwrap();
@@ -4362,8 +4374,8 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
 fn an_owner_refused_at_its_entry_frees_the_owner_lock_ahead_of_a_stalled_diagnostic() {
     use super::exercise::{OWNER_LOCK, OWNER_RESERVE, SCAN_ENTRIES};
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_ENTRY";
-    if let Some(root) = std::env::var_os(ROOT) {
-        let (root, dir) = (Path::new(&root), Path::new(&root).join("state"));
+    if let Some(root) = stalled_child_root(ROOT) {
+        let dir = root.join("state");
         let lock = OwnerLock::acquire(&dir).unwrap();
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let entry = entered(&base(&dir), 1, lock);
@@ -4401,8 +4413,8 @@ fn an_owner_refused_at_its_entry_frees_the_owner_lock_ahead_of_a_stalled_diagnos
 fn an_owner_refused_behind_its_attach_frees_the_owner_lock_ahead_of_a_stalled_diagnostic() {
     use super::exercise::{OWNER_REMAINDER, SCAN_ENTRIES};
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_ATTACH";
-    if let Some(root) = std::env::var_os(ROOT) {
-        let (root, dir) = (Path::new(&root), Path::new(&root).join("state"));
+    if let Some(root) = stalled_child_root(ROOT) {
+        let dir = root.join("state");
         let base = base(&dir);
         let lock = OwnerLock::acquire(&dir).unwrap();
         let lock = entered(&base, 1, lock).unwrap();
@@ -6961,6 +6973,42 @@ fn submit_open_for_case(
     result
 }
 
+const STALLED_OPEN_WRITE: &str = "KESTRIKE_CELL_CASE_STALLED_OPEN_WRITE";
+
+#[test]
+fn a_failed_open_write_unwinds_before_reporting_the_failure() {
+    if let Some(root) = stalled_child_root(STALLED_OPEN_WRITE) {
+        return failed_open_write_child(&root);
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_failed_open_write_unwinds_before_reporting_the_failure",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let (err, ended) = stalled(case, (STALLED_OPEN_WRITE, root), || {
+        std::fs::metadata(root.join("unwound")).map(drop)
+    });
+    assert!(ended.success(), "{ended}");
+    assert_eq!(err, "cell: standard output: WriteZero\n");
+    assert_eq!(std::fs::read_to_string(root.join("ended")).unwrap(), "1");
+}
+
+fn failed_open_write_child(root: &Path) {
+    super::owner_tests::put(&root.join("held"), b"").unwrap();
+    let mut full: &mut [u8] = &mut [];
+    let mut released = 0;
+    let failure = submit_open_for_case(Opened::Warm, &mut full, |_| {
+        released += 1;
+        true
+    });
+    assert_eq!(failure, Err(vec!["standard output: WriteZero".to_owned()]));
+    assert_eq!(released, 1);
+    super::owner_tests::put(&root.join("unwound"), b"").unwrap();
+    let exit = exit_told(failure);
+    super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
+}
+
 #[test]
 fn the_owner_exits_with_its_end_records_status_and_1_where_the_record_does_not_publish() {
     let scratch = Scratch::new();
@@ -8301,9 +8349,12 @@ const STALLED_MISMATCH: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
 
 #[test]
 fn a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diagnostic() {
+    if let Some(root) = stalled_child_root(STALLED_MISMATCH) {
+        return stalled_mismatch_child(&root);
+    }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "stalled_mismatch_child",
+        "a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diagnostic",
     );
     let scratch = Scratch::new();
     let (out, err) =
@@ -8322,11 +8373,7 @@ fn a_start_whose_owner_confirms_another_workload_unwinds_ahead_of_a_stalled_diag
     assert_eq!(open_lines(&out), Vec::<&str>::new(), "{out}");
 }
 
-#[test]
-#[ignore = "child of the stalled workload mismatch case"]
-fn stalled_mismatch_child() {
-    let root = std::env::var_os(STALLED_MISMATCH).unwrap();
-    let root = Path::new(&root);
+fn stalled_mismatch_child(root: &Path) {
     super::owner_tests::put(&root.join("held"), b"").unwrap();
     let printed = |tag: &str, text: &str| {
         super::measure::tagged(&mut std::io::stdout().lock(), tag, text).unwrap();
@@ -8340,9 +8387,12 @@ const STALLED_PRELAUNCH: &str = "KESTRIKE_CELL_CASE_STALLED_PRELAUNCH";
 
 #[test]
 fn a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic() {
+    if let Some(root) = stalled_child_root(STALLED_PRELAUNCH) {
+        return prelaunch_bind_refusal_child(&root);
+    }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
-        "prelaunch_bind_refusal_child",
+        "a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
     );
     let (scratch, _) = launchable();
     let root = scratch.path();
@@ -8355,12 +8405,8 @@ fn a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnost
     assert!(!super::binding::mappings_path(&state).exists());
 }
 
-#[test]
-#[ignore = "child of the stalled prelaunch case"]
-fn prelaunch_bind_refusal_child() {
+fn prelaunch_bind_refusal_child(root: &Path) {
     use super::binding::{Binder, INSTANCE, Manifest};
-    let root = std::env::var_os(STALLED_PRELAUNCH).unwrap();
-    let root = Path::new(&root);
     let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
     let bdf = Record::sample().standing(Check::Current).unwrap().0;
     planted(&host, "nvme1", bdf.bdf(), SERIAL, EBS);
