@@ -135,11 +135,8 @@ fn corpus(document: &Object) -> Result<(&[Value], &[Value]), String> {
 
 fn check_credit_rows(rows: &[Value], jobs: &[Value]) -> Result<(), String> {
     let archived = include_str!("../../src/fixtures/loss_recorded.json");
-    use sha1::{Digest, Sha1};
-    let blob = Sha1::new()
-        .chain_update(format!("blob {}\0", archived.len()))
-        .chain_update(archived);
-    if format!("{:x}", blob.finalize()) != "3ee71e97713f73344b1aaf64449e9684e8588c1c" {
+    use kestrike_tools::red_green::tree::blob_id;
+    if blob_id::<sha1::Sha1>(archived.as_bytes()) != "3ee71e97713f73344b1aaf64449e9684e8588c1c" {
         return Err("the archived loss histories differ".into());
     }
     let source = parsed(archived);
