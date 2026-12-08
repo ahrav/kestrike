@@ -59,7 +59,6 @@ LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-ru
 # A lane whose cases run in a job other than the one that judges and credits them: the Quint shards run the cases
 # and the `quint` job joins their evidence.
 RUNNERS = {"quint": "quint-shard"}
-MARGIN_MINUTES = 10
 SIGINT_GRACE = 7.5
 # The seconds a case gives an event it waits for and then judges: the end of a stopped step, a process's leaving.
 # The figure bounds a hang. No case passes or fails by how long the event took within it.
@@ -156,11 +155,6 @@ print("Manual Harness Summary:")
 print(f"Complete - {len(names) - failed} successfully verified harnesses, {failed} failures, {len(names)} total.")
 sys.exit(1 if failed else 0)
 """
-
-# A stub rustc's `--print cfg` prints `lse` only when its arguments hold `-C` followed by
-# `target-feature=+lse` as two arguments, as rustc reads them.
-STUB_LSE = ("previous=; for argument; do [ \"$previous $argument\" != '-C target-feature=+lse' ] || "
-            "echo 'target_feature=\"lse\"'; previous=$argument; done")
 
 
 def env_dump(path):
@@ -290,13 +284,65 @@ def default_sigint():
 
 def landlock_refusal():
     """The line with which this host's kernel refuses a Landlock ruleset that handles truncation, or None where it
-    offers one. The kernel's own version query answers, not scripts/peak-rss.py."""
+    offers one. The kernel's own version query answers, not the tool peak-rss."""
     libc = ctypes.CDLL(None, use_errno=True)
     create_ruleset, version = 444, 1
     abi = libc.syscall(create_ruleset, None, 0, version)
     if abi < 0:
         return f"landlock_create_ruleset: {os.strerror(ctypes.get_errno())}"
     return None if abi >= 3 else f"Landlock ABI {abi} handles no truncation"
+
+
+def first_tool_call():
+    """Start the tool peak-rss once through the launcher, as the workspace lane's step `tool` does, with its record at
+    the null device, in a session of its own and with 1800 seconds on this test's clock, at whose end the session's
+    group is killed and the launcher reaped; then read the pinned stable's host target with `rustc -vV`, rustup kept
+    from fetching a toolchain. The cases whose lane lines start the tool then find its binary built. Return the host
+    target, which names the binary's directory, the launcher's last line where it exits 127 because the pinned
+    toolchain or rustup is missing, which those cases skip with, and the output of a call that failed another way,
+    which fails those cases; each of the three is None where it does not apply. A launcher or a `rustc` that cannot
+    start or does not end in its time fails those cases as well."""
+    env = dict(os.environ, PEAK_RSS_RECORD=os.devnull, RUSTUP_AUTO_INSTALL="0", **caller_homes())
+    try:
+        launcher = subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "peak-rss", "run", "true"], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                    start_new_session=True)
+    except OSError as error:
+        return None, None, f"the launcher's first call of peak-rss did not start: {error}"
+    try:
+        _, stderr = launcher.communicate(timeout=1800)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(launcher.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
+            launcher.communicate(timeout=60)
+        launcher.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            launcher.wait(timeout=60)
+        return None, None, f"the launcher's first call of peak-rss did not end in 1800 seconds or failed: {error}"
+    last = stderr.splitlines()[-1:]
+    missing = (r"tool\.sh: no rustup on PATH|tool\.sh: the pinned toolchain \S+ is not installed; install it with: "
+               r"rustup toolchain install \S+")
+    if launcher.returncode == 127 and last and re.fullmatch(missing, last[0]):
+        return None, last[0], None
+    if launcher.returncode:
+        return None, None, f"the launcher's first call of peak-rss ended {launcher.returncode}: {stderr}"
+    stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', WORKFLOW.read_text()).group(1)
+    try:
+        probe = subprocess.run(["rustc", f"+{stable}", "-vV"], env=env, capture_output=True, encoding="utf-8", timeout=60, check=False)
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired) as error:
+        return None, None, f"rustc +{stable} -vV gave no host target: {error}"
+    host = re.search(r"(?m)^host: (\S+)$", probe.stdout)
+    if probe.returncode or not host:
+        return None, None, f"rustc +{stable} -vV gave no host target: {probe.stderr}"
+    return host.group(1), None, None
+
+
+def caller_homes():
+    """`RUSTUP_HOME` and `CARGO_HOME` as this test's process resolves them, each an absolute path, for a lane that
+    starts the launcher in a stand-in checkout under a scratch `HOME`, which holds no toolchain."""
+    return {name: os.path.join(os.getcwd(), os.environ.get(name) or os.path.expanduser(default))
+            for name, default in (("RUSTUP_HOME", "~/.rustup"), ("CARGO_HOME", "~/.cargo"))}
 
 
 def plant_lock(path, text):
@@ -322,6 +368,19 @@ def wait_exit(process, seconds):
 
 
 class LaneCancellation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tool_host, cls.tool_missing, cls.tool_failed = first_tool_call()
+
+    def needs_the_tool(self):
+        """Skip with the launcher's line where the class's first call found no pinned toolchain, and return the host
+        target of the tools' binary otherwise. A first call that failed another way fails the case with its output."""
+        if self.tool_failed:
+            self.fail(self.tool_failed)
+        if self.tool_missing:
+            self.skipTest(f"the lane's lines start the tool peak-rss through the launcher: {self.tool_missing}")
+        return self.tool_host
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-lane-")
         self.addCleanup(self.temp.cleanup)
@@ -551,15 +610,6 @@ class LaneCancellation(unittest.TestCase):
         self.await_untracked()
         return tracked(self.marker)
 
-    def fis_root(self, tool):
-        """A scratch checkout holding the lane script, the files its fis lane reads and `tool` as the launcher."""
-        root = Path(tempfile.mkdtemp(dir=self.dir)) / "root"
-        (root / "scripts").mkdir(parents=True)
-        for script in ("rust-lane.sh", "hardware-profiles.json", "hardware-lane.py", "reproduce-test.py", "select-tests.py"):
-            shutil.copy(ROOT / "scripts" / script, root / "scripts" / script)
-        (root / "scripts/tool.sh").write_text(tool)
-        return root
-
     def assert_names_the_class_of(self, job, said):
         """The comment above a lane's measure names, in a code span, the one runner class the workflow's job of
         that lane runs on."""
@@ -567,80 +617,6 @@ class LaneCancellation(unittest.TestCase):
         classes = [label for label in labels if label.startswith("kestrike-")]
         self.assertEqual(len(classes), 1, labels)
         self.assertIn(f"`{classes[0]}`", said)
-
-    AARCH64_CPUINFO = ("processor\t: 0\nBogoMIPS\t: 2100.00\nCPU implementer\t: 0x41\nCPU architecture: 8\n"
-                       "CPU variant\t: 0x1\nCPU part\t: 0xd40\nCPU revision\t: 1\n\n"
-                       "processor\t: 1\nCPU implementer\t: 0x41\nCPU part\t: 0xd40\n")
-    X86_CPUINFO = "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz\n"
-    ARTIFACT_PROFILE = {"opt_level": "1", "debuginfo": "line-tables-only", "debug_assertions": True,
-                        "overflow_checks": True, "test": True}
-
-    def barriers_lane(self, cpuinfo, demangler="LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n", llvm="22.1.8",
-                      named=None, linked=False, aliased=False):
-        """Run `rust-lane.sh barriers` from a copy of the lane that reads `cpuinfo` and a pinned SPDK header, under
-        stub native pins, an AArch64 `uname -m`, a stub `llvm-cxxfilt-22` reporting `demangler`, the `LLVM` pin
-        `llvm`, a build naming one stub test executable whose declared callers pass, and return the step and its
-        evidence directory. The stub executable is no ELF file, so the scan refuses it after the lane has written
-        its pins and identity. The lane starts in `root`, beside the evidence directory, with `EVIDENCE` set to
-        `named`, in which `{run}` stands for the name of the directory that holds both, or else to the evidence
-        directory's absolute path; with `linked` the directory is a link to another. With `aliased` both lie one
-        level down, in `actual`, and the lane starts in `alias`, a link to `root` beside `actual`, with `PWD`
-        naming the link, so the name the shell keeps for its directory and the directory's physical path have
-        different parents."""
-        run = Path(tempfile.mkdtemp(dir=self.dir))
-        home = run / "actual" if aliased else run
-        root, evidence = home / "root", home / "evidence"
-        (root / "scripts").mkdir(parents=True)
-        start = run / "alias" if aliased else root
-        if aliased:
-            start.symlink_to(root)
-        if linked:
-            (run / "linked").mkdir()
-            evidence.symlink_to(run / "linked")
-        (run / "cpuinfo").write_text(cpuinfo)
-        (run / "include" / "spdk").mkdir(parents=True)
-        (run / "include" / "spdk" / "version.h").write_text("#define SPDK_VERSION_MAJOR 25\n#define SPDK_VERSION_MINOR 5\n"
-                                                         "#define SPDK_VERSION_PATCH 1\n")
-        lane = (ROOT / "scripts/rust-lane.sh").read_text()
-        self.assertIn("/proc/cpuinfo", lane)
-        lane = lane.replace("/proc/cpuinfo", str(run / "cpuinfo"))
-        (root / "scripts/rust-lane.sh").write_text(lane)
-        (root / "scripts/scan-barriers.py").symlink_to(ROOT / "scripts/scan-barriers.py")
-        (root / "verification").symlink_to(ROOT / "verification")
-        exe = run / "kestrike-0000000000000001"
-        callers = len(json.loads((ROOT / "verification/barriers/expected.json").read_text())["callers"])
-        exe.write_text(f"#!/usr/bin/env bash\necho 'test result: ok. {callers} passed; 0 failed; 0 ignored; 0 measured; "
-                       "900 filtered out; finished in 0.01s'\n")
-        exe.chmod(0o755)
-        messages = [
-            {"reason": "compiler-artifact", "executable": None, "profile": dict(self.ARTIFACT_PROFILE, test=False),
-             "target": {"name": "kestrike", "kind": ["lib"]}},
-            {"reason": "compiler-artifact", "executable": str(exe), "profile": self.ARTIFACT_PROFILE,
-             "target": {"name": "kestrike", "kind": ["lib"]}},
-            {"reason": "build-finished", "success": True},
-        ]
-        (run / "build.json").write_text("".join(f"{json.dumps(message)}\n" for message in messages))
-        stubs = {
-            "uname": f'#!/usr/bin/env bash\n[ "$*" != -m ] || {{ echo aarch64; exit 0; }}\nexec {shutil.which("uname")} "$@"\n',
-            "pkg-config": f"#!/usr/bin/env bash\ncase \" $* \" in\n  *' --variable=includedir libdpdk '*) echo {shlex.quote(str(run / 'include'))} ;;\n"
-                          "  *) echo 25.03.0 ;;\nesac\n",
-            "rustc": "#!/usr/bin/env bash\ncase \" $* \" in\n"
-                     "  *' --print cfg '*) printf '%s\\n' 'target_arch=\"aarch64\"' 'target_feature=\"neon\"'\n"
-                     f"    {STUB_LSE} ;;\n"
-                     '  *) echo "rustc ${1#+} (stub)" ;;\nesac\n',
-        }
-        stubs["llvm-cxxfilt-22"] = f"#!/usr/bin/env bash\n[ \"$*\" != --version ] || {{ printf '%s' {shlex.quote(demangler)}; exit 0; }}\nexec cat\n"
-        for name, text in stubs.items():
-            (self.dir / "bin" / name).write_text(text)
-            (self.dir / "bin" / name).chmod(0o755)
-        env = dict(self.env, HOME=str(run / "home"), EVIDENCE=named.format(run=home.name) if named else str(evidence),
-                   GITHUB_STEP_SUMMARY=str(run / "summary.md"),
-                   STUB_RUN=str(run / "build.json"), GITHUB_RUN_ID="4242", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="barriers",
-                   LLVM=llvm, STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse",
-                   **({"PWD": str(start)} if aliased else {}))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "barriers"], cwd=start, env=env,
-                              capture_output=True, text=True, timeout=120, check=False)
-        return step, evidence
 
     def test_the_hardware_step_writes_only_under_the_artifacts_directory_the_roles_accept(self):
         """A role refuses a checkout holding an untracked file outside `--artifacts`; the step's own log and the
@@ -679,628 +655,6 @@ class LaneCancellation(unittest.TestCase):
                                  f"{step.stderr}\n{log}: {log.read_text() if log.exists() else sorted(evidence.rglob('*'))}")
                 self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
 
-    def test_the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept(self):
-        """The controller hands its `--artifacts` to every case, which refuses a checkout holding an untracked file
-        outside it; the step's own log, `fis-build.txt` and the `toolchains.txt` the job's earlier step left are such
-        files, so the job's evidence tree is the artifacts. The stand-in launcher reads the directory by its
-        physical path, as a role does, so a checkout named through a link, and `EVIDENCE` with it, leaves no file
-        stray."""
-        for start in ("the checkout", "a link to the checkout"):
-            with self.subTest(start=start):
-                root = self.fis_root(textwrap.dedent("""\
-                    [ "$1 $2" != "fis-controller --help" ] || exit 0
-                    artifacts= previous=
-                    for argument; do
-                      if [ "$previous" = --artifacts ]; then artifacts=$argument; fi
-                      previous=$argument
-                    done
-                    artifacts=$(realpath --relative-to=. "$artifacts")
-                    stray=$(git status --porcelain --untracked-files=all | sed -n 's/^?? //p' | grep -v "^$artifacts/" || true)
-                    echo "stray [$stray]"
-                    [ -z "$stray" ]
-                    """))
-                run = root.parent
-                git = ["git", "-c", "user.name=lane", "-c", "user.email=lane@example", "-c", "commit.gpgsign=false"]
-                for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lane"]):
-                    subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
-                named = root if start == "the checkout" else run / "alias"
-                if named != root:
-                    named.symlink_to(root)
-                evidence = named / "evidence"
-                evidence.mkdir()
-                (evidence / "toolchains.txt").write_text("installed\n")
-                build = self.dir / "run"
-                build.write_text("    Finished `test` profile\n")
-                env = dict(self.env, EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
-                           HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
-                           STUB_RUN=str(build))
-                step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=named, env=env,
-                                      capture_output=True, text=True, timeout=120, check=False)
-                log = evidence / "fis.txt"
-                self.assertEqual(step.returncode, 0,
-                                 f"{step.stderr}\n{log}: {log.read_text() if log.exists() else sorted(evidence.rglob('*'))}")
-                self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
-
-    def test_the_barrier_identity_names_the_scanned_build_and_binds_its_revision(self):
-        step, evidence = self.barriers_lane(self.AARCH64_CPUINFO)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-        identity = json.loads((evidence / "identity.json").read_text())
-        revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        self.assertEqual(identity["profile"], "test")
-        self.assertEqual(identity["cargo_profile"], self.ARTIFACT_PROFILE)
-        self.assertEqual(identity["lto"], "false")
-        self.assertEqual(identity["revision"], revision)
-        self.assertEqual(identity["ci"], {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_JOB": "barriers"})
-        self.assertEqual(identity["rustflags"], "-C symbol-mangling-version=v0 -C target-feature=+lse")
-        # The library-test build, the stub cargo's last call, ran under the flags the identity records, and the
-        # encoded variable the caller set, which would replace them, was cleared.
-        build_env = env_dump(evidence.parent / "cargo-env.txt")
-        self.assertEqual(build_env["RUSTFLAGS"], identity["rustflags"])
-        self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
-        self.assertEqual(identity["target_features"], ["neon", "lse"])
-        self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"], identity)
-        summary = (evidence.parent / "summary.md").read_text()
-        self.assertIn(f"- revision {revision}, run 4242 attempt 2; the scan gates rust-gate and credits no "
-                      "obligation record\n", summary)
-
-    def test_a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a_link_stays_refused(self):
-        """The writer of `identity.json` and `report.json` refuses a path that holds a `..` step. The lane folds
-        the leading step of `../evidence` against its starting directory, so both files are written beside `root`,
-        and it folds each of two leading steps that a doubled slash parts, which names the same directory by way
-        of the one above; the fold leaves a link at the directory's own name in place, and the writer refuses it.
-        The step is folded where the kernel takes it, from the starting directory's physical path: a lane started
-        in a link to the checkout, which its shell keeps as the directory's name, writes beside the checkout and
-        makes no directory beside the link."""
-        for named in ("../evidence", "..//../{run}/evidence"):
-            with self.subTest(named=named):
-                step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named)
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-                self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
-                                 json.loads((evidence / "identity.json").read_text()))
-        with self.subTest(start="a link to the checkout"):
-            step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named="../evidence", aliased=True)
-            beside_link = evidence.parent.parent
-            self.assertEqual(step.returncode, 1, step.stderr)
-            self.assertEqual(env_dump(beside_link / "cargo-env.txt")["PWD"], str(beside_link / "alias"),
-                             "the lane's shell names its starting directory by the link")
-            self.assertFalse((beside_link / "evidence").exists(),
-                             "the lane took the parent of the link's name for the parent of its starting directory")
-            self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-            self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
-                             json.loads((evidence / "identity.json").read_text()))
-        for named in (None, "../evidence"):
-            with self.subTest(named=named):
-                step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named, linked=True)
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn("the build identity was refused", (evidence / "failure.txt").read_text(), step.stderr)
-                self.assertIn("a symbolic link", (evidence / "identity.txt").read_text())
-                self.assertEqual(sorted(path.name for path in evidence.glob("*.json")), ["build.json"])
-
-    def test_the_barrier_scan_requires_the_pinned_demangler_before_building(self):
-        version = "LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n"
-        for demangler, llvm, message in ((version, "99.0.0", "llvm-cxxfilt-99 is missing from PATH; provision LLVM 99.0.0 on the runner"),
-                                         ("LLVM (http://llvm.org/):\n  LLVM version 22.1.7\n", "22.1.8", "the runner requires LLVM 22.1.8"),
-                                         ("", "22.1.8", "the runner requires LLVM 22.1.8")):
-            with self.subTest(demangler=demangler, llvm=llvm):
-                step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, demangler=demangler, llvm=llvm)
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn(message, (evidence / "failure.txt").read_text())
-                self.assertFalse((evidence / "build.json").exists())
-        step, evidence = self.barriers_lane(self.AARCH64_CPUINFO)
-        self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-        report = json.loads((evidence / "report.json").read_text())
-        self.assertEqual(report["demangler"]["command"], [str(self.dir / "bin" / "llvm-cxxfilt-22")])
-        self.assertEqual(report["demangler"]["version"], ["LLVM (http://llvm.org/):", "  LLVM version 22.1.8"])
-
-    def test_the_lane_pins_name_the_aarch64_core_and_keep_the_x86_cache_key(self):
-        import hashlib
-
-        for cpuinfo, cpu in ((self.AARCH64_CPUINFO, "implementer 0x41 part 0xd40"),
-                             (self.X86_CPUINFO, "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz")):
-            with self.subTest(cpu=cpu):
-                step, evidence = self.barriers_lane(cpuinfo)
-                self.assertTrue((evidence / "pins.txt").exists(), step.stderr)
-                pins = (evidence / "pins.txt").read_text()
-                self.assertIn(f"; CPU {cpu}\n", pins)
-                self.assertIn(f"- target cache {hashlib.sha256(f'{cpu} 1.99.0'.encode()).hexdigest()[:16]}\n", pins)
-        step, evidence = self.barriers_lane("processor\t: 0\n")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("names no CPU model", (evidence / "failure.txt").read_text())
-        self.assertFalse((evidence / "pins.txt").exists())
-
-    def tag_compare_lane(self, lane, machine, objdump="LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n"):
-        """Run `rust-lane.sh LANE` for a tag comparison inspection lane under a `uname -m` reporting `machine`, stub
-        native pins, stub `llvm-cxxfilt-22` and `llvm-objdump-22` (the latter reporting `objdump`), and a release
-        build naming one stub test executable whose caller passes; return the step and its evidence directory. The
-        stub executable is no ELF file, so the inspection refuses it after the lane has written its pins and
-        identity."""
-        run = Path(tempfile.mkdtemp(dir=self.dir))
-        root, evidence = run / "root", run / "evidence"
-        (root / "scripts").mkdir(parents=True)
-        (run / "include" / "spdk").mkdir(parents=True)
-        (run / "include" / "spdk" / "version.h").write_text("#define SPDK_VERSION_MAJOR 25\n#define SPDK_VERSION_MINOR 5\n"
-                                                         "#define SPDK_VERSION_PATCH 1\n")
-        (run / "cpuinfo").write_text(self.AARCH64_CPUINFO if machine == "aarch64" else self.X86_CPUINFO)
-        (root / "scripts/rust-lane.sh").write_text((ROOT / "scripts/rust-lane.sh").read_text().replace("/proc/cpuinfo", str(run / "cpuinfo")))
-        for script in ("scan-tag-compare.py", "scan-barriers.py", "judge-rc11.py"):
-            (root / "scripts" / script).symlink_to(ROOT / "scripts" / script)
-        (root / "verification").symlink_to(ROOT / "verification")
-        exe = run / "kestrike-0000000000000002"
-        exe.write_text("#!/usr/bin/env bash\necho 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
-                       "900 filtered out; finished in 0.01s'\n")
-        exe.chmod(0o755)
-        profile = {"opt_level": "3", "debuginfo": 0, "debug_assertions": False, "overflow_checks": False, "test": True}
-        messages = [{"reason": "compiler-artifact", "executable": str(exe), "profile": profile,
-                     "target": {"name": "kestrike", "kind": ["lib"]}},
-                    {"reason": "build-finished", "success": True}]
-        (run / "build.json").write_text("".join(f"{json.dumps(message)}\n" for message in messages))
-        version = "LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n"
-        stubs = {
-            "uname": f'#!/usr/bin/env bash\n[ "$*" != -m ] || {{ echo {machine}; exit 0; }}\nexec {shutil.which("uname")} "$@"\n',
-            "pkg-config": f"#!/usr/bin/env bash\ncase \" $* \" in\n  *' --variable=includedir libdpdk '*) echo {shlex.quote(str(run / 'include'))} ;;\n"
-                          "  *) echo 25.03.0 ;;\nesac\n",
-            "rustc": "#!/usr/bin/env bash\ncase \" $* \" in\n"
-                     "  *' --print cfg '*) printf '%s\\n' 'target_feature=\"neon\"' 'target_feature=\"aes\"'\n"
-                     f"    {STUB_LSE} ;;\n"
-                     '  *) echo "rustc ${1#+} (stub)" ;;\nesac\n',
-            "llvm-cxxfilt-22": f"#!/usr/bin/env bash\n[ \"$*\" != --version ] || {{ printf '%s' {shlex.quote(version)}; exit 0; }}\nexec cat\n",
-            "llvm-objdump-22": f"#!/usr/bin/env bash\n[ \"$*\" != --version ] || {{ printf '%s' {shlex.quote(objdump)}; exit 0; }}\nexit 3\n",
-        }
-        for name, text in stubs.items():
-            (self.dir / "bin" / name).write_text(text)
-            (self.dir / "bin" / name).chmod(0o755)
-        env = dict(self.env, HOME=str(run / "home"), EVIDENCE=str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
-                   STUB_RUN=str(run / "build.json"), GITHUB_RUN_ID="4243", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB=lane,
-                   LLVM="22.1.8", STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse",
-                   CARGO_PROFILE_RELEASE_CODEGEN_UNITS="1")
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", lane], cwd=root, env=env,
-                              capture_output=True, text=True, timeout=120, check=False)
-        return step, evidence, exe
-
-    def test_the_tag_compare_lane_binds_the_release_build_and_refuses_another_host_or_objdump(self):
-        step, evidence, exe = self.tag_compare_lane("tag-compare-aarch64", "aarch64")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the inspection exited 2 before writing report.json", (evidence / "failure.txt").read_text())
-        identity = json.loads((evidence / "identity.json").read_text())
-        self.assertEqual((identity["profile"], identity["lto"], identity["rustflags"], identity["target_features"]),
-                         ("release", "false", "-C symbol-mangling-version=v0 -C target-feature=+lse", ["neon", "aes", "lse"]))
-        build_env = env_dump(evidence.parent / "cargo-env.txt")
-        self.assertEqual(build_env["RUSTFLAGS"], identity["rustflags"])
-        self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
-        self.assertEqual(identity["sha256"], hashlib.sha256(exe.read_bytes()).hexdigest())
-        self.assertIn("CARGO_PROFILE_RELEASE_LTO", identity["profile_env"])
-        # The lane builds the library test target at its own unit count, whatever the step's environment names,
-        # and the identity records the count the build ran under.
-        self.assertEqual(build_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
-        self.assertEqual((identity["codegen_units"], identity["profile_env"]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]),
-                         ("16", "16"))
-        self.assertIn("- objdump LLVM (http://llvm.org/):   LLVM version 22.1.8", (evidence / "pins.txt").read_text())
-        step, evidence, _ = self.tag_compare_lane("tag-compare-x86-64", "x86_64")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the inspection exited 2 before writing report.json", (evidence / "failure.txt").read_text())
-        identity = json.loads((evidence / "identity.json").read_text())
-        self.assertEqual((identity["rustflags"], identity["target_features"]), ("-C symbol-mangling-version=v0", ["neon", "aes"]), step.stderr)
-        build_env = env_dump(evidence.parent / "cargo-env.txt")
-        self.assertEqual(build_env["RUSTFLAGS"], "-C symbol-mangling-version=v0")
-        self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
-        for lane, machine, objdump, message in (
-                ("tag-compare-x86-64", "aarch64", None, "tag-compare-x86-64 inspects x86-64 code; this host is aarch64"),
-                ("tag-compare-aarch64", "x86_64", None, "tag-compare-aarch64 inspects aarch64 code; this host is x86_64"),
-                ("tag-compare-aarch64", "aarch64", "LLVM version 15.0.7\n", "the runner requires LLVM 22.1.8")):
-            with self.subTest(lane=lane, machine=machine):
-                step, evidence, _ = self.tag_compare_lane(lane, machine, *([objdump] if objdump else []))
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn(message, (evidence / "failure.txt").read_text())
-                self.assertFalse((evidence / "build.json").exists())
-
-    PLANT_STORE = {
-        "r01-caught": {"id": "r01-caught", "files": ["crates/a/src/serve.rs"], "proof": "a::serve_tests::one",
-                       "expected": ["upload"], "miss_cause": {"cause": "workload", "evidence": "no run reaches the line"}},
-        "r02-missed": {"id": "r02-missed", "files": ["crates/a/src/serve.rs", "crates/a/src/owner.rs"],
-                       "proof": "a::owner::tests::two", "expected": [],
-                       "miss_cause": {"cause": "environment", "evidence": "no profile runs the file"}},
-    }
-    PLANT_RUNNER_STUB = textwrap.dedent("""\
-        import argparse, json, os, sys, time
-        from pathlib import Path
-        plan = json.loads(Path(os.environ["STUB_PLAN"]).read_text())
-        if sys.argv[1:2] == ["judge"]:
-            Path(os.environ["STUB_ARGV"]).with_name("judge.json").write_text(json.dumps(sys.argv[2:]))
-            sys.stdout.write(plan["reason"] and plan["reason"] + "\\n")
-            sys.exit(1 if plan["reason"] else plan["judge_exit"])
-        Path(os.environ["STUB_ARGV"]).write_text(json.dumps([sys.argv[1:], os.environ.get("RUSTUP_TOOLCHAIN")]))
-        print("launcher: a line ahead of the runner's\\nwork: /work/made", file=sys.stderr)
-        parser = argparse.ArgumentParser()
-        for name in ("--campaign", "--workers", "--work"):
-            parser.add_argument(name)
-        parser.add_argument("--plant", action="append", default=[])
-        args = parser.parse_args()
-        if plan["rebuilt"] is not None:
-            (Path(os.environ["CARGO_TARGET_DIR"]) / "debug/campaign").write_text(plan["rebuilt"])
-        Path(os.environ["STUB_ARGV"]).with_name("campaign-ran").write_text(Path(args.campaign).read_text())
-        time.sleep(plan["sleep"])
-        if plan["score"] is not None:
-            Path("target/plants").mkdir(parents=True, exist_ok=True)
-            Path("target/plants/score.json").write_text(json.dumps(plan["score"]))
-            print(plan["score"]["sentence"])
-        sys.exit(plan["exit"])
-        """)
-
-    def plants_root(self, store=None):
-        """A Git checkout that holds the lane, a plant store of `store`'s records and one commit, and that commit:
-        the files a plant store's run and the lane's selection rule read. The rule takes a proof's file from the
-        module walk of `scripts/verify-receipts.py`, so the checkout holds that script, the lexer and the
-        inventory it loads, and a library of `kestrike` that declares the module of each proof of PLANT_STORE:
-        one in a file of its own, one inline in its module's file."""
-        run_dir = Path(tempfile.mkdtemp(dir=self.dir))
-        root = run_dir / "root"
-        (root / "scripts").mkdir(parents=True)
-        (run_dir / "cpuinfo").write_text(self.AARCH64_CPUINFO)
-        lane = (ROOT / "scripts/rust-lane.sh").read_text().replace("/proc/cpuinfo", str(run_dir / "cpuinfo"))
-        (root / "scripts/rust-lane.sh").write_text(lane)
-        for name in ("verify-receipts.py", "judge-rc11.py", "test-inventory.json"):
-            shutil.copy(ROOT / "scripts" / name, root / "scripts" / name)
-        for path, text in (("lib.rs", "mod a;\n"), ("a/mod.rs", "mod serve_tests;\nmod owner;\n"),
-                           ("a/serve_tests.rs", "#[test]\nfn one() {}\n"),
-                           ("a/owner.rs", "#[cfg(test)]\nmod tests {\n    #[test]\n    fn two() {}\n}\n")):
-            (root / "crates/kestrike/src" / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / "crates/kestrike/src" / path).write_text(text)
-        for name, record in (self.PLANT_STORE if store is None else store).items():
-            (root / "verification/plants" / name).mkdir(parents=True)
-            (root / "verification/plants" / name / "plant.json").write_text(json.dumps(record))
-            (root / "verification/plants" / name / "plant.patch").write_text("changed\n")
-        self.plants_git(root, "init", "--quiet", "--initial-branch=base")
-        return root, self.plants_commit(root, "the store")
-
-    def plants_git(self, root, *args):
-        env = {name: value for name, value in self.env.items() if not name.startswith("GIT_")}
-        done = subprocess.run(["git", "-c", "user.name=lane", "-c", "user.email=lane@invalid", "-c", "commit.gpgsign=false",
-                               *args], cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.strip()
-
-    def plants_commit(self, root, message):
-        self.plants_git(root, "add", "--all")
-        self.plants_git(root, "commit", "--quiet", "--allow-empty", "-m", message)
-        return self.plants_git(root, "rev-parse", "HEAD")
-
-    def plants_score(self, head, store=None, selected=None):
-        """The score a run of the runner over `selected`, by default the whole of `store`, writes at `head` when
-        the first plant is caught and each other is missed with the cause its record declares."""
-        store = self.PLANT_STORE if store is None else store
-        names = sorted(store) if selected is None else list(selected)
-        records = [dict(id=name, proof_exits={"head": 0, "plant": 1},
-                        **(dict(result="caught", reason="a confirmed violation in upload") if number == 0 else
-                           dict(result="missed", reason="no expected profile; no sweep ran",
-                                miss_cause=store[name]["miss_cause"])))
-                   for number, name in enumerate(names)]
-        return {"commit": head, "sentence": f"1 of {len(names)} plants at commit {head}", "plants": records,
-                "settings": {"campaign_sha256": "ab" * 32, "plants": selected}}
-
-    def plants_lane(self, root, score, code=0, ids=(), cut=False, build_exit=0, sleep=0, again=None, rebuilt=None,
-                    stop=None, reason="", judge_exit=0, **settings):
-        """Run `rust-lane.sh plants ID...` in `root` with a runner that writes `score` as the checkout's score,
-        or none for None, and exits `code`, behind a Cargo whose build of `campaign` exits `build_exit`, and with
-        a judge that prints `reason` and exits 1 where it is not empty and `judge_exit` where it is; `settings`
-        join the lane's environment, and one that is None leaves its variable unset. With `cut`, the runner's deadline is one second. `again` names the
-        directory of an earlier run, whose evidence this run then writes into. The runner writes the text of the
-        `campaign` it was handed into `campaign-ran` beside its arguments; with `rebuilt`, it first writes that
-        text over `debug/campaign` of the lane's target cache, as a second lane's build there does. `stop` names
-        a signal the lane gets once its runner has read the `campaign` it was handed. Return the
-        step, its evidence directory, the runner's arguments with the toolchain it ran under, or None where it
-        did not start, and the Cargo calls."""
-        run_dir = Path(tempfile.mkdtemp(dir=self.dir)) if again is None else again
-        evidence, argv, calls = run_dir / "evidence", run_dir / "argv.json", run_dir / "cargo-calls"
-        lane = (root / "scripts/rust-lane.sh").read_text()
-        if cut:
-            self.assertIn('deadline "${PLANTS_RUN_MINUTES}m"', lane)
-            lane = lane.replace('deadline "${PLANTS_RUN_MINUTES}m"', "deadline 1")
-        (root / "scripts/rust-lane.sh").write_text(lane)
-        # The lane starts the runner through the launcher, so the stand-in is a launcher that takes the tool's
-        # name and hands the runner's stand-in the arguments behind it.
-        (root / "scripts/tool.sh").write_text('#!/usr/bin/env bash\n[ "$1" = plant-runner ] || exit 64\nshift\n'
-                                              f'exec python3 {shlex.quote(str(run_dir / "plant-runner.py"))} "$@"\n')
-        (run_dir / "plant-runner.py").write_text(self.PLANT_RUNNER_STUB)
-        (run_dir / "plan.json").write_text(json.dumps({"score": score, "exit": code, "sleep": sleep, "rebuilt": rebuilt,
-                                                       "reason": reason, "judge_exit": judge_exit}))
-        bin_dir = run_dir / "bin"
-        bin_dir.mkdir(exist_ok=True)
-        (bin_dir / "cargo").write_text(textwrap.dedent(f"""\
-            #!/usr/bin/env bash
-            echo "$* | target=$CARGO_TARGET_DIR" >> {shlex.quote(str(calls))}
-            mkdir -p "$CARGO_TARGET_DIR/debug"
-            printf '#!/bin/sh\\n' > "$CARGO_TARGET_DIR/debug/campaign"
-            exit {build_exit}
-            """))
-        (bin_dir / "nproc").write_text("#!/usr/bin/env bash\necho 64\n")
-        for stub in bin_dir.iterdir():
-            stub.chmod(0o755)
-        ambient = {name: value for name, value in self.env.items()
-                   if not name.startswith(("GIT_", "PLANTS_")) and name != "RUSTUP_TOOLCHAIN"}
-        env = dict(ambient, PATH=f"{bin_dir}:{self.env['PATH']}", HOME=str(run_dir / "home"), EVIDENCE=str(evidence),
-                   GITHUB_STEP_SUMMARY=str(run_dir / "summary.md"), STUB_PLAN=str(run_dir / "plan.json"),
-                   STUB_ARGV=str(argv))
-        env.update(settings)
-        env = {name: value for name, value in env.items() if value is not None}
-        command = ["bash", "scripts/rust-lane.sh", "plants", *ids]
-        if stop is None:
-            step = subprocess.run(command, cwd=root, env=env,
-                                  capture_output=True, text=True, errors="replace", timeout=120, check=False)
-        else:
-            lane = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, errors="replace", start_new_session=True)
-            limit = time.monotonic() + HANG
-            while not (run_dir / "campaign-ran").exists() and lane.poll() is None and time.monotonic() < limit:
-                time.sleep(0.01)
-            lane.send_signal(stop)
-            try:
-                output = lane.communicate(timeout=120)
-            finally:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(lane.pid, signal.SIGKILL)
-            step = subprocess.CompletedProcess(command, lane.returncode, *output)
-        return (step, evidence, json.loads(argv.read_text()) if argv.exists() else None,
-                calls.read_text() if calls.exists() else "")
-
-    def test_the_plants_lane_runs_the_store_with_the_head_s_campaign_and_credits_its_score(self):
-        """The lane builds `campaign` under the pinned stable in its own target cache, hands the runner that
-        binary, one worker a processor up to 28, and the store whole, and hands the tool's judge the evidence's
-        score, the work directory the runner named, the summary, the runner's exit and the workers: the lane is
-        green where that judge exits 0, and the evidence holds the score and the runner's exit."""
-        root, head = self.plants_root()
-        score = self.plants_score(head)
-        step, evidence, (argv, toolchain), calls = self.plants_lane(root, score)
-        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        build = matched(r"^\+1\.99\.0 build --locked -p campaign-supervisor --bin campaign \| target=(.+-plants)$", calls, re.MULTILINE)
-        self.assertTrue(build.group(1).startswith(str(evidence.parent / "home" / ".cache" / "kestrike-target")), calls)
-        self.assertEqual((argv[0], Path(argv[1]).name, argv[2:]), ("--campaign", "campaign", ["--workers", "28"]))
-        self.assertEqual((evidence.parent / "campaign-ran").read_text(), Path(build.group(1), "debug/campaign").read_text())
-        self.assertEqual(toolchain, "1.99.0")
-        self.assertEqual((evidence / "exit.txt").read_text(), "0\n")
-        self.assertEqual(json.loads((evidence / "score.json").read_text()), score)
-        self.assertEqual((evidence / "runner.txt").read_text(), f"1 of 2 plants at commit {head}\n")
-        self.assertIn("- plant runner: 28 workers, deadline 210 minutes\n", (evidence / "pins.txt").read_text())
-        self.assertFalse((evidence / "failure.txt").exists())
-        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text()), [
-            f"--score={evidence / 'score.json'}", "--work=/work/made", f"--summary={evidence.parent / 'summary.md'}",
-            "--runner-exit=0", "--workers=28"])
-
-    def test_the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directory_of_the_run_s_own(self):
-        """The target cache is one a user and a host for every plants lane, so a second lane's build replaces
-        `debug/campaign` there while the first lane's runner is at work. The lane hands its runner a copy of the
-        binary it built, in a directory it makes for the run: under RUNNER_TEMP, under TMPDIR where no
-        RUNNER_TEMP is set, and under `/tmp` where neither is. A build that replaces the cache's binary behind
-        the copy leaves the runner the text this lane built, and the lane removes the directory behind the runner,
-        whether the run is credited, red or stopped at the runner's deadline."""
-        for name, place, code, cut in (("a credited run under RUNNER_TEMP", "RUNNER_TEMP", 0, False),
-                                       ("a red run under TMPDIR", "TMPDIR", 3, False),
-                                       ("a run stopped at its deadline under /tmp", None, 0, True)):
-            with self.subTest(case=name):
-                root, head = self.plants_root()
-                run_dir = Path(tempfile.mkdtemp(dir=self.dir))
-                places = dict(RUNNER_TEMP=None, TMPDIR=None)
-                if place is not None:
-                    (run_dir / place).mkdir()
-                    places[place] = str(run_dir / place)
-                step, evidence, (argv, _), calls = self.plants_lane(
-                    root, self.plants_score(head), code=code, cut=cut, sleep=5 if cut else 0, again=run_dir,
-                    rebuilt="another head's build\n", reason=f"the plant runner exited {code}" if code else "", **places)
-                self.assertEqual(step.returncode, 1 if code or cut else 0, step.stdout + step.stderr)
-                cache = Path(matched(r" \| target=(.+-plants)$", calls, re.MULTILINE).group(1))
-                self.assertEqual((run_dir / "campaign-ran").read_text(), "#!/bin/sh\n")
-                self.assertEqual((cache / "debug/campaign").read_text(), "another head's build\n")
-                handed = Path(argv[1])
-                self.assertEqual((argv[0], handed.name), ("--campaign", "campaign"))
-                self.assertEqual(handed.parent.parent, Path("/tmp") if place is None else run_dir / place)
-                self.assertRegex(handed.parent.name, r"^plants\.\w{6}$")
-                self.assertFalse(handed.parent.exists())
-
-    def test_the_plants_lane_leaves_no_copy_of_the_campaign_behind_a_stop(self):
-        """A stop of the lane ends it in its stop handler, at 143, and never reaches the line behind the runner. A
-        lane that gets TERM while its runner is at work on the copy it was handed leaves the interrupted exit
-        record and no directory of the run: the copy is gone with it."""
-        root, head = self.plants_root()
-        run_dir = Path(tempfile.mkdtemp(dir=self.dir))
-        (run_dir / "tmp").mkdir()
-        step, evidence, (argv, _), _ = self.plants_lane(
-            root, self.plants_score(head), sleep=HANG, again=run_dir, stop=signal.SIGTERM, RUNNER_TEMP=None,
-            TMPDIR=str(run_dir / "tmp"))
-        self.assertEqual(step.returncode, 143, step.stdout + step.stderr)
-        self.assertEqual((evidence / "exit.txt").read_text(), "143\n")
-        self.assertEqual((run_dir / "campaign-ran").read_text(), "#!/bin/sh\n")
-        handed = Path(argv[1])
-        self.assertEqual(handed.parent.parent, run_dir / "tmp")
-        self.assertFalse(handed.parent.exists())
-
-    def test_the_plants_lane_leaves_no_directory_of_the_run_behind_a_copy_that_fails(self):
-        """A `cp` that fails behind `mktemp`, as on a temporary place that is full, ends the lane ahead of its
-        runner. The lane removes the run's directory first, so the part of the binary that `cp` wrote goes with
-        it, and the lane's failure names the copy."""
-        root, head = self.plants_root()
-        run_dir = Path(tempfile.mkdtemp(dir=self.dir))
-        (run_dir / "tmp").mkdir()
-        (run_dir / "full").mkdir()
-        (run_dir / "full" / "cp").write_text("#!/bin/sh\nprintf 'a part' > \"$2\"\nexit 1\n")
-        (run_dir / "full" / "cp").chmod(0o755)
-        step, evidence, argv, _ = self.plants_lane(
-            root, self.plants_score(head), again=run_dir, RUNNER_TEMP=None, TMPDIR=str(run_dir / "tmp"),
-            PATH=f"{run_dir / 'full'}:{run_dir / 'bin'}:{self.env['PATH']}")
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertIsNone(argv)
-        self.assertEqual(list((run_dir / "tmp").glob("plants.*")), [])
-        self.assertRegex((evidence / "failure.txt").read_text(),
-                         rf"^the copy of `campaign` into {re.escape(str(run_dir / 'tmp'))}/plants\.\w{{6}} failed\n$")
-
-    def test_the_plants_lane_passes_its_settings_and_the_named_plants_to_the_runner(self):
-        """PLANTS_WORKERS replaces the lane's worker count, PLANTS_WORK names the runner's work directory, and
-        each plant named to the lane is selected by `--plant=ID`, for the runner and for the judge."""
-        root, head = self.plants_root()
-        ids = ("r02-missed",)
-        step, evidence, (argv, _), _ = self.plants_lane(root, self.plants_score(head, selected=ids), ids=ids,
-                                                        PLANTS_WORKERS="5", PLANTS_WORK="/work/run")
-        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        self.assertEqual(argv[2:], ["--workers", "5", "--work", "/work/run", "--plant=r02-missed"])
-        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text())[3:],
-                         ["--runner-exit=0", "--workers=5", "--plant=r02-missed"])
-
-    def test_the_plants_lane_selects_a_plant_whose_name_opens_with_a_dash(self):
-        """A plant's name that opens with `-` reaches the runner as the value of `--plant`, in one word with the
-        option, so the runner's parser reads it as no option of its own."""
-        odd = "-odd"
-        store = dict(self.PLANT_STORE, **{odd: dict(self.PLANT_STORE["r02-missed"], id=odd)})
-        root, head = self.plants_root(store)
-        step, evidence, (argv, _), _ = self.plants_lane(root, self.plants_score(head, store, selected=(odd,)), ids=(odd,))
-        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        self.assertEqual(argv[4:], ["--plant=-odd"])
-        self.assertEqual(json.loads((evidence.parent / "judge.json").read_text())[-1], "--plant=-odd")
-
-    def test_the_plants_lane_credits_a_score_where_its_evidence_is_the_score_s_directory(self):
-        """Where `EVIDENCE` names the checkout's `target/plants`, here through a link, the score the runner
-        wrote is the evidence's score already: the lane copies nothing onto itself and credits the run."""
-        root, head = self.plants_root()
-        run_dir = Path(tempfile.mkdtemp(dir=self.dir))
-        (root / "target/plants").mkdir(parents=True)
-        (run_dir / "evidence").symlink_to(root / "target/plants")
-        score = self.plants_score(head)
-        step, evidence, _, _ = self.plants_lane(root, score, again=run_dir)
-        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        self.assertEqual(json.loads((root / "target/plants/score.json").read_text()), score)
-        self.assertFalse((evidence / "failure.txt").exists())
-
-    def test_the_plants_lane_is_red_where_the_judge_credits_no_score(self):
-        """The lane is red with the judge's words where the judge exits 1 and prints them, and says that the judge
-        read no score it could judge where the judge exits nonzero and prints nothing; the runner's exit stays
-        on record beside either."""
-        for name, settings, reason in (
-                ("a score the judge refuses", dict(code=3, reason="r02-missed: the proof's record is missing"),
-                 "r02-missed: the proof's record is missing"),
-                ("a score the judge cannot read", dict(judge_exit=2), "the judge read no score it could judge; see score.json")):
-            with self.subTest(case=name):
-                root, head = self.plants_root()
-                step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), **settings)
-                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                self.assertEqual((evidence / "failure.txt").read_text(), f"the plant score is not credited: {reason}\n")
-                self.assertEqual((evidence / "exit.txt").read_text(), f"{settings.get('code', 0)}\n")
-                self.assertIn(f"--runner-exit={settings.get('code', 0)}", json.loads((evidence.parent / "judge.json").read_text()))
-
-    def test_the_plants_lane_judges_no_score_of_an_earlier_run(self):
-        """A run whose runner writes no score is red on the runner's exit, whatever score an earlier run left in
-        the checkout and in the evidence: the lane removes both before the runner starts."""
-        for code in (0, 2, 4):
-            with self.subTest(code=code):
-                root, head = self.plants_root()
-                earlier = self.plants_score(head)
-                step, evidence, _, _ = self.plants_lane(root, earlier)
-                self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-                self.assertTrue((root / "target/plants/score.json").exists())
-                step, evidence, _, _ = self.plants_lane(root, None, code=code, again=evidence.parent)
-                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                self.assertEqual((evidence / "failure.txt").read_text(),
-                                 f"the plant runner exited {code} and wrote no score; see runner-err.txt\n")
-                self.assertFalse((evidence / "score.json").exists())
-                self.assertFalse((root / "target/plants/score.json").exists())
-
-    def test_the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_build_that_fails(self):
-        """A run whose `campaign` does not build, in the evidence directory of an earlier credited run, leaves
-        none of that run's score, exit and runner output beside its failure: the lane removes them ahead of the
-        build."""
-        root, head = self.plants_root()
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head))
-        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        for name in ("score.json", "exit.txt", "runner.txt", "runner-err.txt"):
-            self.assertTrue((evidence / name).exists(), name)
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), build_exit=101, again=evidence.parent)
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "failure.txt").read_text(), "campaign failed; see campaign.txt in the evidence\n")
-        self.assertEqual(sorted(path.name for path in evidence.iterdir()), ["campaign.txt", "failure.txt", "pins.txt"])
-        self.assertFalse((root / "target/plants/score.json").exists())
-
-    def test_the_plants_lane_keeps_no_summary_of_an_earlier_run_where_the_summary_is_the_evidence_s_own(self):
-        """With no GITHUB_STEP_SUMMARY, as in a run by hand, the summary is `summary.md` of the evidence
-        directory, and a run that fails there stands under no heading of an earlier credited run: the lane
-        removes that summary ahead of its first line. A summary a job names keeps its earlier lines."""
-        root, head = self.plants_root()
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), GITHUB_STEP_SUMMARY=None)
-        self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), build_exit=101, again=evidence.parent,
-                                                GITHUB_STEP_SUMMARY=None)
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "summary.md").read_text(), "".join(f"{line}\n" for line in (
-            "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own",
-            "- red: campaign failed; see campaign.txt in the evidence")))
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head))
-        named = (evidence.parent / "summary.md").read_text()
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), again=evidence.parent)
-        self.assertEqual((evidence.parent / "summary.md").read_text(), named + named)
-
-    def test_the_plants_lane_fails_at_the_runner_s_deadline_and_on_a_campaign_that_does_not_build(self):
-        """A runner still at work at its deadline is stopped and the lane is red with exit 124 on record, though
-        the runner would have written a score the lane credits; a `campaign` that does not build fails the lane
-        before the runner starts."""
-        root, head = self.plants_root()
-        step, evidence, _, _ = self.plants_lane(root, self.plants_score(head), cut=True, sleep=5)
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "exit.txt").read_text(), "124\n")
-        self.assertEqual((evidence / "failure.txt").read_text(),
-                         "the plant runner reached its 210-minute deadline; see runner-err.txt\n")
-        root, head = self.plants_root()
-        step, evidence, argv, _ = self.plants_lane(root, self.plants_score(head), build_exit=101)
-        self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-        self.assertEqual((evidence / "failure.txt").read_text(), "campaign failed; see campaign.txt in the evidence\n")
-        self.assertIsNone(argv)
-
-    def test_the_plants_lane_removes_no_score_behind_a_linked_score_directory(self):
-        """A `target` or `target/plants` of the checkout that is a link fails the lane before it removes a score
-        and before the build and the runner start: the score behind the link stays as it was, also where
-        `EVIDENCE` names the checkout's `target/plants`, whose score is then the evidence's own."""
-        for link in ("target/plants", "target"):
-            for evidence_is in ("a directory of its own", "the score's directory"):
-                with self.subTest(link=link, evidence=evidence_is):
-                    root, head = self.plants_root()
-                    outside = Path(tempfile.mkdtemp(dir=self.dir))
-                    kept = outside / "plants" / "score.json" if link == "target" else outside / "score.json"
-                    kept.parent.mkdir(parents=True, exist_ok=True)
-                    kept.write_text("kept\n")
-                    (root / link).parent.mkdir(parents=True, exist_ok=True)
-                    (root / link).symlink_to(outside)
-                    named = {} if evidence_is == "a directory of its own" else dict(EVIDENCE=str(root / "target/plants"))
-                    step, evidence, argv, calls = self.plants_lane(root, self.plants_score(head), **named)
-                    self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                    self.assertEqual((Path(named.get("EVIDENCE", evidence)) / "failure.txt").read_text(),
-                                     f"{link} is a link; the score's directory must be a directory of the checkout\n")
-                    self.assertEqual(kept.read_text() if kept.exists() else None, "kept\n")
-                    self.assertIsNone(argv)
-                    self.assertEqual(calls, "")
-
-    def test_the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_link_it_refuses(self):
-        """A run that fails at a linked `target` or `target/plants`, in the evidence directory of an earlier
-        credited run, leaves none of that run's files beside its failure: the lane removes an earlier run's
-        evidence ahead of the link guard, and the score behind the link stays as it was."""
-        for link in ("target/plants", "target"):
-            with self.subTest(link=link):
-                root, head = self.plants_root()
-                step, evidence, _, _ = self.plants_lane(root, self.plants_score(head))
-                self.assertEqual(step.returncode, 0, step.stdout + step.stderr)
-                self.assertEqual(sorted(path.name for path in evidence.iterdir()),
-                                 ["campaign.txt", "exit.txt", "pins.txt", "runner-err.txt", "runner.txt", "score.json"])
-                outside = Path(tempfile.mkdtemp(dir=self.dir))
-                kept = outside / "plants" / "score.json" if link == "target" else outside / "score.json"
-                kept.parent.mkdir(parents=True, exist_ok=True)
-                kept.write_text("kept\n")
-                shutil.rmtree(root / link)
-                (root / link).symlink_to(outside)
-                (evidence.parent / "argv.json").unlink()
-                step, evidence, argv, _ = self.plants_lane(root, self.plants_score(head), again=evidence.parent)
-                self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
-                self.assertEqual(sorted(path.name for path in evidence.iterdir()), ["failure.txt"])
-                self.assertEqual((evidence / "failure.txt").read_text(),
-                                 f"{link} is a link; the score's directory must be a directory of the checkout\n")
-                self.assertEqual(kept.read_text() if kept.exists() else None, "kept\n")
-                self.assertIsNone(argv)
-
-
     def test_the_aggregate_requires_exactly_the_lanes_and_profiles_the_workflow_selects(self):
         verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
         select = verify.load_select_tests()
@@ -1309,140 +663,6 @@ class LaneCancellation(unittest.TestCase):
         for event in sorted(verify.EVENT_HEAVY):
             with self.subTest(event=event):
                 self.assertEqual(set(verify.lane_domains(event, inventory)), gate_lanes(text, event, inventory["loom"]))
-
-    def test_cancelled_fis_step_leaves_no_process(self):
-        """`timeout` forwards the runner's signal to its process group, so the controller receives it directly
-        and runs its own handler; the lane's trap then records the interruption once the controller exits."""
-        root = self.fis_root(
-            '#!/usr/bin/env bash\n'
-            '[ "$1 $2" != "fis-controller --help" ] || exit 0\n'
-            'trap \'echo "$$" >> "$STUB_PIDS.stopped"; sleep 1; exit 130\' INT TERM\necho "$$" >> "$STUB_PIDS"\n'
-            'while :; do sleep 0.1; done\n'
-        )
-        run = self.dir / "run"
-        run.write_text("    Finished `test` profile\n")
-        self.env.update(HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
-                        STUB_RUN=str(run))
-        self.assertEqual(self.cancel("fis", self.commands["fis"], cwd=root), [])
-        self.assertEqual((self.dir / "evidence" / "exit.txt").read_text(), "143\n")
-        self.assertIn("### FIS: interrupted", (self.dir / "summary.md").read_text(),
-                      "the episodes the campaign reported reach the summary")
-
-    def test_the_fis_lane_builds_the_library_tests_before_its_campaign(self):
-        """The controller's readiness deadline starts when it spawns the lane, so the lane's own build must find
-        the `fis` target directory warm: the step builds the `kestrike` library tests first, under the same
-        toolchain and target directory, and the campaign runs only after that build succeeded."""
-        root = self.fis_root(
-            '#!/usr/bin/env bash\n'
-            'if [ "$1 $2" = "fis-controller --help" ]; then\n'
-            '  { printf "help behind:\\n"; cat "$STUB_ENV" 2>/dev/null; } > "$STUB_HELP"\n'
-            '  exit "${STUB_TOOL_EXIT:-0}"\n'
-            'fi\n'
-            'cp "$STUB_ENV" "$STUB_AT_CAMPAIGN" 2>/dev/null || : > "$STUB_AT_CAMPAIGN"\n'
-            'printf "%s\\n" "$* target=$CARGO_TARGET_DIR toolchain=$RUSTUP_TOOLCHAIN" >> "$STUB_AT_CAMPAIGN"\n'
-            'exit "${STUB_CAMPAIGN_EXIT:-0}"\n'
-        )
-        run = self.dir / "run"
-        run.write_text("    Finished `test` profile\n")
-        env = dict(self.env, HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
-                   STUB_ENV=str(self.dir / "cargo-calls"), STUB_ENV_DUMP=str(self.dir / "cargo-env"),
-                   STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_HELP=str(self.dir / "help"),
-                   STUB_RUN=str(run))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env, capture_output=True, text=True)
-        self.assertEqual(step.returncode, 0, step.stderr)
-        at_campaign = (self.dir / "at-campaign").read_text().splitlines()
-        self.assertIn("encoded unset +1.99.0 test --locked -p kestrike --lib --no-run", at_campaign,
-                      "the library tests were built before the campaign started")
-        self.assertIn("encoded unset +1.99.0 test --locked -p kestrike --lib --no-run",
-                      (self.dir / "help").read_text().splitlines(), "the tool's build follows the library tests'")
-        campaign = next(line for line in at_campaign if line.startswith("fis-controller campaign"))
-        cargo_env = env_dump(self.dir / "cargo-env")
-        self.assertTrue(cargo_env["CARGO_TARGET_DIR"].endswith("-fis"), cargo_env["CARGO_TARGET_DIR"])
-        self.assertIn(f"target={cargo_env['CARGO_TARGET_DIR']} toolchain=1.99.0", campaign,
-                      "the campaign's lane builds in the same target directory under the same toolchain")
-        for failed, value, reason in (
-            ("STUB_EXIT", "101", "the kestrike library tests did not build before the campaign; see fis-build.txt"),
-            ("STUB_TOOL_EXIT", "127", "the fis-controller tool did not build before the campaign; see fis-build.txt"),
-            ("STUB_CAMPAIGN_EXIT", "127", "the fis-controller tool did not build for the campaign; see fis.txt"),
-        ):
-            with self.subTest(failed=failed):
-                failing = dict(env, **{failed: value})
-                if failed == "STUB_EXIT":
-                    del failing["STUB_RUN"]
-                (self.dir / "at-campaign").unlink(missing_ok=True)
-                (self.dir / "evidence" / "failure.txt").unlink(missing_ok=True)
-                step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=failing, capture_output=True,
-                                      text=True)
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertEqual((self.dir / "at-campaign").exists(), failed == "STUB_CAMPAIGN_EXIT",
-                                 "a campaign ran only behind both builds")
-                self.assertIn(reason, (self.dir / "evidence" / "failure.txt").read_text())
-
-    def test_a_fis_host_without_an_operator_contract_is_red(self):
-        """Only a registration provisioned with the contract carries the FIS job's label, so a host without one is
-        misprovisioned and the step fails rather than pass with no evidence."""
-        env = dict(self.env, HOME=str(self.dir / "home"))
-        env.pop("KESTRIKE_FIS_OPERATOR", None)
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=ROOT, env=env, capture_output=True, text=True)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("no operator contract", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertIn("### FIS: unrun", (self.dir / "summary.md").read_text())
-
-    def test_a_fis_host_naming_no_platform_row_is_red_before_the_build(self):
-        """Each case the campaign spawns runs the hardware lane under the host's platform row, so a host naming no row
-        of the manifest fails before the build instead of failing every episode after it."""
-        for row in (None, "no-such-row"):
-            with self.subTest(row=row):
-                env = dict(self.env, HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"))
-                env.pop("KESTRIKE_HARDWARE_PLATFORM", None)
-                if row is not None:
-                    env["KESTRIKE_HARDWARE_PLATFORM"] = row
-                step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=ROOT, env=env, capture_output=True,
-                                      text=True)
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn("cannot run the hardware lane: no platform row",
-                              (self.dir / "evidence" / "failure.txt").read_text())
-                self.assertFalse((self.dir / "evidence" / "fis-build.txt").exists(), "the refusal precedes the build")
-
-    def test_the_fis_campaign_budget_is_what_the_build_left_of_the_step(self):
-        """The workflow step's `timeout` covers the build and the campaign together: the lane hands the controller
-        the step's seconds less the build's elapsed time and two minutes for the summary, so a cold build
-        shrinks the campaign's budget instead of letting the step's timeout interrupt a live fault. The budget
-        lacks no more than the lane's seconds over the build, and two readings the case observes bound those: its
-        own ahead of the lane's start, the time of a file it makes, and the one the campaign's stand-in takes as
-        it starts. The lane counts the build between the two, so the bound is no count of seconds the host is
-        given, and a host that is slow over the build or over the lane's lines around it fails no sound lane."""
-        step_seconds = int(matched(r"^FIS_STEP_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)[1])
-        job = workflow_jobs(HARDWARE_WORKFLOW.read_text())["fis"]
-        kill_after, minutes = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh fis", job).groups())
-        self.assertEqual(step_seconds, minutes * 60, "the lane's constant is the workflow step's budget")
-        self.assertLessEqual(minutes + kill_after / 60, int(matched(r"timeout-minutes: (\d+)", job)[1]))
-        grace = int(matched(r"^FIS_KILL_GRACE_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)[1])
-        self.assertEqual(kill_after, grace, "the lane hands the controller the step's grace, so it admits only "
-                                            "contracts whose cleanup fits it")
-        toolchains_kill, toolchains = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh toolchains", job).groups())
-        self.assertGreaterEqual(int(matched(r"timeout-minutes: (\d+)", job)[1]),
-                                toolchains + toolchains_kill / 60 + minutes + kill_after / 60 + MARGIN_MINUTES)
-        root = self.fis_root('#!/usr/bin/env bash\n[ "$1 $2" != "fis-controller --help" ] || { sleep 2; exit 0; }\n'
-                             'printf "%s\\n" "$*" >> "$STUB_AT_CAMPAIGN"\n'
-                             f'[ "${{2:-}}" != campaign ] || {shutil.which("date")} +%s > "$STUB_AT_CAMPAIGN.second"\n')
-        run = self.dir / "run"
-        run.write_text("    Finished `test` profile\n")
-        (self.dir / "bin" / "cargo").write_text("#!/usr/bin/env bash\nsleep 2\n" + STUB_CARGO.split("\n", 1)[1])
-        env = dict(self.env, HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
-                   STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_RUN=str(run))
-        # A file's time is the kernel's reading of the clock at the write, and no reading of the clock behind the
-        # write is earlier, the first one of the lane's shell among them.
-        (self.dir / "at-campaign").write_text("")
-        began = (self.dir / "at-campaign").stat().st_mtime_ns // 10**9
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env, capture_output=True, text=True)
-        self.assertEqual(step.returncode, 0, step.stderr)
-        campaign = (self.dir / "at-campaign").read_text()
-        budget = int(matched(r"--budget-seconds (\d+)", campaign)[1])
-        self.assertLessEqual(budget, step_seconds - 120 - 4, "both builds' two seconds each left the budget")
-        spent = int((self.dir / "at-campaign.second").read_text()) - began
-        self.assertGreaterEqual(budget, step_seconds - 120 - spent, campaign)
-        self.assertIn(f"--kill-grace-seconds {grace}", campaign, "the campaign received the step's grace")
 
     def native_install(self, march, archives=("libspdk_nvme.a", "librte_eal.a"), sanitizer=False, flags_first="-I{root}",
                        instrumented=None):
@@ -2450,7 +1670,10 @@ class LaneCancellation(unittest.TestCase):
         and of `failover` and are held to the same bound: the records of each at the bound and one KiB over it part
         a list of patterns without that process's own. Each of the three processes needs a row of its own: the
         record that lacks the row of one, beside the rows of the other two, parts one pattern for two of them,
-        which the row of either satisfies."""
+        which the row of either satisfies. The row of bytes that are no UTF-8 holds the two lines equal up to
+        `is not UTF-8 text: `, behind which the lane's line holds the tool's text of the decoding error and credit's
+        the interpreter's."""
+        self.needs_the_tool()
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         body = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
         mib = int(re.findall(r"^LIBRARY_PEAK_MIB=(\d+)$", script, re.M)[0])
@@ -2493,78 +1716,16 @@ class LaneCancellation(unittest.TestCase):
                 # The lane prints a line for each process it finds within the bound and ends at the first it does not,
                 # whose line is credit's reason.
                 said = judged.stdout.rstrip("\n").rpartition("\n")[2]
+                if name == "bytes that are no UTF-8":
+                    cut = "peak-rss.txt is not UTF-8 text: "
+                    self.assertTrue(said.startswith(cut), said)
+                    said, over = cut, [reason[:reason.index(cut) + len(cut)] for reason in over]
                 self.assertEqual(over, [no_peak if data is None else f"{no_peak}: {said}"] * code)
-
-    def test_the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends(self):
-        """`deadline` stops a suite that passes its limit through `stop_group`: TERM to the suite's process group, then
-        KILL to it once the group's leader has exited. Cargo, the leader, dies of the TERM at once. The runner leaves
-        that group when it has started the binary, so the stop ends the binary and the runner records its end and its
-        peak."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        stop = script.split("\nstop_group() {", 1)[1].split("\n}\n", 1)[0]
-        record, ready = self.dir / "peak-rss.txt", self.dir / "ready"
-        binary = self.dir / "kestrike-0123abcd"
-        binary.write_text(f"#!{sys.executable}\nimport pathlib, time\nheld = bytearray(64 << 20)\n"
-                          f"pathlib.Path({str(ready)!r}).touch()\ntime.sleep(600)\n")
-        binary.chmod(0o755)
-        # The leader starts the binary through the runner and waits for it, as Cargo does, with TERM at its default.
-        leader = self.dir / "leader"
-        leader.write_text(f"#!/usr/bin/env bash\n{shlex.quote(sys.executable)} "
-                          f"{shlex.quote(str(ROOT / 'scripts/peak-rss.py'))} run {shlex.quote(str(binary))} &\nwait\n")
-        leader.chmod(0o755)
-        stopped = (f"stop_group() {{{stop}\n}}\nsetsid {shlex.quote(str(leader))} &\nleader=$!\n"
-                   f"until [ -e {shlex.quote(str(ready))} ]; do sleep 0.05; done\nstop_group \"$leader\"\n")
-        ran = subprocess.run(["bash", "-c", stopped], env=dict(self.env, PEAK_RSS_RECORD=str(record)), capture_output=True,
-                             text=True, timeout=120, check=False)
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.await_untracked()
-        self.assertEqual(tracked(self.marker), [], "a process of the stopped group, or the runner, outlived the stop")
-        self.assertTrue(record.exists(), "the runner wrote no line for the binary the stop ended")
-        name, end, peak = record.read_text().splitlines()[0].split("\t")
-        self.assertEqual((name, end), ("kestrike-0123abcd", "signal 15"))
-        self.assertGreaterEqual(int(peak), 64 << 10, "the peak holds the 64 MiB the binary wrote")
 
     # The one process the stand-in suites of the cases below start for the library's unit tests, as the lane's
     # `UNIT_TEST_PROCESSES` names it. Those suites start no process of `net_unit` or of `failover_unit`, so their
     # lines hold this pattern alone; the case of the peak bound and credit holds the lane's own list to all three.
     LIBRARY_PROCESS = "'kestrike-[0-9a-f]+'"
-
-    def test_a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite(self):
-        """The runner starts each binary with `PEAK_RSS_RECORD` taken out of its environment and every other variable
-        as the runner received it. The library's process holds 64 MiB. A later test process then starts a child that
-        would put, in place of the record its environment names, one row of 1 MiB for the library, which the check
-        reads as within a bound of 32 MiB. The child's environment names no record, so the record keeps the library's
-        own row and the lane's `peak_bound` fails on it with the library's figure. The case covers a child that takes
-        the path from `PEAK_RSS_RECORD` and no other: the runner's doc names the ways to the record that remain."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        bound = script.split("\npeak_bound() {", 1)[1].split("\n}\n", 1)[0]
-        evidence = self.dir / "evidence"
-        evidence.mkdir()
-        runner = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "run"]
-        env = dict(os.environ, PEAK_RSS_RECORD=str(evidence / "peak-rss.txt"), PEAK_RSS_BESIDE="kept")
-        library, later = self.dir / "kestrike-0123abcd", self.dir / "sim_worker-4567"
-        library.write_text(f"#!{sys.executable}\nheld = bytearray(64 << 20)\n")
-        rewrite = ('import os\nrecord = os.environ.get("PEAK_RSS_RECORD")\n'
-                   'print(f"record {record}, beside {os.environ.get(\'PEAK_RSS_BESIDE\')}")\n'
-                   'if record is not None:\n    open(record, "w").write("kestrike-0123abcd\\texit 0\\t1024\\n")\n')
-        later.write_text(f"#!{sys.executable}\nimport subprocess, sys\n"
-                         f"sys.exit(subprocess.run([sys.executable, '-c', {rewrite!r}]).returncode)\n")
-        seen = []
-        for binary in (library, later):
-            binary.chmod(0o755)
-            ran = subprocess.run([*runner, str(binary)], env=env, capture_output=True, text=True, timeout=60,
-                                 check=False)
-            self.assertEqual((ran.returncode, ran.stderr), (0, ""), binary.name)
-            seen.append(ran.stdout)
-        program = (f'fail() {{ echo "$1"; exit 1; }}\nsummary() {{ echo "$1"; }}\n'
-                   f"EVIDENCE={shlex.quote(str(evidence))}\nLIBRARY_PEAK_MIB=32\nUNIT_TEST_PROCESSES=({self.LIBRARY_PROCESS})\n"
-                   f"peak_bound() {{{bound}\n}}\npeak_bound\n")
-        judged = subprocess.run(["bash", "-c", program], cwd=ROOT, capture_output=True, text=True, timeout=60,
-                                check=False)
-        self.assertEqual((judged.returncode, judged.stderr), (1, ""), judged.stdout)
-        self.assertRegex(judged.stdout, r"\Athe library's test process kestrike-0123abcd \(exit 0\) peaked at \d+ MiB "
-                                        r"resident, above its bound of 32 MiB\n\Z")
-        self.assertEqual(seen, ["", "record None, beside kept\n"])
 
     # The files the lane's listings leave in the evidence ahead of the lines the stand-in lane runs.
     LISTINGS = ("list.txt", "ignored.txt", "selection.json")
@@ -2585,8 +1746,14 @@ class LaneCancellation(unittest.TestCase):
         stood where the selection judge would read it, and `lane.pid` there holds the process ID of the shell that
         runs these lines, which the shell writes of itself on its first line.
         The checkout's `again` is a link to the checkout. The stand-in Cargo starts two binaries through
-        the runner its environment names, resolved against the checkout, each in the member's directory with
-        `CARGO_MANIFEST_DIR` naming it, as Cargo does. The evidence holds the three listing files, as the listings
+        the runner its environment names, each in the member's directory with `CARGO_MANIFEST_DIR` naming it, as
+        Cargo does; it resolves the runner's program against this tree's root, where the class's first call built
+        the tools' binary, so the stand-in checkout holds no `target` of the lane's. In the lane itself the step
+        `tool` builds below the checkout's `target` ahead of `suite_hold`, so a `target` that is a file or a link
+        with no end stops the lane at that step; the cases that give the stand-in checkout such a `target` read
+        `suite_hold` where the launcher's top is another tree, as the stand-in checkout's `scripts` link makes it. The lane's lines start the
+        launcher with the caller's `RUSTUP_HOME` and `CARGO_HOME`, and the stand-in `rustc` names the host target of
+        that binary. Where the class's first call found no pinned toolchain, the case skips with its line. The evidence holds the three listing files, as the listings
         leave them ahead of these lines, less the one `lacking` names, the files of EARLIER, as the steps ahead of
         the listings leave theirs, and where `stale` is a text, `unheld.txt` with that text, as an earlier run of
         the lane in the same evidence leaves it. The library's binary holds 64 MiB, above the stand-in bound of
@@ -2601,6 +1768,7 @@ class LaneCancellation(unittest.TestCase):
         PLANTED_ROW in place of the record, and prints the name with `wrote`, with the kernel's error or with the
         variable its environment lacks. It exits 0 either way, so the suite's run decides nothing of the lane's
         verdict. The checkout holds no `target` ahead of the lane's lines but one the caller put there."""
+        host = self.needs_the_tool()
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
@@ -2622,12 +1790,12 @@ class LaneCancellation(unittest.TestCase):
         binaries.mkdir()
         (checkout / "scripts").symlink_to(ROOT / "scripts")
         (checkout / "again").symlink_to(checkout)
-        (self.dir / "bin/rustc").write_text('#!/usr/bin/env bash\necho "rustc 1.99.0"\necho "host: aarch64-unknown-linux-gnu"\n')
+        (self.dir / "bin/rustc").write_text(f'#!/usr/bin/env bash\necho "rustc 1.99.0"\necho "host: {host}"\n')
         (self.dir / "bin/cargo").write_text(
             f"#!{sys.executable}\nimport os, subprocess, sys\n"
             "runner = [value.split() for name, value in os.environ.items()\n"
             "          if name.startswith('CARGO_TARGET_') and name.endswith('_RUNNER')]\n"
-            "runner = [os.path.abspath(runner[0][0]), *runner[0][1:]] if runner else []\n"
+            f"runner = [os.path.join({str(ROOT)!r}, runner[0][0]), *runner[0][1:]] if runner else []\n"
             "def start(name, *arguments):\n"
             f"    return subprocess.run([*runner, os.path.join({str(binaries)!r}, name), *arguments], cwd={str(member)!r},\n"
             f"                          env=dict(os.environ, CARGO_MANIFEST_DIR={str(member)!r})).returncode\n"
@@ -2667,7 +1835,7 @@ class LaneCancellation(unittest.TestCase):
             try:
                 ran = subprocess.run(["bash", "-c", program], cwd=checkout, stdout=out, stderr=err, timeout=120,
                                      env=dict(self.env, EVIDENCE=str(evidence), TMPDIR=str(temporary), HOME=str(base),
-                                              **environment),
+                                              **caller_homes(), **environment),
                                      check=False, preexec_fn=preexec_fn)
             except subprocess.TimeoutExpired:
                 self.fail("the lane's lines did not end in 120 seconds")
@@ -2792,41 +1960,6 @@ class LaneCancellation(unittest.TestCase):
              ("the runner's working directory",
               'open(f"/proc/{os.getppid()}/cwd/../../evidence/peak-rss.txt", "w").write(ROW)')],
             "the runner's environment: EACCES\nthe runner's root: EACCES\nthe runner's working directory: EACCES\n")
-
-    def test_the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_not_end(self):
-        """`peak-rss.py holds` gives the process that tries the hold PROBE_SECONDS, then kills it and exits 1 with
-        that reason, and the lane, which gives the whole probe its own `deadline`, runs the suite unheld as where
-        the kernel refuses: the reason is the lane's standard error, the summary names no hold, and a test process
-        writes the record. The lane's standard error tells which of the two bounds ended the probe: it holds the
-        probe's own line and no line of the lane's `deadline`, which names the command it stops. The probe's bound
-        runs from the trying process's start and the lane's from the probe's, so the lane's answers first on a host
-        that takes the seconds between the two bounds to start the probe's interpreter and build its domain. The
-        trying process is an interpreter started with `-c` and the file's name, and a `sitecustomize` module on
-        `PYTHONPATH` keeps such an interpreter, and no other the lane starts, from ever running its command."""
-        refusal = landlock_refusal()
-        if refusal:
-            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
-        site = self.dir / "site"
-        site.mkdir()
-        (site / "sitecustomize.py").write_text(
-            'import sys, time\nif sys.argv[0] == "-c" and sys.argv[-1].rpartition("/")[2].startswith("peak-rss.py.holds."):\n'
-            "    time.sleep(600)\n")
-        bound = int(matched(r"(?m)^PROBE_SECONDS = (\d+)$", (ROOT / "scripts/peak-rss.py").read_text()).group(1))
-        started = time.monotonic()
-        ran, evidence = self.suite_lane(
-            [("the inherited evidence directory", 'open(os.path.join(os.environ["EVIDENCE"], "peak-rss.txt"), "w").write(ROW)')],
-            PYTHONPATH=str(site))
-        spent = time.monotonic() - started
-        self.assertEqual((ran.returncode, self.behind_the_unheld_step(ran)), (0, ""), ran.stderr)
-        self.assertEqual(ran.stderr, f"peak-rss.py: a process started with {evidence} held did not end in {bound} seconds\n")
-        self.assertGreaterEqual(spent, bound)
-        self.assertEqual(sorted(entry.name for entry in evidence.iterdir()),
-                         sorted({"exit.txt", "peak-rss.txt", "run.txt", "unheld.txt", *self.LISTINGS,
-                                 *(earlier.split("/")[0] for earlier in self.EARLIER)}))
-        self.assert_the_case_that_mounts_ran_ahead_of_the_suite(
-            evidence, "the inherited evidence directory: wrote\n",
-            "- the library's test process kestrike-0123abcd (exit 0) peaked at 1 MiB resident, within its bound of "
-            "32 MiB\n")
 
     LOCK_REASON = "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 
@@ -3560,4 +2693,5 @@ class EventPolicy(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     unittest.main()

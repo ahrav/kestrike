@@ -103,6 +103,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("detect", &super::detect_route::FAMILY),
     ("episode", &super::episode::FAMILY),
     ("escrow", &super::escrow::FAMILY),
+    ("extent", &super::extent::FAMILY),
     ("fill", &super::fill::FAMILY),
     ("gate", &super::gate::FAMILY),
     ("grace", &super::grace::FAMILY),
@@ -112,10 +113,14 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("loss", &super::loss::LOSS),
     ("marklog", &super::marklog::FAMILY),
     ("mempool", &super::mempool::FAMILY),
+    ("mint", &super::mint::FAMILY),
+    ("overlap", &super::overlap::FAMILY),
     ("parked", &super::parked::FAMILY),
+    ("pool", &super::pool::FAMILY),
     ("prefix", &super::prefix::FAMILY),
     ("preserve", &super::preserve::FAMILY),
     ("put", &super::put::FAMILY),
+    ("read", &super::read::READ),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
     ("report", &super::report::FAMILY),
@@ -123,6 +128,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
+    ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
     ("watermark", &super::watermark::FAMILY),
     ("window", &super::window::FAMILY),
@@ -225,11 +231,7 @@ impl Dispatch {
             )));
         }
         if !settings.is_empty() && matches!(f.command, Command::Typecheck | Command::Replay) {
-            let kind = if f.command == Command::Replay {
-                "replay"
-            } else {
-                "typecheck"
-            };
+            let kind = f.command.name();
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
         if let Some(declared) = self.replay_traces(case)? {
