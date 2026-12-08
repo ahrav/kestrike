@@ -1559,7 +1559,7 @@ fn an_entry_that_a_later_case_leads_to_stays_held_across_the_cases_between() {
 /// `fifo_at` makes a FIFO of mode 0600 at `path`.
 fn fifo_at(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
-    // SAFETY: `name` is a NUL-terminated path that lives across the call, which reads it alone.
+    // SAFETY: `name` is a NUL-terminated path that outlives the call, and `mkfifo` only reads it.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
 }
