@@ -919,11 +919,17 @@ fn an_evidence_file_under_a_write_lease_is_bound_once_its_holder_releases_it() {
     fs::write(&earlier, "an earlier report\n").expect("written");
     let held = fs::File::open(&earlier).expect("the report opens");
     let fd = held.as_raw_fd();
-    // SAFETY: `held` keeps `fd` open through both `fcntl` calls.
-    unsafe {
-        assert_eq!(libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK), 0);
-        assert_eq!(libc::fcntl(fd, libc::F_SETOWN, 0), 0);
+    // SAFETY: `held` keeps `fd` open through this `fcntl` call.
+    if unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK) } != 0 {
+        let refusal = std::io::Error::last_os_error();
+        if matches!(refusal.raw_os_error(), Some(libc::EINVAL | libc::EAGAIN)) {
+            eprintln!("the lease is passed over: the file system refuses a write lease: {refusal}");
+            return;
+        }
+        panic!("the write lease is refused: {refusal}");
     }
+    // SAFETY: `held` keeps `fd` open through this `fcntl` call.
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETOWN, 0) }, 0);
     let Derived { report, receipt } = std::thread::scope(|scope| {
         let deriving = scope.spawn(|| derived(&placed, &Environ::new()));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
