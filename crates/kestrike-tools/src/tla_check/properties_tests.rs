@@ -47,6 +47,24 @@ fn the_checked_properties_are_bound_to_the_raw_model_bytes() {
 }
 
 #[test]
+fn plural_rebinding_and_the_safety_selection_change_the_property_set() {
+    let (scratch, plan) = fixture();
+    let base = scratch.0.join("tla/Small.cfg");
+    let plural = CONFIG.replace("CONSTANT ", "CONSTANTS ");
+    for (config, expected) in [
+        (plural.clone(), &["Live", "Safe", "Safety"][..]),
+        (plural.replace("Safety Rebound", "Rebound"), &["Live"][..]),
+    ] {
+        fs::write(&base, config).expect("the base is written");
+        let Value::Object(found) = answer(&scratch.0, plan.clone()) else {
+            panic!("a properties document");
+        };
+        let wanted = Value::Array(expected.iter().map(|name| Value::String((*name).into())).collect());
+        assert_eq!(found.get("properties"), Some(&wanted));
+    }
+}
+
+#[test]
 fn a_base_outside_the_models_is_an_unreadable_document() {
     let (scratch, plan) = fixture();
     let source = scratch.0.join("tla/Small.cfg");

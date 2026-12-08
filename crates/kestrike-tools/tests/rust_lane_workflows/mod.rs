@@ -384,17 +384,7 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        assert_eq!(
-            budgets.len(),
-            2 + added + usize::from(lane == "rc11"),
-            "lane {lane}: {body}"
-        );
-        if lane == "rc11" {
-            assert_eq!(
-                budgets[0], 5,
-                "the RC11 credit prerequisite gets five minutes"
-            );
-        }
+        assert_eq!(budgets.len(), 2 + added, "lane {lane}: {body}");
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
@@ -410,6 +400,70 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
 fn a_tlc_startup_failure_clears_the_previous_run() {
     for fail_lock in [false, true] {
         tlc_startup_failure(fail_lock);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_tlc_start_keeps_the_previous_evidence() {
+    use std::{fs, os::unix::fs::symlink, time::Duration};
+
+    use crate::{
+        judge_tlc::fixture::top, restart::executable, rust_lane::Lane, verify_tlc::capture,
+    };
+
+    for (kind, expected) in [
+        ("profile", "usage:"),
+        ("extra", "usage:"),
+        ("pin", "tlc needs the pinned toolchain"),
+        ("link", "not a plain directory"),
+        ("directory", "not a regular file"),
+        ("mount", "is a mount point"),
+    ] {
+        let lane = Lane::new();
+        let root = lane.path("evidence");
+        fs::create_dir_all(root.join("tlc")).unwrap();
+        fs::write(root.join("tlc/results.json"), b"previous").unwrap();
+        fs::write(root.join("report.json"), b"previous").unwrap();
+        let top = top();
+        let words: &[&str] = match kind {
+            "profile" => &["tlc"],
+            "extra" => &["tlc", "pr", "extra"],
+            _ => &["tlc", "pr"],
+        };
+        let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), words);
+        if kind == "link" {
+            let link = lane.path("link");
+            symlink(&root, &link).unwrap();
+            command.env("EVIDENCE", link.join("./"));
+        } else if kind == "directory" {
+            fs::create_dir(root.join("receipt.json")).unwrap();
+            fs::write(root.join("receipt.json/kept"), b"previous").unwrap();
+        } else if kind == "pin" {
+            command.env_remove("STABLE");
+        } else if kind == "mount" {
+            executable(
+                &lane.bin().join("mountpoint"),
+                "#!/bin/sh\n[ \"$1\" = -q ] && [ \"$2\" = -- ] && [ -d \"$3\" ]",
+            );
+        }
+        let run = capture(&mut command, Duration::from_secs(10));
+        assert_ne!(run.code, Some(0), "{kind}: {run}");
+        assert!(run.err().contains(expected), "{kind}: {run}");
+        for name in ["tlc/results.json", "report.json"] {
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                b"previous",
+                "{kind}: {name}"
+            );
+        }
+        if kind == "directory" {
+            assert_eq!(
+                fs::read(root.join("receipt.json/kept")).unwrap(),
+                b"previous"
+            );
+        }
+        assert!(!root.join("failure.txt").exists(), "{kind}");
     }
 }
 
@@ -447,8 +501,11 @@ fn tlc_startup_failure(fail_lock: bool) {
         "pins.txt",
         "report.json",
         "receipt.json",
+        "credit.json",
         "exit.txt",
         "failure.txt",
+        "tlctools.txt",
+        "identity.txt",
     ];
     for name in old {
         fs::write(evidence.join(name), b"previous run\n").unwrap();
@@ -468,17 +525,16 @@ fn tlc_startup_failure(fail_lock: bool) {
     let run = capture(&mut command, Duration::from_secs(15));
     assert_ne!(run.code, Some(0), "{run}");
     assert!(run.out().contains(expected), "{run}");
-    for name in old.into_iter().filter(|name| *name != "failure.txt") {
-        assert!(
-            !evidence.join(name).exists(),
-            "{name} from the previous run"
-        );
-    }
-    if evidence.join("failure.txt").exists() {
-        assert_ne!(
-            fs::read(evidence.join("failure.txt")).unwrap(),
-            b"previous run\n"
-        );
+    for name in old {
+        let path = evidence.join(name);
+        if name == "failure.txt" || (!fail_lock && matches!(name, "tlctools.txt" | "identity.txt"))
+        {
+            if path.exists() {
+                assert_ne!(fs::read(path).unwrap(), b"previous run\n", "{name}");
+            }
+        } else {
+            assert!(!path.exists(), "{name} from the previous run");
+        }
     }
 }
 

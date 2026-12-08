@@ -3,11 +3,11 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Value};
@@ -16,7 +16,7 @@ use kestrike_tools::python;
 use crate::judge_tlc::fixture::{
     BINARY, Fixture, REVISION, Ran, checkout, int, member, parsed, ran, text, texts,
 };
-use crate::restart::{executable, waitable};
+use crate::restart::{executable, nonblocking, read_once, waitable};
 
 /// The bytes a planted link's target holds before `judge` runs.
 const PLANTED: &[u8] = b"bytes the link's target holds\n";
@@ -133,7 +133,9 @@ fn made(path: &Path) {
 fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> PathBuf {
     let dir = fixture.scratch(label);
     made(&dir);
-    let mut script = String::from("#!/bin/sh\n");
+    let mut script = String::from(
+        "#!/bin/sh\n[ \"$2\" = --fresh-build ] && [ \"$4\" = tla-check ] && [ \"$5\" = profiles ] || exit 66\n",
+    );
     if let Some(tool) = tool {
         let path = dir.join("tool");
         executable(&path, &format!("#!/bin/sh\n{tool}\n"));
@@ -194,39 +196,47 @@ pub(crate) fn capture(command: &mut Command, limit: Duration) -> Ran {
         .stderr(Stdio::piped());
     waitable().unwrap_or_else(|reason| panic!("the command is not started: {reason}"));
     let mut child = command.spawn().expect("the command starts");
-    let stdout = drained(child.stdout.take());
-    let stderr = drained(child.stderr.take());
+    let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
+    nonblocking(stdout.as_ref().unwrap()).expect("stdout is nonblocking");
+    nonblocking(stderr.as_ref().unwrap()).expect("stderr is nonblocking");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
     let deadline = Instant::now() + limit;
+    let mut ended = None;
     let status = loop {
-        if let Some(status) = child.try_wait().expect("the verifier is waited on") {
+        read_once(&mut stdout, &mut out).expect("stdout reads");
+        read_once(&mut stderr, &mut err).expect("stderr reads");
+        if ended.is_none() {
+            ended = child.try_wait().expect("the command is waited on");
+        }
+        if let Some(status) = ended
+            && stdout.is_none()
+            && stderr.is_none()
+        {
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            if ended.is_none() {
+                let _ = child.kill();
+            }
             let _ = child.wait();
-            panic!("the command ends within {limit:?}");
+            panic!("the command ends and closes its streams within {limit:?}");
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(10));
     };
+    assert_eq!(child.wait().expect("the child is reaped"), status);
     Ran {
         code: status.code(),
-        stdout: joined(stdout),
-        stderr: joined(stderr),
+        stdout: out,
+        stderr: err,
     }
 }
 
-fn drained(stream: Option<impl Read + Send + 'static>) -> Option<JoinHandle<Vec<u8>>> {
-    stream.map(|mut stream| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).expect("the stream reads");
-            bytes
-        })
-    })
-}
-
-fn joined(reader: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    reader.map_or_else(Vec::new, |reader| reader.join().expect("the reader ends"))
+#[test]
+#[should_panic(expected = "the command ends and closes its streams")]
+fn a_pipe_held_after_exit_stops_capture_at_its_deadline() {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "/bin/sleep 1 & exit 0"]);
+    capture(&mut command, Duration::from_millis(100));
 }
 
 /// `quoted` panics where `path` holds a single quote, which would end the shell's quoted word.
@@ -334,7 +344,7 @@ fn a_start_credits_only_at_exit_0_with_an_empty_standard_error_and_one_document(
         ("clean", format!("exec {binary} \"$@\""), None),
     ];
     for (label, tool, expected) in rows {
-        let tool = format!("if [ \"$8\" = tla-check ]; then exec {binary} \"$@\"; fi\n{tool}");
+        let tool = format!("if [ \"$2\" = tla-check ]; then exec {binary} \"$@\"; fi\n{tool}");
         let bin = builder(&fixture, label, Some(&tool), "exit 0");
         let ran = credit(&fixture, label, Some(&bin));
         match expected {
@@ -370,7 +380,7 @@ fn credit_refuses_a_runner_document_that_is_not_one_clean_typed_line() {
         ("type", "printf '%s\\n' '{\"put\":true}'", "wrong shape"),
     ] {
         let tool = format!(
-            "if [ \"$8\" = tla-check ] && [ \"$9\" = cases ]; then {planted}; else exec {binary} \"$@\"; fi"
+            "if [ \"$2\" = tla-check ] && [ \"$3\" = cases ]; then {planted}; else exec {binary} \"$@\"; fi"
         );
         let bin = builder(&fixture, label, Some(&tool), "exit 0");
         let failure = crash(&credit(&fixture, label, Some(&bin)));
