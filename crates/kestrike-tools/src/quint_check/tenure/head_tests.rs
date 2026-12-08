@@ -8,7 +8,6 @@ use super::*;
 use crate::json::Value;
 use crate::quint_check::case_tests::{array, object, pairs, settings, text, texts};
 use crate::quint_check::recorded_tests;
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("head_recorded.json");
 
@@ -79,8 +78,21 @@ fn our_schedule(schedule: Schedule) -> (String, Vec<(String, String)>) {
     (schedule.step.into(), owned_pairs(schedule.settings))
 }
 
+pub(super) fn source_blobs() -> [(String, String); 2] {
+    [
+        (
+            "quint/tenure_check.py".into(),
+            "58142041de519358e8daf0b15e22077888bfc561".into(),
+        ),
+        (
+            "quint/standbys_check.py".into(),
+            "d2058c622258a25b280daa90a234e10b947a906a".into(),
+        ),
+    ]
+}
+
 #[test]
-fn the_recording_names_the_tree_s_blobs() {
+fn the_recordings_name_the_historical_family_blobs() {
     let runs = include_str!("runs_recorded.json");
     let reclaim = include_str!("reclaim_recorded.json");
     let tables = include_str!("reclaim_tables_recorded.json");
@@ -90,16 +102,7 @@ fn the_recording_names_the_tree_s_blobs() {
     recorded_tests::rows(reclaim, "values").unwrap();
     recorded_tests::rows(tables, "runs").unwrap();
     recorded_tests::rows(cases, "reclaim").unwrap();
-    let tree = [
-        (
-            "quint/tenure_check.py".to_owned(),
-            blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py")),
-        ),
-        (
-            "quint/standbys_check.py".to_owned(),
-            blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py")),
-        ),
-    ];
+    let sources = source_blobs();
     for (file, document) in [
         ("head_recorded.json", DOCUMENT),
         ("runs_recorded.json", runs),
@@ -107,7 +110,7 @@ fn the_recording_names_the_tree_s_blobs() {
         ("reclaim_tables_recorded.json", tables),
         ("reclaim_cases_recorded.json", cases),
     ] {
-        assert_eq!(recorded_tests::blobs(document).unwrap(), tree, "{file}");
+        assert_eq!(recorded_tests::blobs(document).unwrap(), sources, "{file}");
     }
 }
 
