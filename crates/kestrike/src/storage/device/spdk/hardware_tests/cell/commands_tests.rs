@@ -4098,7 +4098,7 @@ fn stalled_with<L>(
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     use std::time::{Duration, Instant};
     struct Ended<'a>(std::process::Child, &'a str);
     impl Drop for Ended<'_> {
@@ -8396,6 +8396,47 @@ fn stalled_mismatch_child(root: &Path) {
     super::owner_tests::put(&root.join("ended"), b"").unwrap();
 }
 
+#[test]
+fn a_start_that_cannot_launch_hands_its_volume_back_ahead_of_a_stalled_diagnostic() {
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_HAND_BACK";
+    let rows = [
+        ("custody", "cell-unstopped: Other"),
+        ("refused", "bind: refused"),
+    ];
+    if let Some(root) = stalled_child_root(ROOT) {
+        let unmarked = root.file_name() == Some(rows[0].0.as_ref());
+        let why = rows[usize::from(!unmarked)].1.to_owned();
+        let (bound, custody) = match unmarked {
+            true => (Ok(()), Err(why)),
+            false => (Err((why, Standing::Unrestored)), Ok(())),
+        };
+        let release = |wrote: Option<&Recorded>| {
+            let whole = wrote.is_some().to_string();
+            super::measure::tagged(&mut std::io::stdout().lock(), RELEASED, &whole).unwrap();
+            true
+        };
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let ended = prelaunch(bound, || custody, release).map_err(|why| exit_told(Err(vec![why])));
+        super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &format!("{ended:?}"))
+            .unwrap();
+        super::owner_tests::put(&root.join("ended"), b"").unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_start_that_cannot_launch_hands_its_volume_back_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    for (row, why) in rows {
+        let root = scratch.path().join(row);
+        super::owner_tests::private(&root);
+        let (out, err) = released_ahead_of_a_stalled_diagnostic(case, (ROOT, &root));
+        assert_eq!(err, format!("cell: {why}\n"), "{row}");
+        assert_eq!(lines_of(&out, RELEASED), ["false"], "{row}: {out}");
+        assert_eq!(lines_of(&out, ENDED), ["Err(1)"], "{row}: {out}");
+    }
+}
+
 const STALLED_PRELAUNCH: &str = "KESTRIKE_CELL_CASE_STALLED_PRELAUNCH";
 
 #[test]
@@ -8554,15 +8595,24 @@ fn an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_devi
         "\npub(crate) fn held_last<",
         "\npub(crate) fn prelaunch<",
         "\npub(crate) fn opened_by(",
+        "\npub(crate) fn submit_bound(",
         "\npub(crate) fn submitted(",
         "\npub(crate) fn exit_told(",
     ];
     for span in spans.map(body) {
-        let silent = ["prelaunch<", "opened_by(", "submitted("]
+        let silent = ["prelaunch<", "opened_by(", "submit_bound(", "submitted("]
             .iter()
             .any(|name| span.starts_with(&format!("\npub(crate) fn {name}")));
-        assert_eq!(span.contains("told(format_args!("), !silent, "{span}");
-        assert_eq!(span.matches("told(").count() == 0, silent, "{span}");
+        if silent {
+            let words = crate::oracle::guard_tests::tokens(span);
+            let diagnostics = words
+                .windows(2)
+                .filter(|pair| pair[1] == "(" && matches!(pair[0], "told" | "failed" | "usage"))
+                .count();
+            assert_eq!(diagnostics, 0, "a silent path routes a diagnostic: {span}");
+        } else {
+            assert!(span.contains("told(format_args!("), "{span}");
+        }
         assert_eq!(
             span.matches("print!(").count() + span.matches("println!(").count(),
             0
