@@ -11,7 +11,8 @@ use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, forms};
 #[path = "prefix_tests.rs"]
 mod tests;
 
-const CONSTANTS: &[(&str, &str)] = &[("BOUND", "8")];
+const BOUND: &str = "8";
+const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 const INVARIANTS: &[&str] = &[
     "NamedSlotHoldsItsCapture",
     "EntriesBounded",
@@ -221,13 +222,13 @@ fn changes(mutations: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn run(name: &str, recipe: Vec<String>, outcome: &str) -> Result<Case, Refusal> {
+fn run(name: &str, recipe: Vec<String>, safety: &str, clause: &str) -> Result<Case, Refusal> {
     let len = recipe.len();
     Case::try_from(CaseFields {
         invariant: Some("runSafety".into()),
         settings: bounded(&recipe),
         recipe,
-        extra: format!("  val runSafety = safety and (turn == {len} implies ({outcome}))\n"),
+        extra: format!("  val runSafety = {safety} and (turn == {len} implies {clause})\n"),
         ..named(name)
     })
 }
@@ -246,17 +247,6 @@ fn violation(
         mutations: changes(mutations),
         ..named(name)
     }
-}
-
-fn stale_run(name: &str, recipe: Vec<String>, outcome: &str) -> Result<Case, Refusal> {
-    let len = recipe.len();
-    Case::try_from(CaseFields {
-        invariant: Some("runSafety".into()),
-        settings: bounded(&recipe),
-        recipe,
-        extra: format!("  val runSafety = {STALE_SAFETY} and (turn == {len} implies {outcome})\n"),
-        ..named(name)
-    })
 }
 
 fn shrink(reused: &[String]) -> Result<[Case; 2], Refusal> {
@@ -292,7 +282,12 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
         cases.push(forms::reach("prefix", witness)?);
     }
     for &(name, recipe, outcome) in RUNS {
-        cases.push(run(&format!("prefix-run-{name}"), steps(recipe), outcome)?);
+        cases.push(run(
+            &format!("prefix-run-{name}"),
+            steps(recipe),
+            "safety",
+            &format!("({outcome})"),
+        )?);
     }
     cases.push(Case::try_from(violation(
         "prefix-run-cxA2field",
@@ -303,7 +298,8 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
     cases.push(run(
         "prefix-run-confirmExact",
         steps(CONFIRM_FIELD),
-        "named == 0 and not(committed.contains(2))",
+        "safety",
+        "(named == 0 and not(committed.contains(2)))",
     )?);
     cases.push(Case::try_from(violation(
         "prefix-run-confirmField",
@@ -311,14 +307,16 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
         steps(CONFIRM_FIELD),
         &[FIELD],
     ))?);
-    cases.push(stale_run(
+    cases.push(run(
         "prefix-run-ceWarm",
         [published(1), steps(&["recover"])].concat(),
+        STALE_SAFETY,
         "recovered == \"warm\"",
     )?);
-    cases.push(stale_run(
+    cases.push(run(
         "prefix-run-ceE4",
         published_three(&["capture(1)", "recover"]),
+        STALE_SAFETY,
         "(recovered == \"warm\" and written.size() == 3 and quar == Set(0, 1))",
     )?);
     cases.extend(shrink(reused)?);
@@ -338,7 +336,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let bound = setting(case, "BOUND", CONSTANTS[0].1);
+    let bound = setting(case, "BOUND", BOUND);
     framed(case, source, "prefix", &format!("BOUND = {bound}"))
 }
 

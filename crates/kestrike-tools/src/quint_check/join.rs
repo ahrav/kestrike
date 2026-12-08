@@ -14,7 +14,8 @@ use crate::classes;
 #[path = "join_tests.rs"]
 mod tests;
 
-const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12")];
+const BOUND: &str = "12";
+const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 
 type Changes = &'static [(&'static str, &'static str)];
 
@@ -251,7 +252,7 @@ fn texts(
         *text = text.replace(old, new);
     }
     let text = forms::mutate(case, module_text(&joins, row.module)?)?;
-    let bound = setting(case, "BOUND", CONSTANTS[0].1);
+    let bound = setting(case, "BOUND", BOUND);
     let text = text
         .replacen(
             &format!("module {} {{\n", row.module),
@@ -290,6 +291,12 @@ fn argv(
     let f = case.fields();
     if f.command == Command::Typecheck {
         return Ok(forms::typecheck_argv(quint, "joins.qnt"));
+    }
+    if f.command == Command::Tlc && !f.recipe.is_empty() {
+        return Err(Refusal(format!(
+            "{}: the join command drops the case's recipe",
+            f.name
+        )));
     }
     let argv = verify(case, quint, directory, port, "joinCase", f.step.as_deref())?;
     if f.step.is_none() {

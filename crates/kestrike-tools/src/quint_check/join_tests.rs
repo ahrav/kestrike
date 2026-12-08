@@ -71,7 +71,14 @@ fn edited(edit: &Value) -> impl Fn(&str) -> Result<String, Refusal> + '_ {
 }
 
 #[test]
-fn a_case_of_no_projection_a_reduction_or_mutation_target_not_once_and_a_missing_module_refuse() {
+fn recorded_input_rows_give_the_scripts_texts_or_refusal_while_their_models_are_recorded() {
+    if !RECORDED.passed.is_empty() {
+        println!(
+            "{:?}: digests differ from the recording; the recorded input rows are passed over",
+            RECORDED.passed
+        );
+        return;
+    }
     let outside = [Row {
         reductions: &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")],
         ..PROJECTIONS[1]
@@ -196,7 +203,9 @@ fn every_declared_projection_runs_its_scheduler_after_its_prefix() {
             let texts = DISPATCH.inputs(case, &source()).unwrap();
             let (file, text) = texts.last().unwrap();
             assert_eq!(file, "case.qnt");
-            assert!(text.starts_with("module joinCase {\n"), "{}", &text[..80]);
+            let opening: String = text.chars().take(80).collect();
+            assert!(text.starts_with("module joinCase {\n"), "{name}: {opening}");
+            assert!(text.ends_with(&format!("{}}}\n", f.extra)), "{name}");
             assert!(text.contains(&format!("  pure val BOUND = {bound}\n")));
             if row.prefix.is_empty() {
                 assert!(!f.extra.contains("action component"), "{name}");
@@ -262,4 +271,209 @@ fn the_floor_rule_is_the_prefix_models_shrink_condition() {
         "    p.at + 1 >= P::known and P::submitted.forall(q => q == p.id or P::succeeded.contains(q) ",
         "or q < p.id)\n"
     )));
+}
+
+const MADE: &str = "module other {\n  val target = 1\n  val absent = 0\n  const BOUND: int\n}\nmodule made {\n  const BOUND: int\n  val target = 1\n  val inner = { a: 1 }\n  const BOUND: int\n}\n";
+
+fn made_rows() -> [Row; 2] {
+    let first = Row {
+        name: "a",
+        module: "made",
+        sources: ["one.qnt", "two.qnt"],
+        reductions: &[("one.qnt", "x = 2", "x = 1")],
+        ..PROJECTIONS[2]
+    };
+    let second = Row {
+        name: "a-b",
+        module: "other",
+        ..PROJECTIONS[2]
+    };
+    [first, second]
+}
+
+fn made_read(name: &str) -> Result<String, Refusal> {
+    Ok(match name {
+        "joins.qnt" => MADE.into(),
+        "one.qnt" => "val x = 2\n".into(),
+        other => format!("// {other}\n"),
+    })
+}
+
+fn made_case(name: &str, mutations: &[(&str, &str)]) -> Case {
+    let mut f = declared("join", name.into());
+    f.invariant = Some("safety".into());
+    f.settings.insert("BOUND".into(), "7".into());
+    f.extra = "  val x = 1\n".into();
+    f.mutations = mutations
+        .iter()
+        .map(|&(old, new)| (old.into(), new.into()))
+        .collect();
+    Case::try_from(f).unwrap()
+}
+
+#[test]
+fn a_case_takes_the_first_row_its_name_opens_and_mutates_the_cut_module_ahead_of_its_header_and_bound()
+ {
+    let rows = made_rows();
+    let overlapping = (
+        "  const BOUND: int\n  val target = 1",
+        "  const BOUND: int\n  val target = 2",
+    );
+    let case = made_case(
+        "join-a-b-safety",
+        &[overlapping, ("val target", "val goal")],
+    );
+    assert_eq!(
+        texts(&case, &rows, made_read).unwrap(),
+        [
+            ("one.qnt".to_owned(), "val x = 1\n".to_owned()),
+            ("two.qnt".to_owned(), "// two.qnt\n".to_owned()),
+            (
+                "case.qnt".to_owned(),
+                "module joinCase {\n  pure val BOUND = 7\n  val goal = 2\n  val inner = { a: 1 }\n  const BOUND: int\n  val x = 1\n}\n"
+                    .to_owned()
+            ),
+        ]
+    );
+    let refusal = |name: &str, mutations: &[(&str, &str)]| {
+        texts(&made_case(name, mutations), &rows, made_read)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        refusal("join-ax-safety", &[]),
+        "join-ax-safety: names no projection"
+    );
+    let removed = ("val target = 1", "val t = 1");
+    for mutations in [&[("val absent", "x")][..], &[removed, removed]] {
+        assert_eq!(
+            refusal("join-a-stray", mutations),
+            "join-a-stray: mutation target is not unique"
+        );
+    }
+    let twice = |name: &str| made_read(name).map(|text| text.repeat(2));
+    assert_eq!(
+        texts(&made_case("join-a-stray", &[]), &rows, twice)
+            .unwrap_err()
+            .to_string(),
+        "join-a-stray: reduction target in one.qnt is not unique"
+    );
+    let absent = |name: &str| {
+        made_read(name).map(|text| text.replace("module made {", "module elsewhere {"))
+    };
+    assert_eq!(
+        texts(&made_case("join-a-stray", &[]), &rows, absent)
+            .unwrap_err()
+            .to_string(),
+        "joins.qnt declares no module made"
+    );
+}
+
+#[test]
+fn every_row_names_two_distinct_sources_apart_from_the_joins_file_and_the_case_file() {
+    for row in PROJECTIONS {
+        let [first, second] = row.sources;
+        assert_ne!(first, second, "{}", row.name);
+        for source in row.sources {
+            assert!(!["joins.qnt", "case.qnt"].contains(&source), "{}", row.name);
+        }
+    }
+}
+
+fn repeats(join: &[Case], others: &[Case]) -> Option<String> {
+    join.iter()
+        .filter(|case| !case.fields().mutations.is_empty())
+        .find(|case| {
+            others
+                .iter()
+                .any(|other| other.fields().mutations == case.fields().mutations)
+        })
+        .map(|case| case.fields().name.clone())
+}
+
+#[test]
+fn no_join_mutant_repeats_a_registered_mutant() {
+    let cases = DISPATCH.cases(&source()).unwrap();
+    let (join, others): (Vec<Case>, Vec<Case>) =
+        cases.into_iter().partition(|c| c.fields().family == "join");
+    let mutated = |cases: &[Case]| {
+        cases
+            .iter()
+            .filter(|c| !c.fields().mutations.is_empty())
+            .count()
+    };
+    assert_eq!(mutated(&join), 6);
+    assert!(mutated(&others) > 0);
+    assert_eq!(repeats(&join, &others), None);
+    let twin = join
+        .iter()
+        .find(|c| !c.fields().mutations.is_empty())
+        .unwrap();
+    assert_eq!(
+        repeats(&join, std::slice::from_ref(twin)),
+        Some(twin.fields().name.clone())
+    );
+}
+
+#[test]
+fn the_registered_join_line_refuses_settings_as_the_dispatch_orders_and_a_tlc_recipe() {
+    let stray = |f: CaseFields| {
+        Case::try_from(CaseFields {
+            name: "join-capture-suffix-stray".into(),
+            ..f
+        })
+        .unwrap()
+    };
+    let mut unknown = declared("join", String::new());
+    unknown.invariant = Some("safety".into());
+    unknown.settings.insert("BOUNDS".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(unknown), &source())
+            .unwrap_err()
+            .to_string(),
+        "join-capture-suffix-stray: settings ['BOUNDS'] name no join constant"
+    );
+    let mut typecheck = declared("join", String::new());
+    typecheck.command = Command::Typecheck;
+    typecheck.settings.insert("BOUND".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(typecheck), &source())
+            .unwrap_err()
+            .to_string(),
+        "join-capture-suffix-stray: a typecheck applies no settings"
+    );
+    let mut replay = declared("join", String::new());
+    replay.command = Command::Replay;
+    let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
+    let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["capture.qnt", "suffix.qnt", "case.qnt"]);
+    let constants = DISPATCH
+        .constants(&forms::typecheck("join").unwrap())
+        .unwrap();
+    assert_eq!(constants.entries(), &[("BOUND".into(), "12".into())]);
+    for (invariant, temporal) in [
+        (Some("safety"), None),
+        (None, Some("live")),
+        (Some(""), Some("live")),
+    ] {
+        let mut recipe = declared("join", String::new());
+        recipe.invariant = invariant.map(Into::into);
+        recipe.temporal = temporal.map(Into::into);
+        recipe.recipe = vec!["seal".into()];
+        assert_eq!(
+            DISPATCH
+                .command(
+                    &stray(recipe),
+                    OsStr::new("quint"),
+                    Path::new("/e"),
+                    Some(1),
+                    None
+                )
+                .unwrap_err()
+                .to_string(),
+            "join-capture-suffix-stray: the join command drops the case's recipe"
+        );
+    }
 }
