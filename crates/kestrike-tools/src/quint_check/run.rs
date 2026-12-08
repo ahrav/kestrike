@@ -1,7 +1,12 @@
+//! The runner prepares each Quint case's directory and files, claims its port, sets up the replay
+//! shim, runs the command as a session leader under a deadline, and judges the command's log to
+//! produce the case's result record.
+
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, UdpSocket};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Child;
@@ -36,10 +41,16 @@ pub(crate) enum Bounded {
 /// `interrupt` already holds a signal at entry, `run_bounded` returns `Bounded::Signalled` before
 /// starting a child.
 ///
+/// A signal ends the wait once its number stands in `interrupt`; for the process's own signals that
+/// is [`process::INTERRUPT`], the record [`process::install_handlers`] writes. From the start to the
+/// reap the caller must be the leader's only waiter and keep `SIGCHLD` at its default disposition
+/// or caught by a handler, with `SA_NOCLDWAIT` clear.
+///
 /// # Errors
 ///
 /// `run_bounded` returns a sentence if the start fails or is refused, the leader's state check
-/// fails, the stop fails, or the leader was reaped elsewhere or outlived the stop.
+/// fails, the stop fails, or the leader was reaped elsewhere or outlived the stop. After a failed
+/// stop, members of the group may still run.
 pub(crate) fn run_bounded(
     argv: &[OsString],
     cwd: &Path,
@@ -96,46 +107,37 @@ fn bounded(
     if matches!(waited, Ok(Leader::Running)) && !ended() {
         waited = process::leader(child.id());
     }
-    let signal = interrupt.recorded();
-    if matches!(waited, Ok(Leader::Exited)) && signal.is_none() {
-        let status = child.wait().map_err(|error| reaped(&program, &error))?;
+    if matches!(waited, Ok(Leader::Exited)) && interrupt.recorded().is_none() {
+        let status = child.wait().map_err(|error| {
+            let name = Path::new(&program).display();
+            format!("the leader {name} cannot be reaped: {error}")
+        })?;
         return Ok(Bounded::Exited(python::returncode(status)));
     }
-    let stopped = stopped(&mut child, grace);
-    concluded(&program, waited, stopped, interrupt.recorded())
+    let stop = || process::stop_group(&mut child, &GroupStop::new(grace, None, None, POLL));
+    concluded(&program, waited, stop, interrupt)
 }
 
-fn reaped(program: &OsStr, error: &io::Error) -> String {
-    format!(
-        "the leader {} cannot be reaped: {error}",
-        Path::new(program).display()
-    )
-}
-
-fn stopped(child: &mut Child, grace: Duration) -> io::Result<GroupStopped> {
-    process::stop_group(child, &GroupStop::new(grace, None, None, POLL))
-}
-
-/// `concluded` gives the first that applies: a fault of the stop, a failed read of the leader's
-/// state, a recorded signal, the deadline, then the status of the stop's reap.
 fn concluded(
     program: &OsStr,
     waited: io::Result<Leader>,
-    stopped: io::Result<GroupStopped>,
-    signal: Option<i32>,
+    stop: impl FnOnce() -> io::Result<GroupStopped>,
+    interrupt: &Interrupt,
 ) -> Result<Bounded, String> {
     let name = Path::new(program).display();
-    let status = match stopped {
+    let elsewhere = || format!("another waiter reaped the leader {name}");
+    if matches!(waited, Ok(Leader::Reaped)) {
+        return Err(elsewhere());
+    }
+    let status = match stop() {
         Ok(GroupStopped::Reaped(status)) => status,
-        Ok(GroupStopped::ReapedElsewhere) => {
-            return Err(format!("another waiter reaped the leader {name}"));
-        }
+        Ok(GroupStopped::ReapedElsewhere) => return Err(elsewhere()),
         Ok(GroupStopped::Running) => return Err(format!("the leader {name} outlived its stop")),
         Err(error) => return Err(format!("the group of {name} cannot be stopped: {error}")),
     };
     let state = waited
         .map_err(|error| format!("the state of the leader {name} cannot be read: {error}"))?;
-    if let Some(signal) = signal {
+    if let Some(signal) = interrupt.recorded() {
         return Ok(Bounded::Signalled(signal));
     }
     if state == Leader::Running {
@@ -176,21 +178,30 @@ pub(crate) fn free_port() -> io::Result<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
 }
 
-/// The returned UDP socket holds the claim on the number until the caller drops it.
+/// The returned UDP socket holds the claim on the number until the caller drops it. After
+/// `AddrInUse`, `claim_port` returns the signal number `interrupt` holds as the inner `Err`, and
+/// with no signal recorded it draws another port.
 ///
 /// # Errors
 ///
 /// A draw fails, or the bind fails with an error other than `AddrInUse`.
-pub(crate) fn claim_port() -> io::Result<(u16, UdpSocket)> {
-    claim_drawn(&mut free_port)
+pub(crate) fn claim_port(interrupt: &Interrupt) -> io::Result<Result<(u16, UdpSocket), i32>> {
+    claim_drawn(&mut free_port, interrupt)
 }
 
-fn claim_drawn(draw: &mut dyn FnMut() -> io::Result<u16>) -> io::Result<(u16, UdpSocket)> {
+fn claim_drawn(
+    draw: &mut dyn FnMut() -> io::Result<u16>,
+    interrupt: &Interrupt,
+) -> io::Result<Result<(u16, UdpSocket), i32>> {
     loop {
         let port = draw()?;
         match UdpSocket::bind(("127.0.0.1", port)) {
-            Ok(claim) => return Ok((port, claim)),
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+            Ok(claim) => return Ok(Ok((port, claim))),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                if let Some(signal) = interrupt.recorded() {
+                    return Ok(Err(signal));
+                }
+            }
             Err(error) => return Err(error),
         }
     }
@@ -209,6 +220,10 @@ pub(crate) struct Runner<'a> {
     pub(crate) interrupt: &'a Interrupt,
     pub(crate) seconds: u64,
     pub(crate) grace: Duration,
+}
+
+fn stopped(signal: i32) -> End {
+    End::Stopped(u8::try_from(128 + signal).unwrap_or(u8::MAX))
 }
 
 /// `run_case` makes `<output>/<name>`, writes the case's input texts and `tlc.json` into it, runs
@@ -264,7 +279,8 @@ impl Made<'_> {
         out: &mut dyn Write,
     ) -> Result<End, String> {
         let (name, dispatch) = (self.name, self.loaded.dispatch());
-        let directory = output.join(name);
+        let directory =
+            within(output, name).ok_or_else(|| format!("{name}: the case name is no file name"))?;
         fs::create_dir(&directory).map_err(|error| self.failed(&directory, &error))?;
         let texts = dispatch
             .inputs(self.case, source)
@@ -282,14 +298,22 @@ impl Made<'_> {
             .map_err(|error| self.failed(&settings, &error))?;
         let tlc = self.case.fields().command == Command::Tlc;
         let (port, claim) = if tlc {
-            let (port, claim) =
-                claim_port().map_err(|error| format!("{name}: no port can be claimed: {error}"))?;
-            (Some(port), Some(claim))
+            let claimed = claim_port(self.runner.interrupt)
+                .map_err(|error| format!("{name}: no port can be claimed: {error}"))?;
+            match claimed {
+                Ok((port, claim)) => (Some(port), Some(claim)),
+                Err(signal) => return Ok(stopped(signal)),
+            }
         } else {
             (None, None)
         };
         let argv = self.loaded.command(self.case, quint, &directory, port);
         let argv = argv.map_err(|refusal| refusal.to_string())?;
+        let mut started_argv = argv.clone();
+        let cargo_test = argv.len() > 1 && argv[0] == "cargo" && argv[1] == "test";
+        if self.case.fields().command == Command::Replay && cargo_test {
+            started_argv.insert(2, OsString::from("--locked"));
+        }
         let (environ, cwd) = self.start(source, quint, &directory)?;
         let started = Instant::now();
         self.said(out, &format!("RUN  {name}\n"))?;
@@ -303,14 +327,19 @@ impl Made<'_> {
             .map_err(|error| self.failed(&log_path, &error))?;
         let limits = (deadline(self.case, self.runner.seconds), self.runner.grace);
         let interrupt = self.runner.interrupt;
-        let ended = run_bounded(&argv, &cwd, &environ, &log, limits.0, limits.1, interrupt);
+        let ended = run_bounded(
+            &started_argv,
+            &cwd,
+            &environ,
+            &log,
+            limits.0,
+            limits.1,
+            interrupt,
+        );
         let closed = crate::fixtures::close(log);
         drop(claim);
         let status = match ended.map_err(|sentence| format!("{name}: {sentence}"))? {
-            Bounded::Signalled(signal) => {
-                let code = u8::try_from(128 + signal).unwrap_or(u8::MAX);
-                return Ok(End::Stopped(code));
-            }
+            Bounded::Signalled(signal) => return Ok(stopped(signal)),
             Bounded::Expired => 124,
             Bounded::Exited(status) => status,
         };
@@ -324,8 +353,12 @@ impl Made<'_> {
         let read = bounded_read(&log_path, WORKING_LOG_BOUND)
             .map_err(|error| self.failed(&log_path, &error))?;
         let log = String::from_utf8(read).map_err(|e| self.failed(&log_path, &e))?;
-        let model = self.loaded.model("session").unwrap_or_default();
-        let session = SessionModel::new(model).map_err(|refusal| refusal.to_string())?;
+        let session = match self.loaded.model("session") {
+            Some(model) => {
+                SessionModel::new(model).map_err(|refusal| format!("{name}: {refusal}"))?
+            }
+            None => SessionModel::default(),
+        };
         let returncode = Value::Integer(Integer::from(u64::from(status.unsigned_abs())));
         let facts = match judge(dispatch, self.case, &newlines(log), &returncode, &session) {
             Ok(facts) => facts,
@@ -334,10 +367,7 @@ impl Made<'_> {
         };
         let seconds = python::round(&Value::Float(started.elapsed().as_secs_f64()), 2);
         let seconds = seconds.expect("a float rounds to a float");
-        let Value::Float(shown) = seconds else {
-            unreachable!("a float rounds to a float")
-        };
-        let shown = python::repr_float(shown);
+        let shown = python::repr(&seconds);
         self.said(out, &format!("PASS {name} ({shown}s)\n"))?;
         let mut result = Object::new();
         result.insert("case", Value::String(Text::from(name)));
@@ -377,9 +407,9 @@ impl Made<'_> {
         Ok(End::Passed(Value::Object(result)))
     }
 
-    /// A replay starts in `source.parent().unwrap_or(source)` with `<directory>/bin` ahead of the
-    /// runner's `PATH` and `TMPDIR` removed; every other command starts in `directory` with the
-    /// runner's environment.
+    /// A replay starts in the directory [`replay_directory`] returns for `source`, with
+    /// `<directory>/bin` ahead of the runner's `PATH` and `TMPDIR` removed; every other command
+    /// starts in `directory` with the runner's environment.
     fn start(
         &self,
         source: &Path,
@@ -409,7 +439,7 @@ impl Made<'_> {
         joined.push(old);
         environ::set(&mut environ, "PATH", joined);
         environ::remove(&mut environ, "TMPDIR");
-        Ok((environ, source.parent().unwrap_or(source).to_owned()))
+        Ok((environ, replay_directory(source)))
     }
 
     fn cleared(&self, path: &Path) -> Result<(), String> {
@@ -438,6 +468,13 @@ fn deadline(case: &Case, seconds: u64) -> Duration {
     }
 }
 
+/// `replay_directory` returns the lexical POSIX parent of `source`, using `.` when a relative path
+/// has no parent component.
+fn replay_directory(source: &Path) -> PathBuf {
+    let parent = crate::paths::parent_os(source.as_os_str().as_encoded_bytes());
+    PathBuf::from(OsString::from_vec(parent))
+}
+
 fn within(directory: &Path, name: &str) -> Option<PathBuf> {
     let mut parts = Path::new(name).components();
     let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
@@ -446,11 +483,11 @@ fn within(directory: &Path, name: &str) -> Option<PathBuf> {
 
 fn created(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
     if let Some(mode) = mode {
         file.set_permissions(Permissions::from_mode(mode))?;
     }
-    let wrote = file.write_all(bytes);
-    wrote.and(crate::fixtures::close(file))
+    crate::fixtures::close(file)
 }
 
 /// `bounded_read` opens `path` once, rejects a symlink at its name, and reads up to `bound + 1`
