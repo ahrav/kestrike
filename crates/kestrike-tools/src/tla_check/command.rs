@@ -314,7 +314,8 @@ fn emitted(stream: &mut dyn Write, bytes: &[u8], code: u8) -> u8 {
 }
 
 fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
-    let named = File::from(fd.try_clone_to_owned()?).metadata()?;
+    let path = format!("/proc/thread-self/fd/{}", fd.as_raw_fd());
+    let named = fs::metadata(&path)?;
     if !named.file_type().is_fifo() {
         return Ok(None);
     }
@@ -330,7 +331,7 @@ fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
     let pipe = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK | (flags & libc::O_DIRECT))
-        .open(format!("/proc/thread-self/fd/{}", fd.as_raw_fd()))?;
+        .open(path)?;
     let opened = pipe.metadata()?;
     if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
         return Err(io::Error::other("the output pipe changed"));
@@ -349,10 +350,24 @@ impl Write for EntryStream<'_> {
         };
         interrupted()?;
         if self.1.is_none() {
-            self.1 = Some(open_pipe(self.0)?);
+            self.1 = Some(match open_pipe(self.0) {
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(
+                            libc::EACCES | libc::EPERM | libc::EMFILE | libc::ENFILE | libc::ENOENT
+                        )
+                    ) =>
+                {
+                    None
+                }
+                answer => answer?,
+            });
         }
         let Some(Some(pipe)) = self.1.as_mut() else {
-            return Unbuffered(self.0).write(bytes);
+            writable(self.0, interrupted)?;
+            interrupted()?;
+            return Unbuffered(self.0).write(&bytes[..bytes.len().min(crate::stream::SLICE)]);
         };
         loop {
             interrupted()?;

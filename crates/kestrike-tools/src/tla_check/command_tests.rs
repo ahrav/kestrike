@@ -669,7 +669,14 @@ fn file_size_limits_return_the_artifact_and_stream_exit_codes() {
         };
         let mut role = process::spawned(program, &env, &mut |cmd| {
             if capped {
-                cmd.args(["--fsize=64:64", "--"]).arg(&exe);
+                cmd.args([
+                    "--fsize=64:64",
+                    "--",
+                    "/usr/bin/env",
+                    "--default-signal=XFSZ",
+                    "--",
+                ])
+                .arg(&exe);
             }
             cmd.args(["--exact", TEST])
                 .stdin(Stdio::null())
