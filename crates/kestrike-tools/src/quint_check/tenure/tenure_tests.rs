@@ -514,6 +514,12 @@ fn cases_builds_from_the_rows_it_is_given() {
         assert_eq!(named(&built, name).mutations, supplied, "{name}");
         assert_ne!(named(&ALL, name).mutations, supplied, "{name}");
     }
+    let retires = "tenure-run-reusedAttachmentKey-poll-retires";
+    let own = |row: &&(&str, Replacement, usize)| row.0 == "reusedAttachmentKey-poll-retires";
+    let own = REUSED_KEY_CONTROLS.iter().find(own).unwrap().1;
+    let derived = [&made[..], &[edit(own)]].concat();
+    assert_eq!(named(&built, retires).mutations, derived);
+    assert_ne!(named(&ALL, retires).mutations, derived);
     let keeps = "tenure-run-midTenureResetUnregisters-keeps-registration";
     assert!(named(&built, keeps).extra.ends_with(" implies (madeEnd)\n"));
     assert!(!named(&ALL, keeps).extra.contains("madeEnd"));
