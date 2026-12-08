@@ -1281,8 +1281,7 @@ fn each_python_case_of_the_document_has_its_rust_case() {
 }
 
 /// The document's head names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`, and each other file the
-/// recorder loaded must hash in the working tree to the Git blob id the head names for it. While the
-/// working tree holds `scripts/judge-genmc.py`, its entry must hash to [`CUT_SCRIPT`].
+/// recorder loaded must hash in the working tree to the Git blob id the head names for it.
 #[test]
 fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1299,23 +1298,10 @@ fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
             utf8(at(scripts, name)),
             "{name} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
              the change against the rows it touches and, where they still hold, pin its new blob in this \
-             case as CUT_SCRIPT pins the cut script, leaving the document's head as recorded"
+             case, leaving the document's head as recorded"
         );
     }
-    match fs::symlink_metadata(top.join("scripts/judge-genmc.py")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => assert_eq!(
-            entry_blob(&top, "scripts/judge-genmc.py"),
-            CUT_SCRIPT,
-            "scripts/judge-genmc.py changed: read each changed function against the Rust module its row \
-             of Rules held twice in docs/agents/tools.md names, then name the new blob in CUT_SCRIPT"
-        ),
-    }
 }
-
-/// `CUT_SCRIPT` is the working-tree SHA-1 blob ID of `scripts/judge-genmc.py`, which defines the functions
-/// that the receipt verifier and the Kani judge load.
-const CUT_SCRIPT: &str = "3b72527d75b8a1e557b2df80c02e0bb3eceebcc8";
 
 #[test]
 fn a_judgment_top_with_a_colon_names_the_colon_where_a_row_fails_and_runs_a_row_that_reads_no_path()

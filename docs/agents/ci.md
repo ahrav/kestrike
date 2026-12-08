@@ -745,8 +745,9 @@ when the step's test selection or the nightly pin changes.
   the soft file size limit ends the process by the signal where that action
   is the default one.
   The launcher's own failures exit 127. `identity` and `judge` are served on Linux alone.
-  `scripts/judge-genmc.py` holds no command: `scripts/verify-receipts.py` and
-  `scripts/judge-kani.py` load it for the functions they call.
+  `scripts/judge-kani.py` starts `config`, and `scripts/verify-receipts.py`
+  starts `cases`, `derive` and `declared-sources`, each through the tool
+  `bounded-start`.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other

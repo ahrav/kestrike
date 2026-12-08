@@ -54,7 +54,6 @@ def load(name, path):
     return module
 
 
-genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
 select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
 LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-run", "search-nightly", "isa-x86-64", "isa-aarch64", "loom", "miri", "asan", "qemu", "sweep", "rc11", "verus", "genmc", "kani", "tlc", "quint", "fuzz", "quarantine",
          "hardware", "fis", "barriers", "tag-compare-x86-64", "tag-compare-aarch64")
@@ -2981,11 +2980,14 @@ class LaneCancellation(unittest.TestCase):
         library.parent.mkdir()
         library.write_bytes(b"libLLVM\n")
         sysroot = self.dir / "rust/toolchains/nightly-2026-07-27-x86_64-unknown-linux-gnu"
-        rustc = genmc_fixture.write_rustc(sysroot)
         try:
             expected = json.loads((ROOT / "verification/genmc/expected.json").read_text())
         except (OSError, ValueError) as error:
             self.fail(f"the GenMC declaration is unreadable: {error}")
+        rustc = sysroot / "bin/rustc"
+        rustc.parent.mkdir(parents=True)
+        rustc.write_text("#!/usr/bin/env bash\ncat <<'VV'\nrustc {release} ({short} 2026-07-26)\nbinary: rustc\ncommit-hash: {commit}\ncommit-date: 2026-07-26\nhost: x86_64-unknown-linux-gnu\nrelease: {release}\nLLVM version: {llvm}\nVV\n".format(short=expected["rustc"]["commit"][:9], **expected["rustc"]))
+        rustc.chmod(0o755)
         (prefix / "identity.json").write_text(json.dumps({
             "upstream": expected["upstream"], "llvm": expected["llvm"], "clang": "clang version 22.1.8",
             "rustc": dict(expected["rustc"], name="nightly-2026-07-27", toolchain=str(sysroot), sha256=digest(rustc)),
@@ -4604,7 +4606,7 @@ class LaneCancellation(unittest.TestCase):
         # Run the real wrapper and judge against one batch per profile in an isolated tree.
         fixture = self.dir / "worker-fixture"
         (fixture / "scripts").mkdir(parents=True)
-        for script in ("rust-lane.sh", "judge-kani.py", "judge-genmc.py", "judge-rc11.py", "judge-verus.py", "hit-gate.py"):
+        for script in ("rust-lane.sh", "judge-kani.py", "judge-rc11.py", "judge-verus.py", "hit-gate.py"):
             shutil.copyfile(ROOT / "scripts" / script, fixture / "scripts" / script)
         (fixture / "crates/kestrike").mkdir(parents=True)
         (fixture / "Cargo.lock").write_text("")

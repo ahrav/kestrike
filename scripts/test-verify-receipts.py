@@ -895,14 +895,11 @@ class VerifyReceipts(unittest.TestCase):
         a failed `git ls-files` or a GenMC declaration without the event's profile does, raises `Crash`, which `main`
         reports as a JSON crash report, where the judge's own `Refusal` would leave `main` uncaught."""
         for job, name, read in (("tlc", "profile_cases", lambda: verify.credited_modules("tlc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
                                 ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
                                 ("tlc", "model_files", lambda: verify.checker_inputs("tlc")),
                                 ("quint", "model_files", lambda: verify.checker_inputs("quint")),
                                 ("kani", "committed", lambda: verify.checker_inputs("kani")),
-                                ("verus", "committed", lambda: verify.checker_inputs("verus")),
-                                ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
+                                ("verus", "committed", lambda: verify.checker_inputs("verus"))):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
 
             def refuse(*_, judge=judge):
@@ -914,6 +911,10 @@ class VerifyReceipts(unittest.TestCase):
             with self.subTest(job=job, name=name), mock.patch.object(judge, name, refuse), \
                     mock.patch.object(verify, "load_script", load_script), mock.patch.dict(sys.modules), \
                     self.assertRaisesRegex(verify.Crash, "the judge refuses its inputs"):
+                read()
+        refuses = ["sh", "-c", "echo 'judge-genmc: the judge refuses its inputs' >&2; exit 2", "sh"]
+        for read in (lambda: verify.credited_modules("genmc", "pr"), lambda: verify.lane_domains("schedule", INVENTORY), lambda: verify.checker_inputs("genmc")):
+            with self.subTest(job="genmc"), mock.patch.object(verify, "GENMC", refuses), self.assertRaisesRegex(verify.Crash, r"exit 2 and standard error 'judge-genmc: the judge refuses its inputs\\n'"):
                 read()
 
     def test_violation_text_binds_to_the_named_control_not_its_module(self):

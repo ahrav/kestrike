@@ -165,7 +165,7 @@ as `selection-refused`); the fuzz lanes add `violation` for a crash input.
 checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
-lanes are checker lanes: `scripts/judge-rc11.py`, `scripts/judge-genmc.py`,
+lanes are checker lanes: `scripts/judge-rc11.py`, the tool `judge-genmc`,
 `scripts/judge-verus.py`, `scripts/judge-kani.py`, `scripts/judge-tlc.py` and
 `scripts/judge-quint.py` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
@@ -478,7 +478,7 @@ CHECKER_JOBS = {
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
 CHECKER_JUDGES = {name: ROOT / ("scripts/scan-tag-compare.py" if name in TAG_COMPARE else f"scripts/judge-{name}.py")
-                  for name in CHECKER_JOBS}
+                  for name in CHECKER_JOBS if name != "genmc"}
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
@@ -598,6 +598,52 @@ def judge_call(job, call):
         raise Crash(str(error)) from error
 
 
+# The words ahead of `bounded-start` in each start of the tool `judge-genmc`.
+GENMC = ["bash", str(ROOT / "scripts/tool.sh")]
+
+
+def genmc_tool(*words):
+    """Return the standard output of `judge-genmc <words>`, started through `bounded-start` under `REJUDGE_SECONDS`
+    and `RESULT_BYTES`, at its clean end: exit 0 with standard error empty. Every other end is a `Crash` that names
+    the command, its exit and its standard error. `bounded-start` ends its tool once its standard input closes, so
+    this process holds that pipe's write end until `communicate` has read both streams to their end."""
+    command = [*GENMC, "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--",
+               "judge-genmc", *words]
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
+
+
+def genmc_json(*words):
+    """Return the one JSON value `judge-genmc <words>` prints, decoded by `strict_json`; any other output is a crash."""
+    try:
+        return strict_json(genmc_tool(*words))
+    except (ValueError, RecursionError) as error:
+        raise Crash(f"judge-genmc {' '.join(words)} printed no JSON value: {error}") from error
+
+
+def genmc_cases(profile):
+    """Return the cases `judge-genmc cases` prints for `profile`: lines that each end in a line feed, each a case of
+    the GenMC declaration, none twice."""
+    out = genmc_tool("cases", "--profile", profile)
+    cases = out[:-1].split("\n") if out[:-1] else []
+    if not out.endswith("\n") or len(set(cases)) != len(cases) or not set(cases) <= set(checker_declaration("genmc")["cases"]):
+        raise Crash(f"judge-genmc cases --profile {profile} printed {out!r}, which is no list of declared cases")
+    return cases
+
+
 def load_select_tests():
     return load_script("select_tests", ROOT / "scripts/select-tests.py")
 
@@ -620,6 +666,11 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of the run the
     environment names, a GitHub run and attempt or a host run.
     """
+    if job == "genmc":
+        pair = genmc_json("derive", "--profile", module, "--evidence", str(evidence), "--revision", revision or "")
+        if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
+            raise Crash(f"judge-genmc derive printed {pair!r}, which is no report and receipt")
+        return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
                                    **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
@@ -640,7 +691,7 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in judge_call("tlc", lambda judge: judge.runner().PROFILES)):
         return {module}
-    judged = set(judge_call(job, lambda judge: judge.profile_cases(expected, module)))
+    judged = set(genmc_cases(module) if job == "genmc" else judge_call(job, lambda judge: judge.profile_cases(expected, module)))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -685,7 +736,7 @@ def checker_inputs(job):
     An RC11 declaration lists litmus tests beside it. A GenMC declaration's cases
     name RC11 litmus tests, so its inputs include `verification/rc11/expected.json`,
     and it names the kernel package it builds under the recipe and patches beside
-    it; the sources are the ones `judge-genmc.py` digests: the package's, the
+    it; the sources are the ones `judge-genmc declared-sources` prints: the package's, the
     production sources its `#[path]` attributes include, and the production
     sources the declaration lists as transcribed. A Verus lane's judge names
     its inputs: the declaration, the trust inventory, the package sources and
@@ -709,10 +760,12 @@ def checker_inputs(job):
     declared = read_json(declaration)
     if "tests" in declared:
         return [declaration, *(declaration.parent / "litmus" / f"{name}.litmus" for name in sorted(declared["tests"]))]
-    sources = judge_call(job, lambda judge: judge.declared_sources(declared))
+    sources = genmc_json("declared-sources")
+    if not isinstance(sources, list) or not all(isinstance(source, str) for source in sources):
+        raise Crash(f"judge-genmc declared-sources printed {sources!r}, which is no list of paths")
     return [
         declaration, ROOT / "verification/rc11/expected.json", declaration.parent / "provision.sh",
-        *sorted((declaration.parent / "patches").glob("*.patch")), *sources,
+        *sorted((declaration.parent / "patches").glob("*.patch")), *map(Path, sources),
     ]
 
 
@@ -3650,7 +3703,7 @@ def lane_domains(event, inventory):
     for module, declared in inventory["loom"].items():
         domains[("loom", module)] = (set(declared["tests"]) - set(declared["ignored"]), None)
     profile = "scheduled" if event == "schedule" else "pr"
-    cases = judge_call("genmc", lambda judge: judge.profile_cases(checker_declaration("genmc"), profile))
+    cases = genmc_cases(profile)
     domains[("genmc", profile)] = (set(cases), None)
     for job in ("fuzz", "verus", "asan"):
         domains[(job, None)] = (None, None)
