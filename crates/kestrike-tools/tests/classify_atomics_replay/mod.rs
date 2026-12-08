@@ -179,33 +179,55 @@ fn corpus(document: &str) -> Result<Corpus, String> {
     })
 }
 
-/// `digest` is the SHA-256, in lower-case hexadecimal, of the record's members, the base's paths
-/// and texts and then each row's name, rule, paths, texts, standard output, standard error and
-/// exit status in decimal, each followed by a NUL byte. A row without a rule gives the empty
-/// text for it.
+/// `digest` is the SHA-256, in lower-case hexadecimal, of the record's members, the base's files and
+/// the rows. Each list stands behind its count and each text behind its length in bytes, both as
+/// eight little-endian bytes, so no two corpora give one byte sequence. A row gives its name, one
+/// byte that is 1 ahead of a rule and 0 where it has none, its files, its standard output, its
+/// standard error and its exit status in decimal.
 fn digest(record: &[String], base: &[(String, String)], rows: &[Row]) -> String {
     let mut held = Sha256::new();
-    let mut take = |part: &str| {
-        held.update(part.as_bytes());
-        held.update([0]);
+    let count = |held: &mut Sha256, number: usize| {
+        held.update(
+            u64::try_from(number)
+                .expect("a count fits 64 bits")
+                .to_le_bytes(),
+        );
     };
+    let take = |held: &mut Sha256, part: &str| {
+        held.update(
+            u64::try_from(part.len())
+                .expect("a length fits 64 bits")
+                .to_le_bytes(),
+        );
+        held.update(part.as_bytes());
+    };
+    count(&mut held, record.len());
     for member in record {
-        take(member);
+        take(&mut held, member);
     }
+    count(&mut held, base.len());
     for (path, content) in base {
-        take(path);
-        take(content);
+        take(&mut held, path);
+        take(&mut held, content);
     }
+    count(&mut held, rows.len());
     for row in rows {
-        take(&row.name);
-        take(row.rule.as_deref().unwrap_or(""));
-        for (path, content) in &row.files {
-            take(path);
-            take(content);
+        take(&mut held, &row.name);
+        match &row.rule {
+            Some(rule) => {
+                held.update([1]);
+                take(&mut held, rule);
+            }
+            None => held.update([0]),
         }
-        take(&row.stdout);
-        take(&row.stderr);
-        take(&row.exit.to_string());
+        count(&mut held, row.files.len());
+        for (path, content) in &row.files {
+            take(&mut held, path);
+            take(&mut held, content);
+        }
+        take(&mut held, &row.stdout);
+        take(&mut held, &row.stderr);
+        take(&mut held, &row.exit.to_string());
     }
     held.finalize()
         .iter()
@@ -323,28 +345,38 @@ impl Drop for Scratch {
     }
 }
 
-/// `held` is each regular file under `top` by its path from `top`, with its bytes.
-fn held(top: &Path) -> BTreeMap<String, Vec<u8>> {
+/// `held` is each regular file under `top` by its path from `top`, with its bytes. It takes each
+/// entry by its own type, which follows no link, descends into directories alone and reads regular
+/// files alone.
+///
+/// # Errors
+///
+/// `held` returns an error that names the first entry that is neither, as a link or a socket is.
+fn held(top: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut files = BTreeMap::new();
     let mut pending = vec![top.to_path_buf()];
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(&directory).expect("the tree's directory lists") {
-            let path = entry.expect("the tree's entry reads").path();
-            if path.is_dir() {
+            let entry = entry.expect("the tree's entry reads");
+            let kind = entry.file_type().expect("the entry's type reads");
+            let path = entry.path();
+            let name = path
+                .strip_prefix(top)
+                .expect("the entry lies under the top");
+            let name = name
+                .to_str()
+                .expect("the tree's paths are UTF-8")
+                .to_owned();
+            if kind.is_dir() {
                 pending.push(path);
-            } else {
-                let name = path
-                    .strip_prefix(top)
-                    .expect("the entry lies under the top");
-                let name = name
-                    .to_str()
-                    .expect("the tree's paths are UTF-8")
-                    .to_owned();
+            } else if kind.is_file() {
                 files.insert(name, fs::read(&path).expect("the tree's file reads"));
+            } else {
+                return Err(format!("{name} is no directory and no regular file"));
             }
         }
     }
-    files
+    Ok(files)
 }
 
 /// `ran` starts `kestrike-tools <top> classify-atomics check` in a process group of its own, with
@@ -386,19 +418,15 @@ fn ran(top: &Path, place: &Path) -> (i32, Vec<u8>, Vec<u8>) {
     (code, read(&out), read(&err))
 }
 
-/// `replayed` writes the base's files with the row's files over them into a new tree, runs the
-/// check with that tree as its top, and compares the run with the row.
-///
-/// # Errors
-///
-/// `replayed` returns an error that names the row and the first difference: the exit status, the
-/// standard output, the standard error, a refusal's code or surface, or the tree's files, which
-/// the run leaves as written.
-fn replayed(base: &[(String, String)], row: &Row) -> Result<(), String> {
-    let scratch = Scratch::new();
-    let top = scratch.0.join("tree");
+/// `planted` writes the base's files with `files` over them under the new directory `top` and returns
+/// each file written by its path from `top`, with its bytes.
+fn planted(
+    top: &Path,
+    base: &[(String, String)],
+    files: &[(String, String)],
+) -> BTreeMap<String, Vec<u8>> {
     let mut written = BTreeMap::new();
-    for (path, content) in base.iter().chain(&row.files) {
+    for (path, content) in base.iter().chain(files) {
         written.insert(path.clone(), content.clone().into_bytes());
     }
     for (path, content) in &written {
@@ -409,7 +437,33 @@ fn replayed(base: &[(String, String)], row: &Row) -> Result<(), String> {
             .and_then(|mut file| file.write_all(content))
             .expect("the tree's file is written");
     }
+    written
+}
+
+/// `replayed` is [`replayed_then`] with a tree that nothing touches behind the run.
+fn replayed(base: &[(String, String)], row: &Row) -> Result<(), String> {
+    replayed_then(base, row, |_| ())
+}
+
+/// `replayed_then` writes the base's files with the row's files over them into a new tree, runs the
+/// check with that tree as its top, calls `after` with the tree's top, and compares the run and
+/// the tree with the row.
+///
+/// # Errors
+///
+/// `replayed_then` returns an error that names the row and the first difference: the exit status,
+/// the standard output, the standard error, a refusal's code or surface, an entry of the tree that
+/// is no directory and no regular file, or the tree's files, which the run leaves as written.
+fn replayed_then(
+    base: &[(String, String)],
+    row: &Row,
+    after: impl FnOnce(&Path),
+) -> Result<(), String> {
+    let scratch = Scratch::new();
+    let top = scratch.0.join("tree");
+    let written = planted(&top, base, &row.files);
     let (exit, stdout, stderr) = ran(&top, &scratch.0);
+    after(&top);
     let differs = |what: &str, recorded: &str, given: &[u8]| {
         format!(
             "{}: {what} differs from the row: recorded {recorded:?}, given {:?}",
@@ -434,7 +488,8 @@ fn replayed(base: &[(String, String)], row: &Row) -> Result<(), String> {
     if refused(&given)? != refused(&row.stdout)? {
         return Err(format!("{}: the refusals name other surfaces", row.name));
     }
-    if held(&top) != written {
+    let left = held(&top).map_err(|reason| format!("{}: {reason}", row.name))?;
+    if left != written {
         return Err(format!("{}: the run changed the tree's files", row.name));
     }
     Ok(())
@@ -456,7 +511,7 @@ fn each_recorded_run_of_check_replays_on_the_tools_binary() {
         assert_eq!(replayed(&corpus.base, row), Ok(()));
         ran += 1;
     }
-    assert_eq!((ran, corpus.rows.len()), (30, 30));
+    assert_eq!((ran, corpus.rows.len()), (32, 32));
 }
 
 /// `sealed` gives the corpus the digest of its own base and rows, so a changed corpus passes the
@@ -547,11 +602,12 @@ fn the_runner_refuses_a_corpus_that_leaves_its_record() {
     );
 }
 
-/// The comparison refuses a run that differs from its row in one of its outputs. Each arm
-/// changes one member of the first row, whose tree draws no refusal, and the control arm replays
-/// that row as recorded: a changed byte of the recorded standard output, a recorded standard
-/// error, another recorded exit status, and the files of a refusing row under the unchanged
-/// outputs.
+/// The comparison refuses a run that differs from its row in one of its outputs or leaves another
+/// tree. Each arm changes one thing of the first row, whose tree draws no refusal, and the control
+/// arm replays that row as recorded: a changed byte of the recorded standard output, a recorded
+/// standard error, another recorded exit status, the files of a refusing row under the unchanged
+/// outputs, and, with the outputs unchanged, a file added to the tree behind the run, a changed
+/// byte of one of its files, and a link added to it.
 #[test]
 fn the_comparison_refuses_a_run_that_differs_from_its_row() {
     let corpus = recorded();
@@ -596,6 +652,34 @@ fn the_comparison_refuses_a_run_that_differs_from_its_row() {
     let reason = refusal(replayed(&corpus.base, &tree));
     assert!(
         reason.ends_with("the run exits 1, where the row holds 0"),
+        "{reason}"
+    );
+
+    let added = |top: &Path| fs::write(top.join("left"), "x").expect("the file is written");
+    let reason = refusal(replayed_then(&corpus.base, row, added));
+    assert!(
+        reason.ends_with("the run changed the tree's files"),
+        "{reason}"
+    );
+
+    let changed = |top: &Path| {
+        let census = top.join("verification/atomics/census.json");
+        let mut text = fs::read(&census).expect("the census reads");
+        text.push(b' ');
+        fs::write(&census, text).expect("the census is written");
+    };
+    let reason = refusal(replayed_then(&corpus.base, row, changed));
+    assert!(
+        reason.ends_with("the run changed the tree's files"),
+        "{reason}"
+    );
+
+    let linked = |top: &Path| {
+        std::os::unix::fs::symlink("verification", top.join("link")).expect("the link is made");
+    };
+    let reason = refusal(replayed_then(&corpus.base, row, linked));
+    assert!(
+        reason.ends_with("link is no directory and no regular file"),
         "{reason}"
     );
 }

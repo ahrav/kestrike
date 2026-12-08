@@ -112,9 +112,8 @@ jobs:
           persist-credentials: false
       # The lane tests that start the tool peak-rss through the launcher,
       # which builds it with the pinned stable, skip where that toolchain is
-      # not installed. The lane cases that start a credit build the census
-      # tool once before their first credit. The build fails if `$STABLE` is
-      # missing.
+      # not installed. The first lane case that starts a credit builds the
+      # census tool through the same launcher, inside that credit's start.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m
