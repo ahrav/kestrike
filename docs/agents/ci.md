@@ -2987,9 +2987,14 @@ require:
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census and its classifier, the TLC and
   Quint runners, a file at or under the Quint runner's library
-  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  `crates/kestrike-tools/src/quint_check/` or the Quint judge's library
+  `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
-  name of the fn it marks;
+  name of the fn it marks. The admission's row gets `KESTRIKE_TOOLS_IMAGE`,
+  which names the image the hook runs, and the verifier starts that image with
+  the tip's worktree as the checkout for each `judge-quint` word, as the links
+  row below does, so the row builds nothing in the worktree. Without the
+  variable the verifier starts `bash scripts/tool.sh judge-quint`;
 - `python3 scripts/judge-verus.py reconcile` for a change under
   `verification/verus/` or to a source its inventory names;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to

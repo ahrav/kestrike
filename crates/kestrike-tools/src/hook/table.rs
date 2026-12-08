@@ -49,6 +49,10 @@ pub const TOOLS_TARGET: &str = "target/tools";
 
 pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 
+/// The variable that names the hook's running image to the row of `Check::Admit`, whose verifier starts
+/// that image with the tip's tree in place of [`LAUNCHER`], as an image row does.
+pub const IMAGE: &str = "KESTRIKE_TOOLS_IMAGE";
+
 const CONTRACT: &str = "chaos/ledger.json";
 const JUDGES: &str = "chaos/tests/test_judges.py";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
@@ -245,7 +249,7 @@ impl Check {
 pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
-/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`] and [`QUINT_CHECK_PREFIX`].
+/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`QUINT_CHECK_PREFIX`] and [`JUDGE_QUINT_PREFIX`].
 const SELECTION_INPUTS: [&str; 16] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
@@ -268,6 +272,8 @@ const SELECTION_INPUTS: [&str; 16] = [
 const INTAKE_PREFIX: &str = "verification/intake/";
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
+
+const JUDGE_QUINT_PREFIX: &str = "crates/kestrike-tools/src/judge_quint/";
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
 /// the match may end before one final line feed.
@@ -545,7 +551,7 @@ pub fn checks_for<S: AsRef<str>>(
             SELECTION_INPUTS.contains(&path)
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with(INTAKE_PREFIX)
-                || at_or_under(&[QUINT_CHECK_PREFIX], path)
+                || at_or_under(&[QUINT_CHECK_PREFIX, JUDGE_QUINT_PREFIX], path)
         })
     {
         checks.extend([Check::SelectTests, Check::Admit]);
