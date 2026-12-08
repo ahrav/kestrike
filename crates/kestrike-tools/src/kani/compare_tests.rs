@@ -761,7 +761,12 @@ fn a_run_that_records_no_exit_or_exits_otherwise_than_0_is_a_tool_failure() {
         assert_eq!(refused(comparison.compared()), reason);
     }
     comparison.record(runs, runs);
-    comparison.arm("with", &comparison.argv(&["m::a"], "with"), "\u{0660}", &exported);
+    comparison.arm(
+        "with",
+        &comparison.argv(&["m::a"], "with"),
+        "\u{0660}",
+        &exported,
+    );
     assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
     comparison.record(runs, runs);
     let argv = comparison.evidence.join("compare-with.argv");

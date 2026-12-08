@@ -734,6 +734,26 @@ fn a_batch_whose_files_match_their_digests_gives_its_exit_code_and_text() {
             .expect("the batch reads"),
         (124, "out \u{fffd}\n".to_owned())
     );
+    let evidence = Evidence::new(&batch.scratch.0);
+    let entry = batch.entry(HARNESSES);
+    read_batch(
+        &evidence,
+        &batch.expected,
+        &names(&["m::a", "m::b"]),
+        &batch.files,
+        &entry,
+        &json("4"),
+    )
+    .expect("the batch reads");
+    for (kind, name) in KINDS.iter().zip(batch.files.names()) {
+        let Entry::Digest { sha256 } = &*evidence.entry(OsStr::new(name)).expect("reads") else {
+            panic!("the evidence keeps the digest of {name} alone");
+        };
+        assert_eq!(
+            Some(&Value::String(Text::from(sha256.as_str()))),
+            lookup(member(&entry, "digests").expect("digests"), kind).expect("a digest")
+        );
+    }
 }
 
 #[test]

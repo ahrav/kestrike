@@ -235,7 +235,7 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
     for name in names {
         match evidence.entry(&name) {
             Ok(entry) => {
-                if let Entry::File { sha256, .. } = &*entry {
+                if let Entry::File { sha256, .. } | Entry::Digest { sha256 } = &*entry {
                     digests.insert(Text::from_os(&name), string(sha256.clone()));
                 }
             }

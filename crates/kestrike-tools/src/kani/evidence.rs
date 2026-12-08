@@ -33,6 +33,9 @@ pub enum Entry {
     Irregular,
     /// A regular file: the bytes of its one read and their SHA-256.
     File { bytes: Vec<u8>, sha256: String },
+    /// A regular file whose bytes [`Evidence::take`] handed to its caller: the SHA-256 of its one
+    /// read.
+    Digest { sha256: String },
 }
 
 /// One evidence directory, as its caller spells it, and the entry of each name read below it.
@@ -86,6 +89,37 @@ impl Evidence {
         Ok(matches!(*entry, Entry::File { .. }).then_some(entry))
     }
 
+    /// `take` returns the entry [`Evidence::entry`] gives for `name` and leaves the cache holding a
+    /// file's [`Entry::Digest`] in its place, so the receipt binds the digest of the bytes the caller
+    /// took. `take` copies the bytes of an [`Entry::File`] that another caller still holds.
+    ///
+    /// # Errors
+    ///
+    /// `take` returns the errors of [`Evidence::entry`].
+    pub fn take(&self, name: &OsStr) -> Result<Entry, Error> {
+        let entry = self.entry(name)?;
+        let sha256 = match &*entry {
+            Entry::File { sha256, .. } | Entry::Digest { sha256 } => sha256.clone(),
+            Entry::Absent => return Ok(Entry::Absent),
+            Entry::Irregular => return Ok(Entry::Irregular),
+        };
+        let digest = Rc::new(Entry::Digest { sha256 });
+        self.read.borrow_mut().insert(name.to_os_string(), digest);
+        Ok(
+            Rc::try_unwrap(entry).unwrap_or_else(|shared| match &*shared {
+                Entry::File { bytes, sha256 } => Entry::File {
+                    bytes: bytes.clone(),
+                    sha256: sha256.clone(),
+                },
+                Entry::Digest { sha256 } => Entry::Digest {
+                    sha256: sha256.clone(),
+                },
+                Entry::Absent => Entry::Absent,
+                Entry::Irregular => Entry::Irregular,
+            }),
+        )
+    }
+
     /// `json` normalizes newlines in the UTF-8 text before parsing it.
     ///
     /// # Errors
@@ -109,6 +143,7 @@ impl Evidence {
                 return Err(unreadable(&io::Error::from_raw_os_error(libc::ENOENT)));
             }
             Entry::Irregular => return Err(unreadable(&"no regular file")),
+            Entry::Digest { .. } => return Err(unreadable(&"its bytes were taken")),
         };
         let text = std::str::from_utf8(bytes).map_err(|error| unreadable(&error))?;
         match parse_json(&newlines(text.to_owned())) {

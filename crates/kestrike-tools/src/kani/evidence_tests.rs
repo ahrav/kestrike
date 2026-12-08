@@ -50,6 +50,45 @@ fn a_regular_file_is_read_once_and_its_digest_is_of_the_bytes_read() {
 }
 
 #[test]
+fn a_taken_file_leaves_its_digest_alone_in_the_cache() {
+    let scratch = Scratch::new("kani-evidence-take");
+    let path = scratch.0.join("kani-1.txt");
+    fs::write(&path, b"first\n").expect("the file is written");
+    let evidence = Evidence::new(&scratch.0);
+    let held = evidence
+        .entry(OsStr::new("kani-1.txt"))
+        .expect("the file reads");
+    let Entry::File { bytes, sha256 } = evidence
+        .take(OsStr::new("kani-1.txt"))
+        .expect("the file is taken")
+    else {
+        panic!("a held file is taken as a copy of its bytes");
+    };
+    assert_eq!(
+        (bytes.as_slice(), sha256.as_str()),
+        (&b"first\n"[..], hexdigest(b"first\n").as_str())
+    );
+    drop(held);
+    fs::write(&path, b"second\n").expect("the file is rewritten");
+    for _ in 0..2 {
+        let Entry::Digest { sha256 } = &*evidence.entry(OsStr::new("kani-1.txt")).expect("reads")
+        else {
+            panic!("the cache keeps the taken file's digest");
+        };
+        assert_eq!(sha256, &hexdigest(b"first\n"));
+    }
+    fs::write(scratch.0.join("kani-2.txt"), b"alone\n").expect("the file is written");
+    let Entry::File { bytes, .. } = evidence.take(OsStr::new("kani-2.txt")).expect("taken") else {
+        panic!("an unread file is taken with its bytes");
+    };
+    assert_eq!(bytes, b"alone\n");
+    assert!(matches!(
+        *evidence.entry(OsStr::new("kani-2.txt")).expect("reads"),
+        Entry::Digest { .. }
+    ));
+}
+
+#[test]
 fn a_link_at_a_name_is_refused_and_the_directory_itself_may_be_a_link() {
     let scratch = Scratch::new("kani-evidence-link");
     let real = scratch.0.join("real");

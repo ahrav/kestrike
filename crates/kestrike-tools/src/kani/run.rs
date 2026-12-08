@@ -485,10 +485,10 @@ pub fn read_batch(
 ) -> Result<(u64, String), Error> {
     let mut read = Vec::with_capacity(KINDS.len());
     for name in files.names() {
-        read.push(file_bytes(evidence, name)?);
+        read.push(taken(evidence, name)?);
     }
-    for (kind, data) in KINDS.iter().zip(&read) {
-        let digest = Value::String(Text::from(hexdigest(data)));
+    for (kind, (_, sha256)) in KINDS.iter().zip(&read) {
+        let digest = Value::String(Text::from(sha256.as_str()));
         if lookup(member(entry, "digests")?, kind)? != Some(&digest) {
             return Err(failure(format!(
                 "the files of {} differ from the digests {RUN_RECORD} records for its batch",
@@ -496,7 +496,7 @@ pub fn read_batch(
             )));
         }
     }
-    let [argv, txt, exit] = <[Vec<u8>; 3]>::try_from(read)
+    let [(argv, _), (txt, _), (exit, _)] = <[(Vec<u8>, String); 3]>::try_from(read)
         .map_err(|_| Error::Index("a batch holds three files".to_owned()))?;
     let argv = String::from_utf8(argv).map_err(|error| {
         failure(format!(
@@ -1173,21 +1173,28 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>, Error> {
     fs::read(path).map_err(|error| os(path, error))
 }
 
-fn file_bytes(evidence: &Evidence, name: &str) -> Result<Vec<u8>, Error> {
-    match &*evidence.entry(OsStr::new(name))? {
-        Entry::File { bytes, .. } => Ok(bytes.clone()),
-        Entry::Absent => Err(os(
+fn taken(evidence: &Evidence, name: &str) -> Result<(Vec<u8>, String), Error> {
+    match evidence.take(OsStr::new(name))? {
+        Entry::File { bytes, sha256 } => Ok((bytes, sha256)),
+        entry => Err(unread(evidence, name, &entry)),
+    }
+}
+
+fn unread(evidence: &Evidence, name: &str, entry: &Entry) -> Error {
+    match entry {
+        Entry::Absent => os(
             &evidence.path().join(name),
             io::Error::from_raw_os_error(libc::ENOENT),
-        )),
-        Entry::Irregular => Err(failure(format!("{name} is no regular file"))),
+        ),
+        Entry::Digest { .. } => Error::Runtime(format!("the bytes of {name} were taken")),
+        Entry::File { .. } | Entry::Irregular => failure(format!("{name} is no regular file")),
     }
 }
 
 fn file_digest(evidence: &Evidence, name: &str) -> Result<String, Error> {
     match &*evidence.entry(OsStr::new(name))? {
-        Entry::File { sha256, .. } => Ok(sha256.clone()),
-        _ => file_bytes(evidence, name).map(|bytes| hexdigest(&bytes)),
+        Entry::File { sha256, .. } | Entry::Digest { sha256 } => Ok(sha256.clone()),
+        entry => Err(unread(evidence, name, entry)),
     }
 }
 
