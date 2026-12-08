@@ -25,7 +25,36 @@ case $EVIDENCE in
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
 if [ "${1:-}" = tlc ]; then
-  rm -rf -- "$EVIDENCE"/{tlc,results.json,tlc.argv,tlc.exit,tlc.txt,identity.json,pins.txt,report.json,receipt.json,exit.txt,failure.txt}
+  if [[ $# != 2 || ( $2 != pr && $2 != scheduled ) ]]; then
+    printf 'usage: rust-lane.sh tlc pr|scheduled\n' >&2
+    exit 2
+  fi
+  : "${STABLE:?tlc needs the pinned toolchain}"
+  while [[ $EVIDENCE != / && ( $EVIDENCE == */ || $EVIDENCE == */. ) ]]; do
+    EVIDENCE=${EVIDENCE%/*}
+    : "${EVIDENCE:=/}"
+  done
+  if [[ $EVIDENCE/ == */../* || -L $EVIDENCE || ( -e $EVIDENCE && ! -d $EVIDENCE ) ]]; then
+    printf 'tlc: the evidence path is not a plain directory: %s\n' "$EVIDENCE" >&2
+    exit 2
+  fi
+  old_tlc=("$EVIDENCE"/{results.json,tlc.argv,tlc.exit,tlc.txt,tlctools.txt,identity.txt,identity.json,pins.txt,report.json,receipt.json,credit.json,exit.txt,failure.txt})
+  for old in "${old_tlc[@]}"; do
+    if [[ -L $old || ( -e $old && ! -f $old ) ]]; then
+      printf 'tlc: an old evidence record is not a regular file: %s\n' "$old" >&2
+      exit 2
+    fi
+  done
+  if [[ -L $EVIDENCE/tlc || ( -e $EVIDENCE/tlc && ! -d $EVIDENCE/tlc ) ]]; then
+    printf 'tlc: the old TLC output is not a directory: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  if [[ -d $EVIDENCE/tlc ]] && mountpoint -q -- "$EVIDENCE/tlc"; then
+    printf 'tlc: the old TLC output is a mount point: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  rm -f -- "${old_tlc[@]}"
+  rm -rf --one-file-system -- "$EVIDENCE/tlc"
 fi
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git and the plant store alone, so it runs where no toolchain is pinned; every other lane and
