@@ -837,7 +837,7 @@ fn each_recorded_script_is_the_checkout_s_script() {
     for script in SCRIPTS {
         let found = match blob(script) {
             Some(found) => found,
-            None if script == SCRIPTS[2] => return,
+            None if script == "scripts/hit-gate.py" => continue,
             None => panic!("{script} stands beside {}", SCRIPTS[0]),
         };
         assert_eq!(found, utf8(at(scripts, script)), "{script}");
