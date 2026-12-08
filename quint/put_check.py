@@ -106,10 +106,9 @@ FIXTURE_RECIPES = {
     "revoked_behind_base": ["begin", "prepare", "invalidate", "data(1)", "sbegin", "data(1)", "sterminal(true)", "data(0)"],
     "revoked_behind_base_failed": ["begin", "prepare", "data(1)", "invalidate", "sbegin", "sterminal(false)", "data(0)"],
 }
-# The committed traces of the model's own `step`, each with its seed and the steps its run takes: at most `STEPS`,
-# fewer when the upload and its successor end sooner and no action stays enabled.
+# Each tuple records the seed and actual step count for a committed trace of the model's `step`: at most the
+# bound of `put_fixtures`, fewer when the upload and its successor end sooner and no action stays enabled.
 FIXTURE_SEEDS = {"step_a": ("0x2a08", 5), "step_b": ("0x2a0d", 7), "step_c": ("0x2a11", 4)}
-STEPS = 10
 
 
 def fixtures():
