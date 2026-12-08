@@ -489,6 +489,33 @@ fn derive_refuses_an_unreadable_committed_input_and_faults_on_extents_that_are_n
 }
 
 #[test]
+fn an_undecodable_input_names_the_bytes_of_its_fault() {
+    let scratch = Scratch::new("tag-decode");
+    let pins = scratch.0.join("pins.txt");
+    let cases: [(&[u8], &str); 5] = [
+        (b"\xe2\x82", "bytes in position 0-1: unexpected end of data"),
+        (
+            b"ab\xe2\x82A",
+            "bytes in position 2-3: invalid continuation byte",
+        ),
+        (
+            b"\xf0\x90\x80A",
+            "bytes in position 0-2: invalid continuation byte",
+        ),
+        (
+            b"\xed\xa0\x80",
+            "byte 0xed in position 0: invalid continuation byte",
+        ),
+        (b"\xff", "byte 0xff in position 0: invalid start byte"),
+    ];
+    for (bytes, words) in cases {
+        fs::write(&pins, bytes).unwrap();
+        let unread = super::run::read_text(&pins).unwrap_err().sentence();
+        assert_eq!(unread, format!("'utf-8' codec can't decode {words}"));
+    }
+}
+
+#[test]
 fn select_prints_the_executable_path_as_its_bytes() {
     use std::os::unix::ffi::OsStrExt;
     let scratch = Scratch::new("tag-select-bytes");
