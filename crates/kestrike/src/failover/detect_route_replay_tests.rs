@@ -589,16 +589,21 @@ impl ReplayScratch {
         Self::tool(family, "detect_route_fixtures", &["--family", family])
     }
 
+    fn start(&self, tool: &str, args: &[&str]) -> std::process::Command {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut command = crate::bind::fixture::tools(tool);
+        command
+            .current_dir(root)
+            .args(args)
+            .args(["--quint", "quint"])
+            .arg("--output")
+            .arg(std::path::absolute(&self.0).unwrap());
+        command
+    }
+
     pub(in crate::failover) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
         let scratch = Self::create(&std::env::temp_dir(), name);
-        let status = crate::bind::fixture::status_quiet(
-            crate::bind::fixture::tools(tool)
-                .args(args)
-                .args(["--quint", "quint"])
-                .arg("--output")
-                .arg(&scratch.0),
-        )
-        .unwrap();
+        let status = crate::bind::fixture::status_quiet(&mut scratch.start(tool, args)).unwrap();
         assert!(status.success(), "trace generation completed");
         scratch
     }
@@ -686,6 +691,31 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
     let out = scratch.0.clone();
     drop(scratch);
     assert!(!out.exists(), "the scratch directory is removed on drop");
+}
+
+#[test]
+fn a_tool_starts_from_the_checkout_s_top_with_an_absolute_output() {
+    let scratch = std::mem::ManuallyDrop::new(ReplayScratch("relative/detect-replay".into()));
+    let command = scratch.start("detect_route_fixtures", &["--family", "detect"]);
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(
+        std::fs::canonicalize(command.get_current_dir().unwrap()).unwrap(),
+        std::fs::canonicalize(top).unwrap()
+    );
+    let words: Vec<_> = command.get_args().collect();
+    let output = std::env::current_dir()
+        .unwrap()
+        .join("relative/detect-replay");
+    assert!(output.is_absolute(), "{}", output.display());
+    let expected: [&std::ffi::OsStr; 6] = [
+        "--family".as_ref(),
+        "detect".as_ref(),
+        "--quint".as_ref(),
+        "quint".as_ref(),
+        "--output".as_ref(),
+        output.as_os_str(),
+    ];
+    assert_eq!(words[words.len() - 6..], expected);
 }
 
 /// Three processes run the case. The first starts the second from the temporary directory with
