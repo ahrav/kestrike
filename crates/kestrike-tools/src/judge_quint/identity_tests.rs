@@ -651,7 +651,7 @@ fn each_listed_rule_has_its_count_of_rows_and_one_case_that_replays_them() {
 }
 
 #[test]
-fn each_python_case_that_leaves_has_a_row_under_its_name() {
+fn each_row_names_the_self_test_case_it_was_recorded_for_or_composed() {
     let mut cases: Vec<&str> = rows().map(|row| string(get(row, "case"))).collect();
     cases.sort_unstable();
     cases.dedup();
