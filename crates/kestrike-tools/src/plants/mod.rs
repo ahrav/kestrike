@@ -39,6 +39,9 @@
 //!
 //! [`judge_lane`] is the lane's judgment of a finished run: it holds the score against the checkout,
 //! the store and the record each proof rerun's helper wrote, which the score names in `proof_logs`.
+//!
+//! [`target_roots`] prints the in-tree root paths Cargo reports for one crate's test targets. The
+//! lane's selection rule walks a plant's proof from the root of the target its record names.
 
 mod campaign;
 mod child;
@@ -58,6 +61,7 @@ mod publish;
 mod record;
 mod removal;
 mod rerun;
+mod roots;
 mod run;
 pub mod score;
 mod seed;
@@ -86,6 +90,7 @@ pub use publish::{
 pub use record::{FIELDS, Plant, RECORD_BOUND};
 pub(crate) use removal::remove;
 pub use rerun::{HelperVerdict, Rerun, judge_rerun};
+pub use roots::target_roots;
 pub(crate) use run::progress;
 pub(crate) use run::said;
 pub(crate) use run::stands;
