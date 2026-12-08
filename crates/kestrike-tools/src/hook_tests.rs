@@ -114,6 +114,20 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     }
 }
 
+#[test]
+fn a_tip_without_the_inventory_skips_the_selection_check() {
+    let none = Members::default();
+    let path = ["verification/control-less.json"];
+    let unheld = Held {
+        select_tests: false,
+        ..Held::default()
+    };
+    let skipped = checks_for(&path, Some(&none), Some(&none), false, unheld);
+    assert_eq!(skipped, [Check::Admit]);
+    let held = checks_for(&path, Some(&none), Some(&none), false, Held::default());
+    assert_eq!(held, [Check::SelectTests, Check::Admit]);
+}
+
 /// A judge script or a checker's `expected.json` selects the test selection: a name part is word
 /// characters, outside ASCII too, or `-`, and the path may end in one line feed; the values are the
 /// interpreter's for the hook's pattern.
@@ -334,7 +348,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 9, "{held:?}");
+    assert_eq!(held.len(), 10, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -348,7 +362,7 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
     assert_eq!(
         held,
         [
-            (Check::SelectTests, None),
+            (Check::SelectTests, Some("scripts/test-inventory.json")),
             (Check::Admit, None),
             (Check::Reconcile, None),
             (
