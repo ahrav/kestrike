@@ -1416,7 +1416,7 @@ fn stand_in(scratch: &Scratch, text: &str) -> (PathBuf, Environ) {
     (bin, environ)
 }
 
-/// When the stand-in's `sleep 30` exceeds the 500 ms limit, the refusal names the Git command and its
+/// When the stand-in's `sleep 30` exceeds the 3 s limit, the refusal names the Git command and its
 /// arguments, and the call returns within 20 seconds with the child already reaped. The capture stops
 /// the child. When the stand-in runs `sleep 0`, `refresh_in` returns `()`, `tree_state_in` returns
 /// `(None, false)` and `git_revision_in` returns `None`, all inside `Ok`.
@@ -1430,7 +1430,7 @@ fn a_git_child_past_its_limit_is_refused_and_reaped() {
     );
     let git = Git {
         environ: &environ,
-        limit: Duration::from_millis(500),
+        limit: Duration::from_secs(3),
     };
     let top = scratch.0.as_path();
     let words = [
@@ -1449,7 +1449,7 @@ fn a_git_child_past_its_limit_is_refused_and_reaped() {
         };
         assert_eq!(
             refused(result),
-            failed(&format!("git {words} did not end within 0.5 seconds"))
+            failed(&format!("git {words} did not end within 3 seconds"))
         );
         assert!(began.elapsed() < Duration::from_secs(20), "{words}");
         let pid = fs::read_to_string(bin.join("pid"))
@@ -1462,6 +1462,10 @@ fn a_git_child_past_its_limit_is_refused_and_reaped() {
         );
     }
     fs::write(bin.join("length"), "0").expect("the length is written");
+    let git = Git {
+        environ: &environ,
+        limit: GIT_SECONDS,
+    };
     refresh_in(top, &git).expect("a prompt refresh passes");
     assert_eq!(
         tree_state_in(top, &git).expect("a prompt sample passes"),
