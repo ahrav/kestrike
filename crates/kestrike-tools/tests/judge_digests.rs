@@ -957,11 +957,12 @@ fn each_digest_is_derived_again_from_the_checkout() {
 }
 
 #[test]
-fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
+fn the_table_names_the_nine_judges_with_ordered_paths_under_each() {
     assert_eq!(
         NAMES,
         [
             "acceptance",
+            "chaos_judges",
             "hardware_lane",
             "hit_gate",
             "measurement_frame",

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use super::super::evidence_support::{Run, object, scenario, told, value};
 use super::super::{INCOMPLETE, INVALID};
 use super::recorded_exit;

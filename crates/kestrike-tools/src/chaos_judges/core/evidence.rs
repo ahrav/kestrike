@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{File, FileType};
 use std::io;
-use std::os::fd::{AsFd as _, AsRawFd as _};
+use std::os::fd::AsFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ use crate::paths::{join, normalize, pure_os, split};
 use crate::python::hexdigest;
 use crate::text::text;
 
+use super::read::entry_of;
 use super::values::{cut, fault};
 use super::{
     Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse, read_regular,
@@ -81,10 +82,10 @@ fn kind(read: io::Result<FileType>) -> io::Result<Option<FileType>> {
 }
 
 /// `listed` gives each entry's name with its kind, read without following a link, in code point order
-/// of the names. It lists `/proc/self/fd/<descriptor>`, the directory that `directory` holds open, so
-/// it needs `/proc`.
+/// of the names. It lists the entry of `directory` under procfs (`entry_of`), the directory that
+/// `directory` holds open, so it needs `/proc`.
 fn listed(directory: &File) -> io::Result<Vec<(Text, Option<FileType>)>> {
-    let through = format!("/proc/self/fd/{}", directory.as_raw_fd());
+    let through = entry_of(directory.as_fd());
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(through)? {
         let entry = entry?;

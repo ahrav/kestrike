@@ -1,29 +1,36 @@
-//! The verdict forms, the ledger row readers and the value readers build on every target. The bounded
-//! file read, the evidence directory and the run record's checks open through `openat` and build on
-//! Linux.
+//! A read relative to an open directory, the evidence directory's listing and a receipt's creation use
+//! `read::entry_of`, the descriptor's entry under procfs, and fail if that entry is missing.
 
-#[cfg(target_os = "linux")]
 pub mod evidence;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(crate) mod evidence_support;
 pub mod forms;
-#[cfg(target_os = "linux")]
+pub mod invariant;
+pub mod judge;
+pub mod listing;
 pub mod read;
-#[cfg(target_os = "linux")]
+pub mod receipt;
 pub mod record;
+pub mod recorded;
 pub mod rows;
 pub mod values;
+#[cfg(test)]
+pub(crate) mod values_support;
+pub mod verdicts;
 
-#[cfg(target_os = "linux")]
 pub use evidence::Evidence;
 pub use forms::{
     BROKEN, Code, EVIDENCE_BYTES, HELD, INCOMPLETE, INVALID, LEDGER_BYTES, NESTING, OUTCOMES,
     ParseError, SOURCE_BYTES, Verdict, WALL_CLOCK_KEYS, finite, identity, nesting, parse,
     row_digest, rule_digest, same, stamp, warn, without_wall_clock,
 };
-#[cfg(target_os = "linux")]
+pub use invariant::{Invariant, Validity};
+pub use judge::{Family, Section, judge, rows_of};
+pub use listing::{Declared, Kinds, declaration, kinds};
 pub use read::{ReadError, read_regular};
-#[cfg(target_os = "linux")]
+pub use receipt::{Judged, Refused, Start, receipt_directory, receipt_for};
 pub use record::recorded_exit;
+pub use recorded::recorded;
 pub use rows::{distinct, minimum, scenario_counts, scenario_profiles};
-pub use values::{count, counted};
+pub use values::{Count, count, counted};
+pub use verdicts::{SWEEP_FLAGS, held_run, reached, trusted, validity, witnessed};

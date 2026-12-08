@@ -1,11 +1,11 @@
 use super::super::INVALID;
-use super::super::evidence_support::{object, told, value};
-use super::super::values::{count, counted, natural, total};
+use super::super::values::{Count, count, counted, natural, total};
+use super::super::values_support::{object, told, value};
 use super::{
     distinct, is_count_key, is_decimal, is_digest, is_name, minimum, scenario_counts,
     scenario_profiles,
 };
-use crate::json::Text;
+use crate::json::{Text, Value};
 
 #[test]
 fn a_name_is_lowercase_groups_joined_by_single_hyphens() {
@@ -39,12 +39,23 @@ fn a_name_is_lowercase_groups_joined_by_single_hyphens() {
 }
 
 #[test]
-fn a_count_is_an_integer_from_0_through_the_width_of_a_sweep_s_counts() {
-    assert_eq!(natural(&value("0")), Some(0));
-    assert_eq!(natural(&value("18446744073709551615")), Some(u64::MAX));
+fn a_count_is_an_integer_of_at_least_0_at_any_width() {
+    let read = |digits: &str| natural(&value(digits)).expect("a count");
+    assert_eq!(read("0"), Count::ZERO);
+    assert_eq!(read("18446744073709551615"), Count::from(u64::MAX));
+    let (past, far) = (read("18446744073709551616"), read(&"9".repeat(4300)));
+    assert_eq!(past.to_string(), "18446744073709551616");
+    assert_eq!((past.narrow(), read("7").narrow()), (None, Some(7)));
+    assert_eq!(
+        value("18446744073709551616"),
+        Value::Integer(past.integer())
+    );
+    let most = Count::from(u64::MAX);
+    assert!(most < past && past < far && past > u64::MAX);
+    assert!(past != u64::MAX && read("7") == 7 && read("7") < 8);
     for refused in [
-        "18446744073709551616",
         "-1",
+        "-18446744073709551616",
         "true",
         "1.0",
         "\"1\"",
@@ -56,7 +67,11 @@ fn a_count_is_an_integer_from_0_through_the_width_of_a_sweep_s_counts() {
     let what = Text::from("profile alpha");
     assert_eq!(
         count(&value(r#"{"runs": 7}"#), "runs", &what).map_err(|v| told(&v)),
-        Ok(7)
+        Ok(Count::from(7))
+    );
+    assert_eq!(
+        count(&value(r#"{"runs": 18446744073709551616}"#), "runs", &what).map_err(|v| told(&v)),
+        Ok(past.clone())
     );
     let sentences = [
         (
@@ -75,10 +90,6 @@ fn a_count_is_an_integer_from_0_through_the_width_of_a_sweep_s_counts() {
             r#"["runs"]"#,
             "profile alpha records runs as None, which is no count",
         ),
-        (
-            r#"{"runs": 18446744073709551616}"#,
-            "profile alpha records runs as 18446744073709551616, which is no count",
-        ),
     ];
     for (entry, sentence) in sentences {
         let refused = count(&value(entry), "runs", &what).expect_err("no count");
@@ -90,7 +101,73 @@ fn a_count_is_an_integer_from_0_through_the_width_of_a_sweep_s_counts() {
         told(&refused).1,
         "profile alpha records a rule as 'x', which is no count"
     );
-    assert_eq!(total([u64::MAX, u64::MAX, 2]), 2 * u128::from(u64::MAX) + 2);
+}
+
+#[test]
+fn a_sum_of_counts_is_exact_through_4300_digits_and_above_every_count_past_them() {
+    let read = |digits: &str| natural(&value(digits)).expect("a count");
+    let most = Count::from(u64::MAX);
+    let sum = total([&most, &most, &Count::from(2)]);
+    assert_eq!(sum.exact(), Some(&read("36893488147419103232")));
+    let seven = total([&Count::from(3), &Count::from(4)]);
+    assert_eq!(seven.exact(), Some(&Count::from(7)));
+    assert!(seven == Count::from(7) && seven > Count::from(6) && seven < Count::from(8));
+    assert!(seven != most && seven < most && sum > most);
+    assert_eq!(total([]).exact(), Some(&Count::ZERO));
+    let past = read("18446744073709551616");
+    assert_eq!(most.plus(&Count::from(1)).exact(), Some(&past));
+    let wide = read("100000000000000000000");
+    let mixed = total([&wide, &Count::from(5), &past, &most]);
+    assert_eq!(mixed.exact(), Some(&read("136893488147419103236")));
+    let last = read(&"9".repeat(4300));
+    let (held, over) = (last.plus(&Count::ZERO), last.plus(&Count::from(1)));
+    assert_eq!(held.exact(), Some(&last));
+    assert!(held == last && !(held > last) && !(held < last));
+    assert_eq!(over.exact(), None);
+    assert!(over > last && over != last && !(over < last));
+    assert_eq!(total([&wide, &last, &Count::from(1)]).exact(), None);
+    let capped = [&seven, &mixed, &held, &over].map(|sum| sum.capped());
+    assert_eq!(capped, [7, u64::MAX, u64::MAX, u64::MAX]);
+    assert_eq!(
+        [Count::from(9).capped(), most.capped(), past.capped()],
+        [9, u64::MAX, u64::MAX]
+    );
+    assert_eq!(mixed.printed().ok(), mixed.exact());
+    let fault = over.printed().expect_err("a sum past the digits");
+    let sentence = "judge fault: a sum of counts holds more than 4300 digits";
+    assert_eq!(told(&fault), (INVALID, sentence.to_owned()));
+}
+
+#[test]
+fn a_count_is_held_to_a_multiple_of_another_at_any_width() {
+    let read = |digits: &str| natural(&value(digits)).expect("a count");
+    let within = |count: &str, base: &str| read(count).at_most_times(&read(base), u32::MAX);
+    assert!(within("4294967295", "1") && !within("4294967296", "1"));
+    assert!(within("0", "0") && !within("1", "0"));
+    // 2^64 - 1 times 2^32 - 1 is 79228162495817593515539431425.
+    assert!(within(
+        "79228162495817593515539431425",
+        "18446744073709551615"
+    ));
+    assert!(!within(
+        "79228162495817593515539431426",
+        "18446744073709551615"
+    ));
+    // 2^64 times 2^32 - 1 is 79228162495817593519834398720.
+    assert!(within(
+        "79228162495817593519834398720",
+        "18446744073709551616"
+    ));
+    assert!(!within(
+        "79228162495817593519834398721",
+        "18446744073709551616"
+    ));
+    assert!(within("18446744073709551616", "18446744073709551616"));
+    assert!(!within("18446744073709551616", "4294967296"));
+    assert!(within("18446744073709551616", "4294967298"));
+    assert!(!within("18446744073709551616", "0"));
+    let last = "9".repeat(4300);
+    assert!(within(&last, &last) && !within(&last, &"9".repeat(4290)));
 }
 
 #[test]
@@ -101,14 +178,15 @@ fn a_minimum_is_an_integer_of_at_least_1() {
     );
     assert_eq!(
         minimum(&row, "threshold", "floor").map_err(|v| told(&v)),
-        Ok(1)
+        Ok(Count::from(1))
     );
     assert_eq!(
         minimum(&row, "threshold", "most").map_err(|v| told(&v)),
-        Ok(u64::MAX)
+        Ok(Count::from(u64::MAX))
     );
+    let past = minimum(&row, "threshold", "past").expect("a floor of 2^64");
+    assert_eq!(past.to_string(), "18446744073709551616");
     let refused = [
-        ("past", "18446744073709551616"),
         ("none", "0"),
         ("half", "0.5"),
         ("flag", "True"),
