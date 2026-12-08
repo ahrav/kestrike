@@ -26,18 +26,19 @@ otherwise, and overlays the carried paths with
 `git checkout HEAD_ID -- PATHS`, where HEAD_ID is the head's full commit ID, so
 the base leg's tree is the base commit plus exactly those files at the head's
 blobs. It runs the base leg, then, on a red base, the head leg in a detached
-worktree of the head. A leg is one run of `scripts/reproduce-test.py` in that
-leg's worktree by the `python3` that `PATH` names, with `--attempts 1`, an
-absolute `--artifacts` path and the same package, target, test ID, profile,
-watchdog and cargo, each value joined to its flag. The legs run a copy, in the
-temporary directory, of the runner and its selector as read from the
-checkout's `scripts/` at startup, written afresh before each leg into one
-`scripts` entry of the temporary directory that both legs share; an entry
-there that resolves to a directory, a link to one included, takes the copies
-in its target. The command
-judges the legs by its own rules for the runner's exit codes, verdict and
-`artifact:` line: the receipt's `tool` digests the executable that judges, and
-its `scripts` the bytes the legs ran. A `--cargo` path that holds a
+worktree of the head. A leg is one run of the tool `reproduce-test` in that
+leg's worktree, started as `/proc/self/exe WORKTREE reproduce-test`, the image
+of this command, with `--attempts 1`, an absolute `--artifacts` path and the
+same package, target, test ID, profile, watchdog and cargo, each value joined
+to its flag; a start that fails, as where `/proc` is not mounted, refuses the
+leg with `a leg could not run: ERROR`. Both Cargo starts of a leg take
+`--locked`, so a leg whose tree holds no `Cargo.lock`, or one that does not
+satisfy its manifests, ends with the runner's exit 2 as rejected input; a head
+that changes a manifest carries `Cargo.lock` among the carried paths. The
+command judges the legs by its own
+rules for the runner's exit codes, verdict and `artifact:` line: the
+receipt's `tool` digests the executable that judges, which is the image the
+legs run. A `--cargo` path that holds a
 directory part is made absolute against the invoking directory. Git runs with
 replace objects disabled and with inherited pathspec modes removed, and the
 worktree and overlay steps run with Git hooks disabled. Before each leg runs,
@@ -101,7 +102,6 @@ or `DIR/RUN/` under `--artifacts`, which this run creates; `RUN` is `local-`,
 the wall clock's whole seconds, `-` and the process ID. It holds each leg's
 runner artifact directory, unchanged, and `receipt.json`, which names both
 commits, each carried path with its blob ID at the head, the SHA-256 of the
-runner and its selector as read at startup under `scripts`, the SHA-256 of the
 tool's executable under `tool`, or null where `/proc/self/exe` cannot be read,
 each leg's `artifact.json` path and the SHA-256 of it and of each attempt
 output file taken after the leg ends, the leg's exit, verdict and wall time on
@@ -125,9 +125,8 @@ Exit 0 is proven, printed as `red-green: ID failed on BASE with "TEXT" and
 passed on HEAD` after `receipt.json` is written. Exit 1 is refused, printed as
 `red-green refused: REASON`; a build directory, a receipt directory or the
 run's directory under the temporary directory that cannot be created and a
-receipt that cannot be written are refusals. A runner
-file that cannot be read at startup, a Git that cannot start before the run
-directory exists, and any other failure outside these outcomes exit 1 with one
+receipt that cannot be written are refusals. A Git that cannot start before
+the run directory exists, and any other failure outside these outcomes exit 1 with one
 line `red-green: MESSAGE` on stderr. Result lines and the stderr lines that
 name a path escape control characters, and each stream is written as UTF-8.
 Exit 120 is a result or refusal line that cannot be written to stdout, with
@@ -188,7 +187,11 @@ the command reads the record between its steps and at pauses of at most 20 ms
 while it waits. On a signal before the legs end, the command sends a running
 runner SIGTERM, which stops the runner's supervised process group, waits for
 the runner to exit and both its streams to end, removes the worktrees and
-exits 128 plus the signal number with no result line and no `receipt.json`. A
+exits 128 plus the signal number with no result line and no `receipt.json`.
+Where the runner answers that SIGTERM with exit 2 and a verdict that opens
+with `rejected input: supervise: the group of`, its supervised group could
+not be stopped: the command removes the worktrees and exits 1 with the line
+`red-green: the runner could not stop its process group: VERDICT`. A
 Git step before the legs end, outside the steps named below, is killed on a
 signal. A signal that
 lands while the temporary directory, a worktree or the overlay is being

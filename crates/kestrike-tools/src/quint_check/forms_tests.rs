@@ -1,10 +1,16 @@
 //! Shared declarations bind the selected property, action count and scheduler to the same case.
 
-use super::{Case, CaseFields, Command, Expected, forms::*};
+use super::case_tests::{array, object, text};
+use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::{Case, CaseFields, Command, Expected, forms::*, recorded_tests};
 use crate::fixtures::case::{grouped, module, turned};
+use crate::json::Integer;
+use crate::paths::tests::Scratch;
 use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn family_templates_declare_the_exact_cases_in_recipe_order() {
@@ -168,4 +174,360 @@ fn family_argv_preserve_each_argument_and_its_order() {
         verify_argv(q, dir, None, "chosen", "safe", Some("recipe")),
         directed
     );
+}
+
+fn declared(name: &str) -> CaseFields {
+    CaseFields {
+        family: "f".into(),
+        invariant: Some("safety".into()),
+        ..CaseFields::new(name)
+    }
+}
+
+#[test]
+fn checked_lists_typecheck_safety_each_witness_then_each_run_pair() {
+    let runs: [Run; 1] = [(("two_steps", &["a", "b"]), "done")];
+    let mut expected = vec![
+        typecheck("f").unwrap(),
+        safety("f").unwrap(),
+        reach("f", "w1").unwrap(),
+        reach("f", "w0").unwrap(),
+        reach("f", "w1").unwrap(),
+    ];
+    expected.extend(directed("f", "f-run-two-steps", &["a", "b"], "done").unwrap());
+    assert_eq!(checked("f", ["w1", "w0", "w1"], &runs).unwrap(), expected);
+}
+
+#[test]
+fn a_mutant_joins_its_recipe_parts_and_bounds_at_their_length() {
+    let parts: [&[&str]; 3] = [&["a"], &[], &["b", "a"]];
+    let trace = Some(Integer::from(2usize));
+    let case = mutant(
+        "f",
+        "f-mutant-x".into(),
+        "Inv",
+        &parts,
+        ("old", "new"),
+        trace.clone(),
+    );
+    let mut f = declared("f-mutant-x");
+    f.invariant = Some("Inv".into());
+    f.expected = Expected::Violation;
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.settings.insert("BOUND".into(), "3".into());
+    f.mutations = vec![("old".into(), "new".into())];
+    f.trace = trace;
+    assert_eq!(case.unwrap().fields(), &f);
+}
+
+#[test]
+fn an_instance_frames_the_mutated_model_at_the_cases_bound_or_the_default() {
+    let dir = Scratch::new("forms-instance");
+    fs::write(dir.0.join("f.qnt"), "val a = 1\r\nval b = 2\r").unwrap();
+    let mut f = declared("f-run");
+    f.extra = "  val x = 1\n".into();
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.mutations = vec![("1\nval b = 2".into(), "1\nval b = 3".into())];
+    let recipe = ["a", "b", "a"];
+    let texts = |f: &CaseFields, frame: fn(Option<&[&str]>) -> String| {
+        instance(&Case::try_from(f.clone()).unwrap(), &dir.0, "f", "9", frame)
+    };
+    let model = ("f.qnt".to_string(), "val a = 1\nval b = 3\n".to_string());
+    type Frame = fn(Option<&[&str]>) -> String;
+    let frames: [(Frame, &str); 2] = [(grouped, "9"), (turned, "007")];
+    for (frame, bound) in frames {
+        if bound != "9" {
+            f.settings.insert("BOUND".into(), bound.into());
+        }
+        let extra = format!("  val x = 1\n{}", frame(Some(&recipe)));
+        let case = module("fCase", "f", &format!("BOUND = {bound}"), &extra);
+        let import = format!("  import f(BOUND = {bound}).* from \"./f\"\n");
+        assert_eq!(case.lines().nth(1), Some(import.trim_end()));
+        if bound == "007" {
+            assert!(case.contains("  import f(BOUND = 007).* from \"./f\"\n"));
+        }
+        assert_eq!(
+            texts(&f, frame).unwrap(),
+            [model.clone(), ("case.qnt".into(), case)]
+        );
+    }
+    f.mutations[0].0 = "val".into();
+    assert_eq!(
+        texts(&f, grouped).unwrap_err().to_string(),
+        "f-run: mutation target is not unique"
+    );
+    let absent = dir.0.join("absent");
+    let error = instance(&safety("f").unwrap(), &absent, "f", "9", grouped).unwrap_err();
+    let path = absent.join("f.qnt");
+    assert!(
+        error
+            .to_string()
+            .starts_with(&format!("{}: ", path.display()))
+    );
+}
+
+#[test]
+fn an_instance_reads_the_model_as_the_recorded_rows_give_it() {
+    let document = include_str!("burst_recorded.json");
+    let rows = recorded_tests::rows(document, "reads").unwrap();
+    assert_eq!(rows.len(), 2);
+    let case = safety("burst").unwrap();
+    let probes: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let field =
+                |key| super::case_tests::text(super::case_tests::object(row).get(key).unwrap());
+            let (label, hex, result) = (field("label"), field("model"), field("result"));
+            assert!(
+                matches!(result, "ok" | "UnicodeDecodeError"),
+                "{label}: result {result}"
+            );
+            assert!(
+                hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{label}: model {hex}"
+            );
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect();
+            (result, bytes, row)
+        })
+        .collect();
+    let mut results: Vec<_> = probes.iter().map(|(result, ..)| *result).collect();
+    results.sort_unstable();
+    assert_eq!(results, ["UnicodeDecodeError", "ok"]);
+    for (result, bytes, row) in probes {
+        let dir = Scratch::new("forms-reads");
+        let path = dir.0.join("burst.qnt");
+        fs::write(&path, bytes).unwrap();
+        let got = instance(&case, &dir.0, "burst", "6", grouped);
+        if result == "ok" {
+            let text = super::case_tests::object(row).get("text").unwrap();
+            assert_eq!(got.unwrap()[0].1, super::case_tests::text(text));
+        } else {
+            let error = got.unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("{}: ", path.display())),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_instance_argv_typechecks_the_model_or_verifies_the_invariant_of_the_case() {
+    let q = OsStr::new("quint");
+    let dir = Path::new("/evidence");
+    let argv = |f: CaseFields| instance_argv(&Case::try_from(f).unwrap(), q, dir, Some(1), "f");
+    assert_eq!(
+        argv(typecheck("f").unwrap().fields().clone()).unwrap(),
+        typecheck_argv(q, "f.qnt")
+    );
+    let plain = verify_argv(q, dir, Some(1), "fCase", "safety", None);
+    assert_eq!(argv(declared("f-safety")).unwrap(), plain);
+    let mut f = declared("f-run");
+    f.recipe = vec!["a".into()];
+    let stepped = verify_argv(q, dir, Some(1), "fCase", "safety", Some("recipe"));
+    assert_eq!(argv(f).unwrap(), stepped);
+    for command in [Command::Simulate, Command::Replay] {
+        let mut f = declared("f-other");
+        f.command = command;
+        assert_eq!(argv(f.clone()).unwrap(), plain);
+        f.invariant = None;
+        assert_eq!(
+            argv(f.clone()).unwrap_err().to_string(),
+            "f-other: the f command needs an invariant"
+        );
+        f.step = Some("next".into());
+        assert_eq!(
+            argv(f).unwrap_err().to_string(),
+            "f-other: the f command needs an invariant"
+        );
+    }
+    let mut f = declared("f-live");
+    f.invariant = None;
+    f.temporal = Some("live".into());
+    assert_eq!(
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command needs an invariant"
+    );
+    f.step = Some(String::new());
+    assert_eq!(
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command needs an invariant"
+    );
+    f.step = Some("next".into());
+    assert_eq!(
+        argv(f.clone()).unwrap_err().to_string(),
+        "f-live: the f command drops the case's step next"
+    );
+    f.family = "burst".into();
+    assert_eq!(
+        super::DISPATCH
+            .command(&Case::try_from(f).unwrap(), q, dir, Some(1), None)
+            .unwrap_err()
+            .to_string(),
+        "f-live: the burst command drops the case's step next"
+    );
+}
+
+#[test]
+fn model_witnesses_lists_the_text_s_witnesses_and_refuses_no_text() {
+    assert_eq!(
+        model_witnesses("f", Some("  val witnessB = 1\n  val witnessA = 2\n"))
+            .unwrap()
+            .collect::<Vec<_>>(),
+        ["witnessB", "witnessA"]
+    );
+    assert_eq!(model_witnesses("f", Some("")).unwrap().count(), 0);
+    assert_eq!(
+        model_witnesses("f", None).err().unwrap().to_string(),
+        "f: the cases need the model's text"
+    );
+}
+
+#[test]
+fn framed_imports_the_model_with_the_given_bindings_behind_the_mutations() {
+    let dir = Scratch::new("forms-framed");
+    fs::write(dir.0.join("f.qnt"), "val a = 1\r\n").unwrap();
+    let mut f = declared("f-run");
+    f.extra = "  val x = 1\n".into();
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.mutations = vec![("a = 1".into(), "a = 2".into())];
+    f.settings.insert("BOUND".into(), "3".into());
+    let case = Case::try_from(f).unwrap();
+    let bindings = "BOUND = 3, VOLUME = 315";
+    let extra = format!("  val x = 1\n{}", grouped(Some(&["a", "b", "a"])));
+    assert_eq!(
+        framed(&case, &dir.0, "f", bindings, grouped).unwrap(),
+        [
+            ("f.qnt".into(), "val a = 2\n".into()),
+            ("case.qnt".into(), module("fCase", "f", bindings, &extra)),
+        ]
+    );
+    assert_eq!(
+        instance(&case, &dir.0, "f", "9", grouped).unwrap(),
+        framed(&case, &dir.0, "f", "BOUND = 3", grouped).unwrap()
+    );
+}
+
+#[test]
+fn bindings_keep_the_constants_order_with_settings_in_place_and_unknown_settings_behind() {
+    let mut f = declared("f-run");
+    f.settings.insert("NEW".into(), "7".into());
+    f.settings.insert("LIMIT".into(), "1".into());
+    let case = Case::try_from(f).unwrap();
+    let constants = [("BOUND", "8"), ("LIMIT", "2"), ("LEASES", "3")];
+    assert_eq!(
+        bindings(&constants, &case),
+        "BOUND = 8, LIMIT = 1, LEASES = 3, NEW = 7"
+    );
+    assert_eq!(setting(&case, "LIMIT", "2"), "1");
+    assert_eq!(setting(&case, "BOUND", "8"), "8");
+    assert_eq!(bindings(&[], &safety("f").unwrap()), "");
+}
+
+#[test]
+fn settled_inserts_in_place_or_behind() {
+    let mutant = mutant("f", "f-mutant-I".into(), "I", &[&["a"]], ("x", "y"), None).unwrap();
+    let joined = settled(mutant, &[("VOLUME", "315"), ("BOUND", "4")]).unwrap();
+    assert_eq!(
+        joined.fields().settings.entries(),
+        [
+            ("BOUND".to_string(), "4".to_string()),
+            ("VOLUME".into(), "315".into())
+        ]
+    );
+    let mut f = declared("f-typecheck");
+    f.command = Command::Typecheck;
+    let typecheck = Case::try_from(f).unwrap();
+    assert_eq!(settled(typecheck.clone(), &[]).unwrap(), typecheck);
+}
+
+pub(super) fn checkout_quint() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+pub(super) fn probe_unbound_replay(name: &str) {
+    let quint = checkout_quint();
+    let safety = safety(name).unwrap();
+    let entry = super::DISPATCH.family_checks(&safety).unwrap();
+    assert!(matches!(entry.binds_traces, super::Traces::None), "{name}");
+    let wanted = super::DISPATCH.inputs(&safety, &quint).unwrap();
+    let named = |case: &str, command| {
+        let mut f = safety.fields().clone();
+        f.name = case.into();
+        f.command = command;
+        Case::try_from(f).unwrap()
+    };
+    let replay = named(&format!("{name}-replay"), Command::Replay);
+    let reserved = named(DETECT_WITNESS_REPLAY, Command::Tlc);
+    for case in [&replay, &reserved] {
+        let got = super::DISPATCH.inputs(case, &quint).unwrap();
+        assert_eq!(got, wanted, "{name}");
+    }
+    let dir = Scratch::new("unbound-replay");
+    let model = dir.0.join(format!("{name}.qnt"));
+    let refused = || {
+        let error = super::DISPATCH.inputs(&replay, &dir.0).unwrap_err();
+        let error = error.to_string();
+        let prefix = format!("{}: ", model.display());
+        assert!(error.starts_with(&prefix), "{name}: {error}");
+    };
+    refused();
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&model)
+        .unwrap()
+        .write_all(b"module m {\xff}\n")
+        .unwrap();
+    refused();
+    fs::write(
+        &model,
+        format!("module {name} {{\r\n  val probe = 1\r\n}}\r\n"),
+    )
+    .unwrap();
+    let text = format!("module {name} {{\n  val probe = 1\n}}\n");
+    assert_eq!(
+        super::DISPATCH.inputs(&replay, &dir.0).unwrap(),
+        [(format!("{name}.qnt"), text), wanted[1].clone()],
+        "{name}"
+    );
+}
+
+pub(super) fn probe_unbound_argv(document: &str, name: &str) {
+    let entry = super::DISPATCH
+        .family_checks(&safety(name).unwrap())
+        .unwrap();
+    let inputs = recorded_tests::rows(document, "inputs").unwrap();
+    let loaded = super::DISPATCH.load_cases(&checkout_quint()).unwrap();
+    let cases: Vec<_> = loaded
+        .cases()
+        .iter()
+        .filter(|c| c.fields().family == name)
+        .collect();
+    assert_eq!(cases.len(), inputs.len(), "{name}");
+    let (program, directory) = (OsStr::new("/opt/q"), Path::new("/run/x"));
+    for (case, row) in cases.into_iter().zip(&inputs) {
+        let n = &case.fields().name;
+        assert_eq!(text(object(row).get("name").unwrap()), n, "{name}");
+        let recorded = array(object(row).get("argv").unwrap());
+        for (port, endpoint) in [(Some(4242), "127.0.0.1:4242"), (None, "127.0.0.1:None")] {
+            let wanted: Vec<OsString> = recorded
+                .iter()
+                .enumerate()
+                .map(|(at, word)| match (at, text(word)) {
+                    (0, _) => "/opt/q".into(),
+                    (_, "/evidence/tlc.json") => "/run/x/tlc.json".into(),
+                    (_, "127.0.0.1:9999") => endpoint.into(),
+                    (_, word) => word.into(),
+                })
+                .collect();
+            let through = loaded.command(case, program, directory, port).unwrap();
+            assert_eq!(through, wanted, "{n}");
+            let own = (entry.argv)(case, program, directory, port, None).unwrap();
+            assert_eq!(own, wanted, "{n}");
+        }
+    }
 }

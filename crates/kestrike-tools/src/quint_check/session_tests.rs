@@ -149,7 +149,10 @@ fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_mode
         std::io::stderr(),
     );
     let mut notices = Vec::new();
-    compare(b"  val witnessOther = true\r\n", &mut notices);
+    compare(
+        b"  val witnessOther = true\r\n  action step = any {\r\n    a,\r\n  }\r\n",
+        &mut notices,
+    );
     let mut expected = Vec::new();
     for f in rows("cases").iter().map(fields) {
         if f.name == "simulation" {
@@ -443,7 +446,7 @@ fn a_different_recorded_row_fails_the_comparison() {
 fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     let dir = Scratch::new("session-witness");
     let path = dir.0.join("session.qnt");
-    let raw = "  val witness² = 1\r\n  val witness = 2\r  val witnessα = 3\r\n  val witnessá = 4\n   val witnessExtra = 5\n  val witness² = 6\n  val witness\u{870} = 7";
+    let raw = "  val witness² = 1\r\n  val witness = 2\r  val witnessα = 3\r\n  val witnessá = 4\n   val witnessExtra = 5\n  val witness² = 6\n  val witness\u{870} = 7\n  action step = any {\n    a,\n  }\n";
     fs::write(&path, raw).unwrap();
     let family = session_dispatch();
     let loaded = family.load_cases(&dir.0).unwrap();
@@ -480,6 +483,27 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
             .to_string(),
         "session.qnt: witness model is required"
     );
+}
+
+#[test]
+fn a_session_model_without_a_step_block_lists_no_case() {
+    let dir = Scratch::new("session-step");
+    let path = dir.0.join("session.qnt");
+    let witnesses = "  val witnessHello = 1\n";
+    let session = session_dispatch();
+    fs::write(&path, witnesses).unwrap();
+    let sentence = "the model has no `step` action";
+    assert_eq!(session.cases(&dir.0).unwrap_err().to_string(), sentence);
+    assert_eq!(
+        session.load_cases(&dir.0).err().unwrap().to_string(),
+        sentence
+    );
+    fs::write(
+        &path,
+        format!("{witnesses}  action step = any {{\n    a,\n  }}\n"),
+    )
+    .unwrap();
+    assert!(!session.cases(&dir.0).unwrap().is_empty());
 }
 
 #[test]

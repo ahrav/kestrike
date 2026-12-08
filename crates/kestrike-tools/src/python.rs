@@ -355,6 +355,23 @@ fn push_value_repr(value: &Value, out: &mut String) {
     }
 }
 
+/// The code points that Python 3.9's `repr` escapes as unassigned: those Unicode 13.0 had not
+/// assigned, and the noncharacters.
+static UNASSIGNED: LazyLock<Class> = LazyLock::new(|| Class::new(r"[\p{Cn}\P{age:13.0}]"));
+
+/// `value` as Python 3.9's `repr` writes it: [`repr`] with each [`UNASSIGNED`] code point
+/// written as its `\u` or `\U` escape.
+pub fn repr_3_9(value: &Value) -> String {
+    repr(value)
+        .chars()
+        .map(|c| match u32::from(c) {
+            _ if !UNASSIGNED.contains(c) => c.to_string(),
+            code @ ..=0xFFFF => format!("\\u{code:04x}"),
+            code => format!("\\U{code:08x}"),
+        })
+        .collect()
+}
+
 /// `type_name` is the name Python gives the type of the value, `type(value).__name__`: `dict`, `list`,
 /// `str`, `int`, `float`, `bool` or `NoneType`.
 pub fn type_name(value: &Value) -> &'static str {

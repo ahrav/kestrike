@@ -2,12 +2,112 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use crate::process::{Environment, exec_last};
+use crate::json::{self, Value};
+use crate::process::{Environment, Interrupt, captured_within, exec_last, exit_code};
 
 /// The script, as a path below the checkout's top.
 const SCRIPT: &str = "quint/check.py";
+
+/// The program `python3 -c` runs with the script's path as `sys.argv[1]`. It writes one JSON object:
+/// `cases`, each case's fields in the order of `dataclasses.fields(Case)`, then `inputs`, the script's
+/// `inputs(case, source)`, and `module`, the projection module of a join case other than its
+/// typecheck and null otherwise; or `refused`, the text of the `ValueError` that `cases()`, `inputs`
+/// or `projection` raised. `@dataclass` reads the module from `sys.modules` to resolve the
+/// annotations of `Case`, so the program registers `check` in `sys.modules` before executing
+/// `check`.
+const CASES: &str = "\
+import dataclasses, importlib.util, json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('check', path)
+check = sys.modules['check'] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+source = path.resolve().parent
+names = [field.name for field in dataclasses.fields(check.Case)]
+def listed(case):
+    projected = case.family == 'join' and case.command != 'typecheck'
+    module = check.join_checks.projection(case)[1]['module'] if projected else None
+    fields = {name: getattr(case, name) for name in names}
+    return {**fields, 'inputs': check.inputs(case, source), 'module': module}
+try:
+    made = [listed(case) for case in check.cases()]
+except ValueError as error:
+    json.dump({'refused': str(error)}, sys.stdout)
+else:
+    json.dump({'cases': made}, sys.stdout)
+";
+
+/// The timeout `captured_within` enforces on the child of [`made`].
+const LISTING: Duration = Duration::from_secs(120);
+
+/// What the script's `cases()` gave.
+#[derive(Debug)]
+pub enum Made {
+    /// Every case in the script's order, an object of the fields of the script's `Case`, `inputs`
+    /// and `module`.
+    Cases(Vec<Value>),
+    /// `str(error)` of the `ValueError` that `cases()` raised.
+    Refused(String),
+}
+
+/// `made` starts `python3 -I -B -c` with [`CASES`] and `<top>/quint/check.py`, once, and copies the
+/// child's standard error to this process's standard error.
+///
+/// # Errors
+///
+/// `made` returns a one-line error if starting, reading or waiting for the child fails, if the child
+/// exceeds [`LISTING`] or exits unsuccessfully, or if its output is not a JSON object whose one member
+/// is `cases` with an array or `refused` with a text.
+pub fn made(top: &Path) -> Result<Made, String> {
+    let mut command = Command::new("python3");
+    command
+        .args(["-I", "-B", "-c", CASES])
+        .arg(top.join(SCRIPT))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    exec_last(&mut command, Environment::Inherited)
+        .map_err(|error| format!("python3 cannot be started: {error}"))?;
+    let child = command
+        .spawn()
+        .map_err(|error| format!("python3 cannot be started: {error}"))?;
+    let output = match captured_within(child, LISTING, &Interrupt::new()) {
+        Ok(Ok(Some(output))) => output,
+        Ok(Ok(None)) => {
+            return Err(format!(
+                "the script's cases took more than {} seconds",
+                LISTING.as_secs()
+            ));
+        }
+        Ok(Err(error)) => return Err(format!("the script's cases cannot be read: {error}")),
+        Err(stop) => return Err(format!("the listing stopped on signal {}", stop.0)),
+    };
+    let _ = io::stderr().write_all(&output.stderr);
+    if !output.status.success() {
+        return Err(format!(
+            "the script's cases end with exit {}",
+            exit_code(output.status)
+        ));
+    }
+    let unlisted = || "the script's cases are no listing".to_owned();
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| unlisted())?;
+    let Ok(Value::Object(listing)) = json::parse_unique(text) else {
+        return Err(unlisted());
+    };
+    let mut members = listing.into_members();
+    match (members.next(), members.next()) {
+        (Some((key, Value::Array(cases))), None) if key.to_str() == Some("cases") => {
+            Ok(Made::Cases(cases))
+        }
+        (Some((key, Value::String(sentence))), None) if key.to_str() == Some("refused") => sentence
+            .to_str()
+            .map(|sentence| Made::Refused(sentence.to_owned()))
+            .ok_or_else(unlisted),
+        _ => Err(unlisted()),
+    }
+}
 
 // `run` starts the script for every case, so it requires an empty `RUN_TABLE`.
 const _: () = assert!(
