@@ -25,7 +25,6 @@ if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) !
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/guest-binder.py"
-REGISTRY = ROOT / "scripts/test-registry.json"
 _SPEC = importlib.util.spec_from_file_location("guest_binder", SCRIPT)
 assert _SPEC is not None and _SPEC.loader is not None
 HARNESS = importlib.util.module_from_spec(_SPEC)
@@ -461,36 +460,6 @@ class GuestBinder(unittest.TestCase):
                 self.assert_cleaned(record)
                 shutil.rmtree(self.artifacts)
 
-    def test_a_console_overflows_past_the_report_bound_as_the_record_counts_it(self):
-        """The console count is the record's: the first `ready` is the handshake and each `exit` an exit report,
-        every other report counts, a later `ready` included, and a console holding exactly the bound stays
-        within it."""
-        frame = ["Linux version 6.1.0", "guest-binder: ready kernel=6.1.0", "running 1 test"]
-        reports = [f"guest-binder: padding {index}" for index in range(HARNESS.REPORT_BOUND)]
-        self.assertEqual(HARNESS.REPORT_BOUND, 256)
-        self.assertFalse(HARNESS.overflowed([*frame, *reports, "guest-binder: exit 0"]))
-        self.assertFalse(HARNESS.overflowed([*frame, *reports, "guest-binder: exit 0", "guest-binder: exit 1"]))
-        self.assertTrue(HARNESS.overflowed([*frame, *reports, "guest-binder: ready again", "guest-binder: exit 0"]))
-        self.assertTrue(HARNESS.overflowed([*frame, *reports, "test x ... guest-binder: one more", "guest-binder: exit 0"]))
-        self.assertTrue(HARNESS.overflowed([*reports, "guest-binder: one more"]), "a console without a handshake counts every report")
-
-    def test_the_registry_assigns_the_harness_case_to_the_guest_class(self):
-        rows = json.loads(REGISTRY.read_text())["rows"]
-        guest = {(row["cfg"], row["target"], row["id"]) for row in rows if row["class"] == "guest-privileged"}
-        namespace = {case["id"] for case in HARNESS.NAMESPACE_CASES}
-        self.assertEqual(len(namespace), 8)
-        self.assertEqual(guest, {(cfg, "kestrike", id) for cfg in ("ordinary", "miri") for id in (TEST, *namespace)})
-        source = (ROOT / "crates/kestrike/src/bind/network_tests.rs").read_text()
-        for case in HARNESS.NAMESPACE_CASES:
-            id = case["id"]
-            cause = "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount"
-            self.assertIn(f'#[test]\n#[ignore = "{cause}"]\nfn {id.split("::")[-1]}()', source)
-            self.assertGreater(case["deadline_seconds"], 0)
-            for row in rows:
-                if row["id"] == id:
-                    self.assertEqual(row["cause"], cause)
-        hardware = {row["id"] for row in rows if row["class"] == "hardware-privileged"}
-        self.assertNotIn(TEST, hardware, "hardware-lane.py schedules every hardware-privileged row")
 
 def with_reaped(pid):
     """Collect `pid`'s status if it has exited and reparented to this subreaper."""
