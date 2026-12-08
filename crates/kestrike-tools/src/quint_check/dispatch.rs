@@ -203,7 +203,13 @@ impl Dispatch {
             };
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
-        if f.command == Command::Replay && f.name == DETECT_WITNESS_REPLAY {
+        if f.command == Command::Replay
+            && f.name == DETECT_WITNESS_REPLAY
+            && !matches!(
+                (f.family.as_str(), family.binds_traces),
+                ("detect", Traces::Bound(_))
+            )
+        {
             return Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
                 f.name, f.family
