@@ -125,9 +125,18 @@ pub(super) fn read_text(path: &Path) -> Result<String, Unread> {
             Some(_) if (0xc2..=0xf4).contains(&byte) => "invalid continuation byte",
             Some(_) => "invalid start byte",
         };
-        Unread::Decode(format!(
-            "'utf-8' codec can't decode byte {byte:#04x} in position {at}: {reason}"
-        ))
+        let span = error
+            .utf8_error()
+            .error_len()
+            .unwrap_or(error.as_bytes().len() - at);
+        Unread::Decode(if span > 1 {
+            format!(
+                "'utf-8' codec can't decode bytes in position {at}-{}: {reason}",
+                at + span - 1
+            )
+        } else {
+            format!("'utf-8' codec can't decode byte {byte:#04x} in position {at}: {reason}")
+        })
     })?;
     Ok(newlines(text))
 }
