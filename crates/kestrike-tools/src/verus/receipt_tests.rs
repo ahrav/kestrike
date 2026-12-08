@@ -741,6 +741,52 @@ fn judge_without_a_revision_takes_the_commit_head_names() {
     assert_eq!(utf8(at(&receipt, "revision")), head.trim());
 }
 
+/// With `--revision ""` and a stand-in `git` that exits 128, the byte 0xff on Git's standard error
+/// ends `judge` with exit 1, one line on standard error and neither document; ASCII on Git's standard
+/// error gives `credited: true` in `report.json` and `revision: null` in `receipt.json`.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_undecodable_git_stream_ends_judge_with_exit_1_and_no_document() {
+    use std::os::unix::fs::DirBuilderExt;
+    let args = ["judge", "--evidence", "{evidence}", "--revision", ""];
+    for (written, exit) in [(r"\377", 1), ("fatal: not a repository\\n", 0)] {
+        let placed = placed(row("credit-complete-run"));
+        let bin = placed.top().parent().expect("a parent").join("bin");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&bin)
+            .expect("the stand-in's directory is made");
+        crate::fixtures::tests::script(
+            &bin.join("git"),
+            &format!("#!/bin/sh\nprintf '{written}' >&2\nexit 128\n"),
+        );
+        let mut path = bin.into_os_string();
+        path.push(":/usr/bin:/bin");
+        let environ: Environ = vec![("PATH".into(), path)];
+        let ended = ran(&placed, &args, &environ);
+        assert_eq!(ended.exit, exit, "{written}: {}", ended.stderr);
+        let standing = |name: &str| fs::symlink_metadata(placed.evidence().join(name)).is_ok();
+        if exit == 1 {
+            assert!(
+                ended
+                    .stderr
+                    .starts_with("judge-verus: Git's standard error does not decode as UTF-8: ")
+                    && ended.stderr.matches('\n').count() == 1,
+                "{}",
+                ended.stderr
+            );
+            assert_eq!(ended.stdout, "");
+            assert!(!standing("report.json") && !standing("receipt.json"));
+        } else {
+            assert_eq!(ended.stderr, "");
+            let report = parsed(&document(&placed, "report.json").expect("written"));
+            assert_eq!(json::line(at(&report, "credited")), "true");
+            let receipt = parsed(&document(&placed, "receipt.json").expect("written"));
+            assert_eq!(json::line(at(&receipt, "revision")), "null");
+        }
+    }
+}
+
 /// A credited run with a declared source outside the top ends `derive` with exit 2 and `judge` with
 /// exit 1, each with one line; a dependency name that holds a NUL ends both with exit 1.
 #[cfg(target_os = "linux")]

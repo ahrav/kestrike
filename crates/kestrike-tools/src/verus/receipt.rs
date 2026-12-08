@@ -447,7 +447,9 @@ fn derived(
 ///
 /// # Errors
 ///
-/// `revision_of` returns a tool failure where SIGCHLD is ignored or Git does not start.
+/// `revision_of` returns a tool failure where SIGCHLD is ignored or Git does not start, and
+/// [`Error::Value`] naming the stream where Git's standard output or standard error is not UTF-8,
+/// whatever Git's exit.
 #[cfg(target_os = "linux")]
 fn revision_of(top: &Path, environ: &Environ) -> Result<Value, Error> {
     crate::process::refuse_ignored_sigchld().map_err(tool_failure)?;
@@ -460,7 +462,15 @@ fn revision_of(top: &Path, environ: &Environ) -> Result<Value, Error> {
         OsStr::new("HEAD^{commit}"),
     ];
     let ran = git::output(environ, &args).map_err(|error| tool_failure(error.to_string()))?;
-    let printed = String::from_utf8_lossy(&ran.stdout);
+    let decoded = |stream: &str, bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|error| {
+                Error::Value(format!("Git's {stream} does not decode as UTF-8: {error}"))
+            })
+    };
+    let printed = decoded("standard output", &ran.stdout)?;
+    decoded("standard error", &ran.stderr)?;
     let revision = printed.trim();
     Ok(if ran.status.success() && git::is_object_id(revision) {
         text(revision)
