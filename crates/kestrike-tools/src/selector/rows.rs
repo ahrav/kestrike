@@ -27,7 +27,9 @@
 //! `member` pattern without a capturing group are faults where the row has a line to search. The gap
 //! list of the census line is JSON as [`json::parse`] reads it: nesting past [`json::MAX_DEPTH`] and
 //! an integer of more than [`json::MAX_INTEGER_DIGITS`] digits make the list unreadable, which the
-//! reason writes as `None`.
+//! reason writes as `None`. A reason writes a test, a pattern, a member name and the gap list as
+//! [`python::repr`] writes them, with a code point that Unicode 13.0 leaves unassigned written as it
+//! is.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
