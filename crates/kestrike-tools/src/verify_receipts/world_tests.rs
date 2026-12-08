@@ -15,12 +15,12 @@ use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::Text;
 use crate::production_text::closing;
 
-const WORLD_TESTS: &str = "crates/kestrike/src/net/world_tests";
+pub(super) const WORLD_TESTS: &str = "crates/kestrike/src/net/world_tests";
 
 static TEXT_ARRAY: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"const ({WORD}+): &\[&str\] = &\[")));
 
-fn starts_word(masked: &str, at: usize) -> bool {
+pub(super) fn starts_word(masked: &str, at: usize) -> bool {
     !masked[..at].chars().next_back().is_some_and(is_word)
 }
 
@@ -28,7 +28,7 @@ fn starts_word(masked: &str, at: usize) -> bool {
 /// that ends each match of `pattern` in `masked` and the `]` that closes it. A match that starts
 /// behind a word character and a bracket that never closes give no span, and a later array of one
 /// name replaces the earlier one.
-fn array_bodies<'a>(masked: &'a str, pattern: &Regex) -> HashMap<&'a str, Range<usize>> {
+pub(super) fn array_bodies<'a>(masked: &'a str, pattern: &Regex) -> HashMap<&'a str, Range<usize>> {
     let mut bodies = HashMap::new();
     for found in pattern.captures_iter(masked) {
         let (whole, name) = (found.get_match(), found.get(1).expect("group 1"));
@@ -55,7 +55,7 @@ fn array_bodies<'a>(masked: &'a str, pattern: &Regex) -> HashMap<&'a str, Range<
 /// `masked` to the offset [`closing`] returns for that `{`, or the empty text. A header starts a
 /// line with optional blanks and an optional `pub` visibility, names `fn <name>` ahead of a
 /// non-word character, and reaches its `{` before any `;`.
-fn fn_body<'a>(masked: &'a str, name: &str) -> &'a str {
+pub(super) fn fn_body<'a>(masked: &'a str, name: &str) -> &'a str {
     let header = compiled(&format!(
         r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?fn {}",
         regex::escape(name)
