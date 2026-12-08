@@ -496,6 +496,11 @@ fn cases_builds_from_the_rows_it_is_given() {
     let drops = |m: &&mut ModelMutant| m.name() == "restart-drops-report-2";
     let dropped = mutants.iter_mut().find(drops).unwrap();
     *dropped = mutant(dropped.name(), dropped.invariant(), MADE);
+    const READ: &[Replacement] = &[("read old", "read new"), ("read second", "read third")];
+    let read: Vec<(String, String)> = READ.iter().copied().map(edit).collect();
+    let activates = |m: &&mut ModelMutant| m.name() == "target-activates-on-read";
+    let on_read = mutants.iter_mut().find(activates).unwrap();
+    *on_read = mutant(on_read.name(), on_read.invariant(), READ);
     let built = cases(&runs, &edits, &mutants).unwrap();
     let named = |cases: &'_ [Case], name: &str| -> crate::quint_check::CaseFields {
         let case = cases.iter().find(|c| c.fields().name == name);
@@ -512,6 +517,28 @@ fn cases_builds_from_the_rows_it_is_given() {
     let keeps = "tenure-run-midTenureResetUnregisters-keeps-registration";
     assert!(named(&built, keeps).extra.ends_with(" implies (madeEnd)\n"));
     assert!(!named(&ALL, keeps).extra.contains("madeEnd"));
+    let serves = "tenure-mutant-handoff-target-serves-on-read";
+    let confirmed = CONFIRMED.replace("rec.e == q.n + 1))\n", "rec.e == q.n))\n");
+    assert_ne!(confirmed, CONFIRMED);
+    let supplied = [
+        ("tenure-mutant-target-activates-on-read", read.clone()),
+        (
+            "tenure-run-armPreemptsBeforeBump",
+            vec![edit(EMAX_FOUR), read[0].clone(), edit(ON_READ)],
+        ),
+        (
+            serves,
+            vec![
+                read[0].clone(),
+                edit(ON_READ),
+                (CONFIRMED.to_owned(), confirmed),
+            ],
+        ),
+    ];
+    for (name, mutations) in &supplied {
+        assert_eq!(named(&built, name).mutations, *mutations, "{name}");
+        assert_ne!(named(&ALL, name).mutations, *mutations, "{name}");
+    }
 }
 
 #[test]
