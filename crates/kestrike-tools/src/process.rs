@@ -51,7 +51,6 @@
 //!
 //! A start without a hook that hands in the child's environment and names its program by a bare
 //! name goes through [`spawned`]: the starts of `git::spawned` and the measurement frame's runner.
-//! On Linux, `fixtures::quint` resolves bare program names using [`spawned`]'s `PATH` rules.
 //! It tries the same candidate paths in the same order by one start of the standard library each,
 //! so a program is found by one spelling of its path behind a hook and through `spawned`, on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
