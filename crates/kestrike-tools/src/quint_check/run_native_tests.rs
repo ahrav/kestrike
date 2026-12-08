@@ -243,7 +243,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "keyops-replay",
     "keyops-safety",
     "keyops-typecheck",
-    "loss-replay",
     "malformed-trace",
     "mint-safety",
     "mint-typecheck",

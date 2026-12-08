@@ -224,25 +224,6 @@ fn loss_replay_detects_a_changed_expected_verdict_after_native_execution() {
 }
 
 #[test]
-fn loss_native_cases_match_frozen_python_through_the_fixture_binding_boundary() {
-    let (mut passed, mut refused) = (0, 0);
-    let result = replay(DOCUMENT, |doc, row, case, loaded, source| {
-        let (end, evidence) = native(doc, row, case, loaded, source);
-        if case.fields().name == "loss-replay" && string(row, "label") != Some("replay-setting") {
-            assert_eq!(
-                end,
-                End::Failed("loss-replay: the loss replay requires committed traces".into())
-            );
-            assert!(evidence.made && evidence.files.is_empty());
-            assert!(evidence.stdout.is_empty() && evidence.stderr.is_empty());
-            return None;
-        }
-        match end {
-            End::Passed(_) => passed += 1,
-            _ => refused += 1,
-        }
-        Some((end, evidence))
-    });
-    assert_eq!(result, Err("executed 183 of 195 loss rows".into()));
-    assert_eq!((passed, refused), (157, 26));
+fn loss_native_cases_match_frozen_python_verdicts_and_files() {
+    assert_eq!(replay(DOCUMENT, run), Ok((ROWS, 159, 36)));
 }
