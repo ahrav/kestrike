@@ -678,8 +678,8 @@ fn each_recorded_row_stands_under_one_rule() {
     let counted = |function: &str, rule_of: fn(&Value) -> &'static str| {
         rows(function).iter().map(rule_of).count()
     };
-    assert_eq!(counted("check_inventory", check_rule), 408);
-    assert_eq!(counted("declare", declare_rule), 97);
+    assert_eq!(counted("check_inventory", check_rule), 409);
+    assert_eq!(counted("declare", declare_rule), 98);
     assert_eq!(counted("load_inventory", load_rule), 52);
     assert_eq!(counted("cited_tests", cited_rule), 11);
 }
@@ -817,12 +817,12 @@ fn a_count_the_matcher_refuses_is_the_row_s_problem() {
 
 #[test]
 fn an_inventory_that_keeps_each_rule_has_no_problem() {
-    assert_eq!(checks("passes"), 47);
+    assert_eq!(checks("passes"), 48);
 }
 
 #[test]
 fn a_declaration_holds_the_registry_s_ignores_and_the_catalog_s_tests() {
-    assert_eq!(declares("declared"), 22);
+    assert_eq!(declares("declared"), 23);
 }
 
 #[test]
