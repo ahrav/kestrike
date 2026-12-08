@@ -13,6 +13,7 @@ pub const RUN_TABLE: &[&str] = &[
     "prefix",
     "preserve",
     "put",
+    "read",
     "visit",
 ];
 
