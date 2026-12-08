@@ -338,6 +338,53 @@ fn a_member_left_behind_a_reaped_leader_is_still_ended() {
     }
 }
 
+/// To record a drain's reads between its waits, a `read` call directly from `drain_group` with
+/// `BASHPID == $$` appends `read` to `evidence/turns` before it runs the builtin, and a `sleep`
+/// call directly from `drain_group` with `BASHPID == $$` appends `wait` and returns at once.
+/// Bash performs a call's redirections before it starts the function, so the log holds a `read`
+/// only for a call whose record opened. A background `sleep` replaces its subshell with the
+/// host's `sleep`.
+const TURNS: &str = concat!(
+    "read() { [ \"${FUNCNAME[1]-}\" != drain_group ] || [ \"$BASHPID\" != \"$$\" ] || ",
+    "echo read >> \"$EVIDENCE/turns\"; builtin read \"$@\"; }\n",
+    "sleep() { if [ \"$BASHPID\" != \"$$\" ]; then exec sleep \"$@\"; ",
+    "elif [ \"${FUNCNAME[1]-}\" = drain_group ]; then echo wait >> \"$EVIDENCE/turns\"; ",
+    "else command sleep \"$@\"; fi; }\n",
+);
+
+/// The member ignores `TERM` and stands for the whole drain, whose 300 waits go through
+/// [`TURNS`]. The drain lists the member's record on its first turn, so each later turn makes one
+/// `read`, of that record: the log holds one `read` between two waits in a row and one behind
+/// the last wait, ahead of the `KILL`. The reads ahead of the first wait are the shell's own
+/// record, each record of the process table and the second turn's read of the member's record.
+/// A turn that read the table again would log a `read` for each record of the host.
+#[test]
+fn a_drain_s_turn_behind_its_first_reads_the_listed_member_s_record_alone() {
+    let lane = Lane::new();
+    let body = format!(
+        "{TURNS}code=0\ndeadline --drain 600 bash -c \"trap '' TERM; sleep 600 > /dev/null 2>&1 &\" \
+         || code=$?\nexit \"$code\"\n"
+    );
+    let step = ran(&lane, &program(&body));
+    let log = kills(&lane);
+    assert_eq!(step.code, Some(0), "{}", out(&lane));
+    assert_eq!(signals(&log.group), ["-TERM", "-KILL"], "{:?}", log.group);
+    let turns = lane.read("evidence/turns");
+    let between: Vec<&str> = turns.split("wait\n").collect();
+    assert_eq!(between.len(), 301, "the drain makes 300 waits: {turns}");
+    let first = between[0].matches("read\n").count();
+    assert_eq!(
+        between[0],
+        "read\n".repeat(first),
+        "ahead of the first wait"
+    );
+    assert!(first >= 3, "{first} reads ahead of the first wait");
+    for (turn, reads) in between.iter().enumerate().skip(1) {
+        assert_eq!(*reads, "read\n", "the reads behind wait {turn}");
+    }
+    assert_eq!(untracked(&lane), [], "the member survived");
+}
+
 /// The bystander reads one line at a time from the FIFO `evidence/ask` and writes the value to
 /// `evidence/answer` using shell builtins. The bystander retries when `read` fails, including
 /// when a writer closes the FIFO without sending a line. The default `TERM` action terminates the

@@ -179,12 +179,14 @@ stop_group() {
 # keeps the number from reuse. `drain_group` takes its cutoff before its first process-table scan, as `stop_group`
 # takes its own, and publishes it in REAPED for a stop of the same leader. Before each signal, `drain_group`
 # requires an empty read of `/proc/$leader/stat` and a process whose group and session IDs equal `$leader` and
-# whose start time is at or before the cutoff. A scan that finds no match ends the drain before its next signal
-# attempt. The scan misses a live group whose members all started after the cutoff, and the kernel can reuse the
-# number between a scan and the `kill` behind it. Where `/proc` does not show this shell under its own ID, or cannot
-# be read, `drain_group` prints a line and sends no signal.
+# whose start time is at or before the cutoff. The first turn scans the process table and lists in `members` every
+# record that matches. Each later turn reads the listed records and keeps those that still match. A turn that finds
+# no listed record matching scans the table again, and a scan that finds no match ends the drain before its next
+# signal attempt. The scan misses a live group whose members all started after the cutoff, and the kernel can reuse
+# the number between a scan and the `kill` behind it. Where `/proc` does not show this shell under its own ID, or
+# cannot be read, `drain_group` prints a line and sends no signal.
 drain_group() {
-  local leader=$1 waited=0 now record='' entry fields held IFS=' '
+  local leader=$1 waited=0 now record='' entry fields pass matched members=() IFS=' '
   read -r -d '' record 2>/dev/null < /proc/self/stat || true
   if [ "${record%% *}" != "$BASHPID" ]; then
     echo "drain_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
@@ -196,20 +198,24 @@ drain_group() {
   [[ $now =~ ^[0-9]+$ ]] || now=''
   REAPED=$leader:$now
   while :; do
-    held=''
     record=''
     read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
     [ -z "$record" ] || break
-    for entry in /proc/[0-9]*/stat; do
-      record=''
-      read -r -d '' record < "$entry" || true
-      fields=(${record##*) })
-      if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$now" ]; then
-        held=1
-        break
-      fi
-    done 2>/dev/null
-    [ -n "$held" ] || break
+    for pass in listed table; do
+      [ "$pass" = listed ] || members=(/proc/[0-9]*/stat)
+      matched=()
+      for entry in "${members[@]}"; do
+        record=''
+        read -r -d '' record < "$entry" || true
+        fields=(${record##*) })
+        if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$now" ]; then
+          matched+=("$entry")
+        fi
+      done 2>/dev/null
+      members=("${matched[@]}")
+      [ "${#members[@]}" -eq 0 ] || break
+    done
+    [ "${#members[@]}" -gt 0 ] || break
     if [ "$waited" -eq 0 ]; then
       kill -TERM -- "-$leader" 2>/dev/null || true
     elif [ "$waited" -gt 300 ]; then
