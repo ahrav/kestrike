@@ -814,6 +814,8 @@ fn a_listing_lists_nothing_or_is_refused_as_the_runner_s_glob() {
     assert_eq!(listed(&[]), "ok");
     let names = "looped: fixture names differ from the declaration";
     assert_eq!(listed(&made.traces), names);
+    let nul = Path::new(OsStr::from_bytes(b"fix\0tures"));
+    assert_eq!(outcome(verify_fixtures(nul, &source, "k", &[])), "ok");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Committed replay traces bind to the declaration their family gives a replay case. Binding reads each
 //! distinct declared model once and digests those bytes, then reads each declared trace once and parses
 //! those bytes. Each read opens its file once, refuses a symbolic link at the final path component and
-//! takes at most `LIMIT` bytes. The caller supplies trace and source directories it trusts as part of
+//! returns at most `LIMIT` bytes. The caller supplies trace and source directories it trusts as part of
 //! the checkout.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -289,6 +289,9 @@ fn parts<'d>(data: &'d Value, key: &str) -> Result<(&'d Object, usize), &'static
 
 fn listed(directory: &Path) -> Result<Vec<OsString>, Refusal> {
     let failed = |e: io::Error| Refusal(format!("{}: {e}", directory.display()));
+    if directory.as_os_str().as_bytes().contains(&0) {
+        return Ok(Vec::new());
+    }
     match fs::metadata(directory) {
         Ok(info) if info.is_dir() => {}
         Ok(_) => return Ok(Vec::new()),
@@ -301,14 +304,11 @@ fn listed(directory: &Path) -> Result<Vec<OsString>, Refusal> {
     }
 }
 
-/// `listed` returns an empty listing when `unlisted` matches a status error: `InvalidInput` (including a
-/// NUL in the path), `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP`.
 fn unlisted(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::InvalidInput
-        || matches!(
-            e.raw_os_error(),
-            Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-        )
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+    )
 }
 
 fn scanned(directory: &Path) -> io::Result<Vec<OsString>> {
