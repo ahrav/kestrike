@@ -754,3 +754,31 @@ fn each_id_of_fleet_judges_has_a_judge_and_another_id_has_none() {
     let reason = "the closing line names 4 runs and totals [4, 160, 480], the root lines 3 and [3, 120, 360]";
     assert_eq!(judged, Some(Ok(vec![Text::from(reason)])));
 }
+
+/// The fleet's case `the_cycle_set_judge_reads_the_fleets_delay_and_round_counts` asserts its own four
+/// constants against the fleet's values; this case holds each of those constants to its namesake of the
+/// cycle-set judge, so the two crates' counts agree.
+#[test]
+fn the_fleet_case_s_four_constants_are_the_cycle_set_judge_s() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/net/takeover_history_tests/fleet/tests.rs");
+    let text = std::fs::read_to_string(&path).expect("the fleet's cases read");
+    for (name, judge) in [
+        ("FLEET_LINK_ROUNDS", super::FLEET_LINK_ROUNDS),
+        ("FLEET_CYCLE_ROUNDS", super::FLEET_CYCLE_ROUNDS),
+        ("FLEET_CYCLE_ZONES", super::FLEET_CYCLE_ZONES),
+        ("FLEET_CYCLE_RECONCILERS", super::FLEET_CYCLE_RECONCILERS),
+    ] {
+        let prefix = format!("const {name}: u64 = ");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .collect();
+        assert_eq!(lines.len(), 1, "{name} stands once");
+        let value: u64 = lines[0]
+            .strip_suffix(';')
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("{name} holds a count"));
+        assert_eq!(value, judge, "{name}");
+    }
+}
