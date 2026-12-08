@@ -554,7 +554,7 @@ fn texts(items: &[String]) -> Value {
 
 /// `runner` maps `Refused` to [`Error::Value`], `Type` to [`Error::Type`], and `NoStatus` and `Pattern`
 /// to [`Error::Runtime`], and a failed read of `path` through [`os_error`].
-fn runner(error: tla_check::Error) -> Error {
+pub(super) fn runner(error: tla_check::Error) -> Error {
     match error {
         tla_check::Error::Refused(sentence) => Error::Value(sentence.to_string()),
         tla_check::Error::Os { path, error } => os_error(&error, &path),

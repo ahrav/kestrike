@@ -3,12 +3,16 @@
 //! own refusals are tool failures.
 
 #[cfg(target_os = "linux")]
+mod contract;
+#[cfg(target_os = "linux")]
 mod registry;
 #[cfg(target_os = "linux")]
 mod report;
 #[cfg(target_os = "linux")]
 mod spans;
 
+#[cfg(target_os = "linux")]
+pub use contract::{Basis, contract, profile_cases, static_contract};
 #[cfg(target_os = "linux")]
 pub use registry::{
     Kind, Model, NESTING_BOUND, READ_BOUND, REGISTRY, check_entries, entry, model_digests,
