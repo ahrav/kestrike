@@ -8,7 +8,7 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, hardware smoke checks, lane
+1. Comment policy, script contract tests, lane
    cancellation tests, and pinned stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
@@ -275,13 +275,7 @@ Pull requests and pushes to `main` run, in dependency order:
 Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
 runner's affinity mask. A CPU-time quota leaves that mask and the count as
 they are; `--workers` lowers the count. Each case may start child processes.
-A failed worker or interrupted pool fails the check. Hardware
-harness tests stay serial because their cancellation scenarios create
-independent process sessions. Pull requests and pushes run the hardware
-harness's mappings, host-fact, readiness, and stop-proof smoke checks; the
-full fault matrix runs on schedule and manual events and on changes to its
-scripts, inputs, or workflow. An unavailable or uncertain change comparison
-selects the full suite.
+A failed worker or interrupted pool fails the check.
 
 ### A landing gate outside the workflow
 
@@ -1327,8 +1321,8 @@ coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
 kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+`recovery_packages::packages::tests::the_committed_packages_validate_and_list_what_keeps_them_uncredited`
+of the tools crate pins the hold on the `x86_64-nitro-ebs` row. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
