@@ -120,8 +120,8 @@ pub fn exists(path: &Path) -> io::Result<bool> {
 }
 
 /// `listing` gives the names of the entries of `directory` in byte order. A failed open of kind
-/// `NotFound`, `NotADirectory` or `PermissionDenied` yields an empty list, as Python's `Path.glob`
-/// yields no path there.
+/// `NotFound`, `NotADirectory` or `PermissionDenied`, or with `ELOOP`, yields an empty list, as
+/// Python's `Path.glob` yields no path there.
 ///
 /// # Errors
 ///

@@ -407,10 +407,14 @@ pub fn judge(
     }
     let identity = member_path(evidence, "identity.json");
     let record = match reads.unlinked(&identity) {
-        Err(error) if is_linked(&error) => {
-            return Err(linked(&identity));
+        Err(error) if is_linked(&error) => return Err(linked(&identity)),
+        Err(error) => {
+            return Err(tool_failure(format!(
+                "unreadable {}: {error}",
+                Text::from_os(identity.as_os_str())
+            )));
         }
-        _ => read_json(reads, &identity)?,
+        Ok(_) => read_json(reads, &identity)?,
     };
     check_identity(expected, &record, &mut || litmus_digests(top, reads))?;
     let Value::Object(tests) = member(expected, "tests")? else {
