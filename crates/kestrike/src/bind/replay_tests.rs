@@ -32,9 +32,9 @@
 //!
 //! The committed traces replay under plain `cargo test`. Each records its
 //! recipe and the digest of `quint/binder.qnt` under `#meta.binder`, written
-//! by `python3 quint/binder_check.py --quint quint --output DIR`; the `quint`
-//! lane regenerates them, requires the committed files to equal them and
-//! replays them.
+//! by `bash scripts/tool.sh binder_fixtures --quint quint --output DIR`; the
+//! `quint` lane regenerates them, requires the committed files to equal them
+//! and replays them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};

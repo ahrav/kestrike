@@ -1,7 +1,5 @@
 """Binder model cases: exhaustive safety, reachability, broken variants and the traces the Rust replay reads."""
 
-from pathlib import Path
-
 CONSTANTS = {"LOCK_GAP": "false", "COOPERATING": "Set((0, 1), (1, 0))"}
 # The replay runs the committed traces in this directory, relative to the repository root.
 FIXTURES = "crates/kestrike/src/bind/replay_fixtures"
@@ -234,37 +232,3 @@ def command(case, quint, directory, port):
     return [quint, "verify", "case.qnt", "--main", "binderCase", "--server-endpoint", f"127.0.0.1:{port}",
             "--backend", "tlc", "--tlc-config", str(directory / "tlc.json"), "--invariant", case.invariant] + (
                 ["--step", "recipe"] if case.recipe else [])
-
-
-def generate(quint, output):
-    """Write each fixture recipe's trace, `NAME.itf.json`, under `output`, with its recipe and the model's digest."""
-    import hashlib
-    import json
-    import subprocess
-    from types import SimpleNamespace
-    source = Path(__file__).resolve().parent
-    for name, actions in fixture_recipes().items():
-        case = SimpleNamespace(name=name, mutations=[], extra="", recipe=actions, settings={})
-        directory = output / name
-        directory.mkdir(parents=True)
-        for filename, text in inputs(case, source).items():
-            (directory / filename).write_text(text)
-        trace = output / (name + ".itf.json")
-        subprocess.run([quint, "run", "case.qnt", "--main", "binderCase", "--step", "recipe", "--backend", "typescript",
-                        "--mbt", "--invariant", "safety", "--seed", "0x915", "--max-samples", "1",
-                        "--max-steps", str(len(actions)), "--out-itf", str(trace)], cwd=directory, check=True)
-        data = json.loads(trace.read_text())
-        if len(data["states"]) != len(actions) + 1:
-            raise ValueError(f"{name}: recipe stopped before its final action")
-        data["#meta"] = {"binder": {"recipe": actions,
-                                    "model_sha256": hashlib.sha256((source / "binder.qnt").read_bytes()).hexdigest()}}
-        trace.write_text(json.dumps(data, separators=(",", ":")) + "\n")
-
-
-if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--quint", required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    generate(args.quint, args.output.resolve())
