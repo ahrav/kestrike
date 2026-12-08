@@ -4,7 +4,7 @@ use crate::measurement_frame::numbers_support::release;
 
 /// The greatest relative distance of a tail or a bound from its recorded value on a host other than
 /// the recording one, whose exponential, logarithms and power may differ from the recorded host's in
-/// their last bit. It lies a hundredth of the figure's slack below the computed bound.
+/// their last bit. It is a hundredth of the figure's slack.
 const NEAR: f64 = 1e-9;
 
 /// Whether this host is the one the values of `tail` and `lower_bound` were recorded on: aarch64 under

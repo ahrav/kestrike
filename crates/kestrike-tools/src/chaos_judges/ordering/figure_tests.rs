@@ -106,7 +106,7 @@ fn a_sweep_that_caught_each_control_is_held_with_the_figure_and_the_scope() {
     assert_eq!(natural(member(first, "other")), Some(1));
     assert_eq!(*member(first, "rate"), Value::Float(0.4));
     // The bisection gives 0.15002824080668012 for 4 of 10 runs at 95%, which the slack lowers to
-    // 0.1500282258038394 and the receipt cuts down.
+    // 0.15002822580385605 and the receipt cuts down.
     assert_eq!(*member(first, "lower_bound"), Value::Float(0.150028225));
     assert_eq!(*member(first, "yardstick"), Value::Float(0.05));
     assert_eq!(*member(first, "confidence"), Value::Float(0.95));
