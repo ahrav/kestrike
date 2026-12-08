@@ -116,7 +116,8 @@ fn production(
 
 /// `production_from` walks the module tree whose root file is `root` through `read` and returns each
 /// walked file and each `include_str!` or `include_bytes!` target. When `generated` is true, the walk
-/// skips an `include!` whose parenthesized argument starts with `concat`, whatever path it names.
+/// skips an `include!` of `concat!(env!("OUT_DIR"), ..)`, passes over a `mod` item with a body, and
+/// takes a `mod` under a `cfg` that `Walk::gates_tests` does not hold for as production.
 fn production_from(
     root: String,
     generated: bool,
@@ -520,10 +521,7 @@ impl<'a> Walk<'a> {
                     && self.bang(index)
                     && group.get(at + 2).is_some_and(|&argument| {
                         self.bracket(argument) == Some(Bracket::Parenthesis)
-                            && self
-                                .inside(argument)
-                                .first()
-                                .is_some_and(|&first| self.named(first, "concat"))
+                            && self.output_path(self.inside(argument))
                     });
                 if !built {
                     return Err((self.line(index), Form::Include));
@@ -551,6 +549,15 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let (group, at) = self.around(index);
+            let visibility = self.tokens.entries()[index].group().is_some_and(|holder| {
+                let (around, place) = self.around(holder);
+                self.bracket(holder) == Some(Bracket::Parenthesis)
+                    && place >= 1
+                    && self.is(around[place - 1], "pub")
+            });
+            if visibility {
+                continue;
+            }
             let used = at >= 1 && self.is(group[at - 1], "use");
             let later = at >= 1 && self.is(group[at - 1], "::");
             if !later && (used || LEADS.contains(&self.spelled(index))) {
@@ -694,13 +701,43 @@ impl<'a> Walk<'a> {
         })
     }
 
+    /// `gates_tests` holds for `cfg(test)` and for `cfg(all(..))` with `test` as a direct operand.
     fn gates_tests(&self, brackets: usize) -> bool {
-        let within = self.range(brackets);
-        let names = |word: &str| {
-            (0..self.tokens.entries().len())
-                .any(|index| within.contains(&self.range(index).start) && self.named(index, word))
+        let [cfg, predicate] = self.inside(brackets) else {
+            return false;
         };
-        names("test") && !names("not")
+        if !self.named(*cfg, "cfg") {
+            return false;
+        }
+        match self.inside(*predicate) {
+            [test] => self.named(*test, "test"),
+            [all, operands] if self.named(*all, "all") => {
+                let operands = self.inside(*operands);
+                operands.iter().enumerate().any(|(place, &word)| {
+                    self.named(word, "test")
+                        && (place == 0 || self.is(operands[place - 1], ","))
+                        && operands
+                            .get(place + 1)
+                            .is_none_or(|&next| self.is(next, ","))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// `output_path` holds for the tokens `concat!(env!("OUT_DIR"), ..)`.
+    fn output_path(&self, argument: &[usize]) -> bool {
+        let [concat, bang, parts] = argument else {
+            return false;
+        };
+        let [env, mark, name, ..] = self.inside(*parts) else {
+            return false;
+        };
+        self.named(*concat, "concat")
+            && self.is(*bang, "!")
+            && self.named(*env, "env")
+            && self.is(*mark, "!")
+            && matches!(self.inside(*name), [name] if self.string(*name) == Some("OUT_DIR"))
     }
 
     fn path(&self, brackets: usize) -> Option<&'a str> {
@@ -2407,17 +2444,20 @@ fn chaos_tools() -> Vec<String> {
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools");
     let mut roots = Vec::new();
     for entry in fs::read_dir(&tools).unwrap_or_else(|error| panic!("src/tools: {error}")) {
-        let name = entry
-            .unwrap_or_else(|error| panic!("src/tools: {error}"))
-            .file_name();
+        let entry = entry.unwrap_or_else(|error| panic!("src/tools: {error}"));
+        let name = entry.file_name();
         let Some(name) = name.to_str().filter(|name| name.starts_with("chaos_")) else {
             continue;
         };
-        roots.push(if name.ends_with(".rs") {
-            format!("src/tools/{name}")
-        } else {
-            format!("src/tools/{name}/mod.rs")
-        });
+        let directory = entry
+            .file_type()
+            .unwrap_or_else(|error| panic!("src/tools/{name}: {error}"))
+            .is_dir();
+        if name.ends_with(".rs") {
+            roots.push(format!("src/tools/{name}"));
+        } else if directory {
+            roots.push(format!("src/tools/{name}/mod.rs"));
+        }
     }
     roots.sort_unstable();
     roots
@@ -2427,6 +2467,7 @@ fn chaos_tools() -> Vec<String> {
 fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
     let tools = chaos_tools();
     assert!(tools.len() >= 10, "{tools:?}");
+    assert_eq!(judges::SHARING, ["chaos_harness", "chaos_judges"]);
     let reached = chaos_reach(&checkout, &tools).unwrap_or_else(|fault| panic!("{fault}"));
     for judge in judges::SHARING {
         let hashed: BTreeSet<String> = judges::files(judge)
@@ -2527,7 +2568,7 @@ struct Scratch(std::path::PathBuf);
 #[cfg(target_os = "linux")]
 impl Scratch {
     fn new() -> Self {
-        let parent = std::env::temp_dir()
+        let parent = crate::scratch_support::scratch_root()
             .canonicalize()
             .expect("the scratch root resolves");
         Self(

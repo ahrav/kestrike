@@ -118,12 +118,14 @@ const EMPTY: &str = "the judge's directory holds no hashed file";
 const IRREGULAR: &str = "the hashed file is no regular file";
 
 /// `tree_digest` computes the judge's digest from the files under `root`, the top level of a
-/// repository's tree. The result equals what [`digest`] returns in a build of that tree.
+/// repository's tree. The result equals what [`digest`] returns in a build of that tree when the
+/// tree's build script holds the lists this binary was built with. For a judge of [`SHARING`] a tree
+/// with another build script gives another digest, since the script is a hashed file.
 ///
 /// The hashed files are those the build script takes. Under `PACKAGE/src/<judge>/` and under each
 /// directory of [`shared`] it takes each regular file at every depth whose name ends in `.rs` or
-/// `.json` if `test_named` returns `false` and [`TEST_ONLY`] omits the path, plus the paths
-/// `PRODUCTION` includes despite `test_named` returning `true`. The walk skips names beginning with
+/// `.json` if `test_named` returns `false` and [`TEST_ONLY`] omits the path, plus each walked regular
+/// file on the build script's list `PRODUCTION`, whatever its name. The walk skips names beginning with
 /// `.`. The build script also hashes each file of [`shared`]. The function reads the tree's files and
 /// the lists this binary was built with; the lists stand in the build script, which is itself a shared
 /// file of each judge of [`SHARING`].

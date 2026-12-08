@@ -133,6 +133,8 @@ frozen_paths:
   - crates/kestrike-tools/src/gameday/version_rules.rs
   - crates/kestrike-tools/src/gameday/window.rs
   - crates/kestrike-tools/src/git.rs
+  - crates/kestrike-tools/src/hit_gate/mod.rs
+  - crates/kestrike-tools/src/hit_gate/refusal.rs
   - crates/kestrike-tools/src/hook/failure.rs
   - crates/kestrike-tools/src/hook/guard.rs
   - crates/kestrike-tools/src/hook/members.rs
@@ -141,37 +143,28 @@ frozen_paths:
   - crates/kestrike-tools/src/hook/reads.rs
   - crates/kestrike-tools/src/hook/table.rs
   - crates/kestrike-tools/src/host_stop/calendar.rs
-  - crates/kestrike-tools/src/host_stop/call.rs
-  - crates/kestrike-tools/src/host_stop/checked.rs
   - crates/kestrike-tools/src/host_stop/constants.rs
-  - crates/kestrike-tools/src/host_stop/encoded.rs
-  - crates/kestrike-tools/src/host_stop/evidence.rs
   - crates/kestrike-tools/src/host_stop/files.rs
-  - crates/kestrike-tools/src/host_stop/forms.rs
-  - crates/kestrike-tools/src/host_stop/inputs.rs
   - crates/kestrike-tools/src/host_stop/launch.rs
   - crates/kestrike-tools/src/host_stop/mark.rs
   - crates/kestrike-tools/src/host_stop/mod.rs
   - crates/kestrike-tools/src/host_stop/number.rs
-  - crates/kestrike-tools/src/host_stop/operator.rs
-  - crates/kestrike-tools/src/host_stop/preflight.rs
   - crates/kestrike-tools/src/host_stop/record.rs
   - crates/kestrike-tools/src/host_stop/replies.rs
-  - crates/kestrike-tools/src/host_stop/review.rs
-  - crates/kestrike-tools/src/host_stop/seam.rs
-  - crates/kestrike-tools/src/host_stop/snapshot.rs
   - crates/kestrike-tools/src/host_stop/words.rs
   - crates/kestrike-tools/src/host_stop_controller/fault.rs
   - crates/kestrike-tools/src/host_stop_controller/mod.rs
   - crates/kestrike-tools/src/json.rs
   - crates/kestrike-tools/src/judges.rs
   - crates/kestrike-tools/src/main.rs
+  - crates/kestrike-tools/src/natural.rs
   - crates/kestrike-tools/src/ownership.rs
   - crates/kestrike-tools/src/paths.rs
   - crates/kestrike-tools/src/plants/files.rs
   - crates/kestrike-tools/src/plants/mod.rs
   - crates/kestrike-tools/src/process.rs
   - crates/kestrike-tools/src/python.rs
+  - crates/kestrike-tools/src/python_errors.rs
   - crates/kestrike-tools/src/red_green/mod.rs
   - crates/kestrike-tools/src/red_green/tree.rs
   - crates/kestrike-tools/src/rust_text.rs
