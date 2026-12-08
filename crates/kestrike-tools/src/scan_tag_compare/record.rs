@@ -46,7 +46,7 @@ fn started(environ: &Environ, words: &[OsString], input: Option<&[u8]>) -> io::R
     })?;
     match input {
         Some(bytes) => git::fed(child, bytes),
-        None => child.wait_with_output(),
+        None => git::collected(child),
     }
 }
 

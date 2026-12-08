@@ -1612,3 +1612,26 @@ mod drain {
         assert_eq!(&byte, b"x");
     }
 }
+
+#[test]
+fn collected_reads_both_streams_past_a_pipe_s_capacity_and_reaps_the_child() {
+    let child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "head -c 200000 /dev/zero; head -c 200000 /dev/zero >&2; exit 3",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = crate::git::collected(child).unwrap();
+    assert_eq!(
+        (
+            output.status.code(),
+            output.stdout.len(),
+            output.stderr.len()
+        ),
+        (Some(3), 200_000, 200_000)
+    );
+}

@@ -320,7 +320,7 @@ fn ran<S: AsRef<OsStr>>(environ: &Environ, args: &[S], without: &[&str]) -> io::
         }
         Ok(())
     });
-    started?.wait_with_output()
+    collected(started?)
 }
 
 /// `git` returns the standard output of `git args` in `environ`. Git that does not start is
@@ -452,9 +452,51 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
                 Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
                 _ => Ok(()),
             });
-        let output = child.wait_with_output();
+        let output = collected(child);
         let written = writer.and_then(|handle| handle.join().expect("the writer thread returns"));
         written.and(output)
+    })
+}
+
+/// `collected` reads the standard output of `child` on a thread of its own and its standard error on
+/// the calling thread, each to its end, then waits for `child`. A failed read kills `child` ahead of
+/// that wait.
+///
+/// # Errors
+///
+/// Either output pipe is missing, the reader thread cannot start, a read fails, the kill behind a
+/// failed read fails, or the wait fails.
+pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
+    use std::io::Read as _;
+    let read = match child.stdout.take().zip(child.stderr.take()) {
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the child's standard output and standard error are not both piped",
+        )),
+        Some((mut out, mut err)) => std::thread::scope(|scope| {
+            let reader = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut bytes = Vec::new();
+                out.read_to_end(&mut bytes).map(|_| bytes)
+            });
+            let mut errors = Vec::new();
+            let errored = err.read_to_end(&mut errors).map(|_| errors);
+            if errored.is_err() {
+                child.kill()?;
+            }
+            let outed = reader.and_then(|handle| handle.join().expect("the reader thread returns"));
+            Ok::<_, io::Error>((outed, errored))
+        })
+        .and_then(|(outed, errored)| Ok((outed?, errored?))),
+    };
+    if read.is_err() {
+        child.kill()?;
+    }
+    let status = child.wait()?;
+    let (stdout, stderr) = read?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
     })
 }
 
