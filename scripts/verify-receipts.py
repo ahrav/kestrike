@@ -576,7 +576,7 @@ def load_script(name, path):
     return module
 
 
-def tool_document(tool, words, accepted=(0,)):
+def scan_tool_document(tool, words, accepted=(0,)):
     """Return the exit and the one JSON document of `bash scripts/tool.sh TOOL WORDS` run here on /dev/null, or `Crash`."""
     done, last = None, ""
     try:
@@ -639,7 +639,7 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     expects, and with no `ci` those of the run the environment names, a GitHub run and attempt or a host run.
     """
     if job in TAG_COMPARE:
-        return (document := tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
+        return (document := scan_tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
             same_json(document["report"], read_json(Path(evidence) / "report.json"))
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
@@ -3725,7 +3725,7 @@ def barrier_receipt(evidence):
     judged, unbound = judged_scan(evidence)
     passed = [site.get("site") for site in (judged or {}).get("sites", []) if site.get("verdict") == "pass"]
     refusals = []
-    callers = tool_document("scan-tag-compare", ["callers-gaps", f"--evidence={evidence}", "--", *read_json(BARRIERS)["callers"]])[1]
+    callers = scan_tool_document("scan-tag-compare", ["callers-gaps", f"--evidence={evidence}", "--", *read_json(BARRIERS)["callers"]])[1]
     if callers:
         refusals.append({"code": "raw-failed", "record": None, "reason": f"the declared callers' run: {'; '.join(callers)}"})
     if not report.get("credited"):
