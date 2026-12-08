@@ -19,6 +19,17 @@ pub enum Command {
     Simulate,
 }
 
+impl Command {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tlc => "tlc",
+            Self::Typecheck => "typecheck",
+            Self::Replay => "replay",
+            Self::Simulate => "simulate",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Expected {
     #[default]
@@ -175,18 +186,11 @@ impl TryFrom<CaseFields> for Case {
                 property_repr(prop)
             )));
         }
-        // Quint 0.33.0 drops `true` from its invariant list, so a simulation or a check that names
-        // `true` or `false` checks no property.
-        if matches!(prop, "true" | "false") {
-            let kind = match f.command {
-                Command::Tlc => "tlc",
-                Command::Typecheck => "typecheck",
-                Command::Replay => "replay",
-                Command::Simulate => "simulate",
-            };
+        if f.command != Command::Tlc && matches!(prop, "true" | "false") {
             return Err(refuse(&format!(
-                "a {kind} case names a model definition as its invariant or temporal property, not {}",
-                property_repr(prop)
+                "the property {} of a {} case is a Boolean literal, not a model definition",
+                property_repr(prop),
+                f.command.name()
             )));
         }
         if !f.recipe.is_empty() && f.family == "session" {

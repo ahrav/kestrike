@@ -202,50 +202,61 @@ fn a_tlc_case_without_one_named_property_refuses() {
 }
 #[test]
 fn a_case_of_every_command_that_names_true_or_false_as_its_property_refuses() {
-    let tlc = "a tlc case names one property, a model definition, as its invariant or temporal property, not";
-    let rows = [
-        (Command::Tlc, Some("true"), None, tlc, "'true'"),
-        (Command::Tlc, None, Some("false"), tlc, "'false'"),
-        (Command::Simulate, Some("true"), None, "simulate", "'true'"),
+    let commands = [
+        (
+            Command::Tlc,
+            "a tlc case names one property, a model definition, as its invariant or temporal property, not {}",
+        ),
         (
             Command::Simulate,
-            Some("false"),
-            None,
-            "simulate",
-            "'false'",
+            "the property {} of a simulate case is a Boolean literal, not a model definition",
         ),
-        (Command::Simulate, None, Some("true"), "simulate", "'true'"),
         (
             Command::Typecheck,
-            Some("false"),
-            None,
-            "typecheck",
-            "'false'",
+            "the property {} of a typecheck case is a Boolean literal, not a model definition",
         ),
-        (Command::Replay, None, Some("true"), "replay", "'true'"),
+        (
+            Command::Replay,
+            "the property {} of a replay case is a Boolean literal, not a model definition",
+        ),
     ];
-    for (command, invariant, temporal, words, repr) in rows {
+    let declared = |command, invariant: Option<&str>, temporal: Option<&str>| {
         let mut f = CaseFields::new("stray");
         f.command = command;
         f.invariant = invariant.map(Into::into);
         f.temporal = temporal.map(Into::into);
-        let expected = if command == Command::Tlc {
-            format!("stray: {words} {repr}")
-        } else {
-            format!(
-                "stray: a {words} case names a model definition as its invariant or temporal property, not {repr}"
-            )
-        };
-        assert_eq!(
-            Case::try_from(f).unwrap_err().to_string(),
-            expected,
-            "{command:?}"
-        );
+        f
+    };
+    for (command, sentence) in commands {
+        for word in ["true", "false"] {
+            let expected = format!("stray: {}", sentence.replace("{}", &format!("'{word}'")));
+            for f in [
+                declared(command, Some(word), None),
+                declared(command, None, Some(word)),
+            ] {
+                let seen = Case::try_from(f).unwrap_err().to_string();
+                assert_eq!(seen, expected, "{command:?} {word}");
+            }
+        }
+        if command != Command::Tlc {
+            for near in ["True", "FALSE", "true_", "trueish", "safety"] {
+                let f = declared(command, Some(near), None);
+                assert!(Case::try_from(f).is_ok(), "{command:?} {near}");
+            }
+        }
     }
-    let mut control = CaseFields::new("stray");
-    control.command = Command::Simulate;
-    control.invariant = Some("safety".into());
-    assert!(Case::try_from(control).is_ok());
+
+    let mut recipe = declared(Command::Simulate, Some("true"), None);
+    recipe.recipe = vec!["x".into()];
+    assert_eq!(
+        Case::try_from(recipe).unwrap_err().to_string(),
+        "stray: the property 'true' of a simulate case is a Boolean literal, not a model definition"
+    );
+    let both = declared(Command::Simulate, Some("false"), Some("t"));
+    assert_eq!(
+        Case::try_from(both).unwrap_err().to_string(),
+        "stray: a case checks one property, an invariant or a temporal property"
+    );
 }
 #[test]
 fn a_recipe_on_a_session_case_refuses() {
