@@ -130,7 +130,7 @@ fn a_nonblocking_prefix_becomes_source_only_after_eof() {
         );
     }
     writer.write_all(b"static X: AtomicU8 = 0;").unwrap();
-    drop(writer);
+    writer.shutdown(std::net::Shutdown::Write).unwrap();
     assert_eq!(
         super::store::read_opened(reader).unwrap().unwrap().original,
         "static X: AtomicU8 = 0;"
