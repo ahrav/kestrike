@@ -78,6 +78,7 @@ pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 pub use command::{End, RunCase};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
+pub(crate) use loss::replay_jobs as loss_replay_jobs;
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};

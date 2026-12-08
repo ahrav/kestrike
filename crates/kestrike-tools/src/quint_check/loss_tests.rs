@@ -150,14 +150,8 @@ fn compare(rows: &[Value], cases: &[Case], with_model: bool) -> Result<(), Strin
             ));
         }
         let Some(recorded) = r.get("inputs") else {
-            let refusal = DISPATCH.inputs(case, &source).map(|_| ()).unwrap_err();
-            if case.fields().command != Command::Replay
-                || refusal.to_string()
-                    != format!("{name}: the loss replay requires committed traces")
-            {
-                return Err(format!(
-                    "{name}: no input row, and the dispatch gives {refusal}"
-                ));
+            if name != "loss-replay" || case.fields().command != Command::Replay {
+                return Err(format!("{name}: no input row"));
             }
             continue;
         };
@@ -1094,4 +1088,34 @@ fn each_recipe_mutant_pins_its_recipe_and_must_violate_its_statement_at_the_last
             (Expected::Violation, &None, &None, &recipe)
         );
     }
+}
+
+#[test]
+fn loss_replay_binds_each_committed_trace_in_the_recorded_order() {
+    let document = json::parse_unique(include_str!("loss_writer_recorded.json")).unwrap();
+    let jobs = array(object(&document).get("jobs").unwrap());
+    let case = named().remove("loss-replay").unwrap();
+    let declaration = DISPATCH.replay_traces(&case).unwrap().unwrap();
+    assert_eq!(declaration.key(), "loss");
+    assert_eq!(jobs.len(), 118);
+    assert_eq!(declaration.traces().len(), jobs.len());
+    for (trace, job) in declaration.traces().iter().zip(jobs.iter().map(object)) {
+        assert_eq!(trace.name(), text(job.get("name").unwrap()));
+        assert_eq!(trace.model(), "loss.qnt");
+        let metadata = object(job.get("fields").unwrap());
+        assert_eq!(trace.metadata(), metadata, "{}", trace.name());
+        assert!(
+            trace
+                .metadata()
+                .iter()
+                .map(|(key, _)| key)
+                .eq(metadata.iter().map(|(key, _)| key)),
+            "{}: metadata order",
+            trace.name()
+        );
+    }
+    assert_eq!(
+        DISPATCH.inputs(&case, &source()).unwrap(),
+        inputs(&case, &source()).unwrap()
+    );
 }

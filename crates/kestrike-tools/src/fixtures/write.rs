@@ -179,7 +179,7 @@ impl Trace {
         self.recipe.as_deref()
     }
 
-    pub(super) fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         &self.name
     }
 

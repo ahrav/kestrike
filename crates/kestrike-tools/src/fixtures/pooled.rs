@@ -137,10 +137,10 @@ fn generate(
     validate: Validate,
 ) -> Result<(), String> {
     let out = output(pool.output, Path::new(&options.paths.output))?;
-    let quint = executable(&options.paths.quint, std::env::var_os("PATH").as_deref())?;
     if matches!(pool.output, OutputPolicy::EmptyResolved) {
         empty(&out, true)?;
     }
+    let quint = executable(&options.paths.quint, std::env::var_os("PATH").as_deref())?;
     let traces = build()?;
     if traces.is_empty() {
         return Err("the writer declares no traces".into());
@@ -424,6 +424,11 @@ fn read_trace(path: &Path) -> Result<(Object, Value, u32), String> {
 fn record(style: PoolStyle, digest: &str, trace: &Trace) -> Object {
     let mut record = Object::new();
     record.insert("model_sha256", Value::String(digest.into()));
+    trace_fields(&mut record, style, trace);
+    record
+}
+
+pub(crate) fn trace_fields(record: &mut Object, style: PoolStyle, trace: &Trace) {
     for (key, value) in &trace.meta {
         record.insert(*key, value.clone());
     }
@@ -439,7 +444,6 @@ fn record(style: PoolStyle, digest: &str, trace: &Trace) -> Object {
     for (key, value) in suffix.into_iter().flatten() {
         record.insert(key, value);
     }
-    record
 }
 
 fn publish(
