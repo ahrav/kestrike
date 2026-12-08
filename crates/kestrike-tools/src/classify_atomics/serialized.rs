@@ -456,7 +456,7 @@ impl Store {
             Some(Value::String(t)) => Some(t),
             _ => None,
         };
-        let shown = |t: &Text| String::from_utf8_lossy(t.as_bytes()).into_owned();
+        let shown = |t: &Text| super::scan::unpaired(t);
         if let Some(t) = lock_text.filter(|t| t.to_str().is_none()) {
             let text = shown(t);
             let apart = !crate::text::strip_str(&text).is_empty()
@@ -681,7 +681,7 @@ impl Store {
         }
         for operation in operations {
             let Some(op) = operation.to_str() else {
-                if super::scan::calls_write(&String::from_utf8_lossy(operation.as_bytes())) {
+                if super::scan::calls_write(&super::scan::unpaired(operation)) {
                     out.push((
                         "uncovered-operation",
                         text!(

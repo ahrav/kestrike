@@ -1261,7 +1261,12 @@ def tool_document(tool, words, inputs):
     and reaps the child, removes the directory and then ends the process by that signal."""
     shown = " ".join(["bash scripts/tool.sh", tool, *words])
     with terminations_raised():
-        directory = tempfile.mkdtemp(prefix=f"{tool}-")
+        held = {signal.SIGTERM, signal.SIGHUP}
+        signal.pthread_sigmask(signal.SIG_BLOCK, held)
+        try:
+            directory = tempfile.mkdtemp(prefix=f"{tool}-")
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, held)
         try:
             arguments = []
             for name, value in inputs.items():
@@ -1306,17 +1311,20 @@ def terminations_raised():
 
     def terminated(number, _frame):
         raise Terminated(number)
-    previous = {number: signal.signal(number, terminated) for number in (signal.SIGTERM, signal.SIGHUP)}
+    previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
+    caught = [number for number, handler in previous.items() if handler is not signal.SIG_IGN]
+    for number in caught:
+        signal.signal(number, terminated)
     try:
         yield
     except Terminated as ending:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
+        for number in caught:
+            signal.signal(number, previous[number])
         signal.raise_signal(ending.args[0])
         raise
     finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
+        for number in caught:
+            signal.signal(number, previous[number])
 
 
 SOURCE_BYTES = 8 << 20

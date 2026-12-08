@@ -7296,6 +7296,22 @@ class CensusTool(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.judged(0, fault=KeyError("not a crash"))
 
+    def test_an_ignored_sighup_stays_ignored_while_the_tool_runs(self):
+        seen = []
+        empty = json.dumps({"refusals": [], "reported": []}).encode()
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            def run(command, **kwargs):
+                seen.append((signal.getsignal(signal.SIGHUP), signal.getsignal(signal.SIGTERM)))
+                return subprocess.CompletedProcess(command, 0, empty, b"")
+            with mock.patch.object(verify.subprocess, "run", side_effect=run):
+                verify.census_judgment({"records": []}, {})
+            self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        finally:
+            signal.signal(signal.SIGHUP, previous)
+        self.assertEqual(seen[0][0], signal.SIG_IGN)
+        self.assertNotIn(seen[0][1], (signal.SIG_IGN, signal.SIG_DFL))
+
     def test_a_sigterm_to_the_verifier_removes_the_staged_files_and_ends_it_by_the_signal(self):
         """A verifier process whose start of the tool blocks takes a SIGTERM: it removes its private directory and
         ends by the signal. The start is a stand-in that prints a line once both staged files exist and sleeps."""

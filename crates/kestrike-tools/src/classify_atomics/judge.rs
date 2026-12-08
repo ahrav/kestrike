@@ -618,7 +618,7 @@ fn names(site: &Object) -> Result<Vec<String>, End> {
     let operations = iterated(site.get("operations").unwrap_or(&empty)).ok_or(End::Listed)?;
     for operation in operations.iter() {
         let shown = str_of(operation);
-        let shown = String::from_utf8_lossy(shown.as_bytes()).into_owned();
+        let shown = super::scan::unpaired(&shown);
         names.extend(
             OPERATION_NAME
                 .captures_iter(&shown)

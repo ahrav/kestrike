@@ -1137,6 +1137,19 @@ fn a_lone_surrogate_in_a_census_name_reads_as_text_no_source_holds() {
         codes(&judged(&census, &[])),
         set(&[("inferred-thread-count", CLOSING)])
     );
+    let census = planted(CLOSING, |s| {
+        let Some(Value::Object(e)) = s.get_mut("exclusion") else {
+            panic!("an exclusion")
+        };
+        e.insert("text", parsed(r#""let guard = x\ud800.try_lock()""#));
+        push(s, "operations", parsed(r#""x\ud801""#));
+    });
+    let found = codes(&judged(&census, &[]));
+    let expected = [
+        ("inferred-thread-count", CLOSING),
+        ("missing-operation", CLOSING),
+    ];
+    assert_eq!(found, set(&expected));
 }
 
 #[test]

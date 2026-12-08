@@ -1,7 +1,19 @@
 //! Offsets count bytes in the source text. These scanners implement the census patterns' lookaround checks.
 
 use crate::classes::is_word;
-use crate::text::is_space;
+use crate::text::{Text, is_space};
+
+/// `unpaired` maps each lone surrogate U+D800 + n to the private-use code point U+F0000 + n, a character
+/// outside the word and space classes that no UTF-8 source of the checkout holds, so two distinct surrogates
+/// stay distinct.
+pub(super) fn unpaired(text: &Text) -> String {
+    text.code_points()
+        .filter_map(|code| match code {
+            0xD800..=0xDFFF => char::from_u32(0xF0000 + (code - 0xD800)),
+            _ => char::from_u32(code),
+        })
+        .collect()
+}
 
 pub(super) fn space(c: char) -> bool {
     is_space(u32::from(c))
