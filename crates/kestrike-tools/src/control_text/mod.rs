@@ -18,8 +18,15 @@ mod walk;
 mod walk_tests;
 
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth};
-pub(crate) use cfg::{name_of, word_of};
 pub use reader::{Reader, control_text, declares_test};
 pub(crate) use roots::crate_roots;
 pub(crate) use walk::{Declared, Input, walk};
 pub use walk::{Scope, module_scopes};
+
+pub(crate) fn name_of(written: &str) -> String {
+    cfg::name_of(written)
+}
+
+pub(crate) fn word_of(name: &str) -> &str {
+    cfg::word_of(name)
+}

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::fixtures::quint::{Failure, run};
-use crate::fixtures::{Model, Style, Trace, case, generate, keep, replace};
+use crate::fixtures::{Model, Style, Trace, case, generate, generate_closing, keep, replace};
 use crate::json::{Value, parse};
 use crate::paths::tests::Scratch;
 use crate::tools;
@@ -66,7 +66,7 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
         OsStr::new("sh"),
         &args,
         &scratch.0,
-        Stdio::null(),
+        Stdio::null,
         Duration::from_millis(300),
     );
     let elapsed = start.elapsed();
@@ -101,6 +101,8 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::burst_fixtures::MODEL, Style::Record, 60),
         (tools::settle_fixtures::MODEL, Style::FormatRecord, 120),
         (tools::watchdog_fixtures::MODEL, Style::Record, 60),
+        (tools::fill_fixtures::MODEL, Style::Record, 60),
+        (tools::put_fixtures::MODEL, Style::Record, 60),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
@@ -116,7 +118,7 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("sh"),
         &args,
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         limit,
     );
     assert!(
@@ -127,10 +129,196 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("/nonexistent/quint"),
         &[],
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         limit,
     );
     assert!(matches!(outcome, Err(Failure::Start(_))), "{outcome:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quint_refuses_an_executable_text_file_without_a_shebang() {
+    let scratch = Scratch::new("quint-format");
+    let quint = scratch.0.join("quint");
+    let marker = scratch.0.join("started");
+    let body = "printf '%s\\n' started > started\n";
+    script(&quint, body);
+    let call = || {
+        run(
+            OsStr::new("./quint"),
+            &[],
+            &scratch.0,
+            Stdio::null,
+            Duration::from_secs(120),
+        )
+    };
+    let outcome = call();
+    assert!(
+        !marker.try_exists().expect("the marker can be checked"),
+        "the shell ran the text file: {outcome:?}"
+    );
+    assert!(
+        matches!(&outcome, Err(Failure::Start(error)) if error.raw_os_error() == Some(libc::ENOEXEC)),
+        "{outcome:?}"
+    );
+    script(&quint, &format!("#!/bin/sh\n{body}"));
+    call().expect("the interpreter named by the shebang starts");
+    assert_eq!(
+        fs::read(marker).expect("the child marked its start"),
+        b"started\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quint_refuses_auto_reaping_sigchld_before_spawn() {
+    use std::cell::Cell;
+
+    use crate::restart::{rerun, started_again};
+
+    extern "C" fn notified(_: libc::c_int) {}
+
+    const START: &str = "KESTRIKE_QUINT_SIGCHLD_START";
+    const MODE: &str = "KESTRIKE_QUINT_SIGCHLD_MODE";
+    if let Some(directory) = started_again(START) {
+        let mode = std::env::var(MODE).expect("the parent gives a SIGCHLD mode");
+        let (handler, flags, reason) = match mode.as_str() {
+            "default" => (libc::SIG_DFL, 0, None),
+            "handler" => (notified as *const () as libc::sighandler_t, 0, None),
+            "ignored" => (libc::SIG_IGN, 0, Some(crate::process::SIGCHLD_IGNORED)),
+            "nocldwait" => (
+                libc::SIG_DFL,
+                libc::SA_NOCLDWAIT,
+                Some(crate::process::SIGCHLD_NOCLDWAIT),
+            ),
+            _ => panic!("unknown SIGCHLD mode: {mode}"),
+        };
+        let quint = directory.join("quint");
+        script(&quint, "#!/bin/sh\nprintf '%s\\n' started > started\n");
+        // SAFETY: all-zero bytes are valid for every field of libc::sigaction, including its
+        // nullable restorer where present.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = handler;
+        action.sa_flags = flags;
+        // SAFETY: this subprocess runs only this case. The action supplies an empty mask,
+        // SIG_DFL, SIG_IGN or a no-op handler, and flags of zero or SA_NOCLDWAIT.
+        let installed =
+            unsafe { libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut()) };
+        assert_eq!(installed, 0, "the child test sets its own SIGCHLD action");
+        let configured = Cell::new(false);
+        let outcome = run(
+            quint.as_os_str(),
+            &[],
+            &directory,
+            || {
+                configured.set(true);
+                Stdio::null()
+            },
+            Duration::MAX,
+        );
+        assert_eq!(
+            configured.get(),
+            reason.is_none(),
+            "launch setup under {mode}: {outcome:?}"
+        );
+        let marker = directory.join("started");
+        let Some(reason) = reason else {
+            outcome.expect("Quint starts and is reaped under a waitable action");
+            assert_eq!(
+                fs::read(marker).expect("the child marked its start"),
+                b"started\n"
+            );
+            return;
+        };
+        assert!(
+            !marker.try_exists().expect("the marker can be checked"),
+            "Quint started under {mode}: {outcome:?}"
+        );
+        assert!(
+            matches!(&outcome, Err(Failure::Start(error)) if error.to_string() == reason),
+            "{mode}: {outcome:?}"
+        );
+        return;
+    }
+    for mode in ["default", "handler", "ignored", "nocldwait"] {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command.env(MODE, mode);
+        rerun(
+            command,
+            module_path!(),
+            "quint_refuses_auto_reaping_sigchld_before_spawn",
+            START,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bare_quint_name_refuses_a_nonfinal_path_max_entry() {
+    use crate::restart::{rerun, started_again};
+
+    const START: &str = "KESTRIKE_QUINT_PATH_START";
+    const DIR: &str = "KESTRIKE_QUINT_PATH_DIR";
+    const LONG: &str = "KESTRIKE_QUINT_PATH_LONG";
+    if started_again(START).is_some() {
+        let directory =
+            PathBuf::from(std::env::var_os(DIR).expect("the parent gives the directory"));
+        let marker = directory.join("started");
+        let outcome = run(
+            OsStr::new("quint-path-probe"),
+            &[],
+            &directory,
+            Stdio::null,
+            Duration::from_secs(120),
+        );
+        match std::env::var(LONG).as_deref() {
+            Ok("yes") => {
+                let Err(Failure::Start(error)) = outcome else {
+                    panic!("the overlong PATH entry refuses the start: {outcome:?}");
+                };
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+                assert_eq!(
+                    error.to_string(),
+                    "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last"
+                );
+                assert!(!marker.try_exists().expect("the marker can be checked"));
+            }
+            Ok("no") => {
+                outcome.expect("the first entry's Quint starts and is reaped");
+                assert_eq!(
+                    fs::read(marker).expect("the stand-in started"),
+                    b"started\n"
+                );
+            }
+            _ => panic!("the parent specifies the PATH row"),
+        }
+        return;
+    }
+    let scratch = Scratch::new("quint-path-boundary");
+    script(
+        &scratch.0.join("quint-path-probe"),
+        "#!/bin/sh\nprintf '%s\\n' started > started\n",
+    );
+    let oversized = PathBuf::from("x".repeat(libc::PATH_MAX as usize));
+    for long in [true, false] {
+        let path = std::env::join_paths(
+            std::iter::once(scratch.0.as_path())
+                .chain(long.then_some(oversized.as_path()))
+                .chain([Path::new("/bin")]),
+        )
+        .expect("the search entries join as PATH");
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .env("PATH", path)
+            .env(DIR, &scratch.0)
+            .env(LONG, if long { "yes" } else { "no" });
+        rerun(
+            command,
+            module_path!(),
+            "a_bare_quint_name_refuses_a_nonfinal_path_max_entry",
+            START,
+        );
+    }
 }
 
 #[test]
@@ -301,6 +489,24 @@ fn a_trace_name_that_is_not_one_plain_component_is_refused() {
     }
 }
 
+/// `declared` accepts bounds at or above the trace's step count and panics on smaller bounds; a directed
+/// trace's count is its recipe's length whatever `steps` it was given.
+#[test]
+fn a_declared_bound_below_the_traces_steps_is_refused() {
+    let directed = || Trace::new("d".into(), 1, Some(&["a", "b"]), 0, case::gate, Vec::new());
+    for (made, bound, refused) in [
+        (seeded("s", 5), 4, true),
+        (seeded("s", 5), 5, false),
+        (seeded("s", 5), 10, false),
+        (seeded("s", 0), 0, false),
+        (directed(), 1, true),
+        (directed(), 2, false),
+    ] {
+        let result = std::panic::catch_unwind(|| made.declared(bound));
+        assert_eq!(result.is_err(), refused, "a bound of {bound}");
+    }
+}
+
 /// A model file that the first trace's Quint run replaces leaves both traces with a copy of the bytes read
 /// before the first trace, `\r\n` and a lone `\r` included, and those bytes' digest in `model_sha256`.
 #[test]
@@ -343,6 +549,102 @@ fn the_model_digest_and_every_copy_come_from_one_read() {
             );
         }
     }
+}
+
+/// `generate_closing` passes files to the close callback in order: the source model, the trace's model copy,
+/// `case.qnt`, then Quint's raw trace. A failed close ends the run at that file's path: the model's before the
+/// first trace directory and an input's before Quint starts. A raw-trace close failure stops
+/// `generate_closing` before it stages the rewrite, preserving Quint's bytes. When all closes succeed,
+/// `generate_closing` replaces the raw trace with the writer's record.
+#[test]
+fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
+    const OLD: &str = r##"{"#meta":{"format":"ITF"},"states":[{"earlier":true}]}"##;
+    let model = tools::put_fixtures::MODEL;
+    for failing in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let scratch = Scratch::new("close");
+        let quint = scratch.0.join("quint");
+        script(&quint, &writer("touch ../../started", ""));
+        let output = scratch.0.join("out");
+        fs::create_dir_all(&output).expect("the output directory is made");
+        fs::write(output.join("first.itf.json"), OLD).expect("the earlier trace is written");
+        let mut closed = 0;
+        let outcome = generate_closing(
+            &model,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[seeded("first", 0)],
+            keep,
+            |file| {
+                crate::fixtures::close(file)?;
+                closed += 1;
+                if failing == Some(closed - 1) {
+                    Err(std::io::Error::other("close failed"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        let paths = [
+            checkout().join("quint/put.qnt"),
+            output.join("first/put.qnt"),
+            output.join("first/case.qnt"),
+            output.join("first.itf.json"),
+        ];
+        let started = scratch.0.join("started").exists();
+        let trace = fs::read_to_string(output.join("first.itf.json")).ok();
+        let Some(at) = failing else {
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(closed, 4);
+            assert!(started);
+            record(&paths[3], model.name);
+            continue;
+        };
+        assert_eq!(
+            outcome,
+            Err(format!("{}: close failed", paths[at].display())),
+            "close {at}"
+        );
+        assert_eq!(closed, at + 1, "close {at}");
+        assert_eq!(started, at == 3, "close {at}: Quint started");
+        assert_eq!(output.join("first").exists(), at > 0, "close {at}");
+        assert_eq!(
+            trace.as_deref(),
+            Some(if at == 3 { ONE_STATE } else { OLD }),
+            "close {at}"
+        );
+        assert!(
+            !output.join("first/first.itf.json.new").exists(),
+            "close {at}"
+        );
+    }
+    let scratch = Scratch::new("close-order");
+    let top = scratch.0.join("top");
+    fs::create_dir_all(top.join("quint/put.qnt")).expect("a directory stands at the model's path");
+    let mut closed = 0;
+    let outcome = generate_closing(
+        &model,
+        &top,
+        OsStr::new("quint"),
+        &scratch.0.join("out"),
+        &[seeded("first", 0)],
+        keep,
+        |file| {
+            crate::fixtures::close(file)?;
+            closed += 1;
+            Err(std::io::Error::other("close failed"))
+        },
+    );
+    assert_eq!(closed, 1, "the model's close runs behind its failed read");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "{}: {}",
+            top.join("quint/put.qnt").display(),
+            std::io::Error::from_raw_os_error(libc::EISDIR)
+        )),
+        "the read's error comes ahead of the close's"
+    );
 }
 
 /// A model that is not UTF-8 fails at the first trace with one line naming the model: the first trace
