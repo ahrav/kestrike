@@ -26,6 +26,7 @@ pub(crate) mod cancel;
 pub(crate) mod fixture;
 mod group_number;
 pub(crate) mod lock;
+mod quarantine;
 mod records;
 pub(crate) mod scan;
 pub(crate) mod suite;
