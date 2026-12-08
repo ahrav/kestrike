@@ -322,7 +322,8 @@ fn scanned(directory: &Path) -> io::Result<Vec<OsString>> {
     Ok(stems)
 }
 
-/// `read` returns the bytes of the regular file at `path`. The one open uses `O_NOFOLLOW | O_NONBLOCK`,
+/// `read` returns the bytes of the regular file at `path`, with the sentences of `gameday::read_file`
+/// for an unsynced read. The one open uses `O_NOFOLLOW | O_NONBLOCK`,
 /// so a link at the last component fails the open and a named pipe opens at once and is refused as no
 /// regular file. The type and the size come from the opened file, and the read asks for one byte past
 /// the size to tell a file that grew. A failed close replaces every other outcome.
