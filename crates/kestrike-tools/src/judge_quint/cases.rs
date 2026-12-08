@@ -10,8 +10,12 @@
 //! the first refusal or error, so an interrupted run with another command is a tool failure.
 //!
 //! `run_checks` reads each lane file it reaches once through [`read_below`] or [`read_json`], and
-//! [`Reads`] holds the SHA-256 of the bytes it checked. `run_checks` acts with its caller's
-//! authority and trusts the evidence directory its caller names and each directory above it.
+//! [`Reads`] holds the SHA-256 of the bytes it checked. It records the digest of `quint.argv` and of
+//! `quint.exit` once the file's bytes decode as UTF-8, and the digest of `results.json` once
+//! [`read_json`] returns its object, so a `quint.exit` whose text is no integer has an entry and a
+//! file that fails its read, UTF-8 decoding, or JSON parsing has none. `run_checks` acts with its
+//! caller's authority and trusts the evidence directory its caller names and each directory above
+//! it.
 
 use std::collections::BTreeMap;
 use std::fmt;
