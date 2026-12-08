@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::{Case, Command, Dispatch, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -158,8 +159,8 @@ impl Dispatch {
             return Ok(None);
         }
         match self.family_checks(case)?.binds_traces {
-            Traces::None => Ok(None),
-            Traces::Pending => Err(Refusal(format!(
+            Traces::None if f.name != DETECT_WITNESS_REPLAY => Ok(None),
+            Traces::None | Traces::Pending => Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
                 f.name, f.family
             ))),
