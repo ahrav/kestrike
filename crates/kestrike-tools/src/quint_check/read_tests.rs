@@ -2,35 +2,18 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::super::case_tests::{array, fields as recorded_fields, object, text};
-use super::super::{DISPATCH, recorded_tests};
+use super::super::case_tests::{array, object, text};
+use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
+use super::super::recorded_tests::{self, control};
+use super::super::{CaseFields, Command, DISPATCH, InputTexts};
 use super::*;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
-use crate::red_green::tree::blob_id;
 use crate::tools::read_fixtures::DEEP_RECIPES;
 
 const DOCUMENT: &str = include_str!("read_recorded.json");
-
-fn top() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn rows(member: &str) -> Vec<Value> {
-    recorded_tests::rows(DOCUMENT, member).unwrap()
-}
-
-fn case(row: &Value) -> Case {
-    let fields = object(row).get("fields").unwrap();
-    assert_eq!(
-        object(fields).iter().count(),
-        16,
-        "a recorded case holds every field"
-    );
-    Case::try_from(recorded_fields(fields)).unwrap()
-}
 
 fn pairs(value: &Value) -> InputTexts {
     array(value)
@@ -55,55 +38,42 @@ fn family_case(name: &str) -> Case {
 }
 
 #[test]
-fn the_recorded_family_files_hold_the_trees_blobs() {
+fn the_read_recording_keeps_its_frozen_source_ids() {
     let document = json::parse_unique(DOCUMENT).unwrap();
-    let head = object(object(&document).get("recorded").unwrap());
+    let header = object(object(&document).get("recorded").unwrap());
     assert_eq!(
-        text(head.get("blob").unwrap()),
-        blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/read_check.py")),
-        "quint/read_check.py"
+        text(header.get("commit").unwrap()),
+        "5c5b6e97349a42e7b54fadc9683003a918d21034"
     );
-    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
-    let paths: Vec<&str> = blobs.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(paths, ["quint/check.py", "quint/read.qnt"]);
-    for (path, id) in blobs.iter().filter(|(path, _)| path != "quint/check.py") {
-        let bytes = fs::read(top().join(path)).unwrap();
-        assert_eq!(&blob_id::<sha1::Sha1>(&bytes), id, "{path}");
-    }
+    assert_eq!(
+        text(header.get("blob").unwrap()),
+        "8747df080ea10438b2836b802fe1524cc37038d0"
+    );
+    assert_eq!(text(header.get("python").unwrap()), "3.9.25");
+    assert_eq!(
+        recorded_tests::blobs(DOCUMENT).unwrap(),
+        [
+            (
+                "quint/read_check.py",
+                "5d8a4a25528fc645e8467265ff6374f77348872e"
+            ),
+            ("quint/read.qnt", "59a845eba40802c4da1e18edd17d66f4f313a918"),
+        ]
+        .map(|(path, id)| (path.to_owned(), id.to_owned()))
+    );
 }
 
 #[test]
-fn the_family_gives_the_recorded_cases_in_order() {
-    let recorded: Vec<Case> = rows("cases").iter().map(case).collect();
-    assert_eq!(recorded.len(), 44);
-    let probe = forms::safety("read").unwrap();
-    assert_eq!(DISPATCH.family_cases(&probe, None).unwrap(), recorded);
+fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
+ {
+    control(DOCUMENT, "read", 44);
 }
 
 #[test]
-fn each_case_gets_the_recorded_input_texts_and_argv() {
-    let source = top().join("quint");
-    for row in rows("cases") {
-        let case = case(&row);
-        let row = object(&row);
-        let name = &case.fields().name;
-        let inputs = DISPATCH.inputs(&case, &source).unwrap();
-        assert_eq!(inputs, pairs(row.get("inputs").unwrap()), "{name}");
-        let argv = DISPATCH
-            .command(
-                &case,
-                OsStr::new("quint"),
-                Path::new("/evidence"),
-                Some(9999),
-                None,
-            )
-            .unwrap();
-        let recorded: Vec<OsString> = array(row.get("argv").unwrap())
-            .iter()
-            .map(|arg| OsString::from(text(arg)))
-            .collect();
-        assert_eq!(argv, recorded, "{name}");
-    }
+fn an_ordinary_replay_reads_the_model_and_each_argv_takes_the_given_executable_directory_and_port()
+{
+    probe_unbound_argv(DOCUMENT, "read");
+    probe_unbound_replay("read");
 }
 
 #[test]
@@ -125,7 +95,7 @@ fn each_deep_trace_that_extends_a_checked_run_starts_with_the_runs_recipe() {
 #[test]
 fn a_mutation_target_must_occur_once_and_a_model_that_cannot_be_read_is_refused() {
     let mut labels = Vec::new();
-    for row in rows("refusals") {
+    for row in recorded_tests::rows(DOCUMENT, "refusals").unwrap() {
         let row = object(&row);
         let label = text(row.get("label").unwrap());
         labels.push(label.to_owned());
@@ -190,7 +160,7 @@ fn a_verify_without_an_invariant_is_refused_and_a_typecheck_names_the_model() {
         .unwrap_err();
     assert_eq!(
         refusal.to_string(),
-        "read-simulated: the read command names no invariant"
+        "read-simulated: the read command needs an invariant"
     );
     let typecheck = family_case("read-typecheck");
     let argv = DISPATCH
@@ -200,16 +170,29 @@ fn a_verify_without_an_invariant_is_refused_and_a_typecheck_names_the_model() {
 }
 
 #[test]
-fn a_row_that_lacks_a_field_is_refused() {
-    let row = rows("cases").remove(0);
-    let Value::Object(mut fields) = object(&row).get("fields").unwrap().clone() else {
-        panic!("the fields are an object")
+fn a_failed_close_of_the_model_is_refused_ahead_of_its_read_and_gives_no_input_text() {
+    let case = family_case("read-safety");
+    let bindings = forms::bindings(&CONSTANTS, &case);
+    let failing = |file: fs::File| {
+        drop(file);
+        Err(std::io::Error::other("close failed"))
     };
-    fields.remove("deadline");
-    let mut short = object(&row).clone();
-    short.insert("fields", Value::Object(fields));
-    assert!(std::panic::catch_unwind(|| case(&Value::Object(short))).is_err());
-    case(&row);
+    for bytes in [&b"module read {}\n"[..], &[0xff]] {
+        let scratch = Scratch::new("read-close");
+        let model = scratch.0.join("read.qnt");
+        fs::write(&model, bytes).unwrap();
+        let refusal =
+            forms::framed_closing(&case, &scratch.0, "read", &bindings, case::grouped, failing)
+                .unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            format!("{}: close failed", model.display())
+        );
+    }
+    let scratch = Scratch::new("read-close");
+    fs::write(scratch.0.join("read.qnt"), "module read {}\n").unwrap();
+    let inputs = DISPATCH.inputs(&case, &scratch.0).unwrap();
+    assert_eq!(inputs[0].1, "module read {}\n");
 }
 
 #[test]
@@ -228,27 +211,4 @@ fn a_line_end_inside_a_mutation_target_is_read_as_a_line_feed_before_the_mutatio
             "{end:?}"
         );
     }
-}
-
-#[test]
-fn a_failed_close_of_the_model_is_refused_ahead_of_its_read_and_gives_no_input_text() {
-    let case = family_case("read-safety");
-    let failing = |file: fs::File| {
-        drop(file);
-        Err(std::io::Error::other("close failed"))
-    };
-    for bytes in [&b"module read {}\n"[..], &[0xff]] {
-        let scratch = Scratch::new("read-close");
-        let model = scratch.0.join("read.qnt");
-        fs::write(&model, bytes).unwrap();
-        let refusal = inputs_closing(&case, &scratch.0, failing).unwrap_err();
-        assert_eq!(
-            refusal.to_string(),
-            format!("{}: close failed", model.display())
-        );
-    }
-    let scratch = Scratch::new("read-close");
-    fs::write(scratch.0.join("read.qnt"), "module read {}\n").unwrap();
-    let inputs = inputs_closing(&case, &scratch.0, crate::fixtures::close).unwrap();
-    assert_eq!(inputs[0].1, "module read {}\n");
 }

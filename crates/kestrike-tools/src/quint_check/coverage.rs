@@ -4,13 +4,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
-use super::dispatch::{Family, Module};
+use super::dispatch::{Family, Module, read_model};
 use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::{grouped, module};
-use crate::text::newlines;
 
 #[cfg(test)]
 #[path = "coverage_tests.rs"]
@@ -28,12 +27,7 @@ fn read_closing(
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<String, Refusal> {
     let path = source.join(name);
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut file = File::open(&path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    close(file).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
+    read_model(&path, close).map_err(|e| Refusal(format!("{}: {e}", path.display())))
 }
 
 pub(super) fn framed(
