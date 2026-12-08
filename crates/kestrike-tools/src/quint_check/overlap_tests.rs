@@ -39,8 +39,7 @@ fn rows(member: &str) -> Vec<Value> {
     for (path, id) in blobs {
         assert_eq!(text(object(recorded).get(path).unwrap()), id, "{path}");
     }
-    let check = blob(include_bytes!("../../../../quint/check.py"));
-    recorded_tests::rows(document, &check, member).unwrap()
+    recorded_tests::rows(document, member).unwrap()
 }
 
 fn source() -> PathBuf {
