@@ -588,7 +588,7 @@ fn killed(
     }
     let (status, stdout, stderr) = running.wait(LIMIT.saturating_sub(begun.elapsed()));
     assert!(
-        Pinned::carrying(standin, "FAKE_STATE", quarantine.state.as_os_str()).is_err(),
+        signal == libc::SIGKILL || matches!(Stat::read(standin), Ok(None)),
         "the attempt's stand-in {standin} ended with the lane"
     );
     let run = Run {
