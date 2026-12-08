@@ -68,4 +68,6 @@ exits `"0"`, `"1"` and `"6"` beside the words a verdict of each opens with.
 It checks no bound of `--attempts` or `--watchdog` and no doc-test ID, which
 stay a run's, and writes nothing on standard error at exit 0; a write that
 fails exits 120. The quarantine lane of `scripts/rust-lane.sh` reads a
-registry row's recipe through it.
+registry row's recipe through it. A unique prefix of an option selects it, and
+`--re`, a prefix of both `--release` and `--registry-key`, is refused as
+ambiguous.

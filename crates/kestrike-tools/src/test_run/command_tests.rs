@@ -173,7 +173,7 @@ fn the_registry_key_query_prints_the_key_and_the_reported_exits_and_makes_no_dir
                 "--target",
                 "lib",
                 "--test",
-                "a::b",
+                "src/a.rs - b (line 3)",
                 "--attempts",
                 "0",
                 "--watchdog",
@@ -181,7 +181,7 @@ fn the_registry_key_query_prints_the_key_and_the_reported_exits_and_makes_no_dir
                 "--artifacts",
                 artifacts,
             ]),
-            format!(r#"{{"target":"kestrike_tools","id":"a::b",{reported}}}"#),
+            format!(r#"{{"target":"kestrike_tools","id":"src/a.rs - b (line 3)",{reported}}}"#),
         ),
         (
             words(&[
@@ -190,7 +190,7 @@ fn the_registry_key_query_prints_the_key_and_the_reported_exits_and_makes_no_dir
                 "--target",
                 "store_history",
                 "--test",
-                "src/a.rs - b (line 3)",
+                "a::b",
                 "--attempts",
                 "1",
                 "--registry-key",
@@ -201,7 +201,7 @@ fn the_registry_key_query_prints_the_key_and_the_reported_exits_and_makes_no_dir
                 "--cargo",
                 "/nonexistent/cargo",
             ]),
-            format!(r#"{{"target":"store_history","id":"src/a.rs - b (line 3)",{reported}}}"#),
+            format!(r#"{{"target":"store_history","id":"a::b",{reported}}}"#),
         ),
     ];
     for (args, wanted) in &rows {
@@ -216,7 +216,6 @@ fn the_registry_key_query_prints_the_key_and_the_reported_exits_and_makes_no_dir
     }
     let mut control = rows[1].0.clone();
     control.retain(|word| word != "--registry-key");
-    control[5] = "a::b".into();
     let mut out = Vec::new();
     let (code, _) = queried(&control, &mut out);
     assert_eq!(code, 2, "{}", String::from_utf8_lossy(&out));
@@ -268,6 +267,54 @@ fn the_registry_key_query_refuses_what_the_run_s_reader_refuses() {
             "{err}"
         );
     }
+}
+
+#[test]
+fn the_registry_key_query_takes_the_forms_the_run_s_reader_takes() {
+    let reported = r#""reported":{"0":"not reproduced","1":"reproduced","6":"watchdog expiry"}"#;
+    let rows: [&[&str]; 3] = [
+        &[
+            "--regi", "--pack", "a-b", "--targ", "lib", "--te", "t", "--att", "1",
+        ],
+        &[
+            "--registry-key",
+            "--package",
+            "x",
+            "--package",
+            "a-b",
+            "--target",
+            "lib",
+            "--test",
+            "t",
+            "--attempts",
+            "1",
+        ],
+        &[
+            "--registry-key",
+            "--package=a-b",
+            "--target=lib",
+            "--test=t",
+            "--attempts=1",
+        ],
+    ];
+    for args in rows {
+        let mut out = Vec::new();
+        let (code, err) = queried(&words(args), &mut out);
+        let wanted = format!("{{\"target\":\"a_b\",\"id\":\"t\",{reported}}}\n");
+        assert_eq!(
+            (code, String::from_utf8_lossy(&out).into_owned(), err),
+            (0, wanted, Vec::new()),
+            "{args:?}"
+        );
+    }
+    let mut out = Vec::new();
+    let (code, err) = queried(
+        &words(&["--registry-key", "--package", "p", "-h"]),
+        &mut out,
+    );
+    let help = String::from_utf8_lossy(&out).into_owned();
+    assert_eq!((code, err), (0, Vec::new()));
+    assert!(help.starts_with("usage: reproduce-test [-h] "), "{help}");
 }
 
 #[test]

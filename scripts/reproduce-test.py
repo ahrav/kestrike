@@ -62,7 +62,6 @@ class Run:
         self.pending = None
         self.package_root = None
 
-
     def open(self):
         """Create the run directory and record the run's identity and tree: the revision, whether a tracked file
         is modified, and every untracked file. `resolve` records the toolchain and dependencies."""

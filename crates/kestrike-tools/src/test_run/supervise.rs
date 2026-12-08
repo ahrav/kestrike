@@ -90,7 +90,8 @@ pub(crate) fn supervised(
 pub(crate) enum Timed {
     Within(Supervised),
     /// The wait reached its limit and a read of the leader's state behind the limit found it running;
-    /// `timed` then stopped the group and reaped the leader.
+    /// `timed` then stopped the group and reaped the leader, or left unreaped a leader that outlived
+    /// the stop's reap.
     Expired,
 }
 
@@ -101,7 +102,8 @@ pub(crate) enum Timed {
 /// # Errors
 ///
 /// As [`supervise()`]: the stop's fault, a failed read of the leader's state and a recorded signal each
-/// come ahead of [`Timed::Expired`].
+/// come ahead of [`Timed::Expired`], save that a leader that outlives the stop's reap behind an expired
+/// wait gives [`Timed::Expired`] where `interrupt` holds no signal.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn timed(
     interrupt: &Interrupt,
@@ -131,8 +133,8 @@ pub(crate) fn timed(
 /// wait whose last read found the leader running, and `halt` as the stop of the leader's group.
 ///
 /// The stop bounds the reap behind its closing SIGKILL at [`GRACE`]. Where `halt` returns
-/// `GroupStopped::Running`, the leader stays unreaped, and `timed_with` returns [`Timed::Expired`]
-/// for an expired wait, else the interruption where `interrupt` records a signal.
+/// `GroupStopped::Running`, the leader stays unreaped, and `timed_with` returns the interruption
+/// where `interrupt` records a signal, else [`Timed::Expired`] for an expired wait.
 #[allow(clippy::too_many_arguments)]
 fn timed_with(
     interrupt: &Interrupt,
@@ -165,11 +167,11 @@ fn timed_with(
     let stop = GroupStop::new(GRACE, None, Some(GRACE), POLL).with_second_grace();
     let stopped = halt(&mut child, &stop);
     if matches!(stopped, Ok(GroupStopped::Running)) {
-        if expired {
-            return Ok(Timed::Expired);
-        }
         if let Some(signal) = interrupt.recorded() {
             return Err(Stop::interrupted(signal));
+        }
+        if expired {
+            return Ok(Timed::Expired);
         }
     }
     let supervised = concluded(interrupt, program, waited, stopped)?;

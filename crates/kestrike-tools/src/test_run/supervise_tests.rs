@@ -1222,8 +1222,15 @@ fn a_leader_that_outlives_the_reap_s_bound_gives_the_expiry_or_the_interruption(
     );
     assert!(matches!(expired, Ok(super::Timed::Expired)), "{expired:?}");
     assert_eq!(bound, Some(GRACE));
-    let interrupt = Interrupt::new();
-    interrupt.record(libc::SIGTERM);
-    let (interrupted, _) = outlived_in(&Scratch::new("test-run-outlived-signal"), &interrupt, None);
-    assert_eq!(interrupted.err(), Some(Stop::interrupted(libc::SIGTERM)));
+    for limit in [None, Some(Duration::ZERO)] {
+        let interrupt = Interrupt::new();
+        interrupt.record(libc::SIGTERM);
+        let scratch = Scratch::new("test-run-outlived-signal");
+        let (interrupted, _) = outlived_in(&scratch, &interrupt, limit);
+        assert_eq!(
+            interrupted.err(),
+            Some(Stop::interrupted(libc::SIGTERM)),
+            "{limit:?}"
+        );
+    }
 }

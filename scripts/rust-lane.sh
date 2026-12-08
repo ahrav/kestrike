@@ -2452,7 +2452,7 @@ def load(name, path):
     return module
 
 
-def recipe_args(recipe, env):
+def recipe_key(recipe, env):
     if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
         return None
     out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
@@ -2504,7 +2504,7 @@ for row in rows:
     if recipe[:len(profile_prefix)] == profile_prefix:
         command = recipe[len(profile_prefix):]
         env = {**os.environ, **profile_env}
-    if row["cfg"] != "ordinary" or (args := recipe_args(command, env)) is None or args["target"] != row["target"] or args["id"] != row["id"]:
+    if row["cfg"] != "ordinary" or (key := recipe_key(command, env)) is None or key["target"] != row["target"] or key["id"] != row["id"]:
         say(f"- `{row['id']}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with --package, "
             f"--attempts, --test {row['id']} and the --target that selects {row['target']} "
             "(`lib` for a crate's library tests), optionally preceded by exactly "
@@ -2533,7 +2533,7 @@ for row in rows:
         say(f"- `{row['id']}`: executable `{Path(record['executable']['path']).name}` sha256 "
             f"`{record['executable']['sha256'][:16]}`, {len(tried)} of {record.get('attempts_requested')} "
             f"attempts, last `{last}`")
-    if not verdict.startswith(str(args["reported"].get(str(result.returncode), "\0"))):
+    if not verdict.startswith(str(key["reported"].get(str(result.returncode), "\0"))):
         red.append(f"{row['id']}: {verdict} (exit {result.returncode})")
 for item in red:
     print(f"::error::{item}")

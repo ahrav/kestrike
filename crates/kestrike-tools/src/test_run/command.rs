@@ -165,7 +165,8 @@ fn rejected() -> Text {
 
 /// For `-h`, `reproduce` returns 0 after writing and flushing the help to `out`, or [`STREAM_FAILED`]
 /// if either operation fails. If the reader refuses the arguments, `reproduce` attempts to write the
-/// refusal to `err` and returns the reader's code. Otherwise `reproduce` runs one reproduction and
+/// refusal to `err` and returns the reader's code. With `--registry-key` `reproduce` returns what
+/// [`registry_key`] returns. Otherwise `reproduce` runs one reproduction and
 /// returns the exit [`finish`] gives.
 pub fn reproduce(
     args: &[OsString],
