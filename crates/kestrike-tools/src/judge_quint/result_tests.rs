@@ -979,6 +979,16 @@ fn judged(row: &Object) {
     };
     let scratch = Scratch::new("judge-quint-kinds");
     let evidence = scratch.0.join("quint");
+    let single = |name: &str| {
+        assert!(
+            !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']),
+            "{label}: {name:?} is no single plain name"
+        );
+    };
+    single(name);
+    for pair in array(get(start, "inputs")) {
+        single(string(&array(pair)[0]));
+    }
     let directory = evidence.join(name);
     fs::create_dir(&evidence).expect("the evidence directory is made");
     fs::create_dir(&directory).expect("the case directory is made");

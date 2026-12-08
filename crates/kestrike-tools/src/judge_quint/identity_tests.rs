@@ -139,11 +139,16 @@ fn filled(text: &Text, scratch: &Path) -> OsString {
     os(&text.replace(&Text::from("<scratch>"), &scratch_text(scratch)))
 }
 
-/// `named` writes `<scratch>` in each text of `value` that holds the scratch directory's path.
+/// `named` writes `<scratch>` in each text of `value` that holds the scratch directory's path, as
+/// written or as a JSON string writes it, so a file's text that holds an escaped path maps alike.
 fn named(value: &Value, scratch: &Path) -> Value {
     match value {
         Value::String(text) => {
-            text_value(text.replace(&scratch_text(scratch), &Text::from("<scratch>")))
+            let marker = Text::from("<scratch>");
+            let spelled = scratch_text(scratch);
+            let quoted = json::line(&Value::String(spelled.clone()));
+            let escaped = Text::from(&quoted[1..quoted.len() - 1]);
+            text_value(text.replace(&spelled, &marker).replace(&escaped, &marker))
         }
         Value::Array(items) => {
             Value::Array(items.iter().map(|item| named(item, scratch)).collect())
@@ -171,6 +176,7 @@ fn unhex(text: &str) -> Vec<u8> {
 /// that carries an execute bit through [`script`], so this process holds no descriptor that is
 /// open for writing on a file a case then starts.
 fn made(scratch: &Path, files: &Value) {
+    let mut links: Vec<PathBuf> = Vec::new();
     for entry in array(files).iter().map(object) {
         let below = os(text(get(entry, "path")));
         assert!(
@@ -179,6 +185,12 @@ fn made(scratch: &Path, files: &Value) {
                 .split(|&byte| byte == b'/')
                 .all(|name| !matches!(name, b"" | b"." | b"..") && !name.contains(&0)),
             "{below:?} is no relative path of plain names"
+        );
+        assert!(
+            links
+                .iter()
+                .all(|link| !Path::new(&below).starts_with(link)),
+            "{below:?} stands at or below a link"
         );
         let path = scratch.join(&below);
         DirBuilder::new()
@@ -191,7 +203,10 @@ fn made(scratch: &Path, files: &Value) {
                 .mode(0o700)
                 .create(&path)
                 .expect("the directory is made"),
-            "link" => symlink(os(text(get(entry, "target"))), &path).expect("the link is made"),
+            "link" => {
+                symlink(os(text(get(entry, "target"))), &path).expect("the link is made");
+                links.push(PathBuf::from(below));
+            }
             "file" => {
                 let mode = number(get(entry, "mode"));
                 if mode & 0o111 == 0 {
@@ -777,4 +792,20 @@ fn the_recorded_blobs_of_the_loaded_scripts_are_the_blobs_in_the_tree() {
         };
         assert_eq!(string(get(blobs, path)), blob_id::<Sha1>(&script), "{path}");
     }
+}
+
+/// `pins.txt` holds the literal scratch path, its double quote and its character outside ASCII
+/// included; `identity.json` holds the JSON string form, which escapes the double quote.
+#[test]
+fn the_scratch_path_maps_to_its_marker_as_written_and_as_a_json_string_writes_it() {
+    let scratch = Path::new("/s/a\"\u{e9}b");
+    let record = json::line(&text_value("/s/a\"\u{e9}b/evidence"));
+    assert_eq!(
+        named(&text_value(record.as_str()), scratch),
+        text_value("\"<scratch>/evidence\"")
+    );
+    assert_eq!(
+        named(&text_value("java /s/a\"\u{e9}b/jdk"), scratch),
+        text_value("java <scratch>/jdk")
+    );
 }
