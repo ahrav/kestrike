@@ -166,8 +166,8 @@ fn options(values: &Values) -> Args {
     }
 }
 
-/// The handlers register inside `process::blocked`, so a SIGTERM or SIGINT sent meanwhile stays
-/// pending until the mask is set back.
+/// The handlers register inside `process::blocked`, so a SIGTERM or SIGINT sent to the calling
+/// thread meanwhile stays pending until the mask is set back.
 fn install() -> io::Result<()> {
     crate::process::blocked(|| {
         for signal in [libc::SIGTERM, libc::SIGINT] {

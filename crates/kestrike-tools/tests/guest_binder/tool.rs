@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::{self, Value};
@@ -14,11 +14,13 @@ use kestrike_tools::json::{self, Value};
 use crate::fis_support::tree;
 use crate::genmc_declaration::{Scratch, array, member, string};
 use crate::pre_push_checks::file_size::started;
-use crate::restart::bounded;
+use crate::restart::{bounded, waitable};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const QEMU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/guest_binder/qemu");
 const LIMIT: Duration = Duration::from_secs(120);
+/// `REAPED` bounds the wait for a child killed past `LIMIT`.
+const REAPED: Duration = Duration::from_secs(10);
 /// The limited arm's output file holds `FILLED` bytes, and the arm's soft file size limit is
 /// `FILLED` bytes.
 const FILLED: u64 = 1 << 20;
@@ -48,17 +50,22 @@ fn help_into(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>)
         .stdout(out)
         .stderr(File::create_new(err).expect("the error file is made"));
     started(&mut command, libc::SIG_DFL, limit);
+    waitable().unwrap_or_else(|reason| panic!("the binary is not started: {reason}"));
     let mut child = command.spawn().expect("the binary starts");
-    let deadline = std::time::Instant::now() + LIMIT;
+    let deadline = Instant::now() + LIMIT;
     let status = loop {
         if let Some(status) = child.try_wait().expect("the binary is waited on") {
             break status;
         }
-        if std::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             let group = libc::pid_t::try_from(child.id()).expect("a child id fits a pid_t");
-            // SAFETY: the unreaped child leads process group `group`, so the id names no other group.
+            // SAFETY: `waitable` passed, so SIGCHLD leaves an exited child unreaped, and this thread
+            // is the child's one waiter: `child` stands unreaped and `group` names the group it leads.
             unsafe { libc::killpg(group, libc::SIGKILL) };
-            let _ = child.wait();
+            let reaped = Instant::now() + REAPED;
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < reaped {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             panic!("the binary ends within {LIMIT:?}");
         }
         std::thread::sleep(Duration::from_millis(10));

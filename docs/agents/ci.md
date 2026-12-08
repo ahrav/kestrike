@@ -788,7 +788,9 @@ when the step's test selection or the nightly pin changes.
   and a qemu receipt names its harness scripts/guest-binder.py in
   `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
-  lane's header lists them. The guest's init, in the initrd, receives the
+  lane's header lists them. The provisioned initrd holds the guest's init as
+  `/init`, and the lane appends the library test executable at
+  `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID
   (`KESTRIKE_GUEST_TEST_ID`) on the kernel command line, prints
   `guest-binder: ready <facts>` once the guest can run the case, runs the case
