@@ -1,0 +1,338 @@
+//! FIS lane cases route controller invocations through a test-supplied `scripts/tool.sh`.
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::UNIX_EPOCH;
+
+use regex::Regex;
+
+use crate::pre_push_checks::push::{top, which};
+use crate::restart::{executable, shell_word};
+use crate::rust_lane::fixture::{git, git_env, stop_at};
+use crate::rust_lane::{Lane, STUB_CARGO};
+use crate::rust_lane_hosts::{lane_copy, new_dir, new_file};
+use crate::rust_lane_workflows::workflow::{self, HARDWARE_WORKFLOW, MARGIN_MINUTES};
+
+const SCRIPT: &str = "scripts/rust-lane.sh";
+const BUILD: &str = "    Finished `test` profile\n";
+const BUILD_CALL: &str = "encoded unset +1.99.0 test --locked -p kestrike --lib --no-run";
+
+#[test]
+fn cancelled_fis_step_leaves_no_process() {
+    let fis = Fis::new(concat!(
+        "[ \"$1 $2\" != 'fis-controller --help' ] || exit 0\n",
+        "trap 'echo \"$$\" >> \"$STUB_PIDS.stopped\"; sleep 1; exit 130' INT TERM\n",
+        "echo \"$$\" >> \"$STUB_PIDS\"\nwhile :; do sleep 0.1; done\n",
+    ));
+    let jobs = workflow::lane_commands(&workflow::read(HARDWARE_WORKFLOW));
+    let mut command = fis.lane.command("env");
+    command.current_dir(&fis.root).args([
+        "--default-signal=INT",
+        "bash",
+        "--noprofile",
+        "--norc",
+        "-eo",
+        "pipefail",
+        "-c",
+        jobs.get("fis"),
+    ]);
+    git_env(&mut command);
+    command
+        .env("MODULE", "credit_model")
+        .env("HOME", fis.lane.path("home"))
+        .env("KESTRIKE_FIS_OPERATOR", fis.lane.path("operator.json"))
+        .env("STUB_RUN", fis.lane.path("run"));
+    let step = stop_at(&fis.lane, command, &fis.lane.path("pids"), libc::SIGINT);
+    assert_eq!(step.code, Some(143), "{step:?}");
+    let started = fis.lane.read("pids");
+    let stopped = fis.lane.read("pids.stopped");
+    assert!(
+        started
+            .split_whitespace()
+            .all(|pid| stopped.split_whitespace().any(|line| line == pid)),
+        "started: {started}; stopped: {stopped}"
+    );
+    assert_eq!(fis.lane.read("evidence/exit.txt"), "143\n");
+    assert!(fis.lane.read("summary.md").contains("### FIS: interrupted"));
+}
+
+#[test]
+fn the_fis_lane_builds_the_library_tests_before_its_campaign() {
+    let fis = Fis::new(concat!(
+        "if [ \"$1 $2\" = 'fis-controller --help' ]; then\n",
+        "  { printf 'help behind:\\n'; cat \"$STUB_ENV\" 2>/dev/null; } > \"$STUB_HELP\"\n",
+        "  exit \"${STUB_TOOL_EXIT:-0}\"\nfi\n",
+        "cp \"$STUB_ENV\" \"$STUB_AT_CAMPAIGN\" 2>/dev/null || : > \"$STUB_AT_CAMPAIGN\"\n",
+        "printf '%s\\n' \"$* target=$CARGO_TARGET_DIR toolchain=$RUSTUP_TOOLCHAIN\" >> \"$STUB_AT_CAMPAIGN\"\n",
+        "exit \"${STUB_CAMPAIGN_EXIT:-0}\"\n",
+    ));
+    let command = || {
+        let mut command = fis.command(&fis.root);
+        for (name, file) in [
+            ("STUB_ENV", "cargo-calls"),
+            ("STUB_ENV_DUMP", "cargo-env"),
+            ("STUB_AT_CAMPAIGN", "at-campaign"),
+            ("STUB_HELP", "help"),
+        ] {
+            command.env(name, fis.lane.path(file));
+        }
+        command
+    };
+    let step = fis.lane.run(command());
+    assert_eq!(step.code, Some(0), "{step:?}");
+    let calls = fis.lane.read("at-campaign");
+    assert!(calls.lines().any(|line| line == BUILD_CALL), "{calls}");
+    assert!(fis.lane.read("help").lines().any(|line| line == BUILD_CALL));
+    let campaign = calls
+        .lines()
+        .find(|line| line.starts_with("fis-controller campaign"))
+        .unwrap();
+    let env = fis.lane.read("cargo-env");
+    let target = env
+        .lines()
+        .find_map(|line| line.strip_prefix("CARGO_TARGET_DIR="))
+        .unwrap();
+    assert!(target.ends_with("-fis"), "{target}");
+    assert!(
+        campaign.contains(&format!("target={target} toolchain=1.99.0")),
+        "{campaign}"
+    );
+    for (failed, value, reason) in [
+        (
+            "STUB_EXIT",
+            "101",
+            "the kestrike library tests did not build before the campaign; see fis-build.txt",
+        ),
+        (
+            "STUB_TOOL_EXIT",
+            "127",
+            "the fis-controller tool did not build before the campaign; see fis-build.txt",
+        ),
+        (
+            "STUB_CAMPAIGN_EXIT",
+            "127",
+            "the fis-controller tool did not build for the campaign; see fis.txt",
+        ),
+    ] {
+        for file in ["at-campaign", "evidence/failure.txt"] {
+            match fs::remove_file(fis.lane.path(file)) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => panic!("{file}: {error}"),
+            }
+        }
+        let mut command = command();
+        command.env(failed, value);
+        if failed == "STUB_EXIT" {
+            command.env_remove("STUB_RUN");
+        }
+        let step = fis.lane.run(command);
+        assert_eq!(step.code, Some(1), "{failed}: {step:?}");
+        assert_eq!(
+            fis.lane.path("at-campaign").exists(),
+            failed == "STUB_CAMPAIGN_EXIT",
+            "{failed}"
+        );
+        assert!(
+            fis.lane.read("evidence/failure.txt").contains(reason),
+            "{failed}: {step:?}"
+        );
+    }
+}
+
+#[test]
+fn a_fis_host_without_an_operator_contract_is_red() {
+    let fis = Fis::new("exit 99\n");
+    let mut command = fis.command(&fis.root);
+    command.env_remove("KESTRIKE_FIS_OPERATOR");
+    let step = fis.lane.run(command);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        fis.lane
+            .read("evidence/failure.txt")
+            .contains("no operator contract")
+    );
+    assert!(fis.lane.read("summary.md").contains("### FIS: unrun"));
+}
+
+#[test]
+fn a_fis_host_naming_no_platform_row_is_red_before_the_build() {
+    for row in [None, Some("no-such-row")] {
+        let fis = Fis::new("exit 99\n");
+        let mut command = fis.command(&fis.root);
+        if let Some(row) = row {
+            command.env("KESTRIKE_HARDWARE_PLATFORM", row);
+        } else {
+            command.env_remove("KESTRIKE_HARDWARE_PLATFORM");
+        }
+        let step = fis.lane.run(command);
+        assert_eq!(step.code, Some(1), "{row:?}: {step:?}");
+        assert!(
+            fis.lane
+                .read("evidence/failure.txt")
+                .contains("cannot run the hardware lane: no platform row")
+        );
+        assert!(!fis.lane.path("evidence/fis-build.txt").exists());
+    }
+}
+
+fn numbers<const N: usize>(pattern: &str, text: &str) -> [i128; N] {
+    let regex = Regex::new(pattern).unwrap();
+    let found = regex
+        .captures(text)
+        .unwrap_or_else(|| panic!("missing {pattern:?} in {text:?}"));
+    let (_, words) = found.extract::<N>();
+    words.map(|word| word.parse().unwrap())
+}
+
+#[test]
+fn the_fis_campaign_budget_is_what_the_build_left_of_the_step() {
+    let script = workflow::read(SCRIPT);
+    let [step_seconds] = numbers(r"(?m)^FIS_STEP_SECONDS=(\d+)$", &script);
+    let jobs = workflow::workflow_jobs(&workflow::read(HARDWARE_WORKFLOW));
+    let job = jobs.get("fis");
+    let [kill_after, minutes] = numbers(
+        r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh fis",
+        job,
+    );
+    let [timeout] = numbers(r"timeout-minutes: (\d+)", job);
+    let [grace] = numbers(r"(?m)^FIS_KILL_GRACE_SECONDS=(\d+)$", &script);
+    let [toolchains_kill, toolchains] = numbers(
+        r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh toolchains",
+        job,
+    );
+    assert_eq!(step_seconds, minutes.checked_mul(60).unwrap());
+    let timeout = timeout.checked_mul(60).unwrap();
+    assert!(timeout >= step_seconds.checked_add(kill_after).unwrap());
+    assert_eq!(grace, kill_after);
+    let occupied = [
+        step_seconds,
+        kill_after,
+        toolchains_kill,
+        toolchains.checked_mul(60).unwrap(),
+        MARGIN_MINUTES * 60,
+    ]
+    .into_iter()
+    .try_fold(0_i128, i128::checked_add)
+    .unwrap();
+    assert!(timeout >= occupied);
+
+    let date = shell_word(&which("date"));
+    let fis = Fis::new(&format!(
+        "[ \"$1 $2\" != 'fis-controller --help' ] || {{ sleep 2; exit 0; }}\nprintf '%s\\n' \"$*\" >> \"$STUB_AT_CAMPAIGN\"\n[ \"${{2:-}}\" != campaign ] || {date} +%s > \"$STUB_AT_CAMPAIGN.second\"\n",
+    ));
+    let (_, cargo) = STUB_CARGO.split_once('\n').unwrap();
+    executable(
+        &fis.lane.bin().join("cargo"),
+        &format!("#!/usr/bin/env bash\nsleep 2\n{cargo}"),
+    );
+    let at = fis.lane.path("at-campaign");
+    new_file(&at, b"");
+    let began = i128::from(
+        fs::metadata(&at)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    );
+    let mut command = fis.command(&fis.root);
+    command.env("STUB_AT_CAMPAIGN", &at);
+    let step = fis.lane.run(command);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    let campaign = fis.lane.read("at-campaign");
+    let [budget] = numbers(r"--budget-seconds (\d+)", &campaign);
+    let allowance = step_seconds.checked_sub(120).unwrap();
+    assert!(
+        budget <= allowance.checked_sub(4).unwrap(),
+        "both builds consume two seconds: {campaign}"
+    );
+    let reached: i128 = fis.lane.read("at-campaign.second").trim().parse().unwrap();
+    let spent = reached.checked_sub(began).unwrap();
+    assert!(
+        budget >= allowance.checked_sub(spent).unwrap(),
+        "{campaign}"
+    );
+    assert!(
+        campaign.contains(&format!("--kill-grace-seconds {grace}")),
+        "{campaign}"
+    );
+}
+
+struct Fis {
+    lane: Lane,
+    root: PathBuf,
+}
+
+impl Fis {
+    fn new(tool: &str) -> Self {
+        let lane = Lane::new();
+        let root = lane.path("root");
+        lane_copy(&root, &[]);
+        for name in [
+            "hardware-profiles.json",
+            "hardware-lane.py",
+            "reproduce-test.py",
+            "select-tests.py",
+        ] {
+            let path = Path::new("scripts").join(name);
+            symlink(top().join(&path), root.join(path)).unwrap();
+        }
+        new_file(&root.join("scripts/tool.sh"), tool.as_bytes());
+        new_file(&lane.path("run"), BUILD.as_bytes());
+        Self { lane, root }
+    }
+
+    fn command(&self, cwd: &Path) -> Command {
+        let mut command = self.lane.lane(cwd, Path::new(SCRIPT), &["fis"]);
+        git_env(&mut command);
+        command
+            .env("HOME", self.lane.path("home"))
+            .env("KESTRIKE_FIS_OPERATOR", self.lane.path("operator.json"))
+            .env("STUB_RUN", self.lane.path("run"));
+        command
+    }
+}
+
+#[test]
+fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
+    for aliased in [false, true] {
+        let fis = Fis::new(concat!(
+            "[ \"$1 $2\" != 'fis-controller --help' ] || exit 0\n",
+            "artifacts= previous=\nfor argument; do\n",
+            "  if [ \"$previous\" = --artifacts ]; then artifacts=$argument; fi\n",
+            "  previous=$argument\ndone\n",
+            "artifacts=$(realpath --relative-to=. \"$artifacts\") || exit 1\n",
+            "status=$(git status --porcelain --untracked-files=all) || exit 1\n",
+            "stray=$(printf '%s\\n' \"$status\" | sed -n 's/^?? //p' | grep -v \"^$artifacts/\" || true)\n",
+            "echo \"stray [$stray]\"\n[ -z \"$stray\" ]\n",
+        ));
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &["commit", "-q", "-m", "lane"],
+        ] {
+            git(&fis.lane, &fis.root, args);
+        }
+        let cwd = if aliased {
+            let alias = fis.lane.path("alias");
+            symlink(&fis.root, &alias).unwrap();
+            alias
+        } else {
+            fis.root.clone()
+        };
+        let evidence = cwd.join("evidence");
+        new_dir(&evidence);
+        new_file(&evidence.join("toolchains.txt"), b"installed\n");
+        let mut command = fis.command(&cwd);
+        command.env("EVIDENCE", &evidence);
+        let step = fis.lane.run(command);
+        let log = fs::read_to_string(evidence.join("fis.txt"));
+        assert_eq!(step.code, Some(0), "{step:?}; {log:?}");
+        assert!(log.unwrap().contains("stray []"));
+    }
+}

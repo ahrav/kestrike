@@ -1,0 +1,202 @@
+//! A barrier scan that exits 2 still records the scanned revision in both identity.json and report.json.
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::os::unix::fs::symlink;
+
+use kestrike_tools::json::{self, Value};
+use kestrike_tools::python::hexdigest;
+
+use crate::pre_push_checks::push::top;
+use crate::rust_lane::scan::{
+    LLVM, Scan, TEST_PROFILE, X86_CPUINFO, build_env, document, field, read, string,
+};
+use crate::rust_lane_hosts::{AARCH64_CPUINFO, new_dir};
+
+#[test]
+fn the_barrier_scan_requires_the_pinned_demangler_before_building() {
+    for (demangler, llvm, message) in [
+        (
+            LLVM,
+            "99.0.0",
+            "llvm-cxxfilt-99 is missing from PATH; provision LLVM 99.0.0 on the runner",
+        ),
+        (
+            "LLVM (http://llvm.org/):\n  LLVM version 22.1.7\n",
+            "22.1.8",
+            "the runner requires LLVM 22.1.8",
+        ),
+        ("", "22.1.8", "the runner requires LLVM 22.1.8"),
+    ] {
+        let scan = Scan::barriers(AARCH64_CPUINFO, demangler, false);
+        let mut command = scan.command(&scan.root);
+        command.env("LLVM", llvm);
+        let step = scan.lane.run(command);
+        assert_eq!(step.code, Some(1), "{step:?}");
+        let failure = read(&scan.evidence.join("failure.txt"));
+        assert!(failure.contains(message), "{failure}");
+        assert!(!scan.evidence.join("build.json").exists());
+    }
+    let scan = fixture(AARCH64_CPUINFO);
+    let step = scan.lane.run(scan.command(&scan.root));
+    assert!(
+        read(&scan.evidence.join("failure.txt")).contains("the barrier scan exited 2"),
+        "{step:?}"
+    );
+    let report = document(&scan.evidence.join("report.json"));
+    let demangler = field(&report, "demangler").unwrap();
+    let command = Value::Array(vec![string(
+        scan.lane.bin().join("llvm-cxxfilt-22").to_str().unwrap(),
+    )]);
+    assert_eq!(field(demangler, "command"), Some(&command));
+    assert_eq!(
+        field(demangler, "version"),
+        Some(&json::parse(r#"["LLVM (http://llvm.org/):", "  LLVM version 22.1.8"]"#).unwrap())
+    );
+}
+
+#[test]
+fn the_lane_pins_name_the_aarch64_core_and_keep_the_x86_cache_key() {
+    for (cpuinfo, cpu) in [
+        (AARCH64_CPUINFO, "implementer 0x41 part 0xd40"),
+        (X86_CPUINFO, "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz"),
+    ] {
+        let scan = fixture(cpuinfo);
+        let step = scan.lane.run(scan.command(&scan.root));
+        let path = scan.evidence.join("pins.txt");
+        assert!(path.exists(), "{step:?}");
+        let pins = read(&path);
+        let key = hexdigest(format!("{cpu} 1.99.0").as_bytes());
+        assert!(pins.contains(&format!("; CPU {cpu}\n")), "{pins}");
+        assert!(
+            pins.contains(&format!("- target cache {}\n", &key[..16])),
+            "{pins}"
+        );
+    }
+    let scan = fixture("processor\t: 0\n");
+    let step = scan.lane.run(scan.command(&scan.root));
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        read(&scan.evidence.join("failure.txt")).contains("names no CPU model"),
+        "{step:?}"
+    );
+    assert!(!scan.evidence.join("pins.txt").exists());
+}
+
+fn fixture(cpu: &str) -> Scan {
+    Scan::barriers(cpu, LLVM, false)
+}
+
+#[test]
+fn the_barrier_identity_names_the_scanned_build_and_binds_its_revision() {
+    let scan = fixture(AARCH64_CPUINFO);
+    let step = scan.lane.run(scan.command(&scan.root));
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let evidence = &scan.evidence;
+    assert!(
+        read(&evidence.join("failure.txt")).contains("the barrier scan exited 2"),
+        "{step:?}"
+    );
+    let identity = document(&evidence.join("identity.json"));
+    let mut git = scan.lane.command("git");
+    git.current_dir(top()).args(["rev-parse", "HEAD"]);
+    let git = scan.lane.run(git);
+    assert_eq!(git.code, Some(0), "{git:?}");
+    let revision = git.stdout.trim();
+    let ci = json::parse(
+        r#"{"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_JOB": "barriers"}"#,
+    )
+    .unwrap();
+    assert_eq!(field(&identity, "profile"), Some(&string("test")));
+    assert_eq!(
+        json::text_sorted(field(&identity, "cargo_profile").unwrap()),
+        json::text_sorted(&json::parse(TEST_PROFILE).unwrap())
+    );
+    assert_eq!(field(&identity, "lto"), Some(&string("false")));
+    assert_eq!(field(&identity, "revision"), Some(&string(revision)));
+    assert_eq!(
+        json::text_sorted(field(&identity, "ci").unwrap()),
+        json::text_sorted(&ci)
+    );
+    let flags = "-C symbol-mangling-version=v0 -C target-feature=+lse";
+    assert_eq!(field(&identity, "rustflags"), Some(&string(flags)));
+    let env = build_env(&scan);
+    assert_eq!(env["RUSTFLAGS"], flags);
+    assert!(!env.contains_key("CARGO_ENCODED_RUSTFLAGS"));
+    assert_eq!(
+        field(&identity, "target_features"),
+        Some(&json::parse(r#"["neon", "lse"]"#).unwrap())
+    );
+    assert_eq!(
+        json::text_sorted(field(&document(&evidence.join("report.json")), "identity").unwrap()),
+        json::text_sorted(&identity)
+    );
+    assert!(scan.lane.read("summary.md").contains(&format!("- revision {revision}, run 4242 attempt 2; the scan gates rust-gate and credits no obligation record\n")));
+}
+
+#[test]
+fn a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a_link_stays_refused()
+ {
+    for (aliased, doubled) in [(false, false), (false, true), (true, false)] {
+        let scan = Scan::barriers(AARCH64_CPUINFO, LLVM, aliased);
+        let start = if aliased {
+            let start = scan.lane.path("alias");
+            symlink(&scan.root, &start).unwrap();
+            start
+        } else {
+            scan.root.clone()
+        };
+        let named = if doubled {
+            format!(
+                "..//../{}/evidence",
+                scan.lane.dir().file_name().unwrap().to_str().unwrap()
+            )
+        } else {
+            "../evidence".into()
+        };
+        let mut command = scan.command(&start);
+        command.env("EVIDENCE", named);
+        if aliased {
+            command.env("PWD", &start);
+        }
+        let step = scan.lane.run(command);
+        assert_eq!(step.code, Some(1), "{step:?}");
+        if aliased {
+            assert_eq!(build_env(&scan)["PWD"], start.to_str().unwrap());
+            assert!(!scan.lane.path("evidence").exists());
+        }
+        let evidence = &scan.evidence;
+        assert!(
+            read(&evidence.join("failure.txt")).contains("the barrier scan exited 2"),
+            "{step:?}"
+        );
+        assert_eq!(
+            json::text_sorted(field(&document(&evidence.join("report.json")), "identity").unwrap()),
+            json::text_sorted(&document(&evidence.join("identity.json")))
+        );
+    }
+    for relative in [false, true] {
+        let scan = fixture(AARCH64_CPUINFO);
+        let linked = scan.lane.path("linked");
+        new_dir(&linked);
+        symlink(linked, &scan.evidence).unwrap();
+        let mut command = scan.command(&scan.root);
+        if relative {
+            command.env("EVIDENCE", "../evidence");
+        }
+        let step = scan.lane.run(command);
+        assert_eq!(step.code, Some(1), "{step:?}");
+        assert!(
+            read(&scan.evidence.join("failure.txt")).contains("the build identity was refused"),
+            "{step:?}"
+        );
+        assert!(read(&scan.evidence.join("identity.txt")).contains("a symbolic link"));
+        let mut files: Vec<_> = fs::read_dir(&scan.evidence)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_str().unwrap().ends_with(".json"))
+            .collect();
+        files.sort();
+        assert_eq!(files, ["build.json"]);
+    }
+}

@@ -1,0 +1,510 @@
+//! A run-local copy of `campaign` keeps the build's bytes when another run replaces the cache entry.
+#![cfg(target_os = "linux")]
+
+#[path = "rust_lane/plants_due.rs"]
+mod due;
+#[path = "rust_lane/plants_fixture.rs"]
+mod fixture;
+
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+use regex::Regex;
+
+use crate::rust_lane::scan::{document, read};
+use crate::rust_lane_hosts::{new_dir, new_file};
+use fixture::{Plants, Settings, store};
+
+#[test]
+fn the_plants_lane_leaves_no_copy_of_the_campaign_behind_a_stop() {
+    let f = Plants::new(&store(), false);
+    let run = f.run(
+        Some(&f.score(None)),
+        Settings {
+            sleep: 120,
+            stop: true,
+            ..Settings::default()
+        },
+    );
+    run.expect(143);
+    assert_eq!(run.read("exit.txt"), "143\n");
+    assert_eq!(f.lane.read("campaign-ran"), "#!/bin/sh\n");
+    let args = run.args();
+    let place = Path::new(&args[1]).parent().unwrap();
+    assert_eq!(place.parent().unwrap(), f.lane.path("tmp"));
+    assert!(!place.exists());
+}
+
+#[test]
+fn the_plants_lane_leaves_no_directory_of_the_run_behind_a_copy_that_fails() {
+    let f = Plants::new(&store(), false);
+    let full = f.lane.path("full");
+    new_dir(&full);
+    crate::restart::executable(
+        &full.join("cp"),
+        "#!/bin/sh\nprintf 'a part' > \"$2\"\nexit 1\n",
+    );
+    let path = std::env::join_paths(
+        [full, f.lane.bin()]
+            .into_iter()
+            .chain(std::env::split_paths(&crate::rust_lane::own_path())),
+    )
+    .unwrap();
+    let run = f.run(
+        Some(&f.score(None)),
+        Settings {
+            env: &[("PATH", Some(&path))],
+            ..Settings::default()
+        },
+    );
+    run.expect(1);
+    assert!(!f.lane.path("argv").exists());
+    assert!(
+        entries(&f.lane.path("tmp"))
+            .iter()
+            .all(|name| !name.starts_with("plants."))
+    );
+    let tmp = f.lane.path("tmp");
+    let pattern = Regex::new(&format!(
+        r"\Athe copy of \x60campaign\x60 into {}/plants\.\w{{6}} failed\n\z",
+        regex::escape(tmp.to_str().unwrap())
+    ))
+    .unwrap();
+    let failure = run.read("failure.txt");
+    assert!(pattern.is_match(&failure), "{failure}");
+}
+
+#[test]
+fn the_plants_lane_passes_its_settings_and_the_named_plants_to_the_runner() {
+    let f = Plants::new(&store(), false);
+    let ids = ["r02-missed"];
+    let run = f.run(
+        Some(&f.score(Some(&ids))),
+        Settings {
+            ids: &ids,
+            env: &[
+                ("PLANTS_WORKERS", Some("5".as_ref())),
+                ("PLANTS_WORK", Some("/work/run".as_ref())),
+            ],
+            ..Settings::default()
+        },
+    );
+    run.expect(0);
+    assert_eq!(
+        run.args()[2..],
+        [
+            "--workers",
+            "5",
+            "--work",
+            "/work/run",
+            "--plant=r02-missed"
+        ]
+    );
+    assert_eq!(
+        run.judge()[3..],
+        ["--runner-exit=0", "--workers=5", "--plant=r02-missed"]
+    );
+}
+
+#[test]
+fn the_plants_lane_selects_a_plant_whose_name_opens_with_a_dash() {
+    let mut records = store();
+    records.insert(
+        "-odd",
+        fixture::updated(
+            &records["r02-missed"],
+            &[("id", crate::rust_lane::scan::string("-odd"))],
+        ),
+    );
+    let f = Plants::new(&records, false);
+    let ids = ["-odd"];
+    let run = f.run(
+        Some(&f.score(Some(&ids))),
+        Settings {
+            ids: &ids,
+            ..Settings::default()
+        },
+    );
+    run.expect(0);
+    assert_eq!(run.args()[4..], ["--plant=-odd"]);
+    assert_eq!(run.judge().last().unwrap(), "--plant=-odd");
+}
+
+#[test]
+fn the_plants_lane_credits_a_score_where_its_evidence_is_the_score_s_directory() {
+    let f = Plants::new(&store(), false);
+    let place = f.root.join("target/plants");
+    fs::create_dir_all(&place).unwrap();
+    symlink(&place, f.lane.path("evidence")).unwrap();
+    let score = f.score(None);
+    let run = f.run(Some(&score), Settings::default());
+    run.expect(0);
+    assert_eq!(document(&place.join("score.json")), score);
+    assert!(!run.evidence.join("failure.txt").exists());
+}
+
+#[test]
+fn the_plants_lane_is_red_where_the_judge_credits_no_score() {
+    for (code, reason, judge_exit, refusal) in [
+        (
+            3,
+            "r02-missed: the proof's record is missing",
+            0,
+            "r02-missed: the proof's record is missing",
+        ),
+        (
+            0,
+            "",
+            2,
+            "the judge read no score it could judge; see score.json",
+        ),
+    ] {
+        let f = Plants::new(&store(), false);
+        let run = f.run(
+            Some(&f.score(None)),
+            Settings {
+                code,
+                reason,
+                judge_exit,
+                ..Settings::default()
+            },
+        );
+        run.expect(1);
+        assert_eq!(
+            run.read("failure.txt"),
+            format!("the plant score is not credited: {refusal}\n")
+        );
+        assert_eq!(run.read("exit.txt"), format!("{code}\n"));
+        assert!(run.judge().contains(&format!("--runner-exit={code}")));
+    }
+}
+
+#[test]
+fn the_plants_lane_judges_no_score_of_an_earlier_run() {
+    for code in [0, 2, 4] {
+        let f = Plants::new(&store(), false);
+        f.run(Some(&f.score(None)), Settings::default()).expect(0);
+        let checkout_score = f.root.join("target/plants/score.json");
+        assert!(checkout_score.exists());
+        let run = f.run(
+            None,
+            Settings {
+                code,
+                ..Settings::default()
+            },
+        );
+        run.expect(1);
+        assert_eq!(
+            run.read("failure.txt"),
+            format!("the plant runner exited {code} and wrote no score; see runner-err.txt\n")
+        );
+        assert!(!run.evidence.join("score.json").exists());
+        assert!(!checkout_score.exists());
+    }
+}
+
+#[test]
+fn the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_build_that_fails() {
+    let f = Plants::new(&store(), false);
+    let score = f.score(None);
+    let run = f.run(Some(&score), Settings::default());
+    run.expect(0);
+    for name in ["score.json", "exit.txt", "runner.txt", "runner-err.txt"] {
+        assert!(run.evidence.join(name).exists(), "{name}");
+    }
+    let run = f.run(
+        Some(&score),
+        Settings {
+            build_exit: 101,
+            ..Settings::default()
+        },
+    );
+    run.expect(1);
+    assert_eq!(
+        run.read("failure.txt"),
+        "campaign failed; see campaign.txt in the evidence\n"
+    );
+    assert_eq!(
+        entries(&run.evidence),
+        ["campaign.txt", "failure.txt", "pins.txt"]
+    );
+    assert!(!f.root.join("target/plants/score.json").exists());
+}
+
+#[test]
+fn the_plants_lane_keeps_no_summary_of_an_earlier_run_where_the_summary_is_the_evidence_s_own() {
+    let f = Plants::new(&store(), false);
+    let score = f.score(None);
+    let env = [("GITHUB_STEP_SUMMARY", None)];
+    f.run(
+        Some(&score),
+        Settings {
+            env: &env,
+            ..Settings::default()
+        },
+    )
+    .expect(0);
+    let run = f.run(
+        Some(&score),
+        Settings {
+            build_exit: 101,
+            env: &env,
+            ..Settings::default()
+        },
+    );
+    run.expect(1);
+    assert_eq!(
+        run.read("summary.md"),
+        concat!(
+            "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own\n",
+            "- red: campaign failed; see campaign.txt in the evidence\n",
+        )
+    );
+    f.run(Some(&score), Settings::default()).expect(0);
+    let named = f.lane.read("summary.md");
+    f.run(Some(&score), Settings::default()).expect(0);
+    assert_eq!(f.lane.read("summary.md"), named.repeat(2));
+}
+
+#[test]
+fn the_plants_lane_fails_at_the_runner_s_deadline_and_on_a_campaign_that_does_not_build() {
+    let f = Plants::new(&store(), true);
+    let run = f.run(
+        Some(&f.score(None)),
+        Settings {
+            sleep: 5,
+            ..Settings::default()
+        },
+    );
+    run.expect(1);
+    assert_eq!(run.read("exit.txt"), "124\n");
+    assert_eq!(
+        run.read("failure.txt"),
+        "the plant runner reached its 210-minute deadline; see runner-err.txt\n"
+    );
+    let f = Plants::new(&store(), false);
+    let run = f.run(
+        Some(&f.score(None)),
+        Settings {
+            build_exit: 101,
+            ..Settings::default()
+        },
+    );
+    run.expect(1);
+    assert_eq!(
+        run.read("failure.txt"),
+        "campaign failed; see campaign.txt in the evidence\n"
+    );
+    assert!(!f.lane.path("argv").exists());
+}
+
+fn link_to_other_score(f: &Plants, link: &str) -> std::path::PathBuf {
+    let outside = f.lane.path("outside");
+    let kept = outside.join(if link == "target" {
+        "plants/score.json"
+    } else {
+        "score.json"
+    });
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    new_file(&kept, b"kept\n");
+    let place = f.root.join(link);
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    symlink(outside, place).unwrap();
+    kept
+}
+
+#[test]
+fn the_plants_lane_removes_no_score_behind_a_linked_score_directory() {
+    for link in ["target/plants", "target"] {
+        for named in [false, true] {
+            let f = Plants::new(&store(), false);
+            let kept = link_to_other_score(&f, link);
+            let evidence = named.then(|| f.root.join("target/plants"));
+            let run = f.run(
+                Some(&f.score(None)),
+                Settings {
+                    evidence: evidence.as_deref(),
+                    ..Settings::default()
+                },
+            );
+            run.expect(1);
+            assert_eq!(
+                run.read("failure.txt"),
+                format!(
+                    "{link} is a link; the score's directory must be a directory of the checkout\n"
+                )
+            );
+            assert_eq!(read(&kept), "kept\n");
+            assert!(!f.lane.path("argv").exists());
+            assert_eq!(run.calls(), "");
+        }
+    }
+}
+
+#[test]
+fn the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_link_it_refuses() {
+    for link in ["target/plants", "target"] {
+        let f = Plants::new(&store(), false);
+        let score = f.score(None);
+        let run = f.run(Some(&score), Settings::default());
+        run.expect(0);
+        assert_eq!(
+            entries(&run.evidence),
+            [
+                "campaign.txt",
+                "exit.txt",
+                "pins.txt",
+                "runner-err.txt",
+                "runner.txt",
+                "score.json"
+            ]
+        );
+        f.remove(link);
+        let kept = link_to_other_score(&f, link);
+        fs::remove_file(f.lane.path("argv")).unwrap();
+        let run = f.run(Some(&score), Settings::default());
+        run.expect(1);
+        assert_eq!(entries(&run.evidence), ["failure.txt"]);
+        assert_eq!(
+            run.read("failure.txt"),
+            format!(
+                "{link} is a link; the score's directory must be a directory of the checkout\n"
+            )
+        );
+        assert_eq!(read(&kept), "kept\n");
+        assert!(!f.lane.path("argv").exists());
+    }
+}
+
+#[test]
+fn the_usage_names_the_plants_lane_and_its_selection_rule() {
+    let lane = crate::rust_lane::Lane::new();
+    let top = crate::pre_push_checks::push::top();
+    let step = lane.run(lane.lane(top, Path::new("scripts/rust-lane.sh"), &["unknown"]));
+    assert_eq!(step.code, Some(2), "{step:?}");
+    assert!(
+        step.stderr
+            .contains("|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|"),
+        "{step:?}"
+    );
+}
+
+fn entries(path: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_plants_lane_runs_the_store_with_the_head_s_campaign_and_credits_its_score() {
+    let f = Plants::new(&store(), false);
+    let score = f.score(None);
+    let run = f.run(Some(&score), Settings::default());
+    run.expect(0);
+    let cache = run.cache();
+    assert!(
+        cache.starts_with(f.lane.path("home/.cache/kestrike-target")),
+        "{}",
+        cache.display()
+    );
+    let args = run.args();
+    assert_eq!(args[0], "--campaign");
+    assert_eq!(Path::new(&args[1]).file_name().unwrap(), "campaign");
+    assert_eq!(args[2..], ["--workers", "28"]);
+    assert_eq!(
+        f.lane.read("campaign-ran"),
+        read(&cache.join("debug/campaign"))
+    );
+    assert_eq!(f.lane.read("toolchain"), "1.99.0\n");
+    assert_eq!(run.read("exit.txt"), "0\n");
+    assert_eq!(document(&run.evidence.join("score.json")), score);
+    assert_eq!(
+        run.read("runner.txt"),
+        format!("1 of 2 plants at commit {}\n", f.head)
+    );
+    assert!(
+        run.read("pins.txt")
+            .contains("- plant runner: 28 workers, deadline 210 minutes\n")
+    );
+    assert!(!run.evidence.join("failure.txt").exists());
+    assert_eq!(
+        run.judge(),
+        [
+            format!("--score={}/score.json", run.evidence.display()),
+            "--work=/work/made".into(),
+            format!("--summary={}", f.lane.path("summary.md").display()),
+            "--runner-exit=0".into(),
+            "--workers=28".into()
+        ]
+    );
+}
+
+#[test]
+fn the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directory_of_the_run_s_own()
+ {
+    let directory_name = Regex::new(r"\Aplants\.\w{6}\z").unwrap();
+    for (variable, code, cut) in [
+        (Some("RUNNER_TEMP"), 0, false),
+        (Some("TMPDIR"), 3, false),
+        (None, 0, true),
+    ] {
+        let f = Plants::new(&store(), cut);
+        let place = f.lane.path("place");
+        new_dir(&place);
+        let reason = if code == 0 {
+            String::new()
+        } else {
+            format!("the plant runner exited {code}")
+        };
+        let temp = [
+            (
+                "RUNNER_TEMP",
+                (variable == Some("RUNNER_TEMP")).then_some(place.as_os_str()),
+            ),
+            (
+                "TMPDIR",
+                (variable == Some("TMPDIR")).then_some(place.as_os_str()),
+            ),
+        ];
+        let run = f.run(
+            Some(&f.score(None)),
+            Settings {
+                code,
+                sleep: if cut { 5 } else { 0 },
+                rebuilt: Some("another head's build\n"),
+                reason: &reason,
+                env: &temp,
+                ..Settings::default()
+            },
+        );
+        run.expect(i32::from(code != 0 || cut));
+        assert_eq!(f.lane.read("campaign-ran"), "#!/bin/sh\n");
+        assert_eq!(
+            read(&run.cache().join("debug/campaign")),
+            "another head's build\n"
+        );
+        let args = run.args();
+        let handed = Path::new(&args[1]);
+        assert_eq!(
+            (
+                args[0].as_str(),
+                handed.file_name().unwrap().to_str().unwrap()
+            ),
+            ("--campaign", "campaign")
+        );
+        let parent = handed.parent().unwrap();
+        let expected = if variable.is_none() {
+            assert_eq!(f.lane.read("fallback-template"), "/tmp/plants.XXXXXX\n");
+            f.lane.path("tmp")
+        } else {
+            place
+        };
+        assert_eq!(parent.parent().unwrap(), expected);
+        assert!(directory_name.is_match(parent.file_name().unwrap().to_str().unwrap()));
+        assert!(!parent.exists());
+    }
+}
