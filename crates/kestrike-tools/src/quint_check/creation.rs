@@ -259,7 +259,7 @@ static DIRECTED: LazyLock<DirectedRecipes> = LazyLock::new(|| {
     let Schedules { runs, raced, met_fence, .. } = &*SCHEDULES;
     let actions = |steps: &[&str]| steps.iter().map(|step| (*step).into()).collect::<Recipe>();
     let mut directed: DirectedRecipes = runs.iter().map(|(name, (recipe, _))| {
-        (name.trim_start_matches("creation-run-").replace('-', "_"), recipe.clone())
+        (name.strip_prefix("creation-run-").unwrap_or(name).replace('-', "_"), recipe.clone())
     }).collect();
     let mut fenced = met_fence.clone();
     fenced.push("request(1)".into());
@@ -282,8 +282,12 @@ static DIRECTED: LazyLock<DirectedRecipes> = LazyLock::new(|| {
     directed
 });
 
-static ACTIONS: LazyLock<Vec<Vec<&'static str>>> =
-    LazyLock::new(|| DIRECTED.iter().map(|(_, recipe)| steps(recipe)).collect());
+static ACTIONS: LazyLock<Vec<(&'static str, Vec<&'static str>)>> = LazyLock::new(|| {
+    DIRECTED
+        .iter()
+        .map(|(name, recipe)| (name.as_str(), steps(recipe)))
+        .collect()
+});
 
 pub(crate) struct ReplayTrace {
     pub name: String,
@@ -293,15 +297,12 @@ pub(crate) struct ReplayTrace {
 }
 
 pub(crate) fn replay_traces() -> impl Iterator<Item = ReplayTrace> {
-    let directed = DIRECTED
-        .iter()
-        .zip(ACTIONS.iter())
-        .map(|((name, _), recipe)| ReplayTrace {
-            name: name.clone(),
-            seed: DIRECTED_SEED,
-            steps: recipe.len(),
-            recipe: Some(recipe),
-        });
+    let directed = ACTIONS.iter().map(|(name, recipe)| ReplayTrace {
+        name: (*name).into(),
+        seed: DIRECTED_SEED,
+        steps: recipe.len(),
+        recipe: Some(recipe),
+    });
     let seeded = (0x2185..=0x2194).map(|seed| ReplayTrace {
         name: format!("step_{seed:x}"),
         seed,

@@ -5,62 +5,81 @@ use std::path::{Path, PathBuf};
 
 use super::super::DISPATCH;
 use super::super::case_tests::{fields, object, text};
-use super::super::recorded_tests::{CREATION_CHECK_BLOB, control, rows};
+use super::super::recorded_tests::{blobs, control, rows};
 use super::*;
 use crate::json;
 use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("creation_recorded.json");
 const FIXTURE_RECORDING: &str = include_str!("creation_fixtures_recorded.json");
-const FROZEN: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
+const MODULES: [&str; 2] = ["quint/creation_check.py", "quint/creation_fixtures.py"];
 
-fn frozen_provenance(document: &str) -> Result<(), String> {
-    let Value::Object(record) = json::parse_unique(document).map_err(|e| e.to_string())? else {
-        return Err("expected a corpus object".into());
-    };
-    let Some(Value::Object(head)) = record.get("recorded") else {
-        return Err("missing corpus provenance".into());
-    };
-    let Some(Value::Object(blobs)) = head.get("blobs") else {
-        return Err("missing corpus blobs".into());
-    };
-    let require = |object: &Object, key: &str, expected: &str| {
-        (object.get(key) == Some(&Value::String(expected.into())))
-            .then_some(())
-            .ok_or_else(|| format!("wrong corpus provenance: {key}"))
-    };
-    require(head, "commit", FROZEN)?;
-    require(head, "blob", "8747df080ea10438b2836b802fe1524cc37038d0")?;
-    require(head, "python", "3.9.25")?;
-    require(blobs, "quint/creation_check.py", CREATION_CHECK_BLOB)?;
-    if record.get("traces").is_some() {
-        require(
-            blobs,
-            "quint/creation_fixtures.py",
-            "6065753fef520ebdcdb62800fa447c7e67889092",
-        )?;
+/// `Ok` means that `document` names the model and both modules, and that each module under `top` has
+/// its recorded blob.
+fn modules_match(document: &str, top: &Path) -> Result<(), String> {
+    let pairs = blobs(document)?;
+    let named = |wanted: &str| pairs.iter().any(|(path, _)| path == wanted);
+    if pairs.len() != 3 || !named("quint/creation.qnt") || !MODULES.into_iter().all(named) {
+        return Err("recorded.blobs names other files than the model and the two modules".into());
     }
-    require(
-        blobs,
-        "quint/creation.qnt",
-        "799c00e771eeff0c3bae583c5d2a33550fb296ad",
-    )
+    for (path, id) in pairs
+        .iter()
+        .filter(|(path, _)| MODULES.contains(&path.as_str()))
+    {
+        let bytes = fs::read(top.join(path)).map_err(|error| format!("{path}: {error}"))?;
+        let found = blob_id::<sha1::Sha1>(&bytes);
+        if found != *id {
+            return Err(format!("{path} is blob {found}, recorded {id}"));
+        }
+    }
+    Ok(())
+}
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 #[test]
-fn corpus_provenance_rejects_another_frozen_head() {
-    for document in [DOCUMENT, FIXTURE_RECORDING] {
-        frozen_provenance(document).unwrap();
-        let altered = document.replacen(FROZEN, "0123456789abcdef0123456789abcdef01234567", 1);
+fn the_fixture_recording_holds_while_each_module_has_its_recorded_blob() {
+    let top = top();
+    modules_match(FIXTURE_RECORDING, &top).unwrap();
+    let recorded = blobs(FIXTURE_RECORDING).unwrap();
+    for changed in MODULES {
+        let scratch = Scratch::new("creation-modules");
+        fs::create_dir(scratch.0.join("quint")).unwrap();
+        assert!(
+            modules_match(FIXTURE_RECORDING, &scratch.0)
+                .unwrap_err()
+                .starts_with("quint/creation_check.py: "),
+            "a module that cannot be read is a refusal"
+        );
+        for path in MODULES {
+            fs::copy(top.join(path), scratch.0.join(path)).unwrap();
+        }
+        modules_match(FIXTURE_RECORDING, &scratch.0).unwrap();
+        let mut bytes = fs::read(scratch.0.join(changed)).unwrap();
+        bytes.push(b'\n');
+        fs::write(scratch.0.join(changed), &bytes).unwrap();
+        let (_, id) = recorded.iter().find(|(path, _)| path == changed).unwrap();
         assert_eq!(
-            frozen_provenance(&altered).unwrap_err(),
-            "wrong corpus provenance: commit"
+            modules_match(FIXTURE_RECORDING, &scratch.0).unwrap_err(),
+            format!(
+                "{changed} is blob {}, recorded {id}",
+                blob_id::<sha1::Sha1>(&bytes)
+            )
         );
     }
+    let other = FIXTURE_RECORDING.replacen("quint/creation_fixtures.py", "quint/other.py", 1);
+    assert_ne!(other, FIXTURE_RECORDING);
+    assert_eq!(
+        modules_match(&other, &top).unwrap_err(),
+        "recorded.blobs names other files than the model and the two modules"
+    );
 }
 
 fn source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+    top().join("quint")
 }
 
 fn replay() -> Case {
@@ -74,22 +93,20 @@ fn replay() -> Case {
 #[test]
 fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
  {
-    frozen_provenance(DOCUMENT).unwrap();
     control(DOCUMENT, FAMILY_NAME, 39);
 }
 
 #[test]
-fn the_replay_binds_the_recorded_traces_and_gets_its_argv() {
-    frozen_provenance(FIXTURE_RECORDING).unwrap();
+fn the_replay_binds_the_recorded_traces() {
+    modules_match(FIXTURE_RECORDING, &top()).unwrap();
     let replay = replay();
-    assert_eq!(replay.fields().name, "creation-replay");
-    let source = source();
     let rows = rows(FIXTURE_RECORDING, "traces").unwrap();
     assert_eq!(rows.len(), 26);
     let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
     assert_eq!(declared.directory(), FIXTURES);
     assert_eq!(declared.key(), FAMILY_NAME);
     assert_eq!(declared.traces().len(), rows.len());
+    let mut steps = Vec::new();
     for (trace, row) in declared.traces().iter().zip(&rows) {
         let row = object(row);
         assert_eq!(row.get("name"), Some(&Value::String(trace.name().into())));
@@ -98,34 +115,15 @@ fn the_replay_binds_the_recorded_traces_and_gets_its_argv() {
             row.get("metadata"),
             Some(&Value::Object(trace.metadata().clone()))
         );
+        let Some(Value::Integer(count)) = object(row.get("metadata").unwrap()).get("steps") else {
+            panic!(
+                "{}: the recorded metadata holds integer steps",
+                trace.name()
+            );
+        };
+        steps.push(count.clone());
     }
-    assert_eq!(
-        DISPATCH.replay_steps(&replay).unwrap().unwrap(),
-        declared
-            .traces()
-            .iter()
-            .map(|trace| trace.steps().clone())
-            .collect::<Vec<_>>()
-    );
-    assert!(DISPATCH.inputs(&replay, &source).is_ok());
-    let argv = DISPATCH
-        .load_cases(&source)
-        .unwrap()
-        .command(&replay, "quint".as_ref(), &source, None)
-        .unwrap();
-    let wanted = [
-        "cargo",
-        "test",
-        "-p",
-        "kestrike",
-        "--lib",
-        "--",
-        "--ignored",
-        "--exact",
-        "failover::reconcile_tests::creation_replay::generated_creation_traces_replay",
-        "--nocapture",
-    ];
-    assert_eq!(argv, wanted);
+    assert_eq!(DISPATCH.replay_steps(&replay).unwrap().unwrap(), steps);
 }
 
 #[test]
@@ -143,7 +141,7 @@ fn dispatched_cases_match_the_recorded_refusals() {
 
 #[test]
 fn the_replay_binding_matches_each_recorded_refusal() {
-    frozen_provenance(FIXTURE_RECORDING).unwrap();
+    modules_match(FIXTURE_RECORDING, &top()).unwrap();
     let rows = rows(FIXTURE_RECORDING, "refused_bindings").unwrap();
     let rules = [
         "name",

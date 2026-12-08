@@ -296,23 +296,12 @@ fn tree() -> std::path::PathBuf {
 }
 
 /// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs.
-pub(super) const CREATION_CHECK_BLOB: &str = "80b1ce6fd22361cacf76cb06313262620ff9d3c9";
-
-fn comparison_blob(top: &Path, path: &str) -> Result<String, String> {
-    if path == "quint/creation_check.py" {
-        return Ok(CREATION_CHECK_BLOB.into());
-    }
-    fs::read(top.join(path))
-        .map(|bytes| blob_id::<sha1::Sha1>(&bytes))
-        .map_err(|error| format!("{path}: {error}"))
-}
-
 /// Before reading either file, `model_matches` checks that `pairs` names exactly
 /// `quint/<name>.qnt` and `quint/<name>_check.py`.
 fn model_matches(
     pairs: &[(String, String)],
     name: &str,
-    blob: impl Fn(&str) -> Result<String, String>,
+    read: impl Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<bool, String> {
     let model_path = format!("quint/{name}.qnt");
     let module_path = format!("quint/{name}_check.py");
@@ -322,7 +311,7 @@ fn model_matches(
     }
     let mut same = false;
     for (path, id) in pairs {
-        let found = blob(path)?;
+        let found = blob_id::<sha1::Sha1>(&read(path)?);
         if *path == model_path {
             same = found == *id;
         } else if found != *id {
@@ -347,7 +336,7 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
     let cases = rows(document, "cases")?;
     let inputs = rows(document, "inputs")?;
-    let same = model_matches(&blobs(document)?, name, |path| comparison_blob(top, path))?;
+    let same = model_matches(&blobs(document)?, name, read)?;
     let model = format!("{name}.qnt");
     let model_path = format!("quint/{model}");
     let reads = entry.module.witness_model.is_some();
@@ -651,7 +640,7 @@ fn controlled(
                 let wanted = if refusal.starts_with(&module) {
                     let pairs = blobs(&changed).unwrap();
                     let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
-                    let found = comparison_blob(&top, &module).unwrap();
+                    let found = blob_id::<sha1::Sha1>(&fs::read(top.join(&module)).unwrap());
                     format!("{module} is blob {found}, recorded {id}")
                 } else {
                     refusal.clone()
@@ -973,7 +962,7 @@ fn a_row_recorded_with_null_texts_rejects_inputs_and_a_different_refusal() {
         .0
         .iter()
         .filter_map(|(_, f)| f.module.witness_model);
-    for file in models {
+    for file in ["creation_check.py"].into_iter().chain(models) {
         fs::copy(tree().join(file), quint.join(file)).unwrap();
     }
     let model = quint.join("creation.qnt");

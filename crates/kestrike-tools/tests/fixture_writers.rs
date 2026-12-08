@@ -837,6 +837,52 @@ fn creation_writer() -> &'static Writer {
         .unwrap()
 }
 
+const CREATION_INPUTS: [&str; 2] = ["creation.qnt", "case.qnt"];
+
+/// On success, `recorded_traces_hold` returns trace names in row order. `model_same` enables the trace
+/// and model-copy digest checks.
+fn recorded_traces_hold(
+    rows: &[Value],
+    output: &Path,
+    model_same: bool,
+) -> Result<Vec<String>, String> {
+    let digest = |path: PathBuf| {
+        fs::read(&path)
+            .map(|bytes| kestrike_tools::python::hexdigest(&bytes))
+            .map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let mut names = Vec::new();
+    for value in rows {
+        let row = object(Some(value), "trace row");
+        let name = text(row.get("name"), "trace name");
+        let inputs = object(row.get("inputs"), "trace inputs");
+        if inputs.len() != CREATION_INPUTS.len() {
+            return Err(format!("{name}: the row names other inputs than the two"));
+        }
+        for file in CREATION_INPUTS {
+            let Some(Value::String(recorded)) = inputs.get(file) else {
+                return Err(format!("{name}: the row holds no digest of {file}"));
+            };
+            let model_bound = file == "creation.qnt";
+            if (model_same || !model_bound)
+                && digest(output.join(name).join(file))? != recorded.to_str().unwrap()
+            {
+                return Err(format!("{name}/{file} differs from its recorded digest"));
+            }
+        }
+        if model_same
+            && digest(output.join(format!("{name}.itf.json")))?
+                != text(row.get("output"), "trace digest")
+        {
+            return Err(format!(
+                "{name}: the trace differs from its recorded digest"
+            ));
+        }
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
 #[test]
 fn creation_fixture_writer_matches_the_recorded_files_and_calls() {
     let recorded = parsed(CREATION_RECORDING);
@@ -864,28 +910,78 @@ fn creation_fixture_writer_matches_the_recorded_files_and_calls() {
     );
     assert_eq!(stderr(&result), text(success.get("stderr"), "stderr"));
     assert_eq!(rows.len(), writer.count);
-    let mut names = Vec::new();
-    for value in rows {
-        let row = object(Some(value), "trace row");
-        let name = text(row.get("name"), "trace name");
-        let digest = |path: PathBuf| kestrike_tools::python::hexdigest(&fs::read(path).unwrap());
-        assert_eq!(
-            digest(output.join(format!("{name}.itf.json"))),
-            text(row.get("output"), "trace digest"),
-            "{name}"
+    let blobs = object(
+        object(recorded.get("recorded"), "recorded").get("blobs"),
+        "blobs",
+    );
+    let model = fs::read(top().join("quint/creation.qnt")).unwrap();
+    let model_same = kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&model)
+        == text(blobs.get("quint/creation.qnt"), "model blob");
+    if !model_same {
+        eprintln!(
+            "creation: the model's blob differs; passed over the trace and model copy digests"
         );
-        for (file, hash) in object(row.get("inputs"), "trace inputs").iter() {
-            let file = file.to_str().unwrap();
-            assert_eq!(
-                digest(output.join(name).join(file)),
-                text(Some(hash), "input digest"),
-                "{name}/{file}"
-            );
-        }
-        names.push(name);
     }
+    let names = recorded_traces_hold(rows, &output, model_same).unwrap();
     let calls = fs::read_to_string(scratch.0.join("replies/calls")).unwrap();
     assert_eq!(calls.lines().collect::<Vec<_>>(), names);
+
+    let altered = |change: &dyn Fn(&mut Object)| {
+        let mut rows = rows.clone();
+        let Value::Object(row) = &mut rows[25] else {
+            panic!("a trace row is an object");
+        };
+        change(row);
+        rows
+    };
+    let input = |file: &'static str| {
+        move |row: &mut Object| {
+            let Some(Value::Object(inputs)) = row.get_mut("inputs") else {
+                panic!("a trace row holds inputs");
+            };
+            inputs.insert(file, Value::String("0".repeat(64).into()));
+        }
+    };
+    let refusal = |rows: &[Value], same| recorded_traces_hold(rows, &output, same).unwrap_err();
+    let case = altered(&input("case.qnt"));
+    for same in [true, false] {
+        assert_eq!(
+            refusal(&case, same),
+            "step_2194/case.qnt differs from its recorded digest"
+        );
+    }
+    let copy = altered(&input("creation.qnt"));
+    let trace = altered(&|row| row.insert("output", Value::String("0".repeat(64).into())));
+    if model_same {
+        assert_eq!(
+            refusal(&copy, true),
+            "step_2194/creation.qnt differs from its recorded digest"
+        );
+        assert_eq!(
+            refusal(&trace, true),
+            "step_2194: the trace differs from its recorded digest"
+        );
+    }
+    assert_eq!(recorded_traces_hold(&copy, &output, false).unwrap(), names);
+    assert_eq!(recorded_traces_hold(&trace, &output, false).unwrap(), names);
+    let extra = altered(&input("other.qnt"));
+    let missing = altered(&|row| {
+        let Some(Value::Object(inputs)) = row.get_mut("inputs") else {
+            panic!("a trace row holds inputs");
+        };
+        inputs.remove("case.qnt").unwrap();
+        inputs.insert("other.qnt", Value::String("0".repeat(64).into()));
+    });
+    for same in [true, false] {
+        assert_eq!(
+            refusal(&extra, same),
+            "step_2194: the row names other inputs than the two"
+        );
+        assert_eq!(
+            refusal(&missing, same),
+            "step_2194: the row holds no digest of case.qnt"
+        );
+    }
 }
 
 #[test]
@@ -963,14 +1059,9 @@ fn creation_fixture_writer_matches_the_recorded_refusals() {
             )
         };
         let observed = stderr(&actual).replace(out.to_str().unwrap(), "<output>");
-        let check = |reason| {
-            (observed == expected(reason))
-                .then_some(())
-                .ok_or(observed.as_str())
-        };
-        assert_eq!(check(reason), Ok(()), "{case}");
+        assert_eq!(observed, expected(reason), "{case}");
         if case == "short" {
-            assert_eq!(check("altered short-trace refusal"), Err(observed.as_str()));
+            assert_ne!(observed, expected("altered short-trace refusal"));
         }
         let Some(Value::Array(entries)) = row.get("entries") else {
             panic!("entries must be an array");

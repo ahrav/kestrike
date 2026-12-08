@@ -528,10 +528,18 @@ fn hold_pending(rule: &str) {
 fn judge_takes_the_dispatch_values_of_its_case() {
     let session = recorded_session();
     let mut judged = 0;
+    let mut replays = 0;
     for row in ROWS.iter() {
         let case = case(row);
-        if case.fields().family != "session" || named(row, "state::pending") {
+        let f = case.fields();
+        let creation_replay = f.family == "creation" && f.command == Command::Replay;
+        if !(f.family == "session" || creation_replay) || named(row, "state::pending") {
             continue;
+        }
+        if creation_replay {
+            let (_, steps, _) = dispatched(row);
+            assert_eq!(DISPATCH.replay_steps(&case), steps, "{}", source(row));
+            replays += 1;
         }
         let (log, status) = (text(get(row, "log")), get(row, "status"));
         assert_eq!(
@@ -543,6 +551,7 @@ fn judge_takes_the_dispatch_values_of_its_case() {
         judged += 1;
     }
     assert!(judged > 50, "{judged}");
+    assert_eq!(replays, 11);
     let violation = "1 states generated, 1 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: a\nState 2: b\nState 3: c\n";
     let made = |family: &str, after| {
         Case::try_from(CaseFields {

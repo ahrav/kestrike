@@ -9,7 +9,7 @@ use crate::quint_check::creation::replay_traces;
 
 pub const NAME: &str = "creation_fixtures";
 
-const MODEL: Model = Model {
+pub(crate) const MODEL: Model = Model {
     tool: NAME,
     about: "Reconciler-creation model traces for the replay against `Reconciler`: the directed recipes and seeded runs of `step`.",
     name: "creation",
