@@ -10,8 +10,9 @@ const USAGE: &str = "usage: hardware-lane [-h] {run,judge,sweep,platform} ...\n"
 
 /// `run` ignores SIGXFSZ, so a write of the observer log past the soft file size limit fails as a
 /// write, and runs the command named by `args[0]`. `run` writes standard output in one piece
-/// at the command's end unless it is a terminal, so a caller that reads both streams through one
-/// pipe reads a role's `receipt:` line ahead of its verdict. A usage fault writes the usage and
+/// at the command's end unless it is a terminal or the command is `sweep`, so a caller that reads
+/// both streams through one pipe reads a role's `receipt:` line ahead of its verdict, and a
+/// sweep's lines reach its log as each is written. A usage fault writes the usage and
 /// one line to standard error and returns 2.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
@@ -43,7 +44,11 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     let mut direct = stdout.lock();
     let mut err = io::stderr();
     let served = {
-        let out: &mut dyn Write = if terminal { &mut direct } else { &mut buffered };
+        let out: &mut dyn Write = if terminal || command == "sweep" {
+            &mut direct
+        } else {
+            &mut buffered
+        };
         match command.to_str() {
             Some("run" | "sweep") => Kernel::read().and_then(|kernel| {
                 let host = RoleHost {

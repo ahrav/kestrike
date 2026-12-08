@@ -515,3 +515,7 @@ pub(super) fn relative(path: &Path, start: &Path) -> PathBuf {
     }
     relative
 }
+
+#[cfg(test)]
+#[path = "role_tests.rs"]
+mod tests;

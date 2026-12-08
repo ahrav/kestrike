@@ -105,16 +105,21 @@ fn a_failed_build_ends_the_role_with_exit_2_and_runs_no_case() {
 /// prints a census line, writes one request that names its mappings file to the requests FIFO,
 /// reads the acknowledgement and prints the case's witnesses; its controller answers
 /// `contain-endpoint` with the four lines that name the endpoint.
-fn channel_state() -> State {
+fn channel_state(requests: bool) -> State {
     let mut state = State::new();
     state.disposition(CHANNEL, "runs");
     let root = state.path.to_str().expect("UTF-8").to_owned();
     let listing = "if [ \"$1\" = --list ]; then\n    for last; do :; done\n    echo \"$last: test\"\n    exit 0\nfi\n";
+    let exchange = if requests {
+        "printf 'contain %s\\n' \"$KESTRIKE_MAPPINGS\" > \"$KESTRIKE_CONTROLLER_REQUESTS\"\n\
+         read -r ack < \"$KESTRIKE_CONTROLLER_ACKS\"\n\
+         [ \"$ack\" = \"contained $KESTRIKE_MAPPINGS\" ] || exit 3\n"
+    } else {
+        ""
+    };
     let case = format!(
         "#!/bin/sh\n{listing}echo 'census before stall: holders 1'\necho 'stalled until the request'\n\
-         printf 'contain %s\\n' \"$KESTRIKE_MAPPINGS\" > \"$KESTRIKE_CONTROLLER_REQUESTS\"\n\
-         read -r ack < \"$KESTRIKE_CONTROLLER_ACKS\"\necho 'containment requests 1'\n\
-         [ \"$ack\" = \"contained $KESTRIKE_MAPPINGS\" ] && echo 'controller acknowledged true'\n\
+         {exchange}echo 'containment requests 1'\necho 'controller acknowledged true'\n\
          echo 'test {CHANNEL_CASE} ... ok'\necho\n\
          echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s'\n"
     );
@@ -131,7 +136,7 @@ fn channel_state() -> State {
 
 #[test]
 fn a_channel_case_credits_with_one_acknowledged_exchange_and_is_unrun_with_no_controller() {
-    let mut state = channel_state();
+    let mut state = channel_state(true);
     let unrun = state.lane(CHANNEL, &[]);
     assert_eq!(unrun.code, 1, "{}{}", unrun.out, unrun.err);
     let sentence = format!(
@@ -179,4 +184,16 @@ fn a_channel_case_credits_with_one_acknowledged_exchange_and_is_unrun_with_no_co
         })
         .collect();
     assert_eq!(fifos, Vec::<std::ffi::OsString>::new(), "the FIFOs go");
+}
+
+#[test]
+fn a_channel_case_that_sends_no_request_is_uncredited_for_its_missing_exchange() {
+    let mut state = channel_state(false);
+    let controller = state.at("controller");
+    let controller = controller.to_str().expect("UTF-8").to_owned();
+    let ran = state.lane(CHANNEL, &["--controller", &controller]);
+    assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+    let sentence =
+        format!("{CHANNEL_CASE} made 0 containment exchanges, not one acknowledged with a census");
+    assert_eq!(failure(&ran.section()), sentence);
 }
