@@ -2,7 +2,7 @@
 //! witness holds at any turn, and eight mutants across five invariants.
 
 use super::dispatch::Module;
-use super::{Case, Expected, Family, Refusal, forms};
+use super::{Case, Family, Refusal, forms};
 use crate::fixtures::case::grouped;
 use crate::json::Integer;
 
@@ -73,9 +73,16 @@ const MUTANTS: [(&str, &[&str], forms::Mutation); 8] = [
 /// action's occurrences, before the recipe's last action.
 #[rustfmt::skip]
 const KILLS: [(&str, &str, usize); 4] = [
+    // A removal that saves nothing leaves the removed snapshot member out of the side set, so the
+    // checkpoint `complete` writes differs from the snapshot.
     ("CaptureConsistent", "complete", 0),
+    // The second scan reaches slot 1 and, with the insertion step ignored, collects the entry
+    // published after the snapshot, which reuses the unit of the removed entry the side set holds.
     ("UnitsExclusive", "scan", 1),
+    // A release that returns no unit and leaves the ledger unchanged counts the released unit as
+    // owned in the release's own state.
     ("LedgerConserved", "release(0)", 0),
+    // A removal that saves its entry at any cursor saves the entry the first scan already output.
     ("CaptureConsistent-cursor", "remove(0)", 0),
 ];
 
@@ -119,11 +126,9 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         cases.push(forms::reach(FAMILY_NAME, witness)?);
     }
     for (name, recipe, outcome) in RUNS {
-        let [run, _] = forms::directed(FAMILY_NAME, name, recipe, outcome)?;
-        let mut twin = run.fields().clone();
+        let [run, reached] = forms::directed(FAMILY_NAME, name, recipe, outcome)?;
+        let mut twin = reached.fields().clone();
         twin.name = format!("{name}-reachable");
-        twin.invariant = Some("runWitness".into());
-        twin.expected = Expected::Violation;
         twin.extra = format!("  val runWitness = not({outcome})\n");
         cases.push(run);
         cases.push(Case::try_from(twin)?);

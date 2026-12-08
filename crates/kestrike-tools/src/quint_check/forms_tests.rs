@@ -1,5 +1,7 @@
 //! Shared declarations bind the selected property, action count and scheduler to the same case.
 
+use super::case_tests::{array, object, text};
+use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::{Case, CaseFields, Command, Expected, forms::*, recorded_tests};
 use crate::fixtures::case::{grouped, module, turned};
 use crate::json::Integer;
@@ -441,4 +443,66 @@ fn settled_inserts_in_place_or_behind() {
     f.command = Command::Typecheck;
     let typecheck = Case::try_from(f).unwrap();
     assert_eq!(settled(typecheck.clone(), &[]).unwrap(), typecheck);
+}
+
+/// The probe verifies that `name` selects a family with `binds_traces == false`. Ordinary replay
+/// reads `<name>.qnt` and `case.qnt` from the model tree, and dispatch rejects
+/// `DETECT_WITNESS_REPLAY` because that replay requires committed traces. The probe substitutes
+/// `/opt/q` in each recorded argv, `/run/x` in any `tlc-config` path and port `4242` in any endpoint,
+/// and compares the result with the argv of the dispatch and of the family's callback.
+pub(super) fn probe_unbound_family(name: &str, document: &str) {
+    let quint = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let entry = super::DISPATCH
+        .family_checks(&safety(name).unwrap())
+        .unwrap();
+    assert!(!entry.binds_traces, "{name}");
+    let mut replay = safety(name).unwrap().fields().clone();
+    replay.command = Command::Replay;
+    for (case, wanted) in [
+        (
+            format!("{name}-replay"),
+            Ok(vec![format!("{name}.qnt"), "case.qnt".into()]),
+        ),
+        (
+            DETECT_WITNESS_REPLAY.into(),
+            Err(format!(
+                "{DETECT_WITNESS_REPLAY}: the {name} replay requires committed traces"
+            )),
+        ),
+    ] {
+        replay.name = case;
+        let got = super::DISPATCH
+            .inputs(&Case::try_from(replay.clone()).unwrap(), &quint)
+            .map(|texts| texts.into_iter().map(|(file, _)| file).collect::<Vec<_>>())
+            .map_err(|e| e.to_string());
+        assert_eq!(got, wanted, "{name}");
+    }
+    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
+    let inputs = recorded_tests::rows(document, &blob, "inputs").unwrap();
+    let loaded = super::DISPATCH.load_cases(&quint).unwrap();
+    let cases: Vec<_> = loaded
+        .cases()
+        .iter()
+        .filter(|c| c.fields().family == name)
+        .collect();
+    assert_eq!(cases.len(), inputs.len(), "{name}");
+    let (program, directory, port) = (OsStr::new("/opt/q"), Path::new("/run/x"), Some(4242));
+    for (case, row) in cases.into_iter().zip(&inputs) {
+        let recorded = array(object(row).get("argv").unwrap());
+        let wanted: Vec<OsString> = recorded
+            .iter()
+            .enumerate()
+            .map(|(at, word)| match (at, text(word)) {
+                (0, _) => "/opt/q".into(),
+                (_, "/evidence/tlc.json") => "/run/x/tlc.json".into(),
+                (_, "127.0.0.1:9999") => "127.0.0.1:4242".into(),
+                (_, word) => word.into(),
+            })
+            .collect();
+        let n = &case.fields().name;
+        let through = loaded.command(case, program, directory, port).unwrap();
+        assert_eq!(through, wanted, "{n}");
+        let own = (entry.argv)(case, program, directory, port, None).unwrap();
+        assert_eq!(own, wanted, "{n}");
+    }
 }

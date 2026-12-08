@@ -206,6 +206,11 @@ pub(super) fn mutant(
 }
 
 /// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
+///
+/// # Errors
+///
+/// `instance` returns a `Refusal` naming the model path if opening, reading, closing, or UTF-8
+/// decoding fails. It returns a mutation refusal if a target occurs zero or multiple times.
 pub(super) fn instance(
     case: &Case,
     source: &Path,

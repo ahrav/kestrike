@@ -91,14 +91,16 @@ const RESERVE_MUTANT: (&[&str], forms::Mutation) = (
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let reserve = [("VOLUME", RESERVE_VOLUME)];
     let mut cases = vec![forms::typecheck(FAMILY_NAME)?, forms::safety(FAMILY_NAME)?];
-    let mut safety = forms::safety(FAMILY_NAME)?.fields().clone();
-    safety.name.push_str("-volume-315");
-    cases.push(forms::settled(Case::try_from(safety)?, &reserve)?);
-    let mut short = forms::reach(FAMILY_NAME, "witnessPromiseShortByReserve")?
-        .fields()
-        .clone();
-    short.name.push_str("-volume-315");
-    cases.push(forms::settled(Case::try_from(short)?, &reserve)?);
+    let reserved = [
+        cases[1].clone(),
+        forms::reach(FAMILY_NAME, "witnessPromiseShortByReserve")?,
+    ];
+    for case in reserved {
+        let mut f = case.fields().clone();
+        f.name.push_str("-volume-315");
+        f.settings.insert("VOLUME".into(), RESERVE_VOLUME.into());
+        cases.push(Case::try_from(f)?);
+    }
     for witness in WITNESSES {
         cases.push(forms::reach(FAMILY_NAME, witness)?);
     }

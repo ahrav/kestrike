@@ -1,5 +1,5 @@
-//! Board cases check two directed runs and two lease mutants, each rejected by
-//! `OrphanConservation`. Each board case's `case.qnt` holds one recipe branch per turn.
+//! Board cases check two directed runs, and two lease mutants that `OrphanConservation`
+//! rejects. Each board case's `case.qnt` holds one recipe branch per turn.
 
 use super::dispatch::Module;
 use super::{Case, Family, Refusal, forms};
