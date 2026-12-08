@@ -163,3 +163,43 @@ fn a_case_gives_its_checked_texts_by_file_name_in_the_runners_order() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_models_checked_properties_come_with_the_digest_of_the_text_read() {
+    let mut served = served();
+    for (model, names) in [
+        (
+            "session.qnt",
+            "[\"activationBinds\", \"agreement\", \"bounded\", \"dataNamesActive\", \
+             \"distinctEpochs\", \"progress\", \"safety\", \"staleChangesNothing\"]",
+        ),
+        (
+            "joins.qnt",
+            "[\"AcksAgree\", \"ExclusionCovered\", \"FloorBelowReachable\", \
+             \"InvalidationNotReinstated\", \"ReachableHistoryIntact\", \"safety\"]",
+        ),
+    ] {
+        let answer = served.properties(model).expect("the properties");
+        let Value::Object(answer) = answer else {
+            panic!("{answer:?} is no object");
+        };
+        assert_eq!(
+            line(answer.get("properties").expect("properties")),
+            names,
+            "{model}"
+        );
+        let bytes = std::fs::read(top().join("quint").join(model)).expect("the model reads");
+        let digest = crate::python::hexdigest(&bytes);
+        assert_eq!(
+            answer.get("sha256"),
+            Some(&Value::String(digest.into())),
+            "{model}"
+        );
+    }
+    let absent = served.properties("absent.qnt").expect("an answer");
+    let Value::Object(absent) = absent else {
+        panic!("{absent:?} is no object");
+    };
+    let keys: Vec<String> = absent.iter().map(|(key, _)| key.to_string()).collect();
+    assert_eq!(keys, ["unreadable"]);
+}

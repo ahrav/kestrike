@@ -32,7 +32,7 @@ pub const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 /// object with `kind` and `sentence` fields), and ends at the end of its input. `kind` holds the
 /// name of the first matching class in `KINDS`, or `other` if none matches.
 const PROGRAM: &str = r#"
-import importlib.util, json, pathlib, sys
+import hashlib, importlib.util, json, pathlib, re, sys
 spec = importlib.util.spec_from_file_location("quint_check", sys.argv[1])
 runner = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runner
@@ -47,6 +47,8 @@ def answer(request):
         for case in runner.cases():
             cases.setdefault(case.name, case)
     word = request["word"]
+    if word == "properties":
+        return properties(request["model"])
     if word == "constants":
         return {"CONSTANTS": runner.CONSTANTS, "REPLAY_TRACES": runner.REPLAY_TRACES,
                 "REPLAY_ACTIONS": list(runner.REPLAY_ACTIONS), "SAMPLES": runner.SAMPLES,
@@ -61,6 +63,88 @@ def answer(request):
     if word == "judge":
         return runner.judge(case, request["log"], request["returncode"])
     raise LookupError(word)
+
+NAME = re.compile(r"[A-Za-z_]\w*")
+LEXEME = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
+DEFINITION = r"^ {2}(?:pure )?(?:val|temporal) (\w+)\b"
+BODY = re.compile(r"^ {2}(?:pure )?(?:val|temporal) (\w+)(?:\s*:[^=\n]*)? = (.*?)(?=^(?:\}| ?[^\s}]| {2}[^\s}])|\Z)", re.M | re.S)
+CONNECTIVE = re.compile(r"\b(?:or|implies|iff|xor|if|else|match|val|def|nondet|pure|all|any)\b")
+OPEN, CLOSE = {"(": 1, "[": 1, "{": 1}, {")": 1, "]": 1, "}": 1}
+
+def code(source):
+    return LEXEME.sub(lambda token: token[0] if token[0][0] == '"' else re.sub(r"[^\n]", " ", token[0]), source)
+
+def top_level(text, separator):
+    pieces, depth, start, at = [], 0, 0, 0
+    while at < len(text):
+        depth += OPEN.get(text[at], 0) - CLOSE.get(text[at], 0)
+        if depth == 0 and text.startswith(separator, at):
+            pieces.append(text[start:at].strip())
+            start = at = at + len(separator)
+            continue
+        at += 1
+    return [*pieces, text[start:].strip()]
+
+def outside(text):
+    kept, depth = [], 0
+    for char in text:
+        depth += OPEN.get(char, 0)
+        if depth == 0:
+            kept.append(char)
+        depth -= CLOSE.get(char, 0)
+    return "".join(kept)
+
+def conjuncts(body):
+    block = re.fullmatch(r"and \{(.*)\}", body)
+    if block:
+        pieces = top_level(block[1], ",")
+    else:
+        pieces = top_level(body, " and ")
+        if any(CONNECTIVE.search(outside(piece)) for piece in pieces):
+            return []
+    return [piece for piece in pieces if NAME.fullmatch(piece)]
+
+def reached(scope, extra, name):
+    bodies = {}
+    for text in (scope, extra):
+        bodies.update((match[1], " ".join(match[2].split())) for match in BODY.finditer(text))
+    found, pending = set(), [name]
+    while pending:
+        name = pending.pop()
+        if name not in found:
+            found.add(name)
+            pending += conjuncts(bodies.get(name, ""))
+    return found
+
+def committed(source, name):
+    return (source / name).read_bytes().decode("utf-8")
+
+def unmutated(case, source):
+    if case.mutations:
+        return False
+    copies = runner.inputs(case, source)
+    return all(text == committed(source, name) for name, text in copies.items() if (source / name).is_file())
+
+def properties(model):
+    source = pathlib.Path(sys.argv[1]).resolve().parent
+    file = source / model
+    try:
+        data = file.read_bytes()
+        text = data.decode("utf-8")
+    except (OSError, ValueError) as error:
+        return {"unreadable": f"{file} cannot be read: {error}"}
+    blanked, found = code(text), set()
+    for case in runner.cases():
+        if case.command not in ("tlc", "simulate") or case.expected != "ok" or not (
+                case.family == file.stem or (case.family == "join" and file.name == "joins.qnt")):
+            continue
+        if not unmutated(case, source):
+            continue
+        scope = runner.join_checks.module_text(blanked, runner.join_checks.projection(case)[1]["module"]) \
+            if case.family == "join" else blanked
+        defined = set(re.findall(DEFINITION, scope, re.M))
+        found |= reached(scope, code(case.extra), case.invariant or case.temporal) & defined
+    return {"properties": sorted(found), "sha256": hashlib.sha256(data).hexdigest()}
 
 for line in sys.stdin:
     try:
@@ -280,6 +364,12 @@ impl Served {
     /// runner's order.
     pub fn inputs(&mut self, name: &str) -> Result<Value, Error> {
         self.asked(Self::request("inputs", Some(name)))
+    }
+
+    pub fn properties(&mut self, model: &str) -> Result<Value, Error> {
+        let mut request = Self::request("properties", None);
+        request.insert("model", Value::String(Text::from(model)));
+        self.asked(request)
     }
 
     /// The facts the runner reads from `log` for the case `name` and the exit status `returncode`.
