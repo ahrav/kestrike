@@ -7,7 +7,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::classes::NONSPACE;
 use regex::Regex;
@@ -26,6 +26,7 @@ struct Tlc {
     step: Run,
     limits: Vec<String>,
     began: i64,
+    elapsed: Duration,
 }
 
 fn tool(name: &str) -> String {
@@ -74,7 +75,9 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
         ("STUB_LIMITS", limits.as_os_str()),
         ("STUB_TIMER", stamps.as_os_str()),
     ];
+    let started = Instant::now();
     let step = lane_run(&lane, top(), &["tlc", "pr"], &env, Duration::from_secs(60));
+    let elapsed = started.elapsed();
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     let limits = read_file(&limits)
         .split_whitespace()
@@ -85,6 +88,7 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
         step,
         limits,
         began,
+        elapsed,
     }
 }
 
@@ -244,6 +248,12 @@ fn the_tlc_lane_states_its_seconds_from_its_start_to_the_end_of_its_judgment_bes
     assert!(
         seconds >= 6,
         "the figure holds the identity, the run and the judgment"
+    );
+    let bound = i64::try_from(tlc.elapsed.as_secs()).expect("the seconds fit") + 1;
+    assert!(
+        seconds <= bound,
+        "the figure of {seconds} s fits the lane's run of {:?}",
+        tlc.elapsed
     );
     let script = script();
     assert_eq!(allowance, 2 * measured_run(&script, "TLC"));

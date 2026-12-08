@@ -503,6 +503,11 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
             read_file(&evidence.join(format!("compare-{name}.exit"))),
             "0\n"
         );
+        assert_eq!(
+            read_file(&evidence.join(format!("compare-{name}.txt"))),
+            "compared\n",
+            "the {name} arm ran the stand-in cargo"
+        );
     }
     assert_eq!(read_file(&evidence.join("exit.txt")), "2\n");
     let failure = read_file(&evidence.join("failure.txt"));

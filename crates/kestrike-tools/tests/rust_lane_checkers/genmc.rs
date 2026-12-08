@@ -381,18 +381,28 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
             let mut words = vec!["genmc", "pr"];
             words.extend_from_slice(arguments);
             let config = OsString::from(json::line(&config));
+            let calls = chain.lane.path(&format!("calls-{}-{key}", arguments.len()));
             let refused = chain.run(
                 &words,
                 &[
                     stub,
                     ("EVIDENCE", shaped.as_os_str()),
                     ("STUB_CARGO_CONFIG", &config),
+                    ("STUB_ENV", calls.as_os_str()),
                 ],
             );
             assert_eq!(refused.code, Some(1), "{key} {arguments:?}");
             assert!(read_file(&shaped.join("config.txt")).contains(&format!("build.{key}")));
             assert_eq!(names(&shaped, "check-", ""), Vec::<String>::new());
             assert!(!exists(&elsewhere));
+            let logged = read_file(&calls);
+            assert!(
+                logged.contains("config get")
+                    && !logged
+                        .lines()
+                        .any(|call| call.split_whitespace().any(|word| word == "check")),
+                "{key} {arguments:?}: {logged}"
+            );
         }
     }
     let full = chain.lane.path("full");
