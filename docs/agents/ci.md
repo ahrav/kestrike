@@ -2514,8 +2514,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
-commit pushed under a new name included; the receipt replay and the links check
-run the hook's own image on the tip's tree. A failed check blocks the push. The
+commit pushed under a new name included; the test selection's check, the receipt
+replay and the links check run the hook's own image on the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -2962,7 +2962,17 @@ require:
   `verification/intake/`, the atomic census and its classifier, the TLC and
   Quint runners, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
-  name of the fn it marks;
+  name of the fn it marks. The selection check runs at a tip that holds
+  `scripts/test-inventory.json`. It is the pushing checkout's image on the tip's
+  worktree: it reads the tip's inventory, registry, catalog and sources, and judges
+  the qualified rows against the sample lines that the image built in from its own
+  `crates/kestrike-tools/src/selector/samples.json`; the workflow's step builds the
+  tool from the tip and runs the same check. On a host that is not Linux the hook
+  prints a line for the row and runs nothing, so a writer there runs
+  `bash scripts/tool.sh select-tests check` on a Linux host. `check` runs the
+  selector's rules and its sample runs and none of its library's cases: after a
+  change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
+  `cargo test -p kestrike-tools --lib -- selector::`;
 - `python3 scripts/judge-verus.py reconcile` for a change under
   `verification/verus/` or to a source its inventory names;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
@@ -3501,9 +3511,10 @@ require:
   `cargo test --locked --package kestrike-tools --test tools -- suite_with_selection::`,
   built into `target/tools` as the host stop controller's row above is. A
   change at or under the tool's directory
-  `crates/kestrike-tools/src/tools/suite_with_selection/` or the cases'
-  directory `crates/kestrike-tools/tests/suite_with_selection/` runs them at
-  any tip; at a tip that lacks the cases the filter matches no case, and the
+  `crates/kestrike-tools/src/tools/suite_with_selection/`, the cases'
+  directory `crates/kestrike-tools/tests/suite_with_selection/` or the selector
+  library's directory `crates/kestrike-tools/src/selector/`, whose judge the tool
+  runs in its own process, runs them at any tip; at a tip that lacks the cases the filter matches no case, and the
   weakened-test scan reports the removal. The cases run the tool over the
   selector library's judge, so a change to a
   file that judge loads (`scripts/test-inventory.json`,
@@ -3608,7 +3619,8 @@ game-day row, which run with `--lib`, name both directories, and the host stop
 row, which runs the `tools` test executable alone, names the second. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
-cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the
+cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
+selector library's directory `crates/kestrike-tools/src/selector/` and the
 three files those cases read from the tree: the inventory, the registry and
 the catalog that the selector library loads. Its cases start the
 tool's binary and the stand-ins they write, so the lists end there, and they
@@ -3631,7 +3643,8 @@ job runs them until then.
 The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
 the `PYTHON*` variables have no effect on them. The receipt replay and the
-links check start as the hook's own image,
+links check start as the hook's own image, as
+`/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> chaos-receipt-replay` and
 `/proc/self/exe <worktree> model-links check`; the replay's judges and the
 check's child start as `python3 -I -B`. Each check starts with the

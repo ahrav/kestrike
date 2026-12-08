@@ -218,7 +218,8 @@ pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
 
 pub(super) fn local_day() -> Text {
     // SAFETY: `time` with a null pointer reads the clock alone. `localtime_r` reads `now` and writes the
-    // zeroed `tm`; both locals stay live through the call.
+    // zeroed `tm`; both locals stay live through the call. `localtime_r` may read `TZ` from the
+    // environment, so soundness rests on each writer of the environment keeping `set_var`'s contract.
     let tm = unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
