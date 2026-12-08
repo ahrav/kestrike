@@ -940,10 +940,11 @@ fn a_failed_hash_ends_the_taking_of_further_files() {
 /// The manifest records `link <target> <path>` with the target from `readlink`, so a link into a
 /// directory the user may not search keeps its line and its siblings' lines in the digest. Siblings
 /// made before and after the link leave one behind it in creation order and in its reverse. The case
-/// returns where `real_uid()` returns 0, since root passes the directory's search permission.
+/// returns where [`refused_a_read`] finds a file of mode 0 open, since such a process passes the
+/// directory's search permission.
 #[test]
 fn a_link_into_a_directory_that_may_not_be_searched_keeps_its_siblings() {
-    if crate::ownership::real_uid() == 0 {
+    if !refused_a_read() {
         return;
     }
     let scratch = Scratch::new("install-digest");
