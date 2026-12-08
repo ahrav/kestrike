@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::failover::arbiter::Partition;
 use crate::failover::attachments::InstanceId;
 use crate::failover::evidence::Pair;
@@ -11,9 +13,9 @@ use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::plan::{Context, Step, Survey, plan};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
-use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::failover::zone_loop::status::{Blocker, Exposure, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
@@ -1875,6 +1877,66 @@ fn a_capacity_end_is_planned_beside_a_refused_end_of_a_host_the_directory_does_n
 #[test]
 fn a_capacity_end_is_planned_beside_a_refused_end_whose_instance_another_entry_binds() {
     capacity_end_beside(Refused::Taken);
+}
+
+/// `Plan::refused` names the stuck entries whose end has no instance to bind by shard in the view's order and,
+/// within a shard, by attach in entry order. On shard 1 two hosts outside the record's roles hold live entries
+/// that bind no instance, the higher-numbered host's entry ahead of the lower's; on shard 2 a third host holds
+/// one. The directory lists none of the three hosts, so no end has an instance to bind, and the context names
+/// the three entries stuck. The plan holds no `End` step, and its list reads shard 1's two entries in entry
+/// order, then shard 2's, each once.
+#[test]
+fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
+    let mut cell = Cell::new(8, 2);
+    let roles = [cell.shard(1), cell.shard(2)];
+    let outside = |third: &Host| {
+        (roles.iter()).all(|record| record.owner != *third && record.standby != Some(*third))
+    };
+    let free: Vec<Host> = (1..=8).map(host).filter(outside).collect();
+    let (high, low, other) = (free[2], free[0], free[1]);
+    let unbound = |number: u32, third: Host| {
+        let mut seq = 0;
+        plant_volume(&cell, number, |held| {
+            seq = held.next;
+            held.events.push(AttachmentEvent {
+                seq,
+                kind: EventKind::Attach,
+                host: third,
+                era: ERA,
+                instance: None,
+            });
+            held.next += 1;
+        });
+        (volume(number), seq)
+    };
+    let entries = [unbound(1, high), unbound(1, low), unbound(2, other)];
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    (listing.hosts).retain(|listed| ![high, low, other].contains(&listed.host));
+    cell.fixture.listing = Some(listing);
+    cell.silent.extend([high, low, other].map(Host::get));
+    let observation = cell.survey().observation;
+    let stuck: BTreeSet<(VolumeId, u32)> = entries.into_iter().collect();
+    let (starts, none, withheld) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    let context = Context {
+        bounds: &cell.bounds,
+        now_us: cell.now_us,
+        tick: 1,
+        warming: false,
+        starts: &starts,
+        exposure: &Exposure::default(),
+        stuck: &stuck,
+        overdue: &none,
+        units: &[],
+        withheld: &withheld,
+    };
+    let planned = plan(&observation, &context);
+    let end = |number: u32, host: Host| Step::End {
+        shard: shard(number),
+        host,
+    };
+    assert_eq!(planned.refused, [end(1, high), end(1, low), end(2, other)]);
+    let ends = |step: &Step| matches!(step, Step::End { .. });
+    assert!(!planned.steps.iter().any(ends), "{:?}", planned.steps);
 }
 
 /// The end step keeps its own refusal for a plan that hands it an entry with no instance to bind, which the
