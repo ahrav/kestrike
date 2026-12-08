@@ -27,7 +27,7 @@ pub struct Harness {
 pub struct Declaration {
     pub declared: Value,
     pub kani: String,
-    pub package: Text,
+    pub package: Option<Text>,
     pub cbmc: Vec<String>,
     pub sources: Vec<Text>,
     pub harnesses: BTreeMap<String, Harness>,
@@ -173,7 +173,7 @@ fn load(top: &Path, comparison: bool) -> Result<Declaration, Error> {
     let weights = weights(&declared, &harnesses, &profiles, &budgets)?;
     Ok(Declaration {
         kani: release.to_owned(),
-        package: str_of(member(&declared, "package")?),
+        package: lookup(&declared, "package")?.map(str_of),
         cbmc: vec![FIELD_SENSITIVITY.to_owned(), size.to_owned()],
         sources,
         harnesses,

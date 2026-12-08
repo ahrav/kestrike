@@ -368,10 +368,14 @@ fn compared_run(
         .iter()
         .map(ToString::to_string)
         .collect();
+    let package = expected
+        .package
+        .as_ref()
+        .ok_or_else(|| Error::Key("'package'".to_owned()))?;
     let mut head: Vec<String> = ["cargo", "kani", "-p"]
         .iter()
         .map(|word| (*word).to_owned())
-        .chain([expected.package.to_string(), "--exact".to_owned()])
+        .chain([package.to_string(), "--exact".to_owned()])
         .collect();
     let mut names = Vec::new();
     while argv.get(head.len()).is_some_and(|word| word == "--harness")
@@ -422,7 +426,7 @@ fn compared_run(
              --output-format terse, --target-dir DIR, -Z unstable-options, --export-json {}{closing}",
             shown(slice(0, 6)),
             shown(slice(last, argv.len())),
-            expected.package,
+            package,
             export.display()
         )));
     }

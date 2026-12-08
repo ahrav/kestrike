@@ -39,8 +39,14 @@ pub fn expected_command(
     names: &[String],
     argv: &[String],
 ) -> Result<u64, Refusal> {
+    let Some(package) = &expected.package else {
+        return Err(Refusal::new(
+            Code::ToolFailure,
+            "malformed evidence: KeyError('package')".to_owned(),
+        ));
+    };
     let mut head: Vec<Text> = ["cargo", "kani", "-p"].map(Text::from).into();
-    head.push(expected.package.clone());
+    head.push(package.clone());
     head.push(Text::from("--exact"));
     for name in names {
         head.push(Text::from("--harness"));
@@ -87,7 +93,7 @@ pub fn expected_command(
                     .take(8)
                     .map(|argument| Text::from(argument.as_str()))
             ),
-            expected.package,
+            package,
             names.len(),
             expected.cbmc.join(" ")
         ),
