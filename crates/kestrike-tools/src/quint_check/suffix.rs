@@ -296,12 +296,28 @@ fn run_cases(
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
 
+/// A packet-mode pipe discards the unread tail of a packet. The 64 KiB buffer preserves packets up to that size.
 fn read(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<String> {
     let mut file = File::open(path)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0; 1 << 16];
+    let read = loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break Ok(()),
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => break Err(e),
+        }
+    };
     close(file)?;
-    read.map(|_| newlines(text))
+    read?;
+    let undecodable = |_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    };
+    String::from_utf8(bytes).map(newlines).map_err(undecodable)
 }
 
 /// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.
