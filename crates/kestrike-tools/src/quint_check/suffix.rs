@@ -10,13 +10,15 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use super::dispatch::InputTexts;
 use super::{Case, CaseFields, Command, Expected, Refusal, Settings, forms};
 use crate::fixtures::case::{grouped, module};
 use crate::fixtures::close;
 use crate::json::Integer;
+use crate::paths;
 use crate::text::newlines;
 
 #[cfg(test)]
@@ -25,7 +27,7 @@ mod tests;
 
 const FAMILY: &str = "suffix";
 
-pub const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12"), ("UNCERTIFIED", "4")];
+pub(super) const CONSTANTS: &[(&str, &str)] = &[("BOUND", "12"), ("UNCERTIFIED", "4")];
 const SEARCH_BOUND: usize = 9;
 
 #[rustfmt::skip]
@@ -223,7 +225,7 @@ fn run_settings(run: &str) -> Pairs {
 /// # Errors
 ///
 /// `cases` returns `Refusal` for an unknown mutant run name or a case validation failure.
-pub fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
+pub(super) fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = vec![forms::typecheck(FAMILY)?, forms::safety(FAMILY)?];
     for &name in INVARIANTS {
         let mut f = declaration(format!("{FAMILY}-{name}"));
@@ -243,8 +245,8 @@ pub fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for &(name, recipe, outcome) in RUNS {
         let recipe = recipe.concat();
-        let settings = settings(recipe.len(), run_settings(name));
-        cases.extend(run_cases(name, &recipe, outcome, settings, None)?);
+        let bound = settings(recipe.len(), run_settings(name));
+        cases.extend(run_cases(name, &recipe, outcome, bound, None)?);
     }
     for &(name, run, property, mutations) in MUTANTS {
         let case = format!("{FAMILY}-mutant-{name}");
@@ -271,8 +273,8 @@ pub fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
-/// A run's safety case and its `-reached` twin share the recipe and `settings`; the twin's violating trace
-/// holds `trace` states when it is set.
+/// A run's safety case and its `-reached` twin share the recipe and `settings`. The twin checks `unreached`.
+/// When `trace` specifies a state count, the twin's violating trace has that many states.
 fn run_cases(
     name: &str,
     recipe: &[&str],
@@ -295,7 +297,7 @@ fn run_cases(
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
 
-fn read(path: &Path) -> io::Result<String> {
+fn read(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut text = String::new();
     let read = file.read_to_string(&mut text);
@@ -304,10 +306,14 @@ fn read(path: &Path) -> io::Result<String> {
 }
 
 /// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.
-pub fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
-    let path = source.join("suffix.qnt");
-    let model = read(&path).map_err(|e| Refusal(format!("{}: {}: {e}", f.name, path.display())))?;
+    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&paths::join(
+        source.as_os_str().as_bytes(),
+        b"suffix.qnt",
+    ))));
+    let model =
+        read(&path, close).map_err(|e| Refusal(format!("{}: {}: {e}", f.name, path.display())))?;
     let model = forms::mutate(case, model)?;
     let bindings = CONSTANTS
         .iter()
@@ -328,7 +334,10 @@ pub fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     ])
 }
 
-pub fn command(
+/// # Errors
+///
+/// `command` returns an error when a non-typecheck suffix command has invariant `None`.
+pub(super) fn command(
     case: &Case,
     quint: &OsStr,
     directory: &Path,

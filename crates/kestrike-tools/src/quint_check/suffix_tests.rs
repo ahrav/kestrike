@@ -1,7 +1,8 @@
 //! Editing the runner, the family module or the model invalidates the recording's blob IDs.
 
-use std::ffi::OsStr;
-use std::fs;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -84,10 +85,10 @@ fn the_cases_are_the_recorded_cases_in_order() {
         "recorded case count differs from the reviewed count"
     );
     assert_eq!(generated.len(), CASES.len());
-    for (case, row) in generated.iter().zip(CASES.iter()) {
-        let recorded = object(object(row).get("case").unwrap());
-        assert_eq!(recorded.len(), 16);
-        assert_eq!(case.fields(), &fields(&Value::Object(recorded.clone())));
+    for (case, row) in paired() {
+        let recorded = row.get("case").unwrap();
+        assert_eq!(object(recorded).len(), 16);
+        assert_eq!(case.fields(), &fields(recorded));
     }
 }
 
@@ -133,7 +134,12 @@ fn check(label: &str, expected_count: usize) {
         if let Some((dir, model)) = &made
             && *model != "absent"
         {
-            fs::write(dir.0.join("suffix.qnt"), unhex(model)).unwrap();
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.0.join("suffix.qnt"))
+                .unwrap();
+            file.write_all(&unhex(model)).unwrap();
         }
         let path = dir.join("suffix.qnt");
         match (
@@ -172,6 +178,10 @@ fn check(label: &str, expected_count: usize) {
             ("command", "ok") => {
                 let recorded = array(row.get("argv").unwrap());
                 if recorded.contains(&Value::Null) {
+                    let nulls: Vec<_> = recorded.iter().map(|v| v == &Value::Null).collect();
+                    let last = recorded.len() - 1;
+                    assert_eq!(nulls.iter().filter(|&&null| null).count(), 1);
+                    assert!(nulls[last] && text(&recorded[last - 1]) == "--invariant");
                     assert_eq!(
                         argv(&case).unwrap_err().to_string(),
                         "stray: a suffix command other than a typecheck needs an invariant"
@@ -226,7 +236,10 @@ fn the_cases_are_the_first_suffix_names_of_the_runner_recording() {
         .map(|c| c.fields().name.clone())
         .collect();
     assert_eq!(recorded[..names.len()], names);
-    assert!(recorded[names.len()].starts_with("suffix-handoff-"));
+    let next = recorded
+        .get(names.len())
+        .expect("a planted-exit name follows the cases");
+    assert!(next.starts_with("suffix-handoff-"));
 }
 
 fn named<'c>(cases: &'c [Case], name: &str) -> &'c CaseFields {
@@ -397,4 +410,83 @@ fn a_dispatch_row_of_the_family_gives_its_cases_texts_and_argv_and_refuses_anoth
         MADE.inputs(&case, &empty.0).unwrap_err().to_string(),
         "stray: settings ['OTHER'] name no suffix constant"
     );
+}
+
+#[test]
+fn the_argv_takes_the_caller_s_quint_directory_and_port() {
+    let generated = generated();
+    let typecheck = &generated[0];
+    let run = &generated[16];
+    assert!(!run.fields().recipe.is_empty());
+    let quint = OsStr::new("/opt/q/bin/quint");
+    let directory = Path::new("/tmp/./run-7//out");
+    let given = |case, port| {
+        command(case, quint, directory, port, None)
+            .unwrap()
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        given(typecheck, Some(7)),
+        ["/opt/q/bin/quint", "typecheck", "suffix.qnt"]
+    );
+    for (port, endpoint) in [(Some(4711), "127.0.0.1:4711"), (None, "127.0.0.1:None")] {
+        let seen = given(run, port);
+        assert_eq!(seen[0], "/opt/q/bin/quint");
+        assert_eq!(seen[1..5], ["verify", "case.qnt", "--main", "suffixCase"]);
+        assert_eq!(seen[5..7], ["--server-endpoint", endpoint]);
+        assert_eq!(seen[9..11], ["--tlc-config", "/tmp/run-7/out/tlc.json"]);
+        assert_eq!(seen[13..], ["--step", "recipe"]);
+    }
+}
+
+#[test]
+fn a_run_s_twin_takes_the_given_trace_and_its_safety_case_none() {
+    let settings = settings(2, TIGHT);
+    let [run, reached] = run_cases(
+        "given",
+        &["seal", "lose"],
+        "done",
+        settings,
+        Some(Integer::from(7u64)),
+    )
+    .unwrap();
+    assert_eq!(run.fields().trace, None);
+    assert_eq!(reached.fields().trace, Some(Integer::from(7u64)));
+    assert_eq!(reached.fields().name, "suffix-run-given-reached");
+    assert_eq!(reached.fields().settings, run.fields().settings);
+}
+
+#[test]
+fn a_source_spelled_past_the_path_limit_reads_the_model_its_pure_form_names() {
+    let case = &generated()[16];
+    let plain = inputs(case, &source()).unwrap();
+    let mut padded = OsString::from(source());
+    padded.push("/.".repeat(2100));
+    assert!(padded.len() > 4096);
+    assert_eq!(inputs(case, Path::new(&padded)).unwrap(), plain);
+}
+
+#[test]
+fn a_failed_close_of_the_model_is_the_read_s_error() {
+    let failing = |file: File| {
+        close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let scratch = Scratch::new("quint-suffix-close");
+    for (name, bytes) in [
+        ("readable", b"module suffix {}\n".as_slice()),
+        ("undecodable", b"\xff\n"),
+    ] {
+        let path = scratch.0.join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        let error = read(&path, failing).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EIO), "{name}");
+    }
 }
