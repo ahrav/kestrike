@@ -807,9 +807,9 @@ fn loom_keys(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         if !held.contains_key(&krate) {
             held.insert(krate.clone(), names_of(loaded.top, &krate)?);
         }
-        let key = format!("::{module}::");
-        for test in names(declared, &["tests"]) {
-            if !format!("::{test}").contains(&key) {
+        let key = Text::from(format!("::{module}::"));
+        for test in text_list(at(declared, &["tests"])) {
+            if !text!("::", test).contains(&key) {
                 problems.push(text!(
                     "loom module ",
                     module,
@@ -1201,10 +1201,13 @@ const NATIVE_JUDGES: [&str; 4] = [
 ];
 
 fn native_chain_judges(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let required: Vec<String> = names(&loaded.declared, &["asan", "required", "kestrike", "tests"])
-        .into_iter()
-        .filter(|name| name.starts_with("native::chain_tests::"))
-        .collect();
+    let required: Vec<Text> = text_list(at(
+        &loaded.declared,
+        &["asan", "required", "kestrike", "tests"],
+    ))
+    .into_iter()
+    .filter(|name| name.starts_with(&Text::from("native::chain_tests::")))
+    .collect();
     let mut problems = Vec::new();
     if required != NATIVE_JUDGES {
         problems.push(text!(
@@ -1216,6 +1219,14 @@ fn native_chain_judges(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let real = source(&loaded.top.join(REAL))?;
     let judges = source(&loaded.top.join("crates/kestrike/src/native/chain_tests.rs"))?;
     for name in &required {
+        let Some(name) = name.to_str() else {
+            problems.push(text!(
+                "the native-chain judge ",
+                name,
+                " has no UTF-8 spelling"
+            ));
+            continue;
+        };
         let text = if name.starts_with(REAL_PREFIX) {
             &real
         } else {
@@ -1224,7 +1235,7 @@ fn native_chain_judges(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         if !text.contains(&format!("#[test]\nfn {}()", last_segment(name))) {
             problems.push(text!(
                 "the native-chain judge ",
-                name.as_str(),
+                name,
                 " stands as no test fn in its source"
             ));
         }
@@ -1293,12 +1304,11 @@ fn net_library(top: &Path) -> Result<Option<BTreeSet<String>>, Error> {
     Ok(Some(library))
 }
 
-fn cited(loaded: &Loaded) -> BTreeSet<String> {
+fn cited(loaded: &Loaded) -> BTreeSet<Text> {
     records(loaded)
         .iter()
         .filter(|record| at(record, &["job"]).and_then(string).as_deref() == Some("workspace"))
         .flat_map(cited_tests)
-        .filter_map(|test| test.to_str().map(str::to_owned))
         .collect()
 }
 
@@ -1314,10 +1324,13 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "the net modules that stay in the library's target leave out net::client",
         ));
     }
-    let moved: Vec<String> = cited(loaded)
+    let moved: Vec<Text> = cited(loaded)
         .into_iter()
         .filter(|test| {
-            test.starts_with("net::") && !library.iter().any(|prefix| test.starts_with(prefix))
+            test.starts_with(&Text::from("net::"))
+                && !library
+                    .iter()
+                    .any(|prefix| test.starts_with(&Text::from(prefix.as_str())))
         })
         .collect();
     if moved.is_empty() {
@@ -1325,14 +1338,14 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "no test of net_unit is cited by a record of the workspace job",
         ));
     }
-    let declared = names(
+    let declared = text_list(at(
         &loaded.committed,
         &["ordinary", "kestrike", "required", "net_unit", "tests"],
-    );
+    ));
     for test in moved.iter().filter(|test| !declared.contains(test)) {
         problems.push(text!(
             "the cited test ",
-            test.as_str(),
+            test,
             " of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
         ));
     }
@@ -1395,28 +1408,39 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             list_repr(&expected)
         ));
     }
-    let library: Vec<&str> = FAILOVER_LIBRARY.iter().map(|(_, prefix)| *prefix).collect();
-    let in_library = |test: &str| library.iter().any(|prefix| test.starts_with(prefix));
-    let mut named: BTreeSet<String> = rows(loaded)
-        .into_iter()
-        .filter(|(cfg, target, ..)| *cfg == "ordinary" && *target == "kestrike")
-        .map(|(_, _, id, _)| id.to_owned())
+    let library: Vec<Text> = FAILOVER_LIBRARY
+        .iter()
+        .map(|(_, prefix)| Text::from(*prefix))
+        .collect();
+    let in_library = |test: &Text| library.iter().any(|prefix| test.starts_with(prefix));
+    let mut named: BTreeSet<Text> = loaded
+        .registry
+        .rows()
+        .iter()
+        .map(|row| row.key())
+        .filter(|key| key.cfg == "ordinary" && key.target == "kestrike")
+        .map(|key| key.id.clone())
         .collect();
     for (_, lane) in entries(&loaded.committed, &["qualified"]) {
         if at(lane, &["target"]).and_then(string).as_deref() == Some("kestrike")
             && let Some(Value::Array(lane_rows)) = at(lane, &["rows"])
         {
-            named.extend(lane_rows.iter().flat_map(|row| names(row, &["tests"])));
+            named.extend(
+                lane_rows
+                    .iter()
+                    .flat_map(|row| text_list(at(row, &["tests"]))),
+            );
         }
     }
-    let named: Vec<String> = named
+    let failover = Text::from("failover::");
+    let named: Vec<Text> = named
         .into_iter()
-        .filter(|test| test.starts_with("failover::"))
+        .filter(|test| test.starts_with(&failover))
         .collect();
     for test in named.iter().filter(|test| !in_library(test)) {
         problems.push(text!(
             "the test ",
-            test.as_str(),
+            test,
             " of failover that a lane runs in the library's target by name builds in failover_unit"
         ));
     }
@@ -1430,37 +1454,37 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         }
     }
     let cited = cited(loaded);
-    let moved: Vec<&String> = cited
+    let moved: Vec<&Text> = cited
         .iter()
-        .filter(|test| test.starts_with("failover::") && !in_library(test))
+        .filter(|test| test.starts_with(&failover) && !in_library(test))
         .collect();
     if moved.is_empty() {
         problems.push(Text::from(
             "no test of failover_unit is cited by a record of the workspace job",
         ));
     }
-    let declared = names(
+    let declared = text_list(at(
         &loaded.committed,
         &["ordinary", "kestrike", "required", "failover_unit", "tests"],
-    );
+    ));
     for test in moved.iter().filter(|test| !declared.contains(test)) {
         problems.push(text!(
             "the cited test ",
-            test.as_str(),
+            test,
             " of failover_unit is missing from failover_unit's tests in scripts/test-inventory.json"
         ));
     }
     for test in &declared {
-        if !test.starts_with("failover::") || in_library(test) {
+        if !test.starts_with(&failover) || in_library(test) {
             problems.push(text!(
                 "failover_unit's tests in scripts/test-inventory.json name ",
-                test.as_str(),
+                test,
                 ", which the target does not build"
             ));
         } else if !cited.contains(test) {
             problems.push(text!(
                 "failover_unit's tests in scripts/test-inventory.json hold ",
-                test.as_str(),
+                test,
                 ", which no record of the workspace job cites"
             ));
         }

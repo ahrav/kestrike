@@ -413,8 +413,12 @@ fn at_mut<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
 }
 
 fn push_name(value: &mut Value, path: &[&str], name: &str) {
+    push_text(value, path, Text::from(name));
+}
+
+fn push_text(value: &mut Value, path: &[&str], name: Text) {
     match at_mut(value, path) {
-        Value::Array(items) => items.push(Value::String(Text::from(name))),
+        Value::Array(items) => items.push(Value::String(name)),
         other => panic!("{other:?} is no list"),
     }
 }
@@ -431,6 +435,86 @@ fn a_loom_test_outside_its_module_is_a_problem() {
         found,
         [format!(
             "loom module credit_model declares {stray}, which lies outside the module"
+        )]
+    );
+}
+
+fn surrogate_bearing(name: &str) -> Text {
+    let codes = name.chars().map(u32::from).chain([0xdcff]);
+    Text::from_code_points(codes).expect("code points of a text")
+}
+
+#[test]
+fn a_loom_test_with_no_utf_8_spelling_outside_its_module_is_a_problem() {
+    let scratch = Top::new();
+    let stray = surrogate_bearing("storage::stray_model::a_case");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_text(inventory, &["loom", "credit_model", "tests"], stray.clone());
+    });
+    let found = rule(&scratch, super::loom_keys);
+    assert_eq!(
+        found,
+        [format!(
+            "loom module credit_model declares {stray}, which lies outside the module"
+        )]
+    );
+}
+
+#[test]
+fn a_native_chain_judge_with_no_utf_8_spelling_is_a_problem() {
+    let scratch = Top::new();
+    let judge = surrogate_bearing("native::chain_tests::a_judge");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["asan", "required", "kestrike", "tests"];
+        push_text(inventory, &path, judge.clone());
+    });
+    let found = rule(&scratch, super::native_chain_judges);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].ends_with(", not the four judges"), "{found:?}");
+    let unspelled = format!("the native-chain judge {judge} has no UTF-8 spelling");
+    assert_eq!(found[1], unspelled);
+}
+
+#[test]
+fn a_failover_unit_test_with_no_utf_8_spelling_is_a_problem() {
+    let scratch = Top::new();
+    let stray = surrogate_bearing("failover::route_tests::a_case_no_record_cites");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["ordinary", "kestrike", "required", "failover_unit", "tests"];
+        push_text(inventory, &path, stray.clone());
+    });
+    let found = rule(&scratch, super::failover_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "failover_unit's tests in scripts/test-inventory.json hold {stray}, which no record of the workspace job cites"
+        )]
+    );
+}
+
+#[test]
+fn a_workspace_citation_with_no_utf_8_spelling_is_a_problem_of_net_unit() {
+    let scratch = Top::new();
+    let cited = surrogate_bearing("net::cited_case");
+    scratch.edit("verification/obligations.json", |catalog| {
+        let tests = records(catalog)
+            .iter_mut()
+            .filter(|record| matches!(super::at(record, &["job"]), Some(Value::String(job)) if *job == "workspace"))
+            .find_map(|record| match record {
+                Value::Object(record) => match record.get_mut("tests") {
+                    Some(Value::Array(tests)) => Some(tests),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a workspace record cites tests");
+        tests.push(Value::String(cited.clone()));
+    });
+    let found = rule(&scratch, super::net_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "the cited test {cited} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
         )]
     );
 }
@@ -562,7 +646,7 @@ fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
     let cited = super::cited(&Top::new().loaded());
     let dropped = committed_names(&path)
         .into_iter()
-        .find(|test| cited.contains(test))
+        .find(|test| cited.contains(&Text::from(test.as_str())))
         .expect("a cited net_unit test");
     scratch.edit("scripts/test-inventory.json", |inventory| {
         if let Value::Array(tests) = at_mut(inventory, &path) {
