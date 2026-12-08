@@ -97,14 +97,14 @@ fn present(values: &Values, name: &str) -> bool {
 /// `checked` returns the first argument error in this order: `--base` on a command other than
 /// `admit`; for `aggregate`, missing `--lanes` or an unrecognized or missing `--event`, then a
 /// missing or empty `--revision`, `--run`, or `--run-attempt`; for `receipt` and `credit`,
-/// missing `--job` or `--evidence`, then missing `--module` for jobs `loom`, `genmc`, `kani`, or
-/// `tlc`.
+/// missing `--job` or `--evidence`; then, for `admit` as well, missing `--module` for jobs `loom`,
+/// `genmc`, `kani`, or `tlc`.
 fn checked(values: &Values) -> Option<String> {
     let command = values.get("command")?;
     if values.get("--base").is_some() && command != "admit" {
         return Some("--base names the commit admit compares the catalog with".into());
     }
-    if command == "gate" || command == "admit" {
+    if command == "gate" {
         return None;
     }
     if command == "aggregate" {
@@ -126,8 +126,9 @@ fn checked(values: &Values) -> Option<String> {
         }
         return None;
     }
+    let admit = command == "admit";
     let command = Text::from_os(command);
-    if values.get("--job").is_none() || values.get("--evidence").is_none() {
+    if !admit && (values.get("--job").is_none() || values.get("--evidence").is_none()) {
         return Some(format!("{command} needs --job and --evidence"));
     }
     let job = values.get("--job").map(Text::from_os)?;
