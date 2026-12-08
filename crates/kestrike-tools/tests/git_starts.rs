@@ -42,6 +42,7 @@ const MAKERS: [(&str, &str); 37] = [
     ("src/tools/suite_with_selection/mod.rs", "judged"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
+    ("src/chaos_harness/judging.rs", "started"),
     ("src/chaos_harness/reach.rs", "run"),
     ("src/chaos_harness/stopper.rs", "run"),
     ("src/chaos_replay/receipt.rs", "started"),
@@ -64,8 +65,7 @@ const MAKERS: [(&str, &str); 37] = [
     ("src/tools/weaken_orderings/runner.rs", "git"),
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
-    // own, a fixed one, or the one the chaos harness's caller names for a judge tool.
-    ("src/chaos_harness/judging.rs", "started"),
+    // own, or a fixed one.
     ("src/hardware_host/registry.rs", "registry_rows_under"),
     ("src/host_stop/launch.rs", "command"),
     (

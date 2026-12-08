@@ -213,7 +213,9 @@ impl Judges<'_> {
             command.pre_exec(process::file_size_signal_default);
         }
         close_inherited(&mut command);
-        let spawned = environ::check(self.environ).and_then(|()| command.spawn());
+        let spawned = environ::check(self.environ)
+            .and_then(|()| process::exec_last(&mut command, process::Environment::Cleared))
+            .and_then(|()| command.spawn());
         drop(command);
         let mut child = at(spawned, Path::new(program)).map_err(unrun)?;
         let unrun = |error: io::Error| unrun(Fault::Os(error));
