@@ -66,7 +66,6 @@ fn planted(label: &str, name: &str, quote: &str, digest: Option<&str>) -> (Tree,
 
 fn holds(tree: &Tree, expected: &[&str]) {
     assert_eq!(tree.check(), lines(expected));
-    tree.asked();
 }
 
 #[test]
@@ -131,7 +130,6 @@ fn quote_only_inside_a_literal() {
             Text::from(quote).repr()
         );
         assert_eq!(tree.check(), lines(&[&refusal]), "{record}");
-        tree.asked();
     }
 }
 
@@ -200,7 +198,6 @@ fn anchor_outside_the_tree() {
         tree.models("runner", &ALL);
         let refusal = format!("{MODEL} action CAbandon anchor 0: {path} is no file of the tree");
         assert_eq!(tree.check(), lines(&[&refusal]), "{path:?}");
-        tree.asked();
     }
 }
 
@@ -270,7 +267,6 @@ fn anchor_path_spelling() {
             "{at}: {path} is no tree-relative path spelled without '.', '..' or empty parts"
         );
         assert_eq!(tree.check(), lines(&[&refusal]), "{path}");
-        tree.asked();
     }
 }
 
@@ -317,7 +313,6 @@ fn comment_whitespace_and_move_keep_the_digest() {
         let record = format!("file-moved-{at}");
         let (tree, _) = planted("moved", &record, "fn braces(", Some(&sha256(BRACES)));
         assert_eq!(tree.check(), lines(&[]), "{record}");
-        tree.asked();
     }
 }
 
@@ -401,7 +396,6 @@ fn digest_needs_an_item_body() {
             Text::from(quote).repr()
         );
         assert_eq!(tree.check(), lines(&[&refusal]), "{record}");
-        tree.asked();
     }
 }
 
@@ -420,58 +414,6 @@ fn digest_needs_a_rust_file() {
 }
 
 #[test]
-fn a_mask_that_raises_ends_the_check_with_the_line_of_the_literals() {
-    let (tree, _) = planted("mask-raises", "file-mask-raises", "fn braces(", None);
-    assert_eq!(
-        tree.check(),
-        ended(&format!(
-            "{MODEL} action CAbandon anchor 1: the literals of {PLANTED} cannot be masked: planted"
-        ))
-    );
-    tree.asked();
-}
-
-#[test]
-fn a_system_exit_and_an_error_whose_text_raises_end_the_check_as_the_outer_handler_writes_them() {
-    let rows = [
-        ("file-mask-exit", "the check stopped on SystemExit: 3"),
-        (
-            "file-read-unrendered",
-            "the check stopped on ValueError: unrendered",
-        ),
-    ];
-    for (record, line) in rows {
-        let (tree, _) = planted("outer", record, "fn braces(", None);
-        assert_eq!(tree.check(), ended(line), "{record}");
-        tree.asked();
-    }
-}
-
-/// The check rejects a `masked_literals` result of another type before it seeks the quote.
-#[test]
-fn a_result_of_another_type_from_the_judge_ends_the_check_as_a_type_error() {
-    let judge = "the check stopped on TypeError: ";
-    let rows = [
-        ("file-read-bytes", "fn braces(", "code_text", "bytes"),
-        ("file-mask-bytes", "fn braces(", "masked_literals", "bytes"),
-        (
-            "file-mask-none",
-            "fn braced(",
-            "masked_literals",
-            "NoneType",
-        ),
-    ];
-    for (record, quote, step, class) in rows {
-        let (tree, _) = planted("typed", record, quote, None);
-        let line = format!("{judge}{step} of scripts/judge-verus.py gives a {class}");
-        assert_eq!(tree.check(), ended(&line), "{record}");
-        tree.asked();
-    }
-}
-
-/// The string literal ahead of the quote holds characters of two, three and four bytes, so its
-/// masked text and its code differ in bytes and agree in code points.
-#[test]
 fn a_quote_behind_a_literal_of_characters_of_several_bytes_keeps_its_place_and_its_digest() {
     let digest = sha256("fn target() -> &'static str { \"\u{fc}\" }");
     let (tree, _) = planted("several", "file-multibyte", "fn target(", Some(&digest));
@@ -479,38 +421,15 @@ fn a_quote_behind_a_literal_of_characters_of_several_bytes_keeps_its_place_and_i
 }
 
 #[test]
-fn a_digest_over_a_surrogate_ends_the_check_with_the_error_of_its_encoding() {
-    let start = "the check stopped on UnicodeEncodeError: 'utf-8' codec can't encode ";
-    let rows = [
-        ("file-surrogates", "characters in position 15-16"),
-        ("file-surrogate", "character '\\udc80' in position 15"),
-        (
-            "file-surrogates-apart",
-            "character '\\udc80' in position 15",
-        ),
-    ];
-    for (record, place) in rows {
-        let (tree, _) = planted("surrogate", record, "fn s(", Some(&zeros()));
-        let line = format!("{start}{place}: surrogates not allowed");
-        assert_eq!(tree.check(), ended(&line), "{record}");
-        tree.asked();
-    }
-}
-
-/// Two anchors that cite one path ask one `file` request; in the control a link `again.rs` to the
-/// same file is a second cited path and asks a second request.
-#[test]
-fn two_anchors_on_one_path_ask_the_judge_once() {
-    let (tree, _) = planted("once", "file-item", "fn braces(", None);
+fn a_second_anchor_on_one_path_reuses_the_first_read() {
+    let (tree, _) = planted("reuse", "file-item", "fn braces(", None);
     add_anchor(&tree, PLANTED, "fn other(", None);
-    holds(&tree, &[]);
-    assert_eq!(tree.requests().len(), 1);
-    let (mut control, _) = planted("once-control", "file-item", "fn braces(", None);
-    control.file("file-again");
-    symlink("item.rs", control.path("crates/planted/again.rs")).expect("the link is made");
-    add_anchor(&control, "crates/planted/again.rs", "fn other(", None);
-    holds(&control, &[]);
-    assert_eq!(control.requests().len(), 2);
+    assert_eq!(stopped_at(&tree, 11), lines(&[]));
+
+    symlink("item.rs", tree.path("crates/planted/again.rs")).expect("the link is made");
+    add_anchor(&tree, "crates/planted/again.rs", "fn other(", None);
+    assert_eq!(stopped_at(&tree, 11), Outcome::Stopped);
+    assert_eq!(stopped_at(&tree, 12), lines(&[]));
 }
 
 fn stopped_at(tree: &Tree, calls: usize) -> Outcome {
@@ -522,17 +441,16 @@ fn stopped_at(tree: &Tree, calls: usize) -> Outcome {
 }
 
 #[test]
-fn a_probe_that_says_stop_ahead_of_a_file_request_stops_the_check_before_it() {
+fn the_probe_can_stop_at_every_checkpoint_through_the_first_rust_read() {
     let (tree, _) = planted("stop", "file-item", "fn braces(", None);
-    assert_eq!(stopped_at(&tree, 10), Outcome::Stopped);
-    assert!(tree.requests().is_empty());
-    let (control, _) = planted("stop-control", "file-item", "fn braces(", None);
-    assert_eq!(stopped_at(&control, 11), lines(&[]));
-    control.asked();
+    for calls in 0..=10 {
+        assert_eq!(stopped_at(&tree, calls), Outcome::Stopped, "{calls}");
+    }
+    assert_eq!(stopped_at(&tree, 11), lines(&[]));
 }
 
 /// For a path that does not end in `.rs`, the check reads the text itself and normalizes `\r\n`
-/// and `\r` to `\n`. For a `.rs` path, in the control, the check sends the judge a `file` request.
+/// and `\r` to `\n`. A `.rs` path keeps each lone `\r`.
 #[test]
 fn a_cited_file_that_is_no_rust_file_is_read_by_the_check() {
     let mut tree = Tree::new("text");
@@ -541,7 +459,6 @@ fn a_cited_file_that_is_no_rust_file_is_read_by_the_check() {
     add_anchor(&tree, "docs/lines.txt", "one\ntwo", None);
     add_anchor(&tree, "docs/lines.txt", "two\nthree", None);
     holds(&tree, &[]);
-    assert!(tree.requests().is_empty());
     let mut control = Tree::new("text-control");
     control.models("runner", &ALL);
     control.file("file-lines");
@@ -553,7 +470,6 @@ fn a_cited_file_that_is_no_rust_file_is_read_by_the_check() {
             "{at}: the quote 'two\\nthree' occurs 0 times in docs/lines.rs"
         )],
     );
-    assert_eq!(control.requests().len(), 1);
 }
 
 #[test]
@@ -568,7 +484,6 @@ fn a_cited_file_that_is_no_utf8_ends_the_check_at_its_read() {
             "{at}: docs/bad.txt cannot be read: invalid utf-8 sequence of 1 bytes from index 0"
         ))
     );
-    tree.asked();
 }
 
 /// The check rejects each FIFO while its write end remains closed.
@@ -595,14 +510,12 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
             "{path}: the check returns with no writer opened on the FIFO, which {DEADLINE:?} allow"
         );
         assert_eq!(outcome, lines(&[&refusal]), "{path}");
-        tree.asked();
     }
     let mut control = Tree::new("fifo-control");
     control.models("runner", &ALL);
     control.file("file-pipe");
     add_anchor(&control, "docs/pipe.rs", "one", None);
     holds(&control, &[]);
-    assert_eq!(control.requests().len(), 1);
     let mut control = Tree::new("fifo-text-control");
     control.models("runner", &ALL);
     fs::write(control.path("docs/pipe.txt"), "one\n").expect("the file is written");
@@ -673,7 +586,6 @@ fn a_regular_file_that_cannot_be_opened_ends_the_check_at_its_read() {
         };
         assert!(mode == 0 || expected == lines(&[]), "the control opens");
         assert_eq!(tree.check(), expected, "{mode:o}");
-        tree.asked();
     }
 }
 
@@ -684,7 +596,6 @@ fn a_brace_followed_by_a_word_that_starts_with_else_closes_the_span() {
         let digest = sha256("fn v() { 1 }");
         let (tree, _) = planted("else-word", record, "fn v(", Some(&digest));
         assert_eq!(tree.check(), lines(&[]), "{record}");
-        tree.asked();
     }
 }
 
@@ -700,33 +611,6 @@ fn white_space_beyond_ascii_collapses_to_one_space_in_the_digest() {
 #[test]
 fn a_place_whose_masked_span_starts_blank_counts() {
     let (tree, _) = planted("blank-start", "file-literal-0", "fake(\");", None);
-    holds(&tree, &[]);
-}
-
-/// The mask holds the first five code points alone: `fn a(` has its place, `fn a()` starts inside
-/// the mask, ends past it and has its place, and the span of `fn b(` lies past the mask's end, so
-/// it counts no place.
-#[test]
-fn a_mask_shorter_than_the_code_cuts_each_slice_at_its_end() {
-    let (tree, _) = planted("mask-short", "file-mask-short", "fn a(", None);
-    add_anchor(&tree, PLANTED, "fn a()", None);
-    let at = add_anchor(&tree, PLANTED, "fn b(", None);
-    holds(
-        &tree,
-        &[&format!(
-            "{at}: the quote 'fn b(' occurs 0 times in {PLANTED}"
-        )],
-    );
-}
-
-/// The mask holds `{ 1 }` behind the code's last code point: the span of `fn b(` closes at that
-/// brace and its text stops at the code's end, and a quote that ends with the code has its place.
-#[test]
-fn a_mask_longer_than_the_code_closes_the_span_past_the_end_of_the_code() {
-    let digest = "5b1f9feda7280ed70777e78a2d5365fc18cd15c16f5d0681cc2596b45f28480b";
-    assert_eq!(sha256("fn b() -> u8 "), digest);
-    let (tree, _) = planted("mask-long", "file-mask-long", "-> u8\n", None);
-    add_anchor(&tree, PLANTED, "fn b(", Some(digest));
     holds(&tree, &[]);
 }
 
@@ -749,7 +633,6 @@ fn a_cited_path_with_a_lone_high_surrogate_is_no_file_of_the_tree() {
     let refusal = cite(&tree, &["crates/", ".rs"], 0xd800, "one");
     tree.models("runner", &ALL);
     assert_eq!(tree.check(), Outcome::Refused(vec![refusal]));
-    tree.asked();
 }
 
 #[test]
@@ -819,15 +702,13 @@ fn a_text_citation_of_a_rust_file_is_read_by_the_check() {
             "{at}: a digest needs a Rust item, and crates/planted/link.inc is no Rust file"
         )],
     );
-    assert!(tree.requests().is_empty());
 }
 
 /// `docs/item.rs` and `crates/planted/item.rs` share a basename, and `crates/planted/again.rs` links
-/// to `crates/planted/item.rs`: each cited path asks its own request and counts its quotes in its
-/// own answer.
+/// to `crates/planted/item.rs`. Each citation counts its quotes in its own source.
 #[test]
-fn two_cited_paths_each_take_their_own_answer() {
-    let mut tree = Tree::new("own-answers");
+fn each_citation_uses_its_own_source() {
+    let mut tree = Tree::new("own-source");
     tree.models("runner", &ALL);
     for record in ["file-item", "file-pipe", "file-same-name", "file-again"] {
         tree.file(record);
@@ -851,42 +732,39 @@ fn two_cited_paths_each_take_their_own_answer() {
             &format!("{link}: the quote 'one' occurs 0 times in {again}"),
         ],
     );
-    assert_eq!(tree.requests().len(), 4);
 }
 
-/// The ending anchor stands between a refused anchor and an anchor on another Rust path; in the
-/// control the middle anchor's file answers, so the refusal stays and the third path is asked.
 #[test]
-fn an_ending_anchor_drops_the_refusals_before_it_and_asks_nothing_behind_it() {
+fn an_ending_anchor_drops_earlier_refusals_and_stops_before_the_next_anchor() {
     for ends in [true, false] {
         let mut tree = Tree::new("ending");
         tree.models("runner", &ALL);
-        tree.file(if ends {
-            "file-mask-raises"
-        } else {
-            "file-item"
-        });
-        tree.file("file-pipe");
+        tree.file(if ends { "file-unclosed" } else { "file-item" });
         let first = add_anchor(&tree, "docs/anchors.txt", "absent site", None);
         let middle = add_anchor(&tree, PLANTED, "fn braces(", None);
-        add_anchor(&tree, "docs/pipe.rs", "one", None);
+        let last = add_anchor(&tree, "docs/absent.rs", "one", None);
         let refused =
             format!("{first}: the quote 'absent site' occurs 0 times in docs/anchors.txt");
         if ends {
-            let line = format!("{middle}: the literals of {PLANTED} cannot be masked: planted");
+            let line = format!(
+                "{middle}: {PLANTED} cannot be read: {PLANTED}:2 opens a block comment that never closes"
+            );
             assert_eq!(tree.check(), ended(&line));
-            assert_eq!(tree.requests(), tree.expected()[..1]);
         } else {
-            holds(&tree, &[&refused]);
-            assert_eq!(tree.requests().len(), 2);
+            holds(
+                &tree,
+                &[
+                    &refused,
+                    &format!("{last}: docs/absent.rs is no file of the tree"),
+                ],
+            );
         }
     }
 }
 
 /// `copied` returns a `Tree` containing the Rust source file `docs/pipe.rs` and invalid UTF-8 in
 /// `docs/bad.txt`. `copied` applies `change` to a copy of the `CBegin` row and appends the copy to
-/// the registry. A check that reads an anchor on the Rust file issues a request outside the
-/// expected log, and one that reads an anchor on `docs/bad.txt` ends there.
+/// the registry.
 fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
     let mut tree = Tree::new(label);
     fs::write(tree.path("docs/pipe.rs"), "one\n").expect("the file is written");
@@ -914,8 +792,7 @@ fn absent(row: &mut Object) {
 /// A row with both an anchor and an abstraction, a row of an unknown name and a second row of one
 /// name each take their row rule's line and the line of their absent quote. A row of a kind the
 /// model does not enroll and a row for an unenrolled model take their one line, and their anchors
-/// stay unread; in the control the same anchors on a row of an unknown name ask the judge for the
-/// Rust file and end the check at the text file.
+/// stay unread. On a row of an unknown name, the invalid UTF-8 ends the check.
 #[test]
 fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_none() {
     let mut tree = Tree::new("row-rules");
@@ -980,7 +857,7 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         &tree,
         &["tla/NotEnrolled.tla action CBegin: the row's model is not enrolled"],
     );
-    let mut control = copied("row-read", |row| {
+    let control = copied("row-read", |row| {
         row.insert("name", string("Bogus"));
         row.insert("anchors", unread());
     });
@@ -992,8 +869,6 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
              1 bytes from index 0"
         ))
     );
-    control.asked();
-    assert_eq!(control.requests().len(), 1);
 }
 
 #[test]
@@ -1078,8 +953,7 @@ fn a_brace_of_a_const_generic_argument_ahead_of_the_body_closes_the_span() {
 }
 
 /// The registry spells the byte `0xff` of a file name as U+DCFF. The check reads the text file of
-/// that name, refuses the citation if the file is missing, and asks the judge for the Rust file of
-/// that name.
+/// that name and accepts the Rust citation by its filesystem bytes.
 #[test]
 fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
     for stands in [true, false] {
@@ -1092,14 +966,12 @@ fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
         tree.models("runner", &ALL);
         let refusals = if stands { Vec::new() } else { vec![refusal] };
         assert_eq!(tree.check(), Outcome::Refused(refusals), "{stands}");
-        tree.asked();
     }
     let mut tree = Tree::new("bytes-rust");
     tree.models("runner", &ALL);
     tree.file("file-bytes-name");
     cite(&tree, &["crates/planted/", ".rs"], 0xdcff, "fn bytes(");
     holds(&tree, &[]);
-    assert_eq!(tree.requests().len(), 1);
 }
 
 #[test]
@@ -1133,7 +1005,7 @@ fn a_quote_that_starts_with_white_space_keeps_one_space_in_the_digest() {
 /// target passes through `docs/loop` is no file of the tree, whether the rest of the target names a
 /// link out of the tree, a file of the tree, or that file by its absolute path. A link that names
 /// `docs/in.txt` directly passes. The check refuses a direct citation of `docs/out.txt`. Under the
-/// name `docs/via.rs`, the check rejects the link through `docs/loop` before contacting the judge.
+/// name `docs/via.rs`, the check rejects the link through `docs/loop` at path resolution.
 #[test]
 fn a_link_behind_a_looping_link_is_no_file_of_the_tree() {
     let rows = [
@@ -1165,6 +1037,5 @@ fn a_link_behind_a_looping_link_is_no_file_of_the_tree() {
         let refusal = format!("{at}: {cited} is no file of the tree");
         let expected: &[&str] = if passes { &[] } else { &[&refusal] };
         assert_eq!(tree.check(), lines(expected), "{via:?} {cited}");
-        tree.asked();
     }
 }

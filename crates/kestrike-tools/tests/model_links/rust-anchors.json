@@ -1,0 +1,7 @@
+[
+  {"name":"missing", "source":null, "exit":2, "stderr":"model-links: tla/Lifecycle.tla action CAbandon anchor 0: crates/planted/item.rs is no file of the tree\n"},
+  {"name":"not-utf8", "source":"\udcff", "exit":2, "stderr":"model-links: tla/Lifecycle.tla action CAbandon anchor 0: crates/planted/item.rs cannot be read: {resolved} is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0\n"},
+  {"name":"unclosed", "source":"fn braces() {}\n/* open\n", "exit":2, "stderr":"model-links: tla/Lifecycle.tla action CAbandon anchor 0: crates/planted/item.rs cannot be read: crates/planted/item.rs:2 opens a block comment that never closes\n"},
+  {"name":"masked", "source":"fn other() { let _ = \"fn braces(\"; }\n", "exit":2, "stderr":"model-links: tla/Lifecycle.tla action CAbandon anchor 0: the quote 'fn braces(' occurs 0 times in crates/planted/item.rs\n"},
+  {"name":"code", "source":"fn braces() {}\n", "exit":0, "stderr":""}
+]

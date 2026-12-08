@@ -2849,13 +2849,11 @@ require:
   `verification/verus/` or to a source its inventory names;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
-  cites, or the Verus or RC11 judge, and for a change at or
-  under `crates/kestrike-tools/src/`, the tools crate's library sources, which
-  hold the check's own code and the crate modules it calls. The row is the pushing
-  checkout's tool on the tip's tree: it starts the image the hook runs with the
-  tip's worktree as the checkout. The registry, models, cited code and judge
-  come from the tip; the TLC case catalog and parser come from the pushing
-  checkout's binary. At a tip cut
+  cites, or a path at or under `crates/kestrike-tools/src/`, the tools crate's
+  library sources. The row starts the pushing checkout's binary with the
+  tip's worktree as the checkout. The registry, models and cited code come
+  from the tip. The binary supplies the TLC case catalog, model parser and
+  Rust source reader for anchors. At a tip cut
   before the tool, the row's command names a tool that tree lacks, and a person
   runs it again as that checkout's
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
@@ -2873,10 +2871,7 @@ require:
   `crates/kestrike-tools/tests/links/`,
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
-  cases read, at or under `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again, to
-  `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
+  cases read, to `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
   `crates/kestrike-tools/tests/pre_push_checks/file_size.rs` and
@@ -3436,9 +3431,9 @@ where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
-of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
-game-day row, which run with `--lib`, name both directories, and the host stop
-row, which runs the `tools` test executable alone, names the second. The suite
+of `crates/kestrike-tools/tests/restart/` by path. The game-day cases use the
+helper in the library and the test executable, so their row names both
+directories. The host stop row names the test executable’s directory. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the

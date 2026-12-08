@@ -1,7 +1,5 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fs;
-use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -71,7 +69,7 @@ fn runner_definitions_and_identifiers_match_the_recorded_answers() {
         "braces",
         "step-only",
     ] {
-        for entry in &record(name)[1..] {
+        for entry in record(name) {
             let request = member(entry, "request");
             let expected = member(member(entry, "answer"), "ok");
             match read(member(request, "ask")) {
@@ -153,24 +151,7 @@ fn copied(from: &Path, to: &Path) {
 pub(crate) struct Tree {
     pub(crate) scratch: Scratch,
     pub(crate) root: PathBuf,
-    load: String,
-    exchanges: Vec<(String, String)>,
     pub(super) runner_cases: Vec<Case>,
-    pub(crate) env: Vec<(OsString, OsString)>,
-}
-
-fn line(number: usize, entry: &Value) -> String {
-    let mut object = Object::new();
-    object.insert(
-        "n",
-        Value::Integer(u64::try_from(number).expect("a small number").into()),
-    );
-    if let Value::Object(members) = entry {
-        for (key, value) in members.iter() {
-            object.insert(key.clone(), value.clone());
-        }
-    }
-    json::line(&Value::Object(object))
 }
 
 pub(crate) fn declared_lifecycle(cited: &str, quote: &str) -> (String, String) {
@@ -220,7 +201,7 @@ pub(crate) fn declared_lifecycle(cited: &str, quote: &str) -> (String, String) {
 }
 
 fn made_cases(runner: &str, target: &str) -> Vec<Case> {
-    let request = record(runner)[1..]
+    let request = record(runner)
         .iter()
         .find(|entry| *member(member(entry, "request"), "name") == string(target))
         .expect("the fixture names the model");
@@ -259,40 +240,23 @@ impl Tree {
         let scratch = Scratch::new(label);
         let root = scratch.0.join("root");
         copied(&here().join("tree"), &root);
-        let path = here().into_os_string();
-        assert!(
-            !path.as_encoded_bytes().contains(&b':'),
-            "the stand-in's directory is one PATH entry"
-        );
-        let env = vec![
-            ("PATH".into(), path),
-            ("LINKS_CASE".into(), scratch.0.clone().into_os_string()),
-        ];
         Self {
             scratch,
             root,
-            load: "{\"n\": 0, \"ok\": null}".to_owned(),
-            exchanges: Vec::new(),
             runner_cases: ALL
                 .into_iter()
                 .flat_map(|name| made_cases("runner", &format!("{name}.tla")))
                 .collect(),
-            env,
         }
     }
 
     pub(crate) fn declared(label: &str) -> Self {
-        let mut tree = Self::new(label);
+        let tree = Self::new(label);
         let (model, registry) = declared_lifecycle("crates/planted/item.rs", "fn braces(");
         fs::write(tree.path(MODEL), model).expect("the model is written");
         fs::write(tree.path(REGISTRY), registry).expect("the registry is written");
         tree.file("file-item");
         tree
-    }
-
-    pub(crate) fn extra_citation(&mut self) {
-        self.file("file-pipe");
-        super::anchors::add_anchor(self, "docs/pipe.rs", "one", None);
     }
 
     pub(crate) fn path(&self, relative: &str) -> PathBuf {
@@ -332,10 +296,6 @@ impl Tree {
         self.write_registry(&data);
     }
 
-    pub(super) fn load(&mut self, name: &str) {
-        self.load = line(0, member(&record(name)[0], "load"));
-    }
-
     pub(super) fn cases(&mut self, runner: &str, name: &str) {
         self.runner_cases.retain(|case| case.target != name);
         self.runner_cases.extend(made_cases(runner, name));
@@ -347,30 +307,13 @@ impl Tree {
         }
     }
 
-    pub(super) fn replace_last_answer(&mut self, answer: &str) {
-        self.exchanges.last_mut().expect("a cited-file exchange").1 = answer.to_owned();
-    }
-
-    pub(super) fn replace_load(&mut self, answer: &str) {
-        self.load = answer.to_owned();
-    }
-
-    /// `file` writes the planted text of the record `name` at its request's resolved path under the
-    /// root and appends a `file` exchange: the record's `cited` path and `self.root.join(resolved)`,
-    /// answered with the record's answer, where `<root>` stands for the tree's root. A planted byte
-    /// that is no UTF-8 stands in the record as the surrogate that `Text::to_os` turns back into that
-    /// byte. A file that stands at the path already must hold the planted bytes.
-    pub(super) fn file(&mut self, name: &str) {
-        let [_, entry] = record(name) else {
-            panic!("{name} holds a load and one exchange");
-        };
-        let request = member(entry, "request");
-        assert_eq!(*member(request, "ask"), string("file"), "{name}");
+    pub(super) fn file(&self, name: &str) {
+        let entry = RECORDED.get(name).expect("a recorded source");
         let os = |value: &Value| match value {
             Value::String(text) => text.to_os().expect("a recorded text names bytes"),
             _ => panic!("a recorded text"),
         };
-        let resolved = os(member(request, "resolved"));
+        let resolved = os(member(entry, "path"));
         assert!(
             Path::new(&resolved)
                 .components()
@@ -380,7 +323,7 @@ impl Tree {
         let path = self.root.join(resolved);
         let parent = path.parent().expect("a planted file has a directory");
         fs::create_dir_all(parent).expect("the planted file's directory is made");
-        let planted = os(member(entry, "planted"));
+        let planted = os(member(entry, "text"));
         assert!(
             !planted
                 .as_encoded_bytes()
@@ -403,16 +346,6 @@ impl Tree {
             ),
             Err(error) => panic!("{}: {error}", path.display()),
         }
-        let mut asked = Object::new();
-        asked.insert("ask", string("file"));
-        asked.insert("cited", member(request, "cited").clone());
-        asked.insert("resolved", Value::String(Text::from_os(path.as_os_str())));
-        let root = json::line(&Value::String(Text::from_os(self.root.as_os_str())));
-        let number = self.exchanges.len() + 1;
-        let answer =
-            line(number, member(entry, "answer")).replace("<root>", &root[1..root.len() - 1]);
-        self.exchanges
-            .push((line(number, &Value::Object(asked)), answer));
     }
 
     pub(super) fn enroll(&self, path: Value, first: bool) {
@@ -450,14 +383,6 @@ fn is_row(row: &Value, model: &str, name: &str) -> bool {
     *member(row, "model") == string(model) && *member(row, "name") == string(name)
 }
 
-pub(super) fn null() -> OwnedFd {
-    fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/null")
-        .expect("the null device opens")
-        .into()
-}
-
 pub(super) fn lines(lines: &[&str]) -> Outcome {
     Outcome::Refused(lines.iter().copied().map(Text::from).collect())
 }
@@ -467,64 +392,19 @@ pub(super) fn ended(line: &str) -> Outcome {
 }
 
 impl Tree {
-    pub(crate) fn write_answers(&self) {
-        let mut answers = format!("{}\n", self.load);
-        for (_, answer) in &self.exchanges {
-            answers.push_str(answer);
-            answers.push('\n');
-        }
-        fs::write(self.scratch.0.join("answers"), answers).expect("the answers are written");
-    }
-
     pub(super) fn check(&self) -> Outcome {
         self.check_with(&mut || false)
     }
 
     pub(super) fn check_with(&self, stop: &mut (dyn FnMut() -> bool + Send)) -> Outcome {
-        self.write_answers();
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(64 << 20)
-                .spawn_scoped(scope, || {
-                    check(&self.root, &self.env, null(), &self.runner_cases, stop)
-                })
+                .spawn_scoped(scope, || check(&self.root, &self.runner_cases, stop))
                 .expect("the check's thread starts")
                 .join()
                 .expect("the check returns")
         })
-    }
-
-    pub(crate) fn ended_at_input_end(&self) -> bool {
-        self.scratch.0.join("eof").exists()
-    }
-
-    pub(crate) fn started(&self) -> bool {
-        self.scratch.0.join("pid").exists()
-    }
-
-    pub(crate) fn requests(&self) -> Vec<String> {
-        match fs::read_to_string(self.scratch.0.join("requests")) {
-            Ok(text) => text.lines().map(str::to_owned).collect(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => panic!("the requests read: {error}"),
-        }
-    }
-
-    pub(super) fn expected(&self) -> Vec<String> {
-        self.exchanges
-            .iter()
-            .map(|(request, _)| request.clone())
-            .collect()
-    }
-
-    pub(crate) fn asked(&self) {
-        assert!(self.started(), "the child started");
-        assert_eq!(self.requests(), self.expected());
-    }
-
-    pub(crate) fn unstarted(&self) {
-        assert!(!self.started(), "a registry breach starts no child");
-        assert!(self.requests().is_empty());
     }
 }
 
@@ -532,7 +412,6 @@ pub(super) fn passing_control(label: &str) {
     let mut control = Tree::new(label);
     control.models("runner", &ALL);
     assert_eq!(control.check(), lines(&[]));
-    control.asked();
 }
 
 pub(super) fn text(pieces: &[&str], code: u32) -> Text {

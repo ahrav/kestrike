@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use crate::json::{self, Value};
 use crate::text::Text;
 
-use super::table::{LINKS_REGISTRY, LINKS_SCRIPTS};
+use super::table::LINKS_REGISTRY;
 
 /// The texts of a set of the values a document names; a number, a Boolean or `null` in the set equals no
 /// path, so the set keeps none.
@@ -93,15 +93,13 @@ pub(super) fn verus_sources(bytes: &[u8]) -> Option<Members> {
     Some(members)
 }
 
-/// `link_inputs` reads the links registry `bytes`: the registry, the scripts the check loads, the `path` of
-/// each item of `models`, and the `path` of each item of each row's `anchors`. A registry that is no object
-/// or lacks `models` or `rows`, a model or an anchor that is no object or lacks `path`, a row that is no
-/// object, a list that cannot be iterated, and a `path` that is an array or an object read as `None`.
+/// `link_inputs` includes `LINKS_REGISTRY` and paths from `models[].path` and `rows[].anchors[].path`.
+/// Empty objects and empty strings in `models` or `rows` contribute zero paths.
 pub(super) fn link_inputs(bytes: &[u8]) -> Option<Members> {
     let Value::Object(registry) = document(bytes)? else {
         return None;
     };
-    let mut members: Members = [LINKS_REGISTRY].into_iter().chain(LINKS_SCRIPTS).collect();
+    let mut members: Members = [LINKS_REGISTRY].into_iter().collect();
     each(registry.get("models")?, |model| {
         members.insert(path(model)?)
     })?;

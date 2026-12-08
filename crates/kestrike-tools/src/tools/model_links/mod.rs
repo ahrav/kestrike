@@ -8,8 +8,6 @@ mod command;
 #[cfg(target_os = "linux")]
 pub use command::run;
 
-/// `run` refuses the check on a host other than Linux, whose process controls the child needs. It
-/// catches SIGXFSZ first, so a write of its line that the file size limit refuses fails with `EFBIG`.
 /// `run` returns 2 once its line is written and 120 where the write fails.
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {

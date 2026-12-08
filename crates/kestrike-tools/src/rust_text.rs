@@ -325,12 +325,20 @@ fn utf8_closed(
     path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<String, Unreadable> {
+    let file = File::open(path).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
+    decoded_file(path, file, close, utf8_decoded)
+}
+
+fn decoded_file(
+    path: &Path,
+    mut file: File,
+    close: impl FnOnce(File) -> io::Result<()>,
+    decode: impl FnOnce(&Path, Vec<u8>) -> Result<String, NotUtf8>,
+) -> Result<String, Unreadable> {
     let failed = |error| Unreadable::Io(PathError::new(path, error));
-    let mut file = File::open(path).map_err(failed)?;
     let read = read_whole(&mut file);
     close(file).map_err(failed)?;
-    let bytes = read.map_err(failed)?;
-    utf8_decoded(path, bytes).map_err(Unreadable::NotUtf8)
+    decode(path, read.map_err(failed)?).map_err(Unreadable::NotUtf8)
 }
 
 const BLOCK: usize = 1 << 16;
@@ -358,7 +366,14 @@ fn read_whole(file: &mut File) -> io::Result<Vec<u8>> {
 /// `source_text` returns [`Unreadable::Io`] for a failed open, read or close and
 /// [`Unreadable::NotUtf8`] for invalid UTF-8.
 pub fn source_text(path: &Path) -> Result<String, Unreadable> {
-    utf8_text(path).map(crlf_as_lf)
+    let file = File::open(path).map_err(|error| Unreadable::Io(PathError::new(path, error)))?;
+    source_file(path, file)
+}
+
+/// Reads and closes an already opened Rust source, with the same decoding as [`source_text`].
+/// `path` names the source in I/O and encoding errors.
+pub(crate) fn source_file(path: &Path, file: File) -> Result<String, Unreadable> {
+    decoded_file(path, file, close, source_decoded)
 }
 
 fn next_token(text: &str, start: usize) -> Option<(Token, usize, usize)> {

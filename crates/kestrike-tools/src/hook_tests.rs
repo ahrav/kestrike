@@ -266,11 +266,7 @@ fn a_malformed_verus_inventory_reads_as_none_for_each_shape() {
 /// reads as `None`, and an empty object or string iterates as nothing. The values are the interpreter's.
 #[test]
 fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
-    let base = [
-        "verification/models/links.json",
-        "scripts/judge-verus.py",
-        "scripts/judge-rc11.py",
-    ];
+    let base = ["verification/models/links.json"];
     let with = |extra: &[&str]| -> Members { base.iter().chain(extra).collect() };
     for (text, expected) in [
         (r#"{"models": [], "rows": []}"#, Some(with(&[]))),
@@ -302,7 +298,7 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
     }
     let numbered =
         link_inputs(br#"{"models": [{"path": 1}], "rows": []}"#).expect("a number reads");
-    assert!(!numbered.holds("1") && numbered.holds("scripts/judge-verus.py"));
+    assert_eq!(numbered, with(&[]));
 }
 
 /// The two samples a chaos test keeps, a run of 12 digits between spaces and three groups of four, match.
@@ -574,10 +570,6 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     }
 }
 
-/// A change at or under either directory of the start helper selects the links cases at any tip and
-/// the game-day cases at a tip that holds them. The helper's module lies under the library's sources
-/// and selects the links check with them; the helper of the `tools` test executable selects the host
-/// stop cases with them. Both helper-directory rules match `restart` as a complete path component.
 #[test]
 fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it() {
     let none = Members::default();
@@ -592,12 +584,12 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::Links, Check::LinksSelfTest, Check::Gameday],
+            [Check::Links, Check::Gameday],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::Links, Check::LinksSelfTest],
+            [Check::Links],
             "{path}"
         );
     }
@@ -608,12 +600,12 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::LinksSelfTest, Check::Gameday, Check::HostStop],
+            [Check::Gameday, Check::HostStop],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::LinksSelfTest, Check::HostStop],
+            [Check::HostStop],
             "{path}"
         );
     }

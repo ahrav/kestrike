@@ -14,8 +14,6 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const PASS: &str =
     "model-links: verification/models/links.json maps every action of its enrolled models\n";
 
-/// `command` configures `BINARY <top> model-links <args>` with only `tree.env`, whose `PATH` is the
-/// stand-in's directory.
 fn command(tree: &Tree, top: &Path, args: &[&OsStr]) -> Command {
     let mut command = Command::new(BINARY);
     command
@@ -23,13 +21,12 @@ fn command(tree: &Tree, top: &Path, args: &[&OsStr]) -> Command {
         .arg("model-links")
         .args(args)
         .env_clear()
-        .envs(tree.env.iter().map(|(key, value)| (key, value)))
+        .env("PATH", &tree.scratch.0)
         .stdin(Stdio::null());
     command
 }
 
 fn run(tree: &Tree, top: &Path, args: &[&OsStr]) -> Output {
-    tree.write_answers();
     command(tree, top, args)
         .output()
         .expect("the binary starts")

@@ -27,7 +27,6 @@ fn registry_row(plant: impl FnOnce(&Tree) -> String) {
     let tree = Tree::new("closed-registry");
     let refusal = plant(&tree);
     assert_eq!(tree.check(), ended(&refusal));
-    tree.unstarted();
 }
 
 #[test]
@@ -119,22 +118,22 @@ fn fails_closed() {
         tree.write_registry(&data);
         format!("{REGISTRY}: model 0 kinds are not a list of distinct ['action']")
     });
-    child_row("unreadable", |tree| {
+    check_row("unreadable", |tree| {
         fs::write(tree.path(MODEL), b"\xff\xfe").expect("the model is written");
         ended("tla/Lifecycle.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
     });
-    child_row("no-header", |tree| {
+    check_row("no-header", |tree| {
         fs::write(tree.path(MODEL), "Next == A\n").expect("the model is written");
         ended(
             "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
         )
     });
-    child_row("no-next", |tree| {
+    check_row("no-next", |tree| {
         tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
         tree.models("runner", &ALL[1..]);
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     });
-    child_row("unclosed", |tree| {
+    check_row("unclosed", |tree| {
         tree.models("runner", &ALL);
         tree.file("file-unclosed");
         add_anchor(tree, PLANTED, "fn x(", None);
@@ -143,38 +142,26 @@ fn fails_closed() {
              crates/planted/item.rs:2 opens a block comment that never closes",
         )
     });
-    child_row("undecoded", |tree| {
+    check_row("undecoded", |tree| {
         tree.models("runner", &ALL);
         tree.file("file-undecoded");
         add_anchor(tree, PLANTED, "fn x(", None);
         let head =
             "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: ";
-        let tail =
-            " is not UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte";
+        let tail = " is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0";
         let path = Text::from_os(tree.path(PLANTED).as_os_str());
         Outcome::Ended(Text::join(
             "",
             [&Text::from(head), &path, &Text::from(tail)],
         ))
     });
-    child_row("read-exit", |tree| {
-        tree.models("runner", &ALL);
-        tree.file("file-read-exit");
-        add_anchor(tree, PLANTED, "fn x(", None);
-        ended("the check stopped on SystemExit: 0")
-    });
-    child_row("load-judge", |tree| {
-        tree.load("load-judge");
-        ended("scripts/judge-verus.py cannot be loaded: invalid syntax (judge-verus.py, line 1)")
-    });
     super::support::passing_control("closed-control");
 }
 
-fn child_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
+fn check_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {
     let mut tree = Tree::new(label);
     let expected = plant(&mut tree);
     assert_eq!(tree.check(), expected, "{label}");
-    tree.asked();
 }
 
 #[test]
@@ -206,18 +193,16 @@ fn each_shape_rule_of_the_registry_ends_the_check_alone() {
         });
     }
     let mut tree = Tree::new("digest-control");
+    tree.models("runner", &ALL);
     let digest = format!("{}abcdef", "0123456789".repeat(5)) + "12345678";
     first_anchor(&tree, "CAbandon", |anchor| {
         anchor.insert("digest", string(&digest))
     });
-    tree.load("load-judge");
     assert_eq!(
         tree.check(),
-        ended("scripts/judge-verus.py cannot be loaded: invalid syntax (judge-verus.py, line 1)")
-    );
-    assert!(
-        tree.started(),
-        "a digest of 64 lowercase hex digits passes the registry"
+        lines(&[
+            "tla/Lifecycle.tla action CAbandon anchor 0: a digest needs a Rust item, and docs/anchors.txt is no Rust file"
+        ])
     );
     registry_row(|tree| {
         let text = "{\"rows\": [], \"models\": [], \"rows\": [], \"models\": []}";

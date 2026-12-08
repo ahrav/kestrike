@@ -277,11 +277,6 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// The scripts the links check loads, beside the files its registry names.
-pub(super) const LINKS_SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
-
-/// The directories of the links module, its tool root and their cases, a change at or under which runs
-/// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].
 const LINKS_OWN: [&str; 5] = [
     "crates/kestrike-tools/src/links/",
     "crates/kestrike-tools/src/tools/model_links/",
@@ -460,10 +455,7 @@ pub(super) fn host_stop_own(path: &str) -> bool {
 
 /// A change to a path for which `links_own` holds runs the links cases at any tip.
 fn links_own(path: &str) -> bool {
-    at_or_under(&LINKS_OWN, path)
-        || at_or_under(&RESTART, path)
-        || path == LINKS_UNIT_CASES
-        || LINKS_SUPPORT.contains(&path)
+    at_or_under(&LINKS_OWN, path) || path == LINKS_UNIT_CASES || LINKS_SUPPORT.contains(&path)
 }
 
 /// `at_or_under` holds for `path` where it names one of `dirs`, each written with its final `/`, or an

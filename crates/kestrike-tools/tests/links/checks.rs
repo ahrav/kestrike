@@ -1,3 +1,5 @@
+use std::fs;
+
 use kestrike_tools::json::Value;
 
 use super::support::{ALL, MODEL, OUTSIDE, Tree, ended, lines, models_of, object, rows, string};
@@ -7,7 +9,6 @@ fn sandbox_passes() {
     let mut tree = Tree::new("passes");
     tree.models("runner", &ALL);
     assert_eq!(tree.check(), lines(&[]));
-    tree.asked();
 }
 
 #[test]
@@ -29,7 +30,6 @@ fn new_next_disjunct_without_a_row() {
         tree.check(),
         lines(&["tla/Lifecycle.tla action Fresh: the action has no row"])
     );
-    tree.asked();
 }
 
 #[test]
@@ -56,7 +56,6 @@ fn quantifier_bounds_and_strings_name_no_action() {
     tree.cases("runner", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(&[]));
-    tree.asked();
 }
 
 #[test]
@@ -94,7 +93,6 @@ fn next_disjunct_that_names_no_definition() {
             "tla/Lifecycle.tla: the disjunct {piece} of Next names no definition or takes a step of its own"
         );
         assert_eq!(tree.check(), lines(&[&refusal]), "{step}");
-        tree.asked();
     }
 }
 
@@ -113,7 +111,6 @@ fn quantifier_bound_that_never_ends() {
             "tla/Lifecycle.tla: a quantifier bound in Next reaches the end of Next without its ':'"
         ])
     );
-    tree.asked();
 }
 
 #[test]
@@ -133,7 +130,6 @@ fn action_removed_from_next_keeps_its_definition() {
             "tla/Lifecycle.tla action CAbandon: the row names no action of tla/Lifecycle.tla",
         ])
     );
-    tree.asked();
 }
 
 fn row_case(
@@ -146,7 +142,6 @@ fn row_case(
     tree.change_row(name, change);
     tree.models("runner", &ALL);
     assert_eq!(tree.check(), lines(expected));
-    tree.asked();
 }
 
 #[test]
@@ -245,7 +240,6 @@ fn rows_are_matched_to_actions_of_their_own_model() {
             "tla/Identity.tla action Done: the action has no row",
         ])
     );
-    tree.asked();
 }
 
 #[test]
@@ -273,7 +267,6 @@ fn model_outside_tla() {
         .expect("the link is made");
     tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(&[&format!("{MODEL}{OUTSIDE}")]));
-    tree.asked();
     for model in [
         "docs/X.tla",
         "./tla/Lifecycle.tla",
@@ -288,7 +281,6 @@ fn model_outside_tla() {
             lines(&[&format!("{model}{OUTSIDE}")]),
             "{model}"
         );
-        tree.asked();
     }
 }
 
@@ -297,7 +289,6 @@ fn runner_case(label: &str, runner: &str, expected: &[&str]) {
     tree.cases(runner, "Lifecycle.tla");
     tree.models(runner, &ALL[1..]);
     assert_eq!(tree.check(), lines(expected));
-    tree.asked();
 }
 
 #[test]
@@ -335,7 +326,6 @@ fn a_case_with_no_exit_status_ends_the_check_at_the_cases_line() {
             "the TLC runner cannot list its cases: no exit status opens the outcome 'unrecognized outcome'"
         )
     );
-    tree.asked();
 }
 
 #[test]
@@ -355,7 +345,6 @@ fn empty_anchor_list() {
             tree.index(name)
         );
         assert_eq!(tree.check(), ended(&refusal), "{name}");
-        tree.unstarted();
     }
     super::support::passing_control("empty-control");
 }
@@ -380,13 +369,12 @@ fn registry_that_drops_the_lifecycle_enrollment() {
                 "verification/models/links.json: tla/Lifecycle.tla is not enrolled for action rows"
             )
         );
-        tree.unstarted();
     }
     super::support::passing_control("dropped-control");
 }
 
 #[test]
-fn a_registry_breach_starts_no_child() {
+fn a_registry_breach_ends_at_the_row_shape() {
     let tree = Tree::new("breach");
     let at = tree.index("Done");
     tree.change_row("Done", |rows, at| {
@@ -399,7 +387,6 @@ fn a_registry_breach_starts_no_child() {
              'note'] among ['abstraction', 'anchors', 'kind', 'model', 'name', 'note']"
         ))
     );
-    tree.unstarted();
     super::support::passing_control("breach-control");
 }
 
@@ -439,7 +426,6 @@ fn the_path_rule_reads_dots_and_surrogates_as_the_name_test_and_the_encoding_giv
         tree.enroll(Value::String(path.clone()), false);
         tree.models("runner", &ALL);
         assert_eq!(tree.check(), expected, "{path:?}");
-        tree.asked();
     }
 }
 
@@ -461,7 +447,6 @@ fn refusals_of_several_models_and_names_come_sorted() {
             "tla/Lifecycle.tla action CExpire: the action has no row",
         ])
     );
-    tree.asked();
     runner_case(
         "sorted-coverage",
         "runner-omits-two",
@@ -493,7 +478,6 @@ fn a_model_read_with_carriage_returns_asks_the_text_with_line_feeds() {
     std::fs::write(tree.path(MODEL), text.replace('\n', "\r\n")).expect("the model is written");
     tree.models("runner", &ALL);
     assert_eq!(tree.check(), lines(&[]));
-    tree.asked();
 }
 
 #[test]
@@ -521,7 +505,6 @@ fn literals_bounds_and_word_edges_of_next_read_as_their_rules_give() {
     tree.cases("runner", "Lifecycle.tla");
     tree.models("runner", &ALL[1..]);
     assert_eq!(tree.check(), lines(&[]));
-    tree.asked();
 }
 
 #[test]
@@ -540,7 +523,6 @@ fn an_action_named_only_in_a_disjunct_that_takes_a_step_stays_an_action() {
             "tla/Lifecycle.tla: the disjunct '(Done /\\\\ UNCHANGED <<c, o>>)' of Next names no definition or takes a step of its own"
         ])
     );
-    tree.asked();
 }
 
 #[test]
@@ -559,7 +541,6 @@ fn a_disjunct_of_braces_alone_is_asked_and_names_no_definition() {
             "tla/Lifecycle.tla: the disjunct '{}' of Next names no definition or takes a step of its own"
         ])
     );
-    tree.asked();
 }
 
 #[test]
@@ -587,7 +568,6 @@ fn refusals_of_several_rows_come_in_file_order_and_each_row_takes_every_rule() {
             "tla/Lifecycle.tla action Aardvark: the row names no action of tla/Lifecycle.tla",
         ])
     );
-    tree.asked();
 }
 
 #[test]
@@ -612,7 +592,6 @@ fn refusals_of_one_model_come_in_the_order_of_its_rules_and_the_rows_follow() {
             "tla/Lifecycle.tla action CClose: the action has no row",
         ])
     );
-    tree.asked();
 }
 
 #[test]
@@ -629,7 +608,6 @@ fn a_registry_with_two_breaches_ends_at_the_first_rule() {
         tree.check(),
         ended("verification/models/links.json: tla/Lifecycle.tla is not enrolled for action rows")
     );
-    tree.unstarted();
     super::support::passing_control("two-breaches-control");
 }
 
@@ -652,7 +630,6 @@ fn a_model_behind_a_looping_link_is_outside_the_tree() {
         let expected: &[&str] = if passes { &[] } else { &[&refusal] };
         tree.models("runner", if passes { &ALL } else { &ALL[1..] });
         assert_eq!(tree.check(), lines(expected), "{target}");
-        tree.asked();
     }
 }
 
@@ -693,7 +670,6 @@ fn a_root_spelled_with_two_slashes_or_a_dot_dot_part_reads_every_path_as_outside
             outside.iter().map(String::as_str).collect()
         };
         assert_eq!(tree.check(), lines(&expected), "{spelling}");
-        tree.asked();
     }
     super::support::passing_control("root-spelling-control");
 }
@@ -714,7 +690,6 @@ fn a_model_link_through_a_missing_name_ends_the_check_at_its_read() {
             "{MODEL} cannot be read: No such file or directory (os error 2)"
         ))
     );
-    tree.asked();
 }
 
 #[test]
@@ -724,5 +699,32 @@ fn a_model_that_links_to_itself_is_outside_the_tree() {
     tree.enroll(string("tla/Loop.tla"), true);
     tree.models("runner", &ALL);
     assert_eq!(tree.check(), lines(&[&format!("tla/Loop.tla{OUTSIDE}")]));
-    tree.asked();
+}
+
+#[test]
+fn a_model_path_with_a_nul_reads_as_outside_the_tree() {
+    let mut tree = Tree::new("nul");
+    tree.enroll(string("tla/\u{0}.tla"), false);
+    tree.models("runner", &ALL);
+    let refusal = "tla/\u{0}.tla: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
+                   the TLC runner reads its models";
+    assert_eq!(tree.check(), lines(&[refusal]));
+    let mut control = Tree::new("nul-control");
+    control.enroll(string("tla/Absent.tla"), false);
+    control.models("runner", &ALL);
+    assert_eq!(
+        control.check(),
+        ended("tla/Absent.tla cannot be read: No such file or directory (os error 2)")
+    );
+}
+
+#[test]
+fn a_model_without_next_before_one_that_is_no_utf8_gives_the_second_line_alone() {
+    let tree = Tree::new("two-faults");
+    tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
+    fs::write(tree.path("tla/Identity.tla"), b"\xff").expect("the model is written");
+    assert_eq!(
+        tree.check(),
+        ended("tla/Identity.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
+    );
 }
