@@ -55,6 +55,8 @@ mod rejudge;
 mod report;
 mod results;
 mod rows;
+#[cfg(target_os = "linux")]
+mod saved;
 mod shapes;
 mod shared;
 mod source;
@@ -122,6 +124,8 @@ pub use rows::{
     Target, cause_gaps, cited_sources, covered_ids, disagreement_gaps, exclusion_gaps,
     regression_target, repeats, repo_file, repo_relative, site_gaps, tally_gaps,
 };
+#[cfg(target_os = "linux")]
+pub use saved::{open_evidence, receipt_report, save_receipt};
 pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
