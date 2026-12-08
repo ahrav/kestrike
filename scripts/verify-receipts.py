@@ -392,6 +392,7 @@ without a report.
 """
 
 import argparse
+import atexit
 import collections
 import hashlib
 import importlib.util
@@ -402,6 +403,7 @@ import os
 import re
 import resource
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
@@ -587,11 +589,13 @@ def load_script(name, path):
     return module
 
 
+@cache
 def scan_tool_binary():
-    """Build the tools binary once, into a fresh directory of this process's own, and return its path; a failed build is
-    a `Crash` with the launcher's last line."""
+    """Build the tools binary once, into a fresh directory of this process's own that `atexit` removes, and return its
+    path; a failed build is a `Crash` with the launcher's last line."""
     built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
-    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare", "limits"],
+    atexit.register(shutil.rmtree, built, ignore_errors=True)
+    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "judge-tlc", "-h"],
                           stdin=subprocess.DEVNULL, capture_output=True, check=False)
     binary = next(built.glob("*/debug/kestrike-tools"), None)
     if done.returncode or binary is None:
