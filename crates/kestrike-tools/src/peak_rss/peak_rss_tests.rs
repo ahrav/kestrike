@@ -24,17 +24,24 @@ fn every_record_has_its_observed_code_and_line() {
 }
 
 #[test]
-fn the_checkout_script_matches_the_recorded_blob() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/peak-rss.py");
-    let blob = crate::red_green::tree::blob_id::<sha1::Sha1>(&std::fs::read(path).unwrap());
-    let Value::Object(doc) = crate_json::parse_unique(fixture::DOCUMENT).unwrap() else {
-        panic!()
-    };
-    let Some(Value::Object(meta)) = doc.get("recorded") else {
-        panic!()
-    };
-    assert_eq!(meta.get("blob"), Some(&Value::String(blob.into())));
+fn the_verifier_holds_the_verdict_of_the_recorded_blob() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/verify-receipts.py"
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let head = "def verdict(data, record, name, bound_mib, what=\"the library's test process\"):\n";
+    let starts: Vec<_> = text.match_indices(head).map(|(at, _)| at).collect();
+    assert_eq!(starts.len(), 1, "{head}");
+    let block: String = text[starts[0]..].split_inclusive('\n').take(34).collect();
+    assert_eq!(crate::python::hexdigest(block.as_bytes()), VERDICT_SHA256);
+    assert_eq!(text.matches("\ndef verdict(").count(), 1);
 }
+
+/// The SHA-256 of the verifier's 34 lines of `verdict`: lines 194 to 227 of the blob that the
+/// recorded document's `blob` names, with three lines of the docstring naming the credit as this
+/// function's caller and `peak-rss check` as the lane's check.
+const VERDICT_SHA256: &str = "09139a0b281abc8d918ee423c3b6d783c82bee4b0339c6c4667cb72418728a0f";
 
 #[test]
 fn a_recording_identifies_its_source_interpreter_and_recorder() {
@@ -348,4 +355,71 @@ fn the_parents_of_a_path_are_its_own_prefixes_nearest_first() {
         count += 1;
     }
     assert_eq!(count, names);
+}
+
+#[test]
+fn a_refused_kill_names_the_send_and_waits_for_the_child_no_longer_than_its_grace() {
+    use super::hold::stopped;
+    use std::io;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let start = |program: &str, args: &[&str]| {
+        let child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        (child, pid)
+    };
+    let refused = |_| Err(io::Error::from_raw_os_error(libc::EPERM));
+    let grace = Duration::from_millis(200);
+    let (mut child, ended) = start("/bin/true", &[]);
+    let (call, error) = stopped(ended, refused, Duration::from_secs(60)).unwrap_err();
+    assert_eq!((call, error.raw_os_error()), ("kill", Some(libc::EPERM)));
+    assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    let (mut child, running) = start("/bin/sleep", &["600"]);
+    let began = Instant::now();
+    let (call, _) = stopped(running, refused, grace).unwrap_err();
+    assert_eq!(call, "kill");
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(child.try_wait().unwrap(), None);
+    child.kill().unwrap();
+    assert!(child.wait().is_ok());
+    let (mut child, running) = start("/bin/sleep", &["600"]);
+    let killed = |pid| {
+        // SAFETY: `pid` names `child`, which stays unreaped until `stopped` waits for it.
+        if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    assert_eq!(stopped(running, killed, grace).unwrap(), None);
+    assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    let (call, error) = stopped(1, refused, grace).unwrap_err();
+    assert_eq!(
+        (call, error.raw_os_error()),
+        ("waitpid", Some(libc::ECHILD))
+    );
+}
+
+#[test]
+fn a_report_descriptor_that_cannot_be_read_is_named_the_report() {
+    use super::hold::{reason, reported};
+    use std::os::fd::OwnedFd;
+    let directory = std::fs::File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let reader = std::io::PipeReader::from(OwnedFd::from(directory));
+    let error = reported(reader).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EISDIR));
+    assert_eq!(
+        reason(Err(error)),
+        Some(b"the report: Is a directory".to_vec())
+    );
 }
