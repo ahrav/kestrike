@@ -3101,7 +3101,7 @@ def recorded_judgment(tool, words, accepted=(0,)):
     return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
 
 
-verify.scan_tool_document, verify.scan_tool_binary = recorded_judgment, lambda: None
+SCAN_TOOL_BINARY, verify.scan_tool_document, verify.scan_tool_binary = verify.scan_tool_binary, recorded_judgment, lambda: None
 
 
 def barrier_extents(credited=True):
@@ -4941,6 +4941,27 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict("schedule")
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
+
+    def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
+        self.fast()
+        SCAN_TOOL_BINARY.cache_clear()
+        self.addCleanup(SCAN_TOOL_BINARY.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", SCAN_TOOL_BINARY), mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
+                mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register") as register:
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertIn("workspace", lanes)
+        self.assertEqual((str(SCAN_TOOL_BINARY()), register.called), ("the tools binary is not built: no room", False))
+
+    def test_the_parent_builds_the_tool_for_a_selected_barrier_lane_alone_and_counts_no_link(self):
+        def built():
+            calls.append(lanes)
+        for selected, name, link, count in ((True, "evidence-barriers-7-1", False, 1), (True, "evidence-barriers-7-1", True, 0),
+                                            (False, "evidence-barriers-7-1", False, 0), (True, "other", False, 1)):
+            calls, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
+            (lanes / name).symlink_to(self.lanes, target_is_directory=True) if link else (lanes / name).mkdir()
+            with mock.patch.object(verify, "scan_tool_binary", built), mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers") if selected else verify.FAST_JOBS):
+                verify.aggregate(lanes, "schedule", expected("1"), self.INVENTORY)
+            self.assertEqual(len(calls), count, (selected, name, link))
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
