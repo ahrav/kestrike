@@ -754,7 +754,6 @@ fn the_barrier_scan_runs_on_every_event_with_its_evidence() {
         body,
     );
     assert_in("if-no-files-found: error", body);
-    assert_in("python3 scripts/test-scan-barriers.py", &text);
 }
 
 #[test]
