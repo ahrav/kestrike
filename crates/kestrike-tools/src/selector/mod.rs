@@ -25,7 +25,7 @@ mod samples;
 mod stubs;
 mod summaries;
 
-pub use command::{run, serve};
+pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
 pub use fleet_scenarios::judge_fleet_scenarios;
 pub use input::{READ_BYTES, read, read_stream};

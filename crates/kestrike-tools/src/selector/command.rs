@@ -32,9 +32,9 @@ pub(super) const TOOL: &str = "select-tests";
 
 pub(super) const STREAM_FAILED: u8 = 120;
 
-pub(super) const INVENTORY: &str = "scripts/test-inventory.json";
-pub(super) const REGISTRY: &str = "scripts/test-registry.json";
-pub(super) const CATALOG: &str = "verification/obligations.json";
+pub const INVENTORY: &str = "scripts/test-inventory.json";
+pub const REGISTRY: &str = "scripts/test-registry.json";
+pub const CATALOG: &str = "verification/obligations.json";
 
 const CFGS: [&str; 7] = [
     "ordinary",
