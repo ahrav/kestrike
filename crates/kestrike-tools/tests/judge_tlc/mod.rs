@@ -3,5 +3,5 @@
 //! and on an evidence directory that [`fixture::Fixture`] writes.
 
 mod credit;
-mod refusals;
 pub(crate) mod fixture;
+mod refusals;

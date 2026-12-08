@@ -173,7 +173,11 @@ impl Checkout {
     }
 
     pub(crate) fn names(&self, tier: &str) -> Vec<String> {
-        let names: BTreeSet<String> = self.tier(tier).iter().map(|case| case.name.clone()).collect();
+        let names: BTreeSet<String> = self
+            .tier(tier)
+            .iter()
+            .map(|case| case.name.clone())
+            .collect();
         names.into_iter().collect()
     }
 
@@ -389,7 +393,10 @@ impl Fixture {
                     (
                         "install",
                         object(vec![
-                            ("sha256", member(member(registry, "java"), "install").clone()),
+                            (
+                                "sha256",
+                                member(member(registry, "java"), "install").clone(),
+                            ),
                             ("files", int(249)),
                         ]),
                     ),
@@ -406,7 +413,12 @@ impl Fixture {
             ("models", checkout.models.clone()),
         ]);
         let workers = python::str_of(member(registry, "workers")).to_string();
-        let output = self.evidence.join("tlc").to_str().expect("UTF-8").to_owned();
+        let output = self
+            .evidence
+            .join("tlc")
+            .to_str()
+            .expect("UTF-8")
+            .to_owned();
         self.argv = Some(
             [
                 "/usr/bin/python3",
@@ -451,7 +463,10 @@ impl Fixture {
     pub(crate) fn scheduled(&mut self) {
         self.profile = "scheduled".to_owned();
         let argv = self.argv.as_mut().expect("the fixture records a command");
-        let at = argv.iter().position(|word| word == "--tier").expect("--tier");
+        let at = argv
+            .iter()
+            .position(|word| word == "--tier")
+            .expect("--tier");
         argv[at + 1] = "scheduled".to_owned();
         for case in checkout().tier("scheduled") {
             self.add(case);
@@ -547,7 +562,12 @@ impl Fixture {
             ("runtime", self.runtime.clone()),
             (
                 "results",
-                Value::Array(self.results.iter().map(|(_, result)| result.clone()).collect()),
+                Value::Array(
+                    self.results
+                        .iter()
+                        .map(|(_, result)| result.clone())
+                        .collect(),
+                ),
             ),
         ]);
         file("results.json", json::line(&results).as_bytes());
@@ -757,7 +777,9 @@ pub(crate) fn parsed(bytes: &[u8]) -> Value {
 
 pub(crate) fn cleared(path: &Path) {
     match fs::symlink_metadata(path) {
-        Ok(status) if status.is_dir() => fs::remove_dir_all(path).expect("the directory is removed"),
+        Ok(status) if status.is_dir() => {
+            fs::remove_dir_all(path).expect("the directory is removed")
+        }
         Ok(_) => fs::remove_file(path).expect("the file is removed"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => panic!("{}: {error}", path.display()),
