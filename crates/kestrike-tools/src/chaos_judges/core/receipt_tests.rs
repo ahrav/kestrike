@@ -31,8 +31,14 @@ fn start(top: &Path) -> Start<'_> {
     Start {
         top,
         tool: "the-judge",
-        digest: "d1",
     }
+}
+
+fn library() -> &'static str {
+    let digest = crate::judges::digest(super::LIBRARY).expect("the build hashes the judges");
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    assert!(digest.len() == 64 && digest.bytes().all(hex), "{digest}");
+    digest
 }
 
 #[test]
@@ -56,10 +62,11 @@ fn a_receipt_names_the_row_the_command_the_digests_read_and_the_verdict() {
         r#"{{"row": "i-one", "scenario": "s-one", "mode": "live", "defect": "",
             "command": ["the-judge", "i-one"],
             "evidence": {{"run.json": "{}"}},
-            "system_build": "{}", "harness": {{"harness": "h"}}, "judge": {{"the-judge": "d1"}},
+            "system_build": "{}", "harness": {{"harness": "h"}}, "judge": {{"the-judge": "{}"}},
             "rows": {{"i-one": {}, "s-one": {}}}, "outcome": "broken", "detail": "the detail \u00e9"}}"#,
         crate::python::hexdigest(&fs::read(run.directory().join("run.json")).expect("the record")),
         "a".repeat(64),
+        library(),
         crate::json::line(&digest(&row)),
         crate::json::line(&digest(&scenario)),
     ));
@@ -85,11 +92,12 @@ fn a_receipt_without_evidence_holds_the_row_s_id_and_no_run() {
         detail: &detail,
     };
     let receipt = receipt_for(&start(Path::new("/top")), &judged, "2026-11-20T23:00:00Z");
-    let key = object(
-        r#"{"row": "i-one", "scenario": null, "mode": null, "defect": null, "command": ["the-judge", "i-one"],
-            "evidence": {}, "system_build": null, "harness": null, "judge": {"the-judge": "d1"}, "rows": {},
-            "outcome": "invalid", "detail": "d"}"#,
-    );
+    let key = object(&format!(
+        r#"{{"row": "i-one", "scenario": null, "mode": null, "defect": null, "command": ["the-judge", "i-one"],
+            "evidence": {{}}, "system_build": null, "harness": null, "judge": {{"the-judge": "{}"}}, "rows": {{}},
+            "outcome": "invalid", "detail": "d"}}"#,
+        library()
+    ));
     assert_eq!(receipt.get("key"), Some(&Value::Object(key)));
 }
 

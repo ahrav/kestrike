@@ -2,7 +2,7 @@
 //! judge's digest, the rows' digests and the verdict. It goes into a directory under `chaos/receipts/`
 //! of the judge's own tree, reached through no link.
 
-use std::ffi::{CString, OsString};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsFd as _;
@@ -11,21 +11,23 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::chaos_replay::opened_at;
 use crate::json::{Object, Text, Value};
+use crate::judges;
 use crate::paths::{join, normalize, realpath, split};
 use crate::text::text;
 
 use super::evidence::Evidence;
+use super::read::opened_under;
 use super::values::{held, string};
 use super::{Code, row_digest};
 
-/// What the caller of a judge states of it: the checkout's top level, the tool's name, which is the
-/// first word of the receipt's command, and the digest of the judges' sources.
+/// The judges' name in the build's table of digests, the name of their directory under `src`.
+pub const LIBRARY: &str = "chaos_judges";
+
+/// `top` names the checkout root. `tool` supplies the first word of the receipt's command.
 pub struct Start<'a> {
     pub top: &'a Path,
     pub tool: &'a str,
-    pub digest: &'a str,
 }
 
 /// `stamp_at` writes the UTC time `seconds` after the epoch as `2026-11-20T22:58:00Z`, by the days
@@ -67,9 +69,15 @@ pub struct Judged<'a> {
 
 /// `receipt_for` builds the receipt of one judgement with `at` as its `judged` time. Its `evidence` map
 /// holds the digest of each file the judge has read, so the caller reads every listed file first. The
-/// `judge` map holds the tool's name with the sources' digest, and `interpreter` the tool's name with
-/// the package's version.
+/// `judge` map holds the tool's name with the build's digest of the sources under [`LIBRARY`], and
+/// `interpreter` the tool's name with the package's version.
+///
+/// # Panics
+///
+/// `receipt_for` panics where the build's table of digests lacks [`LIBRARY`]; the build script hashes
+/// that directory for every build.
 pub fn receipt_for(start: &Start<'_>, judged: &Judged<'_>, at: &str) -> Object {
+    let digest = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
     let empty = Object::new();
     let run = judged.evidence.map_or(&empty, Evidence::run);
     let string_of = |text: &str| Value::String(Text::from(text));
@@ -84,7 +92,7 @@ pub fn receipt_for(start: &Start<'_>, judged: &Judged<'_>, at: &str) -> Object {
     }
     let row_id = Value::String(judged.row_id.clone());
     let mut judge = Object::new();
-    judge.insert(start.tool, string_of(start.digest));
+    judge.insert(start.tool, string_of(digest));
     let mut key = Object::new();
     key.insert("row", row_id.clone());
     for member in ["scenario", "mode", "defect"] {
@@ -171,11 +179,10 @@ pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Re
             words,
         });
     };
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let mut held = File::options().read(true).custom_flags(flags).open(&base)?;
     for part in &below {
-        let part = CString::new(part.as_bytes()).map_err(io::Error::from)?;
-        held = File::from(opened_at(held.as_fd(), &part, flags)?);
+        held = opened_under(held.as_fd(), Path::new(part), flags)?;
     }
     Ok((held, OsString::from_vec(name)))
 }

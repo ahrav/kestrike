@@ -58,7 +58,6 @@ impl Tree {
         let start = Start {
             top: &self.top,
             tool: "the-judge",
-            digest: "d1",
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let exit = judge(&start, args, family, &mut out, &mut err);
@@ -452,7 +451,6 @@ fn a_verdict_that_cannot_be_reported_exits_2_and_leaves_no_receipt_of_its_own() 
     let start = Start {
         top: &tree.top,
         tool: "the-judge",
-        digest: "d1",
     };
     let args: Vec<OsString> = vec![
         "i-one".into(),

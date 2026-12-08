@@ -1800,13 +1800,13 @@ fn an_owning_judge_off_the_receipts_keys_ends_the_import() {
 }
 
 /// `UNOWNED` lists the judge modules of the build that are exempt from a key in `OWNING.judges`.
-const UNOWNED: [&str; 1] = ["readiness"];
+const UNOWNED: [&str; 2] = ["chaos_judges", "readiness"];
 
 /// Each judge module of the build outside [`UNOWNED`] stands in [`OWNING`] under its tool's name, the
 /// module's name with each `_` as `-`, the selector's being `select-tests`; a new judge owes a key in
 /// `OWNING.judges` or a place in [`UNOWNED`].
 #[test]
-fn the_owning_judges_are_the_build_s_judges_but_readiness() {
+fn the_owning_judges_are_the_build_s_judges_outside_unowned() {
     let modules: Vec<&str> = OWNING.judges.iter().map(|(_, module)| *module).collect();
     for name in judges::NAMES
         .into_iter()
