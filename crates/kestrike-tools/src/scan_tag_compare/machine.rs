@@ -195,7 +195,7 @@ impl Machine {
         let Some((name, width)) = register(self.arch, operand)? else {
             return Err(refused(format!(
                 "an unmodeled destination {}",
-                operand.repr()
+                super::immediate::quoted_operand(operand)
             )));
         };
         if name == "zero" {
@@ -267,7 +267,7 @@ impl Machine {
                     if named.len() != 1 {
                         return Err(refused(format!(
                             "an address term {} the model does not read",
-                            term.repr()
+                            super::immediate::quoted_operand(&term)
                         )));
                     }
                     depends = union(&[depends, union(&self.read_name(named[0])?)]);
@@ -322,7 +322,7 @@ impl Machine {
             )),
             _ => Err(refused(format!(
                 "a memory access {} at an address the model does not track",
-                operand.repr()
+                super::immediate::quoted_operand(operand)
             ))),
         }
     }
@@ -377,7 +377,10 @@ impl Machine {
         }
         if register(self.arch, operand)?.is_none() {
             if immediate(operand)?.is_none() {
-                return Err(refused(format!("an unmodeled operand {}", operand.repr())));
+                return Err(refused(format!(
+                    "an unmodeled operand {}",
+                    super::immediate::quoted_operand(operand)
+                )));
             }
             return repeat(NONE, width);
         }

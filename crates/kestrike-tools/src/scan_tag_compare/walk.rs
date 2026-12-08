@@ -86,7 +86,7 @@ fn parse(arch: &str, text: &Text) -> Result<Vec<Instruction>, End> {
             if ADDRESSED.is_match(line) || utf8(&Text::from(line).strip())? == "..." {
                 return Err(refused(format!(
                     "an undecoded instruction {}",
-                    Text::from(line).strip().repr()
+                    super::immediate::quoted_operand(&Text::from(line).strip())
                 )));
             }
             continue;
