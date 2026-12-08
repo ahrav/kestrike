@@ -147,6 +147,7 @@ pub(crate) fn measured_run(script: &str, lane: &str) -> i128 {
 
 /// `measured_comment` is the run of comment lines directly above the line
 /// `<LANE>_MEASURED_SECONDS=<digits>` that [`measured_run`] reads.
+#[cfg(target_os = "linux")]
 pub(crate) fn measured_comment(script: &str, lane: &str) -> String {
     measure(script, lane)[1].to_owned()
 }
