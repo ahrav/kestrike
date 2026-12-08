@@ -1867,6 +1867,7 @@ tlc_tools() {
 
 tlc() {
   local profile=$1 prefix workers code=0 verdict=0 argv jar output began limit allowance
+  rm -rf -- "$EVIDENCE"/{tlc,results.json,tlc.argv,tlc.exit,tlc.txt,identity.json,pins.txt,report.json,receipt.json,exit.txt,failure.txt}
   prefix=$(tlc_prefix)
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
@@ -1876,7 +1877,6 @@ tlc() {
   jar=$(realpath "$prefix/tla2tools.jar") && output=$(realpath -m "$EVIDENCE/tlc") || fail "the TLC paths do not resolve"
   step identity bash scripts/tool.sh judge-tlc identity --java "$prefix/jdk/bin/java" --jar "$jar" \
     --evidence "$EVIDENCE"
-  rm -rf "$EVIDENCE/tlc" "$EVIDENCE/results.json"
   argv=(bash scripts/tool.sh tla-check --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/tlc.argv"
   # The run's limit is what the tool check and identity left of the lane's

@@ -405,6 +405,70 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tlc_identity_failure_clears_the_previous_run_before_the_first_step() {
+    use std::fs;
+    use std::time::Duration;
+
+    use crate::judge_tlc::fixture::{member, parsed, top};
+    use crate::restart::executable;
+    use crate::rust_lane::Lane;
+    use crate::verify_tlc::capture;
+
+    let lane = Lane::new();
+    let top = top();
+    let declared = parsed(&fs::read(top.join("verification/tlc/expected.json")).unwrap());
+    let [java, jar] = ["java", "jar"].map(|item| {
+        kestrike_tools::python::str_of(member(member(&declared, item), "sha256")).to_string()
+    });
+    let home = lane.path("home");
+    let cache = home
+        .join(".cache/kestrike-tlc")
+        .join(format!("{}-{}", &java[..16], &jar[..16]));
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("tla2tools.jar"), b"unused jar").unwrap();
+    let evidence = lane.path("evidence");
+    fs::create_dir_all(evidence.join("tlc")).unwrap();
+    let old = [
+        "tlc/results.json",
+        "results.json",
+        "tlc.argv",
+        "tlc.exit",
+        "tlc.txt",
+        "identity.json",
+        "pins.txt",
+        "report.json",
+        "receipt.json",
+        "exit.txt",
+        "failure.txt",
+    ];
+    for name in old {
+        fs::write(evidence.join(name), b"previous run\n").unwrap();
+    }
+    executable(
+        &lane.bin().join("bash"),
+        "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n",
+    );
+    let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), &["tlc", "pr"]);
+    command.env("HOME", home);
+    let run = capture(&mut command, Duration::from_secs(15));
+    assert_ne!(run.code, Some(0), "{run}");
+    assert!(run.out().contains("identity reached"), "{run}");
+    for name in old.into_iter().filter(|name| *name != "failure.txt") {
+        assert!(
+            !evidence.join(name).exists(),
+            "{name} from the previous run"
+        );
+    }
+    if evidence.join("failure.txt").exists() {
+        assert_ne!(
+            fs::read(evidence.join("failure.txt")).unwrap(),
+            b"previous run\n"
+        );
+    }
+}
+
 #[test]
 fn the_gate_aggregates_this_attempts_lane_evidence() {
     let jobs = workflow_jobs(&read(WORKFLOW));
