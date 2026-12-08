@@ -1,14 +1,14 @@
 use std::path::Path;
 
-use super::super::super::core::evidence_support::{merged, object, told};
+use super::super::super::core::evidence_support::{Run, merged, object, told, value};
 use super::super::super::core::values::{member, natural, string};
 use super::super::super::core::{BROKEN, Code, Family as _, HELD, INCOMPLETE, INVALID};
-use super::super::sweep_support::{RULE, row, scenario, sweep};
-use super::{Figure, MOST_RUNS};
-use crate::json::{Object, Value};
+use super::super::records::NO_EFFECT;
+use super::super::sweep_support::{row, scenario, sweep, sweep_with};
+use super::{DEEPEST, Figure, MOST_CONFIDENCE, MOST_RUNS, SCOPE, measured};
+use crate::json::{Object, Text, Value};
 
 /// What a case plants on the sound sweep of the two controls.
-#[derive(Default)]
 struct Planted<'a> {
     row: &'a str,
     record: &'a str,
@@ -40,16 +40,55 @@ const CAUGHT_NONE: &str = r#"{"profiles": {"order-2": {"caught": 0, "caught_rule
     "uncredited": {"unsuccessful: the control's plant took no effect": 8}}},
     "controls": {"caught": 4, "no_effect": 13}}"#;
 
+/// One missed run of `order-1` in place of its run that ended at a limit, with the alarm that names it.
+const MISSED: &str = r#"{"profiles": {"order-1": {"missed": 1, "suspects": 1, "suspect_keys": {"control passed: p": 1},
+    "uncredited": {"limit: wall": null}}},
+    "controls": {"missed": 1, "other": 0}, "alarm": "1 control runs were missed"}"#;
+
+fn over(base: &str, changes: &str) -> String {
+    crate::json::line(&Value::Object(merged(&object(base), &object(changes))))
+}
+
+/// `alarmed` defaults `sweep_exit` to 1 before applying `record` and uses `status` with one `order-1`
+/// suspect line per key and class of `suspects`.
+fn alarmed(
+    row: &str,
+    record: &str,
+    status: &str,
+    suspects: &[(&str, &str)],
+) -> (Code, String, Object) {
+    let run = Run::new("r-one");
+    let lines: String = (3..)
+        .zip(suspects)
+        .map(|(number, (key, class))| run.suspect("order-1", key, class, number))
+        .collect();
+    drop(run);
+    decided(&Planted {
+        row,
+        record: &over(r#"{"sweep_exit": 1}"#, record),
+        status,
+        suspects: &lines,
+    })
+}
+
+const PASSED: (&str, &str) = ("control passed: p", "control passed");
+
+/// `lines` panics if `key["figure"]` is missing or is not an array.
+fn lines(key: &Object) -> &[Value] {
+    match key.get("figure") {
+        Some(Value::Array(lines)) => lines,
+        other => panic!("{other:?} is no list of lines"),
+    }
+}
+
 #[test]
 fn a_sweep_that_caught_each_control_is_held_with_the_figure_and_the_scope() {
     let (code, detail, key) = status("{}");
     assert_eq!(code, HELD, "{detail}");
     let head = "each planted ordering control caught under the row's rule \"the rule\": order-1 (depth 1, n \
-                20, k 12): runs 10, caught 4, no effect 5, missed 0, other 1; rate 0.4, 95% lower bound ";
+                20, k 12): runs 10, caught 4, no effect 5, missed 0, other 1; rate 0.4, 95% lower bound \
+                0.1500; yardstick 0.05, a comparison not applicable; order-2 (depth 2, n 20, k 12): ";
     assert!(detail.starts_with(head), "{detail}");
-    assert!(detail.contains(
-        "; yardstick 0.05, a comparison not applicable; order-2 (depth 2, n 20, k 12): "
-    ));
     assert!(
         detail.contains("; yardstick 0.004167, a comparison not applicable. Per-run rate at which")
     );
@@ -62,14 +101,13 @@ fn a_sweep_that_caught_each_control_is_held_with_the_figure_and_the_scope() {
     );
     let names: Vec<String> = key.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(names, ["scope", "figure", "figure_rounding"]);
-    let lines = match key.get("figure") {
-        Some(Value::Array(lines)) => lines,
-        other => panic!("{other:?} is no list of lines"),
-    };
-    let first = &lines[0];
+    let first = &lines(&key)[0];
     assert_eq!(natural(member(first, "eligible")), Some(9));
     assert_eq!(natural(member(first, "other")), Some(1));
     assert_eq!(*member(first, "rate"), Value::Float(0.4));
+    // The bisection gives 0.15002824080668012 for 4 of 10 runs at 95%, which the slack lowers to
+    // 0.15002822580385605 and the receipt cuts down.
+    assert_eq!(*member(first, "lower_bound"), Value::Float(0.150028225));
     assert_eq!(*member(first, "yardstick"), Value::Float(0.05));
     assert_eq!(*member(first, "confidence"), Value::Float(0.95));
     assert_eq!(
@@ -82,6 +120,9 @@ fn a_sweep_that_caught_each_control_is_held_with_the_figure_and_the_scope() {
         member(scope, "runs"),
         &Value::Object(object(r#"{"order-1": 10, "order-2": 8}"#))
     );
+    let sentence = string(member(scope, "sentence")).expect("a sentence");
+    assert!(detail.ends_with(&format!(". {sentence}")), "{detail}");
+    assert!(SCOPE.contains(&format!(" of depth 1 to {DEEPEST} beside ")));
 }
 
 #[test]
@@ -122,9 +163,7 @@ fn a_control_under_the_floor_of_eligible_runs_is_incomplete_and_keeps_its_figure
 
 #[test]
 fn a_miss_stands_on_exit_1_with_the_alarm_alone_and_a_suspect_of_a_missed_class() {
-    let missed = r#"{"profiles": {"order-1": {"missed": 1, "suspects": 1, "suspect_keys": {"control passed: p": 1},
-        "uncredited": {"limit: wall": null}}},
-        "controls": {"missed": 1, "other": 0}, "alarm": "1 control runs were missed"}"#;
+    let missed = MISSED;
     let line = |run: &super::super::super::core::evidence_support::Run| {
         run.suspect("order-1", "control passed: p", "control passed", 3)
     };
@@ -248,7 +287,10 @@ fn a_control_run_s_label_names_the_one_control_its_build_leaves_uncaught() {
     let sentence = "the control run's label 'order-3-plant' begins with the name of no one control of the \
                     scenario, so it names no control its build leaves uncaught";
     assert_eq!((code, detail.as_str()), (INVALID, sentence));
-    assert_eq!(labelled("order-1", "{}").0, INVALID);
+    let (code, detail, _) = labelled("order-2", CAUGHT_NONE);
+    let sentence = "the control run's label 'order-2' begins with the name of no one control of the scenario, \
+                    so it names no control its build leaves uncaught";
+    assert_eq!((code, detail.as_str()), (INVALID, sentence));
     let (code, detail, _) = labelled("order-2-plant", "{}");
     let sentence = "order-2 was caught in 1 of its 8 runs, and the control run 'order-2-plant' names it as the \
                     control its build leaves uncaught";
@@ -288,12 +330,76 @@ fn every_caught_run_of_a_control_counts_under_the_row_s_rule() {
     );
     let (code, detail, _) = status(&long);
     assert_eq!((code, detail.chars().count()), (INVALID, 600));
+    let (code, detail, _) =
+        status(r#"{"profiles": {"order-1": {"caught_rules": {"the rule": 3}}}}"#);
+    let sentence = "order-1 counts 4 caught runs and caught_rules {'the rule': 3}; every caught run of the \
+                    figure counts under the row's rule \"the rule\"";
+    assert_eq!((code, detail.as_str()), (INVALID, sentence));
+    let (code, detail, _) =
+        status(r#"{"profiles": {"order-1": {"caught_rules": {"another": 0}}}}"#);
+    assert_eq!(code, HELD, "{detail}");
+}
+
+#[test]
+fn a_control_s_endings_and_its_suspects_other_than_misses_account_for_its_runs() {
     let (code, detail, _) = status(
         r#"{"profiles": {"order-1": {"suspects": 0, "uncredited": {"limit: wall": 2}}}, "controls": {"other": 2}}"#,
     );
     let sentence = "order-1 counts 4 caught, 0 missed, 5 with no effect, 2 under other endings and 0 suspects, \
                     which do not account for its 10 runs";
     assert_eq!((code, detail.as_str()), (INVALID, sentence));
+    let (code, detail, key) = status(
+        r#"{"profiles": {"order-1": {"uncredited": {"limit: wall": null}}}, "controls": {"other": 0}}"#,
+    );
+    let sentence = "order-1 counts 4 caught, 0 missed, 5 with no effect, 0 under other endings and 0 suspects, \
+                    which do not account for its 10 runs";
+    assert_eq!((code, detail.as_str()), (INVALID, sentence));
+    assert!(key.is_empty());
+    let fewer = r#"{"profiles": {"order-1": {"uncredited": {"unsuccessful: the control's plant took no effect": 4}}},
+        "controls": {"no_effect": 11}}"#;
+    let (code, detail, key) = alarmed("{}", "{}", &over(MISSED, fewer), &[PASSED]);
+    let sentence = "order-1 counts 4 caught, 1 missed, 4 with no effect, 0 under other endings and 1 suspects, \
+                    which do not account for its 10 runs";
+    assert_eq!((code, detail.as_str()), (INVALID, sentence));
+    assert!(key.is_empty());
+    let listed = r#"{"profiles": {"order-1": {"suspects": 2,
+        "suspect_keys": {"control passed: p": 1, "violation: v": 1}}}}"#;
+    let status = over(&over(MISSED, fewer), listed);
+    let (code, detail, key) = alarmed(
+        "{}",
+        "{}",
+        &status,
+        &[PASSED, ("violation: v", "violation")],
+    );
+    let sentence = "order-1 missed 1 runs whose plant took effect and met no check under the row's rule \"the \
+                    rule\": order-1 (depth 1, n 20, k 12): runs 10, caught 4, no effect 4, missed 1, other 0, \
+                    suspects under no ending 1; no rate, since 1 of its runs have no ending";
+    assert_eq!((code, detail.as_str()), (BROKEN, sentence));
+    let Value::Object(first) = &lines(&key)[0] else {
+        panic!("a line is an object");
+    };
+    for member in ["rate", "lower_bound", "not_found"] {
+        assert_eq!(first.get(member), Some(&Value::Null), "{member}");
+    }
+    let idle = r#"{"profiles": {"order-2": {"runs": 0, "next": 0, "caught": 0, "caught_rules": {"the rule": null},
+        "uncredited": {"unsuccessful: the control's plant took no effect": null}}},
+        "controls": {"runs": 10, "caught": 4, "no_effect": 5}}"#;
+    let record = r#"{"runs": {"order-2": {"next": 0}}}"#;
+    let (_run, mut evidence) = sweep_with(record, idle, "", [10, 0]);
+    let mut figure = Figure::default();
+    let short = figure
+        .decide(&row(), &scenario(), &mut evidence)
+        .expect_err("a control without a run is under the floor");
+    let sentence = "order-2 has 0 runs that ended caught, missed or with no effect, of its 0 runs, and the row \
+                    requires 4";
+    assert_eq!(told(&short), (INCOMPLETE, sentence.to_owned()));
+    let key = figure.key();
+    let Value::Object(second) = &lines(&key)[1] else {
+        panic!("a line is an object");
+    };
+    for member in ["rate", "lower_bound", "not_found"] {
+        assert_eq!(second.get(member), Some(&Value::Null), "{member}");
+    }
 }
 
 #[test]
@@ -344,26 +450,243 @@ fn the_row_states_a_rule_a_floor_a_confidence_and_each_control_s_depth_n_and_k()
         wide,
         "i-ord: threshold.order-2.n and k give more than 2^53 orders, past the yardstick's arithmetic"
     );
-    let many = format!(
-        r#"{{"profiles": {{"order-1": {{"runs": {0}, "next": {0}, "caught": {0}, "caught_rules": {{"the rule": {0}}},
-            "uncredited": {{"unsuccessful: the control's plant took no effect": null, "limit: wall": null}}}}}},
-            "controls": {{"runs": {1}, "caught": {2}, "no_effect": 7, "other": 0}}}}"#,
-        MOST_RUNS + 1,
-        MOST_RUNS + 9,
-        MOST_RUNS + 2
+    let wide = judged(r#"{"threshold": {"order-1.n": 9007199254740993}}"#);
+    assert_eq!(
+        wide,
+        "i-ord: threshold.order-1.n and k give more than 2^53 orders, past the yardstick's arithmetic"
     );
-    let record = format!(
-        r#"{{"runs": {{"order-1": {{"next": {}}}}}}}"#,
-        MOST_RUNS + 1
-    );
-    let (_run, mut evidence) =
-        super::super::sweep_support::sweep_with(&record, &many, "", [MOST_RUNS + 1, 8]);
+    let (_run, mut evidence) = most(MOST_RUNS + 1);
     let refused = Figure::default()
         .decide(&row(), &scenario(), &mut evidence)
         .expect_err("too many runs");
     let sentence =
         "order-1 has 10000001 runs, and the lower bound's arithmetic is checked up to 10000000";
     assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
+}
+
+/// The evidence of a sweep in which each of `runs` runs of `order-1` was caught.
+fn most(runs: u64) -> (Run, super::super::super::core::Evidence) {
+    let status = format!(
+        r#"{{"profiles": {{"order-1": {{"runs": {0}, "next": {0}, "caught": {0}, "caught_rules": {{"the rule": {0}}},
+            "uncredited": {{"unsuccessful: the control's plant took no effect": null, "limit: wall": null}}}}}},
+            "controls": {{"runs": {1}, "caught": {2}, "no_effect": 7, "other": 0}}}}"#,
+        runs,
+        runs + 8,
+        runs + 1
+    );
+    let record = format!(r#"{{"runs": {{"order-1": {{"next": {runs}}}}}}}"#);
+    sweep_with(&record, &status, "", [runs, 8])
+}
+
+#[test]
+fn a_row_and_a_sweep_at_each_limit_of_the_figure_are_measured() {
+    let held = |row: &str| {
+        let (code, detail, key) = decided(&Planted {
+            row,
+            record: "{}",
+            status: "{}",
+            suspects: "",
+        });
+        assert_eq!(code, HELD, "{row}: {detail}");
+        (detail, key)
+    };
+    let (detail, key) = held(r#"{"threshold": {"order-2.depth": 3}}"#);
+    assert!(
+        detail.contains("order-2 (depth 3, n 20, k 12): ")
+            && detail.contains("; yardstick 0.0003472,"),
+        "{detail}"
+    );
+    assert_eq!(
+        *member(&lines(&key)[1], "yardstick"),
+        Value::Float(0.000347222)
+    );
+    let (detail, _) = held(r#"{"threshold": {"confidence": 0.5}}"#);
+    assert!(detail.contains("rate 0.4, 50% lower bound "), "{detail}");
+    let (detail, key) = held(&format!(
+        r#"{{"threshold": {{"confidence": {MOST_CONFIDENCE}}}}}"#
+    ));
+    assert!(
+        detail.contains("rate 0.4, 99.99999% lower bound "),
+        "{detail}"
+    );
+    assert_eq!(
+        *member(&lines(&key)[0], "confidence"),
+        Value::Float(MOST_CONFIDENCE)
+    );
+    let (_, key) = held(r#"{"threshold": {"order-1.n": 9007199254740992}}"#);
+    assert_eq!(
+        *member(&lines(&key)[0], "yardstick"),
+        Value::Float(1.11022302e-16)
+    );
+    let (_run, mut evidence) = most(MOST_RUNS);
+    let mut figure = Figure::default();
+    let (code, detail) = figure
+        .decide(&row(), &scenario(), &mut evidence)
+        .expect("a sweep of the most runs is measured");
+    assert_eq!(code, HELD, "{detail}");
+    assert_eq!(
+        natural(member(&lines(&figure.key())[0], "runs")),
+        Some(MOST_RUNS)
+    );
+}
+
+#[test]
+fn the_floor_counts_eligible_runs_and_a_control_at_it_without_a_catch_is_broken() {
+    let floor = |need: u64, status: &str| {
+        let row = format!(r#"{{"threshold": {{"min_runs_per_control": {need}}}}}"#);
+        let (code, detail, _) = decided(&Planted {
+            row: &row,
+            record: "{}",
+            status,
+            suspects: "",
+        });
+        (code, detail)
+    };
+    let (code, detail) = floor(8, CAUGHT_NONE);
+    let tail = "the row requires a catch in 8 runs that ended caught, missed or with no effect";
+    assert_eq!(code, BROKEN, "{detail}");
+    assert!(detail.ends_with(tail), "{detail}");
+    let short = "order-2 has 8 runs that ended caught, missed or with no effect, of its 8 runs, and the row \
+                 requires 9";
+    assert_eq!(floor(9, CAUGHT_NONE), (INCOMPLETE, short.to_owned()));
+    let limited = r#"{"profiles": {"order-2": {"caught": 0, "caught_rules": {"the rule": null},
+        "uncredited": {"limit: wall": 1}}}, "controls": {"caught": 4, "other": 2}}"#;
+    let short = "order-2 has 7 runs that ended caught, missed or with no effect, of its 8 runs, and the row \
+                 requires 8";
+    assert_eq!(floor(8, limited), (INCOMPLETE, short.to_owned()));
+}
+
+#[test]
+fn a_miss_decides_ahead_of_a_control_without_a_catch_which_decides_ahead_of_a_control_under_the_floor()
+ {
+    let uncaught = r#"{"profiles": {"order-1": {"caught": 0, "caught_rules": {"the rule": null},
+        "uncredited": {"unsuccessful: the control's plant took no effect": 9}}},
+        "controls": {"caught": 1, "no_effect": 16}}"#;
+    let nine = r#"{"threshold": {"min_runs_per_control": 9}}"#;
+    let (code, detail, _) = decided(&Planted {
+        row: nine,
+        record: "{}",
+        status: uncaught,
+        suspects: "",
+    });
+    let sentence = "order-1 (depth 1, n 20, k 12): not found in 10 runs; rate below 3/10 at 95%; runs 10, caught \
+                    0, no effect 9, missed 0, other 1; no run was caught under the row's rule \"the rule\", and \
+                    the row requires a catch in 9 runs that ended caught, missed or with no effect";
+    assert_eq!((code, detail.as_str()), (BROKEN, sentence));
+    let idle = over(CAUGHT_NONE, r#"{"profiles": {"order-2": {"replays": 0}}}"#);
+    let (code, detail, _) = alarmed("{}", "{}", &over(MISSED, &idle), &[PASSED]);
+    assert_eq!(code, BROKEN, "{detail}");
+    assert!(
+        detail.starts_with("order-1 missed 1 runs whose plant took effect and met no check under "),
+        "{detail}"
+    );
+    assert!(
+        !detail.contains("no run was caught") && !detail.contains("order-2"),
+        "{detail}"
+    );
+    let (code, detail, _) = alarmed(
+        r#"{"threshold": {"min_runs_per_control": 100}}"#,
+        "{}",
+        MISSED,
+        &[PASSED],
+    );
+    assert_eq!(code, BROKEN, "{detail}");
+    assert!(detail.starts_with("order-1 missed 1 runs "), "{detail}");
+    let label = r#"{"mode": "control", "defect": "order-3-plant"}"#;
+    let (code, detail, _) = alarmed("{}", label, MISSED, &[PASSED]);
+    let sentence = "the control run's label 'order-3-plant' begins with the name of no one control of the \
+                    scenario, so it names no control its build leaves uncaught";
+    assert_eq!((code, detail.as_str()), (INVALID, sentence));
+}
+
+#[test]
+fn a_sweep_whose_records_a_shared_check_refuses_is_invalid_with_that_check_s_sentence() {
+    let history = r#"{"profiles": {"hist": {"control": false, "history": true, "runs": 5, "next": 5, "missed": 1,
+        "suspects": 0, "suspect_keys": {}}}, "histories": {"profiles": 1, "ran": 1, "runs": 5}}"#;
+    let refused = [
+        (
+            r#"{"restored": {"left_a_process": 1}}"#,
+            "{}",
+            "restoration not shown: run.json records ",
+        ),
+        (
+            "{}",
+            r#"{"profiles": {"order-1": {"control": 1}}}"#,
+            "the status does not count order-1 as a control: ",
+        ),
+        (
+            "{}",
+            r#"{"profiles": {"order-2": {"runs": 7}}}"#,
+            "scope: the status counts 7 runs of order-2, ",
+        ),
+        (
+            "{}",
+            r#"{"controls": {"no_effect": 13, "other": 0}}"#,
+            "the status's controls count 0 missed, 13 with ",
+        ),
+        (
+            "{}",
+            history,
+            "the status's profiles call for the alarm '1 control runs were missed', ",
+        ),
+    ];
+    for (record, status, head) in refused {
+        let (code, detail, key) = decided(&Planted {
+            row: "{}",
+            record,
+            status,
+            suspects: "",
+        });
+        assert_eq!(code, INVALID, "{detail}");
+        assert!(detail.starts_with(head), "{detail}");
+        assert!(key.is_empty());
+    }
+}
+
+#[test]
+fn the_written_bound_lies_at_or_below_the_exact_bound_and_within_three_slacks_of_it() {
+    // Each exact bound is a bisection of the binomial sum in decimals of 60 digits.
+    let values = [
+        (4, 10, 0.95, 0.15002824080668),
+        (3, 85_653, 0.95, 9.54662522889823e-06),
+        (3, 2999, MOST_CONFIDENCE, 2.8192635748294605e-06),
+        (5, 85_653, MOST_CONFIDENCE, 1.2323498021101772e-06),
+    ];
+    for (caught, runs, confidence, exact) in values {
+        let entry = value(&format!(
+            r#"{{"runs": {runs}, "caught": {caught}, "missed": 0, "suspects": 0,
+                "caught_rules": {{"the rule": {caught}}}, "uncredited": {{"{NO_EFFECT}": {}}}}}"#,
+            runs - caught
+        ));
+        let line = measured(
+            &row(),
+            "order-1",
+            &entry,
+            &Text::from("the rule"),
+            confidence,
+        )
+        .unwrap_or_else(|verdict| panic!("{:?}", told(&verdict)));
+        let (_, bound) = line.sampled.expect("a line whose runs each ended");
+        assert!(
+            bound <= exact && bound > exact * 0.999_999_7,
+            "{caught} of {runs} at {confidence}: {bound:e} against {exact:e}"
+        );
+    }
+}
+
+#[test]
+fn a_decision_that_measures_no_run_keeps_no_figure_of_the_decision_before() {
+    let (_run, mut evidence) = sweep("{}", "{}", "");
+    let mut figure = Figure::default();
+    let held = figure.decide(&row(), &scenario(), &mut evidence);
+    assert_eq!(held.map(|(code, _)| code).ok(), Some(HELD));
+    assert_eq!(figure.key().len(), 3);
+    let unruled = merged(&row(), &object(r#"{"control": null}"#));
+    let refused = figure
+        .decide(&unruled, &scenario(), &mut evidence)
+        .expect_err("a row without a rule");
+    assert_eq!(told(&refused).0, INVALID);
+    assert!(figure.key().is_empty());
 }
 
 /// The numbers of one field of the supervisor's `ordering` premise, `<field>: <number>,`.
@@ -437,5 +760,4 @@ fn the_ledger_row_s_depth_n_and_k_equal_the_supervisor_s_control_table() {
         reference.split(';').next(),
         Some(controls.join(",").as_str())
     );
-    assert_ne!(RULE, rule);
 }

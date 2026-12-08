@@ -1,4 +1,35 @@
-use super::{ceiling, floored, lgamma, lower_bound, percent, tail, written};
+use super::super::figure::{MOST_CONFIDENCE, MOST_RUNS};
+use super::{Rounding, ceiling, floored, lgamma, lower_bound, percent, shortest, tail, written};
+use crate::measurement_frame::numbers_support::release;
+
+/// The greatest relative distance of a tail or a bound from its recorded value on a host other than
+/// the recording one, whose exponential, logarithms and power may differ from the recorded host's in
+/// their last bit. It is a hundredth of the figure's slack.
+const NEAR: f64 = 1e-9;
+
+/// Whether this host is the one the values of `tail` and `lower_bound` were recorded on: aarch64 under
+/// glibc 2.34.
+fn recording_host() -> bool {
+    std::env::consts::ARCH == "aarch64" && release() == Some(b"2.34".as_slice())
+}
+
+fn agrees(recorded: f64, got: f64, recording_host: bool) -> bool {
+    if recording_host || recorded == 0.0 {
+        return recorded.to_bits() == got.to_bits();
+    }
+    (recorded - got).abs() <= recorded.abs() * NEAR
+}
+
+#[test]
+fn a_recorded_value_compares_bit_for_bit_on_the_recording_host_and_within_1e_9_elsewhere() {
+    let recorded = 0.473_517_731_235_692_63_f64;
+    let changed = f64::from_bits(recorded.to_bits() ^ 1);
+    assert!(agrees(recorded, recorded, true));
+    assert!(!agrees(recorded, changed, true));
+    assert!(agrees(recorded, changed, false));
+    assert!(!agrees(recorded, recorded * (1.0 + 2e-9), false));
+    assert!(!agrees(0.0, f64::MIN_POSITIVE, false));
+}
 
 #[test]
 fn log_gamma_is_zero_at_1_and_2_and_lanczos_sum_above_them() {
@@ -27,10 +58,10 @@ fn the_binomial_tail_sums_from_the_caught_count_up() {
         (7, 9, 0.5, 0.08984374999999985),
     ];
     for (caught, runs, rate, value) in values {
-        assert_eq!(
-            tail(caught, runs, rate).to_bits(),
-            f64::to_bits(value),
-            "{caught} of {runs}"
+        let got = tail(caught, runs, rate);
+        assert!(
+            agrees(value, got, recording_host()),
+            "{caught} of {runs}: {got:e}"
         );
     }
 }
@@ -52,45 +83,84 @@ fn the_lower_bound_is_0_without_a_catch_a_root_with_every_run_caught_and_a_bisec
     ];
     for (caught, runs, confidence, value) in values {
         let bound = lower_bound(caught, runs, confidence);
-        assert_eq!(
-            bound.to_bits(),
-            f64::to_bits(value),
-            "{caught} of {runs} at {confidence}"
+        assert!(
+            agrees(value, bound, recording_host()),
+            "{caught} of {runs} at {confidence}: {bound:e}"
         );
         assert!(bound <= caught as f64 / runs as f64);
     }
 }
 
 #[test]
-fn a_proportion_is_written_to_nine_fraction_digits_or_nine_significant_digits_below_0_0001() {
+fn the_lower_bound_lies_within_a_relative_1e_7_of_the_exact_bound_at_the_figure_s_limits() {
+    // One catch has the closed form 1 - confidence^(1 / runs); each other exact bound is a bisection of
+    // the binomial sum in decimals of 60 digits.
+    let one = -(0.95_f64.ln() / MOST_RUNS as f64).exp_m1();
     let values = [
-        (0.95, true, 0.95),
-        (0.123456789012, false, 0.123456789),
-        (0.1234567895, false, 0.12345679),
-        (0.1234567885, false, 0.123456788),
-        (0.1234567895, true, 0.123456789),
-        (1.234567891234e-05, false, 1.23456789e-05),
-        (1.234567895e-05, true, 1.23456789e-05),
-        (0.9999999999, false, 1.0),
-        (0.9999999999, true, 0.999999999),
-        (1.0, false, 1.0),
-        (0.0, false, 0.0),
-        (-1.0, true, 0.0),
-        (0.3333333333333333, false, 0.333333333),
-        (0.6666666666666666, true, 0.666666666),
-        (0.0001, false, 0.0001),
-        (9.999999999e-05, true, 9.99999999e-05),
-        (5e-324, false, 5e-324),
-        (1.5e-10, true, 1.5e-10),
+        (1, MOST_RUNS, 0.95, one),
+        (5, MOST_RUNS, 0.95, 1.9701497680150176e-07),
+        (1_234_567, MOST_RUNS, 0.95, 0.12328562212365882),
+        (3, 2999, MOST_CONFIDENCE, 2.8192635748294605e-06),
+        (5, 85_653, MOST_CONFIDENCE, 1.2323498021101772e-06),
     ];
-    for (value, down, held) in values {
-        assert_eq!(
-            written(value, down).to_bits(),
-            f64::to_bits(held),
-            "{value} {down}"
+    for (caught, runs, confidence, exact) in values {
+        let bound = lower_bound(caught, runs, confidence);
+        assert!(
+            (bound / exact - 1.0).abs() <= 1e-7,
+            "{caught} of {runs} at {confidence}: {bound:e} against {exact:e}"
         );
     }
-    assert_eq!(written(f64::NAN, false), 0.0);
+}
+
+#[test]
+fn the_shortest_digits_of_a_value_between_two_equally_close_decimals_end_in_the_even_one() {
+    let tie = f64::from_bits(0x3fe7_b210_0000_0000);
+    assert_eq!(shortest(tie), ("7404861450195312".to_owned(), -1));
+    assert_eq!(shortest(0.0001234), ("1234".to_owned(), -4));
+    assert_eq!(shortest(1e16), ("1".to_owned(), 16));
+    assert_eq!(shortest(5e-324), ("5".to_owned(), -324));
+    assert_eq!(shortest(53.0), ("53".to_owned(), 1));
+}
+
+#[test]
+fn a_proportion_is_written_to_nine_fraction_digits_or_nine_significant_digits_below_0_0001() {
+    let (down, nearest) = (Rounding::Down, Rounding::Nearest);
+    let values = [
+        (0.95, down, 0.95),
+        (0.123456789012, nearest, 0.123456789),
+        (0.1234567895, nearest, 0.12345679),
+        (0.1234567885, nearest, 0.123456788),
+        (0.12345678851, nearest, 0.123456789),
+        (0.1234567895, down, 0.123456789),
+        (1.234567891234e-05, nearest, 1.23456789e-05),
+        (1.234567895e-05, down, 1.23456789e-05),
+        (0.9999999999, nearest, 1.0),
+        (0.9999999999, down, 0.999999999),
+        (1.0, nearest, 1.0),
+        (0.0, nearest, 0.0),
+        (-1.0, down, 0.0),
+        (0.3333333333333333, nearest, 0.333333333),
+        (0.6666666666666666, down, 0.666666666),
+        (0.0001, nearest, 0.0001),
+        (9.999999999e-05, down, 9.99999999e-05),
+        (5e-324, nearest, 5e-324),
+        (1.5e-10, down, 1.5e-10),
+    ];
+    for (value, rounding, held) in values {
+        assert_eq!(
+            written(value, rounding).to_bits(),
+            f64::to_bits(held),
+            "{value} {rounding:?}"
+        );
+    }
+}
+
+#[test]
+fn a_nan_is_written_as_itself_and_printed_by_its_name() {
+    assert!(written(f64::NAN, Rounding::Nearest).is_nan());
+    assert!(written(f64::NAN, Rounding::Down).is_nan());
+    assert_eq!(percent(f64::NAN), "NaN%");
+    assert_eq!(floored(f64::NAN), "NaN");
 }
 
 #[test]

@@ -1,10 +1,15 @@
 //! The arithmetic of the ordering figure: the one-sided Clopper-Pearson lower bound of a catch rate, found
 //! by bisection on the binomial tail, and the forms in which a receipt and a detail write a proportion.
 //!
-//! The bisection agrees with the exact bound to a relative 1e-7 for up to 10,000,000 runs and a
-//! confidence up to 0.9999999, and the written bound lies that share below the computed one.
+//! [`lower_bound`] returns the bisection's own estimate, which agrees with the exact bound to a relative
+//! 1e-7 over the runs and the confidences the figure admits ([`super::figure::MOST_RUNS`],
+//! [`super::figure::MOST_CONFIDENCE`]). A figure's proportions are finite. [`written`], [`percent`] and
+//! [`floored`] panic on positive infinity; for a NaN, [`written`] returns the NaN, [`percent`] returns
+//! `NaN%` and [`floored`] returns `NaN`.
 
-use crate::python::format_g;
+use std::cmp::Ordering;
+
+use crate::python::{format_g, repr_float};
 
 const LANCZOS_G: f64 = 6.024_680_040_776_73;
 
@@ -40,8 +45,8 @@ const DENOMINATOR: [f64; 13] = [
     1.0,
 ];
 
-/// `ln Γ(x)` for a whole `x` of 1 or more by Lanczos' approximation, with Horner's rule in `x` below 5
-/// and in `1 / x` from 5.
+/// `ln Γ(x)` for a whole `x` of 1 or more: exactly 0 at 1 and 2, and above them Lanczos' approximation,
+/// with Horner's rule in `x` below 5 and in `1 / x` from 5.
 pub(super) fn lgamma(x: f64) -> f64 {
     if x <= 2.0 {
         return 0.0;
@@ -81,8 +86,11 @@ pub(super) fn tail(caught: u64, runs: u64, rate: f64) -> f64 {
     total
 }
 
-/// `lower_bound` is the rate at which `P(X >= caught)` equals `1 - confidence`, for a confidence of at
-/// least 0.5, where that rate lies at or below `caught / runs` and the bisection starts.
+/// `lower_bound` is the one-sided Clopper-Pearson lower bound of a catch rate, the rate at which
+/// `P(X >= caught)` equals `1 - confidence`, for `caught <= runs` and a confidence of at least 0.5. It is
+/// 0 without a catch and `(1 - confidence)^(1 / runs)` with every run caught. Between the two it is the
+/// lower end of the last interval of a bisection of at most 100 steps on [`tail`], which starts at 0 and
+/// `caught / runs`: at a confidence of at least 0.5 the rate lies at or below `caught / runs`.
 pub(super) fn lower_bound(caught: u64, runs: u64, confidence: f64) -> f64 {
     let alpha = 1.0 - confidence;
     if caught == 0 {
@@ -106,23 +114,50 @@ pub(super) fn lower_bound(caught: u64, runs: u64, confidence: f64) -> f64 {
     low
 }
 
-/// The digits of the shortest decimal that reads back as the positive `value`, and the power of ten of
-/// its first digit.
+/// `shortest` returns the digits of the shortest decimal that reads back as `value` and the power of
+/// ten of its first digit. An even last digit breaks ties. The digits begin and end with a digit other
+/// than 0.
+///
+/// # Panics
+///
+/// `shortest` panics if `value` is non-finite or at most zero.
 fn shortest(value: f64) -> (String, i64) {
-    let written = format!("{value:e}");
-    let (mantissa, exponent) = written.split_once('e').expect("`{:e}` writes an exponent");
-    let digits = mantissa.chars().filter(char::is_ascii_digit).collect();
-    (
-        digits,
-        exponent.parse().expect("`{:e}` writes a decimal exponent"),
-    )
+    assert!(
+        value.is_finite() && value > 0.0,
+        "{value} is no positive finite proportion"
+    );
+    let written = repr_float(value);
+    let (mantissa, exponent) = written.split_once('e').unwrap_or((&written, "0"));
+    let exponent: i64 = exponent.parse().expect("a signed decimal exponent");
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let zeros = digits.len() - digits.trim_start_matches('0').len();
+    let ahead = i64::try_from(whole.len()).expect("a digit count");
+    let first = ahead - 1 - i64::try_from(zeros).expect("a digit count") + exponent;
+    (digits.trim_matches('0').to_owned(), first)
 }
 
-/// `written` is a proportion as a receipt holds it: nine fraction digits from 0.0001 up and nine
-/// significant digits below it, cut down where `down` holds and rounded to nearest, ties to even,
-/// otherwise. A value of 0 or less is written as 0.
-pub(super) fn written(value: f64, down: bool) -> f64 {
-    if value.is_nan() || value <= 0.0 {
+/// [`written`] uses `Rounding` to decide whether to increment the last kept digit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rounding {
+    /// `written` truncates the decimal, so the result is at most `value`.
+    Down,
+    /// `written` rounds to the nearest value at the kept precision, with an even last digit on a tie.
+    Nearest,
+}
+
+/// `written` rounds the shortest decimal of `value` for the receipt, keeping at most nine fractional
+/// digits for values of 0.0001 or more and at most nine significant digits for smaller positive values,
+/// as `rounding` specifies. `written` returns 0 for nonpositive inputs and returns a NaN unchanged.
+///
+/// # Panics
+///
+/// `written` panics on positive infinity. A figure's proportions are finite.
+pub(super) fn written(value: f64, rounding: Rounding) -> f64 {
+    if value.is_nan() {
+        return value;
+    }
+    if value <= 0.0 {
         return 0.0;
     }
     let (digits, first) = shortest(value);
@@ -135,11 +170,15 @@ pub(super) fn written(value: f64, down: bool) -> f64 {
     };
     let (head, rest) = digits.split_at(kept);
     let head: u64 = head.parse().expect("at most sixteen digits");
-    let up = match (down, rest.as_bytes()) {
-        (true, _) => false,
-        (false, [b'5']) => head % 2 == 1,
-        (false, [next, ..]) => *next >= b'5',
-        (false, []) => false,
+    // The dropped digits end with a digit other than 0, so they are half of the last kept digit's unit
+    // exactly where they are the one digit 5, and above the half where they sort behind it.
+    let up = match rounding {
+        Rounding::Down => false,
+        Rounding::Nearest => match rest.cmp("5") {
+            Ordering::Less => false,
+            Ordering::Equal => head % 2 == 1,
+            Ordering::Greater => true,
+        },
     };
     let quantum = first - i64::try_from(kept).expect("a digit count") + 1;
     let text = format!("{}e{quantum}", head + u64::from(up));
@@ -162,10 +201,17 @@ fn fixed(digits: &str, first: i64) -> String {
     }
 }
 
-/// `percent` writes a confidence as a percentage of the confidence a receipt holds, cut down to nine
-/// fraction digits, so a confidence below 1 prints below `100%`.
+/// `percent` writes `written(confidence, Rounding::Down)` as a percentage, so a confidence below 1
+/// prints below `100%`. A confidence of 0 or less prints as `0%` and a NaN as `NaN%`.
+///
+/// # Panics
+///
+/// `percent` panics on positive infinity. A figure's confidence is finite.
 pub(super) fn percent(confidence: f64) -> String {
-    let held = written(confidence, true);
+    let held = written(confidence, Rounding::Down);
+    if held.is_nan() {
+        return "NaN%".to_owned();
+    }
     if held <= 0.0 {
         return "0%".to_owned();
     }
@@ -175,13 +221,23 @@ pub(super) fn percent(confidence: f64) -> String {
 
 /// `floored` writes a lower bound cut down to four significant digits of its exact binary value, in
 /// plain notation from 0.0001 up and with an exponent below it, so the printed bound lies at or below
-/// the computed one.
+/// the computed one for positive finite inputs. A bound of 0 or less prints as `0` and a NaN as `NaN`.
+///
+/// # Panics
+///
+/// `floored` panics on positive infinity. A figure's bounds are finite.
 pub(super) fn floored(bound: f64) -> String {
-    if bound.is_nan() || bound <= 0.0 {
+    if bound.is_nan() {
+        return "NaN".to_owned();
+    }
+    if bound <= 0.0 {
         return "0".to_owned();
     }
+    assert!(bound.is_finite(), "{bound} is no finite bound");
     let exact = format!("{bound:.800e}");
-    let (mantissa, exponent) = exact.split_once('e').expect("`{:e}` writes an exponent");
+    let (mantissa, exponent) = exact
+        .split_once('e')
+        .expect("`{:e}` writes a finite float with an exponent");
     let first: i64 = exponent.parse().expect("`{:e}` writes a decimal exponent");
     let digits: String = mantissa
         .chars()

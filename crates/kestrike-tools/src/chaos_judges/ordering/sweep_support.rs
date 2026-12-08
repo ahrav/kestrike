@@ -2,8 +2,6 @@ use crate::chaos_judges::core::evidence_support::{Run, merged, object};
 use crate::chaos_judges::core::{Evidence, row_digest};
 use crate::json::{Object, Text, Value};
 
-pub(crate) const RULE: &str = "the rule";
-
 /// A scenario row that sweeps the two planted ordering controls `order-1` and `order-2`.
 pub(crate) fn scenario() -> Object {
     object(

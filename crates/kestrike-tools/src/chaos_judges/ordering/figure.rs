@@ -10,6 +10,9 @@
 //! control's name and `-`, and zero caught is broken for that control alone.
 //!
 //! A receipt of a measured run holds the scope, each control's line and the rounding of its proportions.
+//!
+//! A held figure shows the scenario's witness together with a held receipt of [`super::Validity`] for
+//! the same run, which requires a replay and a delivered link fault of every control.
 
 use crate::json::{Object, Text, Value};
 use crate::python::{format_general, repr_float};
@@ -22,7 +25,7 @@ use super::super::core::{
     BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, INVALID, Section, Verdict, minimum, recorded,
     recorded_exit,
 };
-use super::bound::{ceiling, floored, lower_bound, percent, written};
+use super::bound::{Rounding, ceiling, floored, lower_bound, percent, written};
 use super::records::{self, NO_EFFECT, listed};
 
 const WITNESSED: &str = "each planted ordering control caught";
@@ -30,9 +33,13 @@ const WITNESSED: &str = "each planted ordering control caught";
 pub const MOST_RUNS: u64 = 10_000_000;
 /// The greatest confidence: near 1 the binary error of `1 - confidence` passes [`SLACK`].
 pub const MOST_CONFIDENCE: f64 = 0.999_999_9;
+/// The figure reduces each computed bound by the fraction `SLACK` before writing it. The bisection
+/// agrees with the exact bound to this relative error up to [`MOST_RUNS`] and [`MOST_CONFIDENCE`].
 const SLACK: f64 = 1e-7;
-/// The greatest planted depth the figure covers.
+/// `DEEPEST` caps the planted depth in [`SCOPE`]'s `depth 1 to 3` range.
 pub const DEEPEST: u64 = 3;
+/// `ROUNDING` tells receipt readers what [`written`] retains from each proportion and which
+/// [`Rounding`] `measured` gives each member.
 const ROUNDING: &str = "rate, lower_bound, confidence and yardstick are written to nine fraction digits when at \
      least 0.0001 and to nine significant digits below it; lower_bound and confidence are cut \
      down and the others rounded to nearest";
@@ -58,24 +65,25 @@ const YARDSTICK: &str = "not applicable: the bound 1/(n*k^(d-1)) holds for a sch
      turn, and link draws and the clock rule decide when the events of each premise become \
      ready, so it picks no d orders; n, k and d are given for information";
 
-fn invalid(detail: Text) -> Verdict {
-    Verdict::new(INVALID, detail)
-}
-
-/// `filled` writes `template` with each `{name}` of `values` replaced by its text, in one pass.
+/// `filled` substitutes the text from `values` for each `{name}` in `template`. Supply the names in the
+/// template's order.
+///
+/// # Panics
+///
+/// `filled` panics if `template` holds a `{` outside the fields that `values` names in order.
 fn filled(template: &str, values: &[(&str, &Text)]) -> Text {
     let mut out = Text::new();
     let mut rest = template;
-    while let Some(at) = rest.find('{') {
-        out.push_str(&rest[..at]);
-        let end = rest[at..].find('}').map_or(rest.len(), |end| at + end);
-        let name = &rest[at + 1..end];
-        match values.iter().find(|(key, _)| *key == name) {
-            Some((_, value)) => out.push_text(value),
-            None => out.push_str(&rest[at..=end.min(rest.len() - 1)]),
-        }
-        rest = &rest[(end + 1).min(rest.len())..];
+    for (name, value) in values {
+        let (ahead, behind) = rest
+            .split_once(&format!("{{{name}}}"))
+            .expect("the template holds each named field in order");
+        assert!(!ahead.contains('{'), "each field ahead of {name} is named");
+        out.push_str(ahead);
+        out.push_text(value);
+        rest = behind;
     }
+    assert!(!rest.contains('{'), "each field of the template is named");
     out.push_str(rest);
     out
 }
@@ -95,11 +103,10 @@ fn confidence_of(row: &Object) -> Result<f64, Verdict> {
                 ": threshold.confidence is ",
                 shown(value)
             );
-            Err(invalid(text!(
-                head,
-                ", which is no share from 0.5 to ",
-                most
-            )))
+            Err(Verdict::new(
+                INVALID,
+                text!(head, ", which is no share from 0.5 to ", most),
+            ))
         }
     }
 }
@@ -114,11 +121,11 @@ struct Line {
     caught: u64,
     no_effect: u64,
     missed: u64,
-    other: u128,
+    other: u64,
     endings: Object,
     suspects: u64,
     unaccounted: u64,
-    eligible: u128,
+    eligible: u64,
     /// The rate and the lower bound, for a control with runs that each have an ending.
     sampled: Option<(f64, f64)>,
     confidence: f64,
@@ -129,10 +136,6 @@ struct Line {
 impl Line {
     fn value(&self) -> Value {
         let number = |count: u64| Value::Integer(count.into());
-        let wide = |count: u128| {
-            let digits = crate::json::Integer::from_digits(false, &count.to_string());
-            Value::Integer(digits.expect("a sum of counts has few digits"))
-        };
         let share = |share: Option<f64>| share.map_or(Value::Null, Value::Float);
         let text_of = |text: &str| Value::String(Text::from(text));
         let mut line = Object::new();
@@ -148,11 +151,11 @@ impl Line {
         line.insert("caught", number(self.caught));
         line.insert("no_effect", number(self.no_effect));
         line.insert("missed", number(self.missed));
-        line.insert("other", wide(self.other));
+        line.insert("other", number(self.other));
         line.insert("other_endings", Value::Object(self.endings.clone()));
         line.insert("suspects", number(self.suspects));
         line.insert("unaccounted", number(self.unaccounted));
-        line.insert("eligible", wide(self.eligible));
+        line.insert("eligible", number(self.eligible));
         line.insert("rate", share(self.sampled.map(|(rate, _)| rate)));
         line.insert("lower_bound", share(self.sampled.map(|(_, bound)| bound)));
         line.insert("confidence", Value::Float(self.confidence));
@@ -165,8 +168,9 @@ impl Line {
         Value::Object(line)
     }
 
-    /// The line as a clause of the detail.
-    fn shown(&self, confidence: f64) -> String {
+    /// `shown` formats the detail clause. When `sampled` holds a rate and `not_found` is `None`, the
+    /// lower-bound label shows `confidence` as a percentage.
+    fn shown(&self) -> String {
         let head = format!(
             "{} (depth {}, n {}, k {})",
             self.control, self.depth, self.n, self.k
@@ -188,7 +192,7 @@ impl Line {
             (Some((rate, bound)), None) => format!(
                 "{head}: {counts}; rate {}, {} lower bound {}; yardstick {}, a comparison not applicable",
                 format_general(rate, four),
-                percent(confidence),
+                percent(self.confidence),
                 floored(bound),
                 format_general(self.yardstick, four)
             ),
@@ -217,7 +221,8 @@ fn measured(
         return Err(Verdict::new(INVALID, detail));
     }
     let Some(uncredited) = object(member(entry, "uncredited")) else {
-        return Err(invalid(text!(control, " records no uncredited map")));
+        let detail = text!(control, " records no uncredited map");
+        return Err(Verdict::new(INVALID, detail));
     };
     let mut sorted: Vec<&(Text, Value)> = uncredited.iter().collect();
     sorted.sort_by(|left, right| left.0.cmp(&right.0));
@@ -232,7 +237,8 @@ fn measured(
         }
     }
     let Some(rules) = object(member(entry, "caught_rules")) else {
-        return Err(invalid(text!(control, " records no caught_rules")));
+        let detail = text!(control, " records no caught_rules");
+        return Err(Verdict::new(INVALID, detail));
     };
     let mut counted_rules = Vec::new();
     for (key, value) in rules.iter() {
@@ -250,7 +256,8 @@ fn measured(
         let rules = shown(member(entry, "caught_rules"));
         let head = format!("{control} counts {caught} caught runs and caught_rules {rules}");
         let tail = "; every caught run of the figure counts under the row's rule \"";
-        return Err(invalid(cut(&text!(head, tail, rule, "\""), 600)));
+        let detail = cut(&text!(head, tail, rule, "\""), 600);
+        return Err(Verdict::new(INVALID, detail));
     }
     let other = total(others);
     let suspects = count(entry, "suspects", &what)?;
@@ -264,6 +271,9 @@ fn measured(
         );
         return Err(Verdict::new(INVALID, detail));
     };
+    // The ending counts total at most `runs`, so both `other` and `eligible` fit in `u64`.
+    let other = u64::try_from(other).expect("the other endings are at most the runs");
+    let eligible = caught + missed + no_effect;
     let depth = minimum(row, "threshold", &format!("{control}.depth"))?;
     let n = minimum(row, "threshold", &format!("{control}.n"))?;
     let k = minimum(row, "threshold", &format!("{control}.k"))?;
@@ -272,15 +282,16 @@ fn measured(
         let tail = format!(
             ": threshold.{control}.depth is {depth}, and the figure covers depth 1 to {DEEPEST}"
         );
-        return Err(invalid(text!(id, tail)));
+        return Err(Verdict::new(INVALID, text!(id, tail)));
     }
+    // A product up to 2^53 is a float exactly, so its reciprocal is rounded once.
     let orders = (1..depth).try_fold(n, |orders, _| orders.checked_mul(k));
-    let Some(orders) = orders.filter(|&orders| orders < 1 << 53) else {
+    let Some(orders) = orders.filter(|&orders| orders <= 1 << 53) else {
         let id = named(held(row, "id"));
         let tail = format!(
             ": threshold.{control}.n and k give more than 2^53 orders, past the yardstick's arithmetic"
         );
-        return Err(invalid(text!(id, tail)));
+        return Err(Verdict::new(INVALID, text!(id, tail)));
     };
     let sampled = runs > 0 && unaccounted == 0;
     let not_found = (sampled && caught == 0).then(|| {
@@ -290,8 +301,8 @@ fn measured(
     let sampled = sampled.then(|| {
         let bound = lower_bound(caught, runs, confidence) * (1.0 - SLACK);
         (
-            written(caught as f64 / runs as f64, false),
-            written(bound, true),
+            written(caught as f64 / runs as f64, Rounding::Nearest),
+            written(bound, Rounding::Down),
         )
     });
     Ok(Line {
@@ -307,21 +318,22 @@ fn measured(
         endings,
         suspects,
         unaccounted,
-        eligible: u128::from(caught) + u128::from(missed) + u128::from(no_effect),
+        eligible,
         sampled,
-        confidence: written(confidence, true),
-        yardstick: written(1.0 / orders as f64, false),
+        confidence: written(confidence, Rounding::Down),
+        yardstick: written(1.0 / orders as f64, Rounding::Nearest),
         not_found,
     })
 }
 
-/// `scope` gives the scope the status and the history show, each field held to the run record.
+/// `scope` checks the status and history against the run record and returns the resulting scope and the
+/// scope's sentence.
 fn scope(
     evidence: &mut Evidence,
     status: &Object,
     controls: &[String],
     confidence: f64,
-) -> Result<Object, Verdict> {
+) -> Result<(Object, Text), Verdict> {
     records::ranges(evidence, status)?;
     let run = evidence.run();
     let entries = held(status, "profiles");
@@ -366,18 +378,19 @@ fn scope(
         ("runs", &each),
         ("percent", &percent),
     ];
+    let sentence = filled(SCOPE, &values);
     let mut scope = Object::new();
     scope.insert("build", held(run, "system_build").clone());
     scope.insert("campaign", held(run, "campaign").clone());
     scope.insert("counts", held(run, "counts").clone());
     scope.insert("profiles", held(run, "profiles").clone());
     scope.insert("runs", Value::Object(runs));
-    scope.insert("sentence", Value::String(filled(SCOPE, &values)));
-    Ok(scope)
+    scope.insert("sentence", Value::String(sentence.clone()));
+    Ok((scope, sentence))
 }
 
-/// The judge of the ordering figure, which keeps the scope and the lines of a measured run for the
-/// receipt.
+/// The ordering judge keeps the scope and lines its last decision measured, for that run's receipt.
+/// `decide` clears `measured` before validating the row.
 #[derive(Default)]
 pub struct Figure {
     measured: Object,
@@ -398,19 +411,22 @@ impl Family for Figure {
         scenario: &Object,
         evidence: &mut Evidence,
     ) -> Result<(Code, Text), Verdict> {
+        self.measured = Object::new();
         let id = named(held(row, "id"));
         let rule = string(member(held(row, "control"), "expect")).filter(|rule| !rule.is_empty());
         let Some(rule) = rule else {
             let tail = ": the row needs the rule text a caught run counts under as control.expect";
-            return Err(invalid(text!(id, tail)));
+            return Err(Verdict::new(INVALID, text!(id, tail)));
         };
         let need = minimum(row, "threshold", "min_runs_per_control")?;
         let confidence = confidence_of(row)?;
         let code = recorded_exit(evidence)?;
         let status = evidence.status()?;
         let controls = records::controls(scenario, evidence, &status)?;
-        let found = scope(evidence, &status, &controls, confidence)?;
-        recorded(scenario, evidence)?;
+        let (found, sentence) = scope(evidence, &status, &controls, confidence)?;
+        // Dropping `status` frees the first copy before `recorded` reads and returns another.
+        drop(status);
+        let status = recorded(scenario, evidence)?;
         let entries = held(&status, "profiles");
         let mut lines = Vec::new();
         for name in &controls {
@@ -449,7 +465,7 @@ impl Family for Figure {
                     shown(carried)
                 );
                 let tail = "; a miss stands on exit 1 with the alarm alone, which names the status's missed runs";
-                return Err(invalid(cut(&text!(head, tail), 600)));
+                return Err(Verdict::new(INVALID, cut(&text!(head, tail), 600)));
             }
         } else if code != 0 || !flags.is_empty() {
             let detail = format!(
@@ -474,29 +490,28 @@ impl Family for Figure {
             );
             return Err(Verdict::new(INVALID, detail));
         }
-        let uncaught = |line: &&Line| line.caught == 0 && line.eligible >= u128::from(need);
+        let uncaught = |line: &&Line| line.caught == 0 && line.eligible >= need;
         let mut unfound: Vec<&Line> = lines.iter().filter(uncaught).collect();
         if !evidence.live() {
             let label = evidence.defect();
             let names = |line: &&Line| label.starts_with(&text!(line.control, "-"));
-            let named: Vec<&Line> = lines.iter().filter(names).collect();
-            let [named] = named.as_slice() else {
+            let chosen: Vec<&Line> = lines.iter().filter(names).collect();
+            let [chosen] = chosen.as_slice() else {
                 let tail = " begins with the name of no one control of the scenario, so it names no control \
                             its build leaves uncaught";
-                return Err(invalid(cut(
-                    &text!("the control run's label ", label.repr(), tail),
-                    300,
-                )));
+                let detail = text!("the control run's label ", label.repr(), tail);
+                return Err(Verdict::new(INVALID, cut(&detail, 300)));
             };
-            if named.caught > 0 {
+            if chosen.caught > 0 {
                 let head = format!(
                     "{} was caught in {} of its {} runs, and the control run ",
-                    named.control, named.caught, named.runs
+                    chosen.control, chosen.caught, chosen.runs
                 );
                 let tail = " names it as the control its build leaves uncaught";
-                return Err(invalid(cut(&text!(head, label.repr(), tail), 400)));
+                let detail = text!(head, label.repr(), tail);
+                return Err(Verdict::new(INVALID, cut(&detail, 400)));
             }
-            unfound.retain(|line| std::ptr::eq(*line, *named));
+            unfound.retain(|line| std::ptr::eq(*line, *chosen));
         }
         if missed.is_empty() {
             for line in &unfound {
@@ -509,11 +524,10 @@ impl Family for Figure {
                 {
                     let tail = " was caught in none of its runs, and it has no replay or delivered no link \
                                 fault, so its runs show no working control";
-                    return Err(invalid(text!(line.control, tail)));
+                    return Err(Verdict::new(INVALID, text!(line.control, tail)));
                 }
             }
         }
-        let sentence = held(&found, "sentence").clone();
         self.measured.insert("scope", Value::Object(found));
         self.measured.insert(
             "figure",
@@ -522,34 +536,28 @@ impl Family for Figure {
         self.measured
             .insert("figure_rounding", Value::String(Text::from(ROUNDING)));
         let quoted = text!("the row's rule \"", rule, "\"");
-        let clauses = |clauses: Vec<Text>| Text::join("; ", &clauses);
+        let joined = |clauses: Vec<Text>| Text::join("; ", &clauses);
         if !missed.is_empty() {
             let clause = |line: &&Line| {
                 let head = format!(
                     "{} missed {} runs whose plant took effect and met no check under ",
                     line.control, line.missed
                 );
-                text!(head, quoted, ": ", line.shown(confidence))
+                text!(head, quoted, ": ", line.shown())
             };
-            return Ok((BROKEN, clauses(missed.iter().map(clause).collect())));
+            return Ok((BROKEN, joined(missed.iter().map(clause).collect())));
         }
         if !unfound.is_empty() {
             let tail = format!(
                 ", and the row requires a catch in {need} runs that ended caught, missed or with no effect"
             );
-            let clause = |line: &&Line| {
-                text!(
-                    line.shown(confidence),
-                    "; no run was caught under ",
-                    quoted,
-                    tail
-                )
-            };
-            return Ok((BROKEN, clauses(unfound.iter().map(clause).collect())));
+            let clause =
+                |line: &&Line| text!(line.shown(), "; no run was caught under ", quoted, tail);
+            return Ok((BROKEN, joined(unfound.iter().map(clause).collect())));
         }
         let short: Vec<Text> = lines
             .iter()
-            .filter(|line| line.eligible < u128::from(need))
+            .filter(|line| line.eligible < need)
             .map(|line| {
                 Text::from(format!(
                     "{} has {} runs that ended caught, missed or with no effect, of its {} runs, and the row \
@@ -559,19 +567,15 @@ impl Family for Figure {
             })
             .collect();
         if !short.is_empty() {
-            return Err(Verdict::new(INCOMPLETE, clauses(short)));
+            return Err(Verdict::new(INCOMPLETE, joined(short)));
         }
-        let shown: Vec<Text> = lines
-            .iter()
-            .map(|line| Text::from(line.shown(confidence)))
-            .collect();
-        let sentence = string(&sentence).cloned().unwrap_or_default();
+        let clauses: Vec<Text> = lines.iter().map(|line| Text::from(line.shown())).collect();
         let detail = text!(
             WITNESSED,
             " under ",
             quoted,
             ": ",
-            clauses(shown),
+            joined(clauses),
             ". ",
             sentence
         );
