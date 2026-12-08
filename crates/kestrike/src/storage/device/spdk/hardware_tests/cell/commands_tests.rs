@@ -4618,6 +4618,38 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         ),
     }
 }
+
+#[test]
+fn ruled_refuses_unicode_noncharacters_before_reading_the_state_directory() {
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let before = listed(root);
+    for ch in [
+        '\u{fdd0}',
+        '\u{fdef}',
+        '\u{fffe}',
+        '\u{ffff}',
+        '\u{1fffe}',
+        '\u{10ffff}',
+    ] {
+        let state = root.join(format!("absent-noncharacter-{ch}"));
+        assert_eq!(
+            ruled_by(&base(&state), euid()),
+            Err("KESTRIKE_CELL_STATE: a path with no Unicode noncharacter".to_owned()),
+            "{ch:?} takes precedence over the missing directory"
+        );
+    }
+    for ch in ['\u{fdcf}', '\u{fdf0}', '\u{fffd}', '\u{1fffd}'] {
+        let state = root.join(format!("absent-ordinary-{ch}"));
+        assert_eq!(
+            ruled_by(&base(&state), euid()),
+            Err("KESTRIKE_CELL_STATE: NotFound".to_owned()),
+            "{ch:?}"
+        );
+    }
+    assert_eq!(listed(root), before, "nothing written");
+}
+
 const OWN: u64 = (3 << 32) + 2;
 
 /// `Mem` models the owner for session `OWN`. A key's stored version and `pattern` determine its hit payload.
@@ -7557,6 +7589,13 @@ fn releasable_stop_fixture(
 #[test]
 fn stop_recovers_a_backspace_state_path_that_start_refuses() {
     stop_recovers_a_state_path_that_start_refuses("s\u{8}");
+}
+
+#[test]
+fn stop_recovers_noncharacter_state_paths_that_start_refuses() {
+    for leaf in ["s\u{fdd0}", "s\u{fffe}"] {
+        stop_recovers_a_state_path_that_start_refuses(leaf);
+    }
 }
 
 fn stop_recovers_a_state_path_that_start_refuses(leaf: &str) {

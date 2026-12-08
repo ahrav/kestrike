@@ -1281,6 +1281,13 @@ fn the_usage_text_says_stop_can_recover_state_paths_with_control_characters() {
 }
 
 #[test]
+fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
+    assert!(
+        USAGE.contains("Commands other than stop refuse Unicode noncharacters in the state path.")
+    );
+}
+
+#[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
         USAGE.contains("The owner runs from the kestrike test build under a fixture authority")
