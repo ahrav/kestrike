@@ -25,8 +25,9 @@ case $EVIDENCE in
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
-# `plants-due` reads Git and the plant store alone, so it runs where no toolchain is pinned; every other lane and
-# the usage line need STABLE.
+# `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
+# It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
+# lane and the usage line read STABLE.
 [ "${1:-}" = plants-due ] || STABLE_CARGO=(cargo "+$STABLE")
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
@@ -2655,20 +2656,25 @@ plants() {
 # proof by test ID, and the runner reruns it in its record's `target`, else in the library: the proof's file is the one that
 # `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from that target's root, through
 # each `mod` declaration and each `#[path]`, as the compiler looks a module up. A record without a `target` walks
-# from the library's and the binary's roots. The root of a record's `target` is the `path` of the `[[test]]`
-# table of that name in the crate's manifest, read in Git's spelling of the path, or for a table without `path`
-# the one of `tests/<target>.rs` and `tests/<target>/main.rs` that is a file. The rule reads a table's `name`
-# when the stripped line exactly matches `name = ` followed by `json.dumps(target)`, as
-# `name = "net_unit"`, and its `path` where it is a basic string alone on its line behind a bare or quoted key.
-# A changed root file of a
-# record's `target` makes its plant due, and so does a table of that target whose stripped lines, full-line
-# comments and blank lines apart, differ between the merge base's manifest and the checkout's. Where the rule
-# finds no such table in the merge base or in the checkout, cannot read the table's `path`, or finds no regular file at
-# the root, a link there counting as none, every change under the crate makes that plant due, and the line says that the
-# table cannot be read. If the walk cannot resolve the proof in a tree, `place` returns `None` for that tree's
+# from the library's and the binary's roots. The root of a record's `target` is the one Cargo names: the tool
+# `plant-runner roots` (scripts/tool.sh) starts `cargo metadata --no-deps` on the tree's manifest, with the Cargo
+# of the toolchain STABLE names, and prints each test
+# target of the crate with its root, in Git's spelling of the path, and whether the walk starts there: the root
+# is a regular file inside the tree whose path resolves to itself. A changed
+# root of a record's `target` makes its plant due, under the name Cargo gives it in the merge base as under the
+# one it gives it in the checkout, and so does a change of the crate's manifest, which covers every key of a
+# target's table. Where the walk starts at the root in one tree alone or in
+# neither, every change under the crate makes that plant due, and the line says that Cargo names no root file:
+# Cargo refused the merge base's manifest or listed other test targets alone,
+# or the root is a link, lies behind one, lies outside the tree, or is a directory or absent. Where the tool
+# gives no answer for the checkout, as with STABLE unset, a launcher or a Cargo that failed to start or a
+# manifest Cargo refused, every changed path makes each plant with a `target` due. For a record whose
+# walk starts at its target's root, the walk uses that root alone and reads files of the tree; a walk from the
+# library's roots reads files of the crate, and a fault in the lookup of those roots
+# ends the run for a record that walks from them. If the walk cannot resolve the proof in a tree, `place`
+# returns `None` for that tree's
 # proof file. A record with a `target` whose proof the walk resolves in neither tree is due for every change
-# under the crate. Changes to `files`, the plant directory, the target root, or the target table can still make the
-# plant due. The walk follows the first route to the proof's module regardless of `cfg` conditions. A change to a
+# under the crate. The walk follows the first route to the proof's module regardless of `cfg` conditions. A change to a
 # file on an alternate `cfg_attr` route makes the plant due only if another selection rule matches. For a test
 # supplied through `include!`, the walk identifies the including module's file as the proof file. The lane
 # extracts the merge base's links only within the crate's `src`. Where the change touches
@@ -2678,16 +2684,19 @@ plants() {
 # or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
 # A moved file counts under both of its names.
 plants_due() {
-  local base=${1:-origin/main}
+  local base=${1:-origin/main} cargo
   git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
     || { echo "plants-due: $base names no commit" >&2; exit 2; }
-  python3 - "$base" "${PLANTS_STORE_FILES[@]}" <<'PY'
-import importlib.util, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile
+  # The Cargo that names the roots is the pinned toolchain's, by the path rustup gives for STABLE. With STABLE
+  # unset, or where rustup gives no such path, the path is empty and the tool answers for neither tree.
+  cargo=$(rustup which --toolchain "${STABLE:-}" cargo 2> /dev/null) || cargo=
+  python3 - "$base" "$cargo" "${PLANTS_STORE_FILES[@]}" <<'PY'
+import importlib.util, io, json, os, shlex, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
-base, store_wide = sys.argv[1], sys.argv[2:]
-changed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
-                         capture_output=True, text=True, check=True).stdout.split("\0")[:-1]
+base, cargo, store_wide = sys.argv[1], sys.argv[2], sys.argv[3:]
+changed = [os.fsdecode(path) for path in subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
+                                                        capture_output=True, check=True).stdout.split(b"\0")[:-1]]
 root = Path("verification/plants")
 store = {}
 for path in sorted(root.glob("*/plant.json")):
@@ -2703,27 +2712,25 @@ spec.loader.exec_module(receipts)
 top, library = receipts.ROOT.resolve(), "crates/kestrike"
 
 
-def place(plant, tree):
-    """The proof's file in `tree`, and for a record with a `target` its root in `tree` and its `[[test]]` table's lines."""
-    target, manifest, root, table, held = plant.get("target"), tree / library / "Cargo.toml", None, None, None
+def named(tree):
+    """Each test target of the crate in `tree` as Cargo names it, from the tool: its root and whether the walk starts there."""
+    told = subprocess.run(["bash", "scripts/tool.sh", "plant-runner", "roots", f"--cargo={cargo}", str(tree), library],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, check=False)
+    return json.loads(told.stdout) if told.returncode == 0 else None
+
+
+def place(plant, tree, roots):
+    """The proof's file in `tree`, and for a record with a `target` its root in `tree` and whether the walk starts there."""
+    target, held = plant.get("target"), None
+    root, sound = (roots or {}).get(target, (None, None if roots is None else False)) if isinstance(target, str) else (None, False)
     try:
-        text = manifest.read_text(encoding="utf-8", errors="replace") if isinstance(target, str) and manifest.is_file() else ""
-        tables = ([line.strip() for line in block.split("\n") if line.strip() and not line.lstrip().startswith("#")]
-                  for block in re.split(r"^[ \t]*\[", text, flags=re.M) if block.startswith("[test]]"))
-        table = next((lines for lines in tables if f"name = {json.dumps(target)}" in lines), None)
-        paths = [line.partition("=")[2].strip() for line in table or () if re.match(r"""["']?path["']?\s*=""", line)]
-        named = [found for found in [json.loads(paths[0])] if isinstance(found, str)] if paths else [] if any(line[:1] in "\"'" for line in table or ()) else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
-        roots = [path for found in named if (tree / (path := os.path.normpath(f"{library}/{found}"))).is_file() and not (tree / path).is_symlink()]
-        root = roots[0] if table and len(paths) < 2 and len(roots) == 1 else None
-    except (receipts.Unreadable, OSError, ValueError, RecursionError): pass
-    try:
-        held = next((walked for source in ([tree / root] if root else receipts.target_roots(tree / library))
-                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree / library))), None)
+        held = next((walked for source in ([tree / root] if sound else receipts.target_roots(tree / library))
+                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree if sound else tree / library))), None)
     except receipts.Unreadable: pass
-    return held and held[0].relative_to(tree).as_posix(), root, table
+    return held and held[0].relative_to(tree).as_posix(), root, sound
 
 
-proofs = {name: [place(plant, top)] for name, plant in store.items()}
+proofs = {name: [place(plant, top, roots)] for roots in [named(top)] for name, plant in store.items()}
 # The merge-base walk can locate a proof whose file was deleted or whose module declaration changed. For changes
 # under `library`, compare each proof's place with its place at the merge base. `moved` also flags a `target` that lacks a root.
 moved = {}
@@ -2734,14 +2741,13 @@ if any(path.startswith(f"{library}/") for path in changed):
         if packed.returncode == 0:
             with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as tree:
                 tree.extractall(before, [entry for entry in tree if not entry.issym() or entry.name.startswith(f"{library}/src/")], **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        roots = named(Path(before).resolve())
         for name, plant in store.items():
-            was, now = place(plant, Path(before).resolve()), proofs[name][0]
-            if plant.get("target") is not None and not (was[1] and now[1]):
-                moved[name] = f"the manifest's table of the test target {plant['target']} cannot be read"
+            was, now = place(plant, Path(before).resolve(), roots), proofs[name][0]
+            if plant.get("target") is not None and not (was[2] and now[2]):
+                moved[name] = f"Cargo names no root file for the test target {json.dumps(plant['target'])}"
             elif was[0] != now[0] or plant.get("target") is not None and not now[0]:
                 moved[name] = f"the proof's file was {was[0] or 'none'} and is {now[0] or 'none'}"
-            elif was != now:
-                moved[name] = f"the manifest's table of the test target {plant['target']} changed"
             proofs[name].append(was)
 whole, due = [], {}
 for path in changed:
@@ -2754,7 +2760,7 @@ for path in changed:
     elif parts[:2] == root.parts and (Path(path).exists() or (root / parts[2]).is_dir()):
         whole.append(path)
     for name, plant in store.items():
-        if path in plant["files"] or any(path in found[:2] for found in proofs[name]):
+        if path in plant["files"] or any(path in found[:2] for found in proofs[name]) or plant.get("target") is not None and (path == f"{library}/Cargo.toml" or proofs[name][0][2] is None):
             due.setdefault(name, []).append(path)
 for name, change in moved.items():
     due.setdefault(name, [change])
