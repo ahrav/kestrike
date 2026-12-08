@@ -308,6 +308,11 @@ fn load_and_read_object_read_each_document_as_the_parse_classes_it() {
             .as_deref(),
         Some(SHA256_OBJECT)
     );
+    fs::write(&path, b"one").expect("the file changes");
+    assert_eq!(
+        slashed.sha256_file(&path).expect("no refusal").as_deref(),
+        Some(SHA256_OBJECT)
+    );
     for given in [scratch.0.to_str().expect("a UTF-8 path"), "/dev/null"] {
         assert_eq!(
             line(&load(&Text::from(given)).expect_err(given)),

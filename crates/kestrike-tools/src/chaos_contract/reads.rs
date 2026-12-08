@@ -1,6 +1,8 @@
 //! The validator's reads: [`Files`] reads each path once for the life of a check, under
-//! [`EVIDENCE_BOUND`], and answers its digests, its mode and its JSON object; [`load`] follows links and
-//! reads under [`LEDGER_BOUND`]; [`git`] starts one Git child.
+//! [`EVIDENCE_BOUND`], and answers its digests and its mode from that read; its JSON object comes from
+//! that read or, after a digest ask, from a second read whose SHA-256 equals the first's. [`load`]
+//! follows links and reads under [`LEDGER_BOUND`]; [`git`] refuses an embedded NUL before it attempts
+//! to start one Git child.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as Slot;
