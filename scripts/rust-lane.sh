@@ -179,14 +179,17 @@ stop_group() {
 # keeps the number from reuse. `drain_group` takes its cutoff before its first process-table scan, as `stop_group`
 # takes its own, and publishes it in REAPED for a stop of the same leader. Before each signal, `drain_group`
 # requires an empty read of `/proc/$leader/stat` and a process whose group and session IDs equal `$leader` and
-# whose start time is at or before the cutoff. The first turn scans the process table and lists in `members` every
-# record that matches. Each later turn reads the listed records and keeps those that still match. A turn that finds
-# no listed record matching scans the table again, and a scan that finds no match ends the drain before its next
-# signal attempt. The scan misses a live group whose members all started after the cutoff, and the kernel can reuse
-# the number between a scan and the `kill` behind it. Where `/proc` does not show this shell under its own ID, or
-# cannot be read, `drain_group` prints a line and sends no signal.
+# whose start time is at or before the cutoff. A table scan reads each entry that `/proc/[0-9]*/stat` names, and a
+# drain makes up to 302 turns, so a turn scans the table only when `members` lists no record that still matches. A
+# scan lists every matching record, and the next scan runs when all listed records fail the match. A turn reads the
+# listed records from the front, drops each that fails the match and stops at the first that matches; the turn's
+# signal follows that read. After a table scan, the turn reads the records it listed in the same way, and a turn
+# that finds no match there ends the drain before its next signal attempt. The scan misses a live group whose
+# members all started after the cutoff, and the kernel can reuse the number between the read of a matching record
+# and the `kill` behind it. Where `/proc` does not show this shell under its own ID, or cannot be read,
+# `drain_group` prints a line and sends no signal.
 drain_group() {
-  local leader=$1 waited=0 now record='' entry fields pass matched members=() IFS=' '
+  local leader=$1 waited=0 now record='' index fields pass held matched members=() IFS=' '
   read -r -d '' record 2>/dev/null < /proc/self/stat || true
   if [ "${record%% *}" != "$BASHPID" ]; then
     echo "drain_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
@@ -198,24 +201,29 @@ drain_group() {
   [[ $now =~ ^[0-9]+$ ]] || now=''
   REAPED=$leader:$now
   while :; do
+    held=''
     record=''
     read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
     [ -z "$record" ] || break
-    for pass in listed table; do
+    for pass in listed table listed; do
       [ "$pass" = listed ] || members=(/proc/[0-9]*/stat)
       matched=()
-      for entry in "${members[@]}"; do
+      for index in "${!members[@]}"; do
         record=''
-        read -r -d '' record < "$entry" || true
+        read -r -d '' record < "${members[index]}" || true
         fields=(${record##*) })
         if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$now" ]; then
-          matched+=("$entry")
+          if [ "$pass" = listed ]; then
+            held=1
+            members=("${members[@]:index}")
+            break 2
+          fi
+          matched+=("${members[index]}")
         fi
       done 2>/dev/null
       members=("${matched[@]}")
-      [ "${#members[@]}" -eq 0 ] || break
     done
-    [ "${#members[@]}" -gt 0 ] || break
+    [ -n "$held" ] || break
     if [ "$waited" -eq 0 ]; then
       kill -TERM -- "-$leader" 2>/dev/null || true
     elif [ "$waited" -gt 300 ]; then
