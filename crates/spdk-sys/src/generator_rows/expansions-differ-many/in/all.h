@@ -1,0 +1,13 @@
+#define WANT_A 1
+#define WANT_B 1
+#define WANT_C 1
+#define WANT_D 1
+#define WANT_E 1
+#define WANT_F 1
+#define WANT_G 1
+#define WANT_H 1
+#define WANT_I 1
+#define WANT_J 1
+#define WANT_K 1
+#define WANT_L 1
+#define DROP 3
