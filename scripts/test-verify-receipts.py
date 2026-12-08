@@ -52,6 +52,21 @@ INVENTORY = select.load_inventory(select.INVENTORY)
 WORKFLOW = verify.WORKFLOW.read_text()
 JOBS = verify.workflow_jobs(WORKFLOW)
 REVISION = "0123456789abcdef0123456789abcdef01234567"
+SCAN_TOOL = read_json(ROOT / "scripts/scan-tool-fixtures/tag-compare.json")
+
+
+def recorded_tool(tool, words, accepted=(0,)):
+    """Stand in for `verify.tool_document` with `SCAN_TOOL`: `derive` by the evidence directory's name, its receipt's
+    inputs digested from the files now, and `callers-gaps` by the digest of `exit.txt` and `callers.txt`."""
+    evidence = Path(words[1].split("=", 1)[1])
+    if words[0] == "callers-gaps":
+        return 0, SCAN_TOOL["callers-gaps"][hashlib.sha256(b"\0".join((evidence / name).read_bytes() if (evidence / name).is_file() else b"-" for name in ("exit.txt", "callers.txt"))).hexdigest()]
+    inputs = {name: verify.sha256(evidence / name) for name in verify.LANE_EVIDENCE["tag-compare-aarch64"] if (evidence / name).is_file()}
+    inputs.update({str(path.relative_to(ROOT)): verify.sha256(path) for path in (*verify.COMMITTED, *verify.checker_inputs("tag-compare-aarch64"))})
+    return 0, {**SCAN_TOOL["derive"][evidence.name], "receipt": {**SCAN_TOOL["derive"][evidence.name]["receipt"], "inputs": inputs}}
+
+
+verify.tool_document = recorded_tool
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
@@ -2183,8 +2198,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertIn("uncovered-lane", self.codes(report))
 
     def tag_compare_evidence(self, name, decision, control, built=REVISION, callers_ran=True):
-        """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built` and judged at
-        `REVISION` into its report and receipt, with the declared callers' run recorded when `callers_ran`."""
+        """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built`, with the report and
+        receipt `verify.tool_document` derives at `REVISION` and the declared callers' run when `callers_ran`."""
         evidence = self.dir / name
         evidence.mkdir()
         fixtures = ROOT / "verification/tag-compare/fixtures"
@@ -2194,50 +2209,35 @@ class VerifyReceipts(unittest.TestCase):
                  for site, listing in (("tag-decision", decision), ("early-return-control", control))}
         (evidence / "extents.json").write_text(json.dumps({"machine": "aarch64", "sha256": "d" * 64, "sites": sites}))
         (evidence / "identity.json").write_text(json.dumps({
-            "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64,
-            "profile": "release", "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false",
-            "codegen_units": "16",
+            "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64, "profile": "release",
+            "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false", "codegen_units": "16",
             "profile_env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false"},
-            "rustflags": "-C symbol-mangling-version=v0",
-            "target_features": ["neon"], "native_build": ["- pin"]}))
+            "rustflags": "-C symbol-mangling-version=v0", "target_features": ["neon"], "native_build": ["- pin"]}))
         (evidence / "pins.txt").write_text("- pin\n")
         if callers_ran:
             callers = read_json(verify.CHECKER_JOBS["tag-compare-aarch64"])["callers"]
-            (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers)
-                                                  + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
+            (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
             (evidence / "exit.txt").write_text("0\n")
-        subprocess.run([sys.executable, str(ROOT / "scripts/scan-tag-compare.py"), "judge", "--evidence", str(evidence),
-                        "--revision", REVISION], capture_output=True, check=False)
+        derive = ["derive", f"--evidence={evidence}", f"--revision={REVISION}"]
+        (evidence / "report.json").write_text(json.dumps(verify.tool_document("scan-tag-compare", derive)[1]["report"], indent=2, sort_keys=True) + "\n")
+        (evidence / "receipt.json").write_text(json.dumps(verify.tool_document("scan-tag-compare", derive)[1]["receipt"], indent=2, sort_keys=True) + "\n")
         return evidence
 
     def test_a_tag_compare_receipt_credits_its_own_architecture_only_with_the_control_flagged(self):
         evidence = self.tag_compare_evidence("tag", "aarch64-decision", "aarch64-early-return")
         credit = ("credit", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence), "--revision", REVISION)
-        code, report = self.run_script(*credit, "--job", "tag-compare-aarch64")
+        code, report = credit_in_process(*credit, "--job", "tag-compare-aarch64")
         self.assertEqual((code, report["obligations"], report["refusals"]), (0, ["tag-compare-control-flow-aarch64"], []))
-        code, report = self.run_script(*credit, "--job", "tag-compare-x86-64")
-        self.assertEqual(code, 1)
-        self.assertIn("unbound-lane", self.codes(report))
-        unflagged = self.tag_compare_evidence("unflagged", "aarch64-decision", "aarch64-decision")
-        code, report = self.run_script("credit", "--receipt", str(unflagged / "receipt.json"), "--evidence", str(unflagged),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("selection-refused", self.codes(report))
-        unfolded = self.tag_compare_evidence("unfolded", "aarch64-unfolded", "aarch64-early-return")
-        code, report = self.run_script("credit", "--receipt", str(unfolded / "receipt.json"), "--evidence", str(unfolded),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("selection-refused", self.codes(report))
-        stale = self.tag_compare_evidence("stale", "aarch64-decision", "aarch64-early-return", built="0" * 40)
-        code, report = self.run_script("credit", "--receipt", str(stale / "receipt.json"), "--evidence", str(stale),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual((code, report["obligations"]), (1, ["tag-compare-control-flow-aarch64"]))
-        self.assertIn("tool-failure", self.codes(report))
-        unrun = self.tag_compare_evidence("unrun", "aarch64-decision", "aarch64-early-return", callers_ran=False)
-        code, report = self.run_script("credit", "--receipt", str(unrun / "receipt.json"), "--evidence", str(unrun),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("tool-failure", self.codes(report))
+        code, report = credit_in_process(*credit, "--job", "tag-compare-x86-64")
+        self.assertEqual((code, "unbound-lane" in self.codes(report)), (1, True))
+        for name, decision, control, built, ran, refusal in (
+                ("unflagged", "aarch64-decision", "aarch64-decision", REVISION, True, "selection-refused"),
+                ("unfolded", "aarch64-unfolded", "aarch64-early-return", REVISION, True, "selection-refused"),
+                ("stale", "aarch64-decision", "aarch64-early-return", "0" * 40, True, "tool-failure"),
+                ("unrun", "aarch64-decision", "aarch64-early-return", REVISION, False, "tool-failure")):
+            evidence = self.tag_compare_evidence(name, decision, control, built=built, callers_ran=ran)
+            code, report = credit_in_process("credit", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence), "--revision", REVISION, "--job", "tag-compare-aarch64")
+            self.assertEqual((code, report["obligations"], refusal in self.codes(report)), (1, ["tag-compare-control-flow-aarch64"], True), name)
         self.assertIn("no recorded callers' run", json.dumps(report["refusals"]))
 
     def test_an_empty_catalog_or_a_lane_without_records_is_refused(self):
@@ -3214,14 +3214,13 @@ class CheckerRejudge(unittest.TestCase):
         return next(entry for entry in entries if entry["lane"] == name)
 
     def test_a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target(self):
-        """Each checker judge and the tag-compare scan write report.json and receipt.json through hit-gate.py's
+        """Each checker judge writes report.json and receipt.json through hit-gate.py's
         write_receipt, so a link planted at either name in a reused evidence directory refuses the write and keeps the
         file it names."""
         flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
                  "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
                  "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
-                       "scan-tag-compare"):
+        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):
                     evidence, target = self.root / f"{script}-{name}", self.root / f"{script}-{name}.target"

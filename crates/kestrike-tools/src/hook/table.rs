@@ -246,7 +246,7 @@ pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`] and [`INTAKE_PREFIX`].
-const SELECTION_INPUTS: [&str; 16] = [
+const SELECTION_INPUTS: [&str; 15] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -257,7 +257,6 @@ const SELECTION_INPUTS: [&str; 16] = [
     "scripts/verify-receipts.py",
     "scripts/test-verify-receipts.py",
     "scripts/run-receipt-selftests.py",
-    "scripts/scan-tag-compare.py",
     "scripts/classify-atomics.py",
     "verification/atomics/census.json",
     "tla/check.py",
