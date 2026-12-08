@@ -3,24 +3,17 @@
 //! directory.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::Path;
 
 use super::shared::{
     READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json, same_json,
 };
-use super::test_support::{ascii_or_utf8, field, items, object, recorded_rows};
+use super::test_support::{args, ascii_or_utf8, case, field, items, object, recorded_rows};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
-
-fn args(row: &Value) -> &[Value] {
-    items(field(row, "args"))
-}
-
-fn case(row: &Value) -> &str {
-    ascii_or_utf8(field(row, "case"))
-}
 
 fn returned(row: &Value) -> Option<&Value> {
     object(row).get("returned")
@@ -181,6 +174,8 @@ fn a_file_over_the_read_limit_is_a_crash_and_one_at_the_limit_is_decoded() {
     let path = scratch.0.join("sparse.json");
     let file = File::create(&path).unwrap();
     let prefix = format!("unreadable {}: ", path.display());
+    let longest = usize::try_from(READ_LIMIT + 1).unwrap();
+    crate::fixtures::fits(longest).expect("RLIMIT_FSIZE admits a file one byte over the limit");
     file.set_len(READ_LIMIT).unwrap();
     let at_limit = sentence(read_json(&path));
     assert_eq!(at_limit, format!("{prefix}expected a value at byte 0"));
@@ -282,6 +277,98 @@ fn a_relative_path_is_spelled_as_pathlib_spells_it() {
         ("///x", "/x"),
     ] {
         let spelled = super::shared::spelled(Path::new(given));
-        assert_eq!(spelled, Path::new(opened), "{given:?}");
+        assert_eq!(
+            spelled.as_os_str().as_bytes(),
+            opened.as_bytes(),
+            "{given:?}"
+        );
     }
+}
+
+#[test]
+fn the_readers_stop_one_byte_past_the_limit() {
+    use std::io::Seek;
+    let scratch = Scratch::new("read-stop");
+    let path = scratch.0.join("six");
+    fs::write(&path, "abcdef").unwrap();
+    let mut file = File::open(&path).unwrap();
+    assert_eq!(super::shared::read_at_most(&file, 2).unwrap(), None);
+    assert_eq!(file.stream_position().unwrap(), 3);
+    let mut file = File::open(&path).unwrap();
+    assert_eq!(
+        super::shared::read_at_most(&file, 6).unwrap(),
+        Some(b"abcdef".to_vec())
+    );
+    assert_eq!(file.stream_position().unwrap(), 6);
+}
+
+#[test]
+fn a_buffer_that_finds_no_room_is_a_crash_and_a_system_refusal() {
+    let scratch = Scratch::new("read-room");
+    let path = scratch.0.join("wide.json");
+    fs::write(&path, format!("\"{}\"", "a".repeat(1 << 20))).unwrap();
+    let read = crate::heap::limited(1 << 18, || read_json(&path));
+    let reason = sentence(read);
+    let prefix = format!("unreadable {}: ", path.display());
+    assert!(reason.starts_with(&prefix), "{reason}");
+    assert!(
+        reason.ends_with("more bytes do not fit in memory"),
+        "{reason}"
+    );
+    let file = File::open(&path).unwrap();
+    let bounded = crate::heap::limited(1 << 18, || bounded_read(file, 1 << 21));
+    let Err(Unread::System(text)) = bounded else {
+        panic!("a system refusal: {bounded:?}")
+    };
+    assert!(text.ends_with("more bytes do not fit in memory"), "{text}");
+}
+
+#[test]
+fn a_read_that_fails_is_the_systems_error() {
+    let scratch = Scratch::new("read-fails");
+    let path = scratch.0.join("three");
+    fs::write(&path, "abc").unwrap();
+    let file = OpenOptions::new().write(true).open(&path).unwrap();
+    let bad = format!("[Errno {}] Bad file descriptor", libc::EBADF);
+    assert_eq!(bounded_read(file, 3), Err(Unread::System(bad)));
+    let nul = scratch.0.join("a\0b");
+    let reason = sentence(read_json(&nul));
+    let shown = Text::from_os(nul.as_os_str());
+    let named = format!("unreadable {shown}: file name contained an unexpected NUL byte: ");
+    assert!(reason.starts_with(&named), "{reason}");
+}
+
+#[test]
+fn a_failed_close_outranks_every_outcome_but_a_directorys() {
+    use super::shared::{Unclosed, closed_over, settled};
+    use std::io;
+    let os = |code| io::Error::from_raw_os_error(code);
+    let directory = settled::<()>(Err(os(libc::EISDIR)), Err(os(libc::EIO)));
+    assert!(
+        matches!(directory, Err(Unclosed::Directory(error)) if error.raw_os_error() == Some(libc::EISDIR))
+    );
+    let read = settled::<()>(Err(os(libc::ENXIO)), Err(os(libc::EIO)));
+    assert!(
+        matches!(read, Err(Unclosed::Failed(error)) if error.raw_os_error() == Some(libc::EIO))
+    );
+    let read = settled::<()>(Err(os(libc::ENXIO)), Ok(()));
+    assert!(
+        matches!(read, Err(Unclosed::Failed(error)) if error.raw_os_error() == Some(libc::ENXIO))
+    );
+    let closing = settled(Ok(7), Err(os(libc::EIO)));
+    assert!(
+        matches!(closing, Err(Unclosed::Failed(error)) if error.raw_os_error() == Some(libc::EIO))
+    );
+    assert!(matches!(settled(Ok(7), Ok(())), Ok(7)));
+    let eio = format!("[Errno {}] Input/output error", libc::EIO);
+    let refused = Err::<(), _>(Unread::Refused("it is no regular file".into()));
+    assert_eq!(
+        closed_over(refused.clone(), Err(os(libc::EIO))),
+        Err(Unread::System(eio.clone()))
+    );
+    assert_eq!(
+        closed_over(Ok(7), Err(os(libc::EIO))),
+        Err(Unread::System(eio))
+    );
+    assert_eq!(closed_over(refused.clone(), Ok(())), refused);
 }

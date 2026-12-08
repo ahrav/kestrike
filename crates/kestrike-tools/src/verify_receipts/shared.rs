@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
+use crate::text::is_space;
 use crate::{paths, python};
 
 pub const READ_LIMIT: u64 = 1 << 30;
@@ -78,12 +79,52 @@ fn system(error: &io::Error, name: Option<&str>) -> String {
     text
 }
 
-fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    let most = limit.saturating_add(1);
-    let size = file.metadata().map_or(0, |info| info.len()).min(most);
-    let mut data = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-    Read::take(&mut file, most).read_to_end(&mut data)?;
-    Ok((data.len() as u64 <= limit).then_some(data))
+pub(super) fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut input = Read::take(&mut file, limit.saturating_add(1));
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 1 << 16];
+    loop {
+        let count = match input.read(&mut chunk) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if count == 0 {
+            return Ok(Some(data));
+        }
+        if data.len() as u64 + count as u64 > limit {
+            return Ok(None);
+        }
+        data.try_reserve(count).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                format!("{count} more bytes do not fit in memory"),
+            )
+        })?;
+        data.extend_from_slice(&chunk[..count]);
+    }
+}
+
+pub(super) enum Unclosed {
+    Directory(io::Error),
+    Failed(io::Error),
+}
+
+pub(super) fn settled<T>(read: io::Result<T>, closed: io::Result<()>) -> Result<T, Unclosed> {
+    match (read, closed) {
+        (Err(error), _) if error.raw_os_error() == Some(libc::EISDIR) => {
+            Err(Unclosed::Directory(error))
+        }
+        (_, Err(error)) => Err(Unclosed::Failed(error)),
+        (read, Ok(())) => read.map_err(Unclosed::Failed),
+    }
+}
+
+pub(super) fn closed_over<T>(
+    outcome: Result<T, Unread>,
+    closed: io::Result<()>,
+) -> Result<T, Unread> {
+    closed.map_err(|error| Unread::System(system(&error, None)))?;
+    outcome
 }
 
 /// `depth` counts a scalar as 0, an empty container as 1, and a nonempty container as one plus its
@@ -131,16 +172,12 @@ pub fn read_json(path: &Path) -> Result<Value, Crash> {
     let named = |error: &io::Error| crash(&system(error, Some(&name)));
     let file = File::open(&opened).map_err(|error| named(&error))?;
     let read = read_at_most(&file, READ_LIMIT);
-    let closed = close(file);
-    if let Err(error) = &read
-        && error.raw_os_error() == Some(libc::EISDIR)
-    {
-        return Err(named(error));
-    }
-    closed.map_err(|error| crash(&system(&error, None)))?;
-    let bytes = read
-        .map_err(|error| crash(&system(&error, None)))?
-        .ok_or_else(|| crash(&format!("it holds more than {READ_LIMIT} bytes")))?;
+    let bytes = match settled(read, close(file)) {
+        Err(Unclosed::Directory(error)) => return Err(named(&error)),
+        Err(Unclosed::Failed(error)) => return Err(crash(&system(&error, None))),
+        Ok(bytes) => bytes,
+    };
+    let bytes = bytes.ok_or_else(|| crash(&format!("it holds more than {READ_LIMIT} bytes")))?;
     let text = str::from_utf8(&bytes).map_err(|error| crash(&error.to_string()))?;
     let value = json::try_parse(text)
         .map_err(|unfit| crash(&unfit.to_string()))?
@@ -173,14 +210,14 @@ pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
             Ok(Some(data)) => Ok(data),
         },
     };
-    close(file).map_err(|error| Unread::System(system(&error, None)))?;
-    outcome
+    let closed = close(file);
+    closed_over(outcome, closed)
 }
 
 /// `nonblank` holds for a string that keeps a code point when [`Text::strip`] removes Python's
 /// whitespace from both ends.
 pub fn nonblank(value: &Value) -> bool {
-    matches!(value, Value::String(text) if !text.strip().is_empty())
+    matches!(value, Value::String(text) if text.code_points().any(|code| !is_space(code)))
 }
 
 pub fn positive(value: &Value) -> bool {

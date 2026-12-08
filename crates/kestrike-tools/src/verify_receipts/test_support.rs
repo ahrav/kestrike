@@ -67,3 +67,11 @@ pub(super) fn recorded_rows(function: &str) -> Vec<&'static Value> {
         .filter(|row| ascii_or_utf8(field(row, "fn")) == function)
         .collect()
 }
+
+pub(super) fn args(row: &Value) -> &[Value] {
+    items(field(row, "args"))
+}
+
+pub(super) fn case(row: &Value) -> &str {
+    ascii_or_utf8(field(row, "case"))
+}

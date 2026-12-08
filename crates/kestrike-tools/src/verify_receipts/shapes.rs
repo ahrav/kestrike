@@ -54,8 +54,16 @@ pub fn check_shape(record: &Value, fuzz: &[Text]) -> Option<&'static str> {
     let Value::Object(record) = record else {
         return Some(NEEDS_FIELDS);
     };
-    let fields: Option<Vec<&Value>> = FIELDS.iter().map(|name| record.get(name)).collect();
-    let Some(&[id, property, transition, invariant, job, tests, controls, _]) = fields.as_deref()
+    let [
+        Some(id),
+        Some(property),
+        Some(transition),
+        Some(invariant),
+        Some(job),
+        Some(tests),
+        Some(controls),
+        Some(_),
+    ] = FIELDS.map(|name| record.get(name))
     else {
         return Some(NEEDS_FIELDS);
     };
@@ -138,7 +146,8 @@ pub struct Expected<'a> {
 
 /// `identity_gap` reports a host run when `receipt` contains `host`. Otherwise it reports the first
 /// of the receipt's revision, run and attempt that is empty by Python's truth or whose text by
-/// [`python::str_of`] differs from the text of the `expected` one.
+/// Python's `str` differs from the text of the `expected` one: a string is its own text and any
+/// other value is its [`python::repr_3_9`].
 ///
 /// # Errors
 ///
@@ -148,7 +157,7 @@ pub fn identity_gap(receipt: &Object, expected: Expected<'_>) -> Result<Option<S
     if let Some(host) = receipt.get("host") {
         return Ok(Some(format!(
             "the receipt is of the host run {}; the aggregate credits a receipt of the workflow's run alone",
-            python::repr(dict_of(host).get("QUINT_HOST_RUN").unwrap_or(&Value::Null))
+            python::repr_3_9(dict_of(host).get("QUINT_HOST_RUN").unwrap_or(&Value::Null))
         )));
     }
     let ci = match receipt.get("ci") {
@@ -171,16 +180,18 @@ pub fn identity_gap(receipt: &Object, expected: Expected<'_>) -> Result<Option<S
         ("run", member("GITHUB_RUN_ID"), expected.run),
         ("attempt", member("GITHUB_RUN_ATTEMPT"), expected.attempt),
     ];
+    let text_of = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        _ => Text::from(python::repr_3_9(value)),
+    };
     Ok(recorded
         .into_iter()
-        .find(|(_, value, wanted)| {
-            !python::truthy(value) || python::str_of(value) != python::str_of(wanted)
-        })
+        .find(|(_, value, wanted)| !python::truthy(value) || text_of(value) != text_of(wanted))
         .map(|(name, value, wanted)| {
             format!(
                 "the receipt records {name} {}, not the expected {}",
-                python::repr(value),
-                python::repr(wanted)
+                python::repr_3_9(value),
+                python::repr_3_9(wanted)
             )
         }))
 }

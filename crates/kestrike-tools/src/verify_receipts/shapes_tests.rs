@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 use super::shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
-use super::test_support::{SHAPES, ascii_or_utf8, field, items, object, recorded_rows};
+use super::test_support::{SHAPES, args, ascii_or_utf8, case, field, items, object, recorded_rows};
 use crate::control_text::recorded_tests::{Pinned, pinned_text};
 use crate::json::{Text, Value};
 use crate::paths::tests::Scratch;
@@ -14,14 +14,6 @@ use crate::python;
 
 fn recorded(name: &str) -> &'static Value {
     field(field(&SHAPES, "recorded"), name)
-}
-
-fn args(row: &Value) -> &[Value] {
-    items(field(row, "args"))
-}
-
-fn case(row: &Value) -> &str {
-    ascii_or_utf8(field(row, "case"))
 }
 
 fn sentence(row: &Value) -> Option<&str> {
@@ -34,7 +26,7 @@ fn sentence(row: &Value) -> Option<&str> {
 #[test]
 fn a_receipts_host_member_is_a_mapping_of_strings_beside_a_ci_of_nulls() {
     let rows = recorded_rows("receipt_shape_gap");
-    assert_eq!(rows.len(), 142);
+    assert_eq!(rows.len(), 145);
     for row in rows {
         let gap = receipt_shape_gap(&args(row)[0]);
         assert_eq!(gap.as_deref(), sentence(row), "{}", case(row));
@@ -49,9 +41,18 @@ fn a_record_is_refused_by_its_first_failing_rule() {
         .collect();
     assert_eq!(fuzz, [Text::from("fuzz-smoke"), Text::from("fuzz")]);
     let rows = recorded_rows("check_shape");
-    assert_eq!(rows.len(), 174);
+    assert_eq!(rows.len(), 180);
     for row in rows {
-        let gap = check_shape(&args(row)[0], &fuzz);
+        let lanes: Vec<Text> = object(row).get("fuzz").map_or_else(
+            || fuzz.clone(),
+            |lanes| {
+                items(lanes)
+                    .iter()
+                    .map(|lane| Text::from(ascii_or_utf8(lane)))
+                    .collect()
+            },
+        );
+        let gap = check_shape(&args(row)[0], &lanes);
         assert_eq!(gap, sentence(row), "{}", case(row));
     }
 }
@@ -59,7 +60,7 @@ fn a_record_is_refused_by_its_first_failing_rule() {
 #[test]
 fn a_lane_credits_only_under_the_complete_expected_identity() {
     let rows = recorded_rows("identity_gap");
-    assert_eq!(rows.len(), 80);
+    assert_eq!(rows.len(), 84);
     for row in rows {
         let [receipt, expected] = args(row) else {
             panic!("{}: a receipt and the expected identity", case(row))
