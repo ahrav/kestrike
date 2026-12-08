@@ -462,7 +462,8 @@ pub fn intake_judgment(
         });
     };
     let (rows, exclusions) = register_rows(directory, &mut refuse);
-    let records = records_of(catalog)?
+    let catalog_records = records_of(catalog)?;
+    let records = catalog_records
         .iter()
         .filter(|record| check_shape(record, fuzz).is_none())
         .filter_map(|record| match record {
