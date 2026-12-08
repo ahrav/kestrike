@@ -424,51 +424,55 @@ fn pair(result: &Value) -> (i32, String) {
     (number(&result[0]), string(&result[1]).to_owned())
 }
 
-/// `replay` runs each named row in a directory of its own and compares the sweep with the
-/// recording: the exit and the lines, the markers a row records, and the second sweep of a row
-/// that records one. `replay` requires the `.argv` files in `stand` to match the roles and
-/// arguments in `started` exactly.
 fn replay(names: &[&str]) {
     for row in rows(names) {
-        let name = string(field(&row, "name"));
         let place = Place::new();
         place.lay(&row);
-        let lock = object(&row).get("lock");
-        let _held = lock.map(|_| reserve_host(&place.at("custody")).unwrap().unwrap());
-        let (code, text) = place.swept(&row, &place.run(), place.heard(None));
-        let (markers, pids) = place.markers();
-        assert_eq!(
-            place.died(),
-            pids,
-            "{name}: each marker names its dead role's process"
-        );
-        let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
-        assert_eq!(got, pair(field(&row, "result")), "{name}");
-        let mut recorded: Vec<(String, Vec<String>)> = object(field(&row, "started"))
-            .iter()
-            .map(|(label, argv)| {
-                let argv = list(argv).iter().map(|word| string(word).to_owned());
-                (dotted(label.to_str().unwrap()), argv.collect())
-            })
+        replayed(&place, &row);
+    }
+}
+
+/// `replayed` sweeps the laid `row` in `place` and compares the sweep with the recording: the
+/// exit and the lines, the markers a row records, and the second sweep of a row that records
+/// one. `replayed` requires the `.argv` files in `stand` to match the roles and arguments in
+/// `started` exactly.
+fn replayed(place: &Place, row: &Value) {
+    let name = string(field(row, "name"));
+    let lock = object(row).get("lock");
+    let _held = lock.map(|_| reserve_host(&place.at("custody")).unwrap().unwrap());
+    let (code, text) = place.swept(row, &place.run(), place.heard(None));
+    let (markers, pids) = place.markers();
+    assert_eq!(
+        place.died(),
+        pids,
+        "{name}: each marker names its dead role's process"
+    );
+    let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
+    assert_eq!(got, pair(field(row, "result")), "{name}");
+    let mut recorded: Vec<(String, Vec<String>)> = object(field(row, "started"))
+        .iter()
+        .map(|(label, argv)| {
+            let argv = list(argv).iter().map(|word| string(word).to_owned());
+            (dotted(label.to_str().unwrap()), argv.collect())
+        })
+        .collect();
+    recorded.sort();
+    assert_eq!(place.started(&pids), recorded, "{name}");
+    for (label, _) in &recorded {
+        let held = fs::read_to_string(place.at("stand").join(format!("{label}.lock")));
+        assert_eq!(held.unwrap(), "1", "{name}: {label} holds the reservation");
+    }
+    if let Some(recorded) = object(row).get("markers") {
+        let recorded = object(recorded).iter();
+        let recorded: Vec<(String, String)> = recorded
+            .map(|(name, text)| (name.to_str().unwrap().to_owned(), string(text).to_owned()))
             .collect();
-        recorded.sort();
-        assert_eq!(place.started(&pids), recorded, "{name}");
-        for (label, _) in &recorded {
-            let held = fs::read_to_string(place.at("stand").join(format!("{label}.lock")));
-            assert_eq!(held.unwrap(), "1", "{name}: {label} holds the reservation");
-        }
-        if let Some(recorded) = object(&row).get("markers") {
-            let recorded = object(recorded).iter();
-            let recorded: Vec<(String, String)> = recorded
-                .map(|(name, text)| (name.to_str().unwrap().to_owned(), string(text).to_owned()))
-                .collect();
-            assert_eq!(markers, recorded, "{name}");
-        }
-        if let Some(again) = object(&row).get("again") {
-            let (code, text) = place.swept(&row, &place.run(), place.heard(None));
-            let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
-            assert_eq!(got, pair(again), "{name}, again");
-        }
+        assert_eq!(markers, recorded, "{name}");
+    }
+    if let Some(again) = object(row).get("again") {
+        let (code, text) = place.swept(row, &place.run(), place.heard(None));
+        let got = (i32::from(code.unwrap()), place.shown(&text, &pids));
+        assert_eq!(got, pair(again), "{name}, again");
     }
 }
 
@@ -517,9 +521,14 @@ fn a_role_that_exits_4_stops_its_group_and_every_later_role() {
     replay(&["role-held"]);
 }
 
+/// The second sweep takes the reservation the first one closed. The case runs in a test process
+/// of its own to isolate the reservation descriptor from a parallel test's child between its
+/// fork and its exec.
 #[test]
 fn a_dead_supervisor_leaves_its_marker_which_holds_the_next_sweep() {
-    replay(&["supervisor-dead"]);
+    let row = &rows(&["supervisor-dead"])[0];
+    let name = "a_dead_supervisor_leaves_its_marker_which_holds_the_next_sweep";
+    in_child(name, row, |place| replayed(place, row));
 }
 
 #[test]
@@ -671,18 +680,22 @@ fn a_start_that_fails_refuses_the_sweep_and_names_its_group() {
 /// The write of the owner's line fails while the client still runs. `client` is the client's
 /// plan, and the returned values are the exit, the lines and the markers.
 fn report_fails(client: &str) -> (u8, String, Vec<(String, String)>) {
+    let owner = r#"{"awaits": ["ena-pair/client"], "says": "owner\n"}"#;
+    reports_fail(owner, client, 1)
+}
+
+/// `reports_fail` sweeps the profile `ena-pair` with the plans `owner` and `client`, and the
+/// write call `fails_at`, counted from 0, returns `EPIPE`.
+fn reports_fail(owner: &str, client: &str, fails_at: usize) -> (u8, String, Vec<(String, String)>) {
     let place = Place::new();
-    let roles = format!(
-        r#"{{"ena-pair/owner": {{"awaits": ["ena-pair/client"], "says": "owner\n"}},
-            "ena-pair/client": {client}}}"#
-    );
+    let roles = format!(r#"{{"ena-pair/owner": {owner}, "ena-pair/client": {client}}}"#);
     let row = local(
         r#"{"KESTRIKE_HARDWARE_ROLES": "ena-pair/owner ena-pair/client", "KESTRIKE_EPISODE": "e1"}"#,
         r#"["ena-pair"]"#,
         &roles,
     );
     place.lay(&row);
-    let (code, text) = place.swept(&row, &place.run(), place.heard(Some(1)));
+    let (code, text) = place.swept(&row, &place.run(), place.heard(Some(fails_at)));
     let (markers, pids) = place.markers();
     assert_eq!(
         place.died(),
@@ -737,6 +750,26 @@ fn a_report_that_fails_beside_a_dead_supervisor_marks_it_and_names_it() {
         report_fails(r#"{"term": true, "dies": 9}"#),
         (4, lines, markers)
     );
+}
+
+#[test]
+fn a_report_that_fails_behind_a_reported_dead_supervisor_writes_its_marker_again() {
+    let custody = "unknown; its supervisor died by signal 9";
+    let lines = format!(
+        "{}- ena-pair/owner (episode e1): dying\n- ena-pair/owner: custody {custody} and its \
+         case's process group may still run\n- profile ena-pair {FAILED} {STOPPED}; custody stays \
+         with ['ena-pair/owner (custody {custody})']; contain the groups before releasing their \
+         memory\n",
+        bind()
+    );
+    let marker = format!(
+        "{{\"boot\": \"{{boot}}\", \"custody\": \"{custody}\", \"episode\": \"e1\", \"pgid\": null, \
+         \"profile\": \"ena-pair\", \"role\": \"owner\", \"supervisor\": {{pid}}}}\n"
+    );
+    let markers = vec![("supervisor-{pid}.json".to_owned(), marker)];
+    let owner = r#"{"awaits": ["ena-pair/client"], "says": "dying\n", "dies": 9}"#;
+    let client = r#"{"term": true, "exit": 5}"#;
+    assert_eq!(reports_fail(owner, client, 3), (4, lines, markers));
 }
 
 #[test]
