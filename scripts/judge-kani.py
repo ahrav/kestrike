@@ -384,7 +384,7 @@ TOOL, TOOL_SECONDS = ["bash", str(ROOT / "scripts/tool.sh")], 300
 def check_config(evidence):
     """Refuse the recorded cargo configuration unless `judge-genmc config` exits 0 with both streams empty; its exit 2 with one `judge-genmc: `
     line alone is its refusal. `bounded-start` ends its tool once its standard input closes, so the judge holds that pipe's write end."""
-    command = [*TOOL, "bounded-start", "--seconds", str(TOOL_SECONDS), "--bytes", "65536", "--", "judge-genmc", "config", "--evidence", str(evidence)]
+    command = [*TOOL, "bounded-start", "--seconds", str(TOOL_SECONDS), "--bytes", "65536", "--", "judge-genmc", "config", f"--evidence={evidence}"]
     read, write = os.pipe()
     try:
         child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

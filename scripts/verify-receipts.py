@@ -682,7 +682,7 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     environment names, a GitHub run and attempt or a host run.
     """
     if job == "genmc":
-        pair = genmc_json("derive", "--profile", module, "--evidence", str(evidence), "--revision", revision or "")
+        pair = genmc_json("derive", "--profile", module, f"--evidence={evidence}", "--revision", revision or "")
         if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
             raise Crash(f"judge-genmc derive printed {pair!r}, which is no report and receipt")
         return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
