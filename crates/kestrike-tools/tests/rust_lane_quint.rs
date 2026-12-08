@@ -337,6 +337,20 @@ fn a_directory_the_lane_cannot_remove_keeps_no_record_beside_it() {
 }
 
 #[test]
+fn a_join_removes_the_failure_of_an_earlier_single_run() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let evidence = lane.path("evidence");
+    directory(&evidence.join("shards"), 0o700);
+    written(&evidence.join("failure.txt"), "earlier\n");
+    let step = lane.run(quint(&lane, &root, &["quint", "join"]));
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), "judge\n");
+    assert!(absent(&evidence.join("failure.txt")));
+    assert_eq!(lane.read("evidence/exit.txt"), "0\n");
+}
+
+#[test]
 fn the_tools_build_starts_from_sources_the_commit_holds() {
     let refused = [
         "crates/kestrike-tools/src/extra.rs",
