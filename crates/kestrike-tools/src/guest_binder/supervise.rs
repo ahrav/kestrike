@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, PipeReader};
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -88,6 +88,10 @@ pub(super) struct Settings<'a> {
     pub(super) reader: &'a ReaderStart<'a>,
     pub(super) at_grace: &'a dyn Fn(&Interrupt),
     pub(super) stop: &'a StopGroup<'a>,
+    /// `left` checks the leader's state during the grace period after the console closes.
+    pub(super) left: &'a dyn Fn(u32, Duration) -> io::Result<Leader>,
+    /// `group` returns the process group ID that `getpgid(2)` reports for the PID.
+    pub(super) group: &'a dyn Fn(u32) -> io::Result<u32>,
 }
 
 pub(super) const NORMAL: Settings<'static> = Settings {
@@ -96,7 +100,20 @@ pub(super) const NORMAL: Settings<'static> = Settings {
     reader: &read_console,
     at_grace: &|_| {},
     stop: &process::stop_group,
+    left: &grace_read,
+    group: &group_of,
 };
+
+fn grace_read(pid: u32, grace: Duration) -> io::Result<Leader> {
+    process::leader_left_within(pid, grace, process::POLL, &|| false)
+}
+
+fn group_of(pid: u32) -> io::Result<u32> {
+    let id = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
+    // SAFETY: `getpgid` takes an integer argument and accesses no caller memory.
+    let group = unsafe { libc::getpgid(id) };
+    u32::try_from(group).map_err(|_| io::Error::last_os_error())
+}
 
 fn console(dir: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -125,18 +142,7 @@ fn start(argv: &[OsString]) -> Result<(Child, PipeReader), Stop> {
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(resource)?)
         .stderr(output);
-    let handled = process::handled_set();
-    // SAFETY: The forked child owns `handled`. The hook calls only async-signal-safe session and
-    // signal operations and reads errno on failure.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            process::child_defaults(&handled)?;
-            process::file_size_signal_default()
-        });
-    }
+    process::session(&mut command);
     process::exec_last(&mut command, process::Environment::Inherited).map_err(resource)?;
     Ok((command.spawn().map_err(resource)?, input))
 }
@@ -279,22 +285,32 @@ impl Supervision<'_> {
         }
     }
 
-    fn closed(&self, pid: u32, settings: &Settings) -> Result<Leader, Stop> {
+    /// The returned flag is false where the leader is gone from this process's hold: a read state
+    /// of `Reaped`, or a failed read behind which `getpgid` of `pid` returns a group other than
+    /// `pid`, since QEMU leads its own group.
+    fn closed(&self, pid: u32, settings: &Settings) -> (Result<(), Stop>, bool) {
         (settings.at_grace)(self.interrupt);
-        match process::leader_left_within(pid, settings.grace, process::POLL, &|| false) {
-            Ok(state @ (Leader::Exited | Leader::Reaped)) => Ok(state),
-            Ok(Leader::Running) => Err(Stop::new(
-                if self.interrupt.recorded().is_some() {
-                    Outcome::Interrupted
-                } else {
-                    Outcome::Deadline
-                },
-                format!(
-                    "QEMU outlived the {}-second grace period after the console closed",
-                    settings.grace.as_secs_f64()
-                ),
-            )),
-            Err(error) => Err(Stop::resource(&error)),
+        match (settings.left)(pid, settings.grace) {
+            Ok(Leader::Exited) => (Ok(()), true),
+            Ok(Leader::Reaped) => (Ok(()), false),
+            Ok(Leader::Running) => (
+                Err(Stop::new(
+                    if self.interrupt.recorded().is_some() {
+                        Outcome::Interrupted
+                    } else {
+                        Outcome::Deadline
+                    },
+                    format!(
+                        "QEMU outlived the {}-second grace period after the console closed",
+                        settings.grace.as_secs_f64()
+                    ),
+                )),
+                true,
+            ),
+            Err(error) => {
+                let other = (settings.group)(pid).is_ok_and(|group| group != pid);
+                (Err(Stop::resource(&error)), !other)
+            }
         }
     }
 
@@ -336,10 +352,11 @@ impl Supervision<'_> {
                     drop(lines);
                     let outcome = match code {
                         Some(code) => Ok(Some(code)),
-                        None => self.closed(child.id(), settings).map(|state| {
-                            held = state != Leader::Reaped;
-                            None
-                        }),
+                        None => {
+                            let (closed, kept) = self.closed(child.id(), settings);
+                            held = kept;
+                            closed.map(|()| None)
+                        }
                     };
                     (outcome, Some(end), None)
                 }
