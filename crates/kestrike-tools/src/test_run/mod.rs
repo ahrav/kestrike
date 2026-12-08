@@ -20,6 +20,7 @@
 
 mod attempt;
 mod build;
+mod command;
 mod finish;
 mod metadata;
 mod run;
@@ -30,6 +31,7 @@ use std::fmt;
 
 pub use self::attempt::attempt;
 pub use self::build::build;
+pub use self::command::{Process, TOOL, reproduce, run};
 pub use self::finish::{STREAM_FAILED, finish};
 pub use self::metadata::{Package, metadata};
 pub use self::run::{Host, LIBRARY_TEST_UNITS, Reproduction, Request, Run, probe, release_units};
