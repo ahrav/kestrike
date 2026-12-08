@@ -33,4 +33,4 @@ pub(crate) use write::close;
 pub(crate) use write::fits;
 pub use write::{Model, Rewrite, Style, Trace, keep, traces, write};
 #[cfg(test)]
-pub(crate) use write::{generate, replace};
+pub(crate) use write::{generate, generate_closing, replace};

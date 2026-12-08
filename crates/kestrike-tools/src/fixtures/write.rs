@@ -21,7 +21,7 @@ use super::{case, quint};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::python;
-use crate::stream::emit;
+use crate::stream::{catch_file_size_signal, emit};
 
 pub struct Model {
     pub tool: &'static str,
@@ -176,7 +176,7 @@ pub fn write(
     let options = match args::parse(model.tool, model.about, args) {
         Parsed::Run(options) => options,
         Parsed::Help(text) => {
-            return match emit(io::stdout().as_fd(), &text) {
+            return match catch_file_size_signal().and_then(|()| emit(io::stdout().as_fd(), &text)) {
                 Ok(()) => 0,
                 Err(error) => fail(model, &format!("standard output: {error}"), 120),
             };
@@ -198,7 +198,7 @@ fn fail(model: &Model, message: &str, code: u8) -> u8 {
 
 /// `report` returns `code` once `text` is written to standard error, and 120 when the write fails.
 fn report(text: &str, code: u8) -> u8 {
-    match emit(io::stderr().as_fd(), text) {
+    match catch_file_size_signal().and_then(|()| emit(io::stderr().as_fd(), text)) {
         Ok(()) => code,
         Err(_) => 120,
     }
@@ -216,8 +216,23 @@ pub(crate) fn generate(
     traces: &[Trace],
     rewrite: Rewrite,
 ) -> Result<(), String> {
+    generate_closing(model, top, quint, output, traces, rewrite, close)
+}
+
+pub(crate) fn generate_closing(
+    model: &Model,
+    top: &Path,
+    quint: &OsStr,
+    output: &Path,
+    traces: &[Trace],
+    rewrite: Rewrite,
+    mut close: impl FnMut(File) -> io::Result<()>,
+) -> Result<(), String> {
     let source = top.join("quint").join(format!("{}.qnt", model.name));
-    let bytes = fs::read(&source).map_err(at(&source))?;
+    let mut opened = File::open(&source).map_err(at(&source))?;
+    let mut bytes = Vec::new();
+    let read = opened.read_to_end(&mut bytes);
+    close(opened).and(read).map_err(at(&source))?;
     let digest = crate::python::hexdigest(&bytes);
     // Every copy holds the model's bytes unchanged. A model that is not UTF-8 fails at the first trace, once
     // its directory exists.
@@ -234,14 +249,18 @@ pub(crate) fn generate(
         ] {
             let path = directory.join(name);
             fits(text.len())
-                .and_then(|()| fs::write(&path, text))
+                .and_then(|()| File::create(&path))
+                .and_then(|mut new| {
+                    let written = new.write_all(text.as_bytes());
+                    close(new).and(written)
+                })
                 .map_err(at(&path))?;
         }
         clear(&file).map_err(at(&file))?;
         let args = arguments(model, trace, &Path::new("..").join(&leaf));
         quint::run(quint, &args, &directory, model.style.stdout(), model.limit)
             .map_err(|failure| format!("{}: {failure}", trace.name))?;
-        let (mut data, mode) = read_trace(&file, trace)?;
+        let (mut data, mode) = read_trace(&file, trace, &mut close)?;
         let states = data
             .get("states")
             .ok_or_else(|| format!("{}: the trace has no key 'states'", file.display()))?;
@@ -386,11 +405,16 @@ fn clear(file: &Path) -> io::Result<()> {
 }
 
 /// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
-fn read_trace(file: &Path, trace: &Trace) -> Result<(Object, u32), String> {
+fn read_trace(
+    file: &Path,
+    trace: &Trace,
+    close: &mut impl FnMut(File) -> io::Result<()>,
+) -> Result<(Object, u32), String> {
     let mut opened = File::open(file).map_err(at(file))?;
     let mode = opened.metadata().map_err(at(file))?.permissions().mode() & 0o777;
     let mut bytes = Vec::new();
-    opened.read_to_end(&mut bytes).map_err(at(file))?;
+    let read = opened.read_to_end(&mut bytes);
+    close(opened).and(read).map_err(at(file))?;
     let parsed = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));

@@ -1433,7 +1433,6 @@ fn limited(
     limit: usize,
     disposition: libc::sighandler_t,
 ) -> Output {
-    let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
     let mut command = Command::new(BINARY);
     command.arg(top()).arg(writer.tool).args([
         "--quint".as_ref(),
@@ -1441,6 +1440,12 @@ fn limited(
         "--output".as_ref(),
         output.as_os_str(),
     ]);
+    bounded(command, limit, disposition)
+}
+
+/// `bounded` runs `command` with the file size limit `limit`, soft and hard, and `SIGXFSZ` at `disposition`.
+fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) -> Output {
+    let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
     // SAFETY: the closure makes two calls into libc, `setrlimit` and `signal`, each one system call that
     // allocates nothing and takes no lock, and reads only the copied `limit` and `disposition`.
     unsafe {
@@ -1457,6 +1462,44 @@ fn limited(
         });
     }
     command.output().expect("the binary starts")
+}
+
+/// With `SIGXFSZ` at `SIG_DFL`, `-h` exits 120 if the file size limit cuts off stdout redirected to a regular
+/// file. `--bogus` exits 120 under the same limit condition on redirected stderr. When the output fits, `-h`
+/// exits 0 and `--bogus` exits 2.
+#[test]
+fn a_stream_that_the_file_size_limit_stops_exits_120() {
+    for writer in [&WRITERS[10], &WRITERS[11]] {
+        for (arg, stream, code) in [("-h", "stdout", 0), ("--bogus", "stderr", 2)] {
+            for (limit, expected) in [(16, 120), (1 << 20, code)] {
+                let scratch = Scratch::new();
+                let file =
+                    fs::File::create(scratch.0.join(stream)).expect("the stream's file is made");
+                let mut command = Command::new(BINARY);
+                command.arg(top()).arg(writer.tool).arg(arg);
+                if stream == "stdout" {
+                    command.stdout(file);
+                } else {
+                    command.stderr(file);
+                }
+                let result = bounded(command, limit, libc::SIG_DFL);
+                let what = format!("{} {arg} at a limit of {limit}", writer.tool);
+                assert_eq!(
+                    result.status.code(),
+                    Some(expected),
+                    "{what}: {:?}",
+                    result.status
+                );
+                if stream == "stdout" && expected == 120 {
+                    assert!(
+                        stderr(&result).starts_with(&format!("{}: standard output: ", writer.tool)),
+                        "{what}: {}",
+                        stderr(&result)
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A model copy one byte over the file size limit is refused before its write: the writer exits 1 with one

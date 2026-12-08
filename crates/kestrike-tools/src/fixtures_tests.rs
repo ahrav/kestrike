@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::fixtures::quint::{Failure, run};
-use crate::fixtures::{Model, Style, Trace, case, generate, keep, replace};
+use crate::fixtures::{Model, Style, Trace, case, generate, generate_closing, keep, replace};
 use crate::json::{Value, parse};
 use crate::paths::tests::Scratch;
 use crate::tools;
@@ -362,6 +362,72 @@ fn the_model_digest_and_every_copy_come_from_one_read() {
                 "{name}: the digest of {trace}"
             );
         }
+    }
+}
+
+/// `generate_closing` passes files to the close callback in order: the source model, the trace's model copy,
+/// `case.qnt`, then Quint's raw trace. A failed close ends the run at that file's path: the model's before the
+/// first trace directory and an input's before Quint starts. A raw-trace close failure stops
+/// `generate_closing` before it stages the rewrite, preserving Quint's bytes. When all closes succeed,
+/// `generate_closing` replaces the raw trace with the writer's record.
+#[test]
+fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
+    let model = tools::put_fixtures::MODEL;
+    for failing in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let scratch = Scratch::new("close");
+        let quint = scratch.0.join("quint");
+        script(&quint, &writer("touch ../../started", ""));
+        let output = scratch.0.join("out");
+        let mut closed = 0;
+        let outcome = generate_closing(
+            &model,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[seeded("first", 0)],
+            keep,
+            |file| {
+                crate::fixtures::close(file)?;
+                closed += 1;
+                if failing == Some(closed - 1) {
+                    Err(std::io::Error::other("close failed"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        let paths = [
+            checkout().join("quint/put.qnt"),
+            output.join("first/put.qnt"),
+            output.join("first/case.qnt"),
+            output.join("first.itf.json"),
+        ];
+        let started = scratch.0.join("started").exists();
+        let trace = fs::read_to_string(output.join("first.itf.json")).ok();
+        let Some(at) = failing else {
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(closed, 4);
+            assert!(started);
+            record(&paths[3], model.name);
+            continue;
+        };
+        assert_eq!(
+            outcome,
+            Err(format!("{}: close failed", paths[at].display())),
+            "close {at}"
+        );
+        assert_eq!(closed, at + 1, "close {at}");
+        assert_eq!(started, at == 3, "close {at}: Quint started");
+        assert_eq!(output.join("first").exists(), at > 0, "close {at}");
+        assert_eq!(
+            trace.as_deref(),
+            (at == 3).then_some(ONE_STATE),
+            "close {at}"
+        );
+        assert!(
+            !output.join("first/first.itf.json.new").exists(),
+            "close {at}"
+        );
     }
 }
 
