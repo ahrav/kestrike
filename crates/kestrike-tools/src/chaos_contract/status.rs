@@ -322,11 +322,10 @@ impl Checker {
         let empty = Object::new();
         let code = |run: &Run, name: &Text| {
             let receipt = run.receipt(name).unwrap_or(&empty);
-            let pair = vec![
-                get(receipt, "judge").clone(),
-                get(receipt, "harness").clone(),
-            ];
-            json::line_sorted(&Value::Array(pair))
+            (
+                json::line_sorted(get(receipt, "judge")),
+                json::line_sorted(get(receipt, "harness")),
+            )
         };
         for name in names(get(row, "invariants")) {
             let Some(invariant) = self.invariants.get(name) else {
@@ -352,7 +351,8 @@ impl Checker {
             if met.is_empty() || counted.is_empty() {
                 continue;
             }
-            let controls: HashSet<String> = met.iter().map(|run| code(run, name)).collect();
+            let controls: HashSet<(String, String)> =
+                met.iter().map(|run| code(run, name)).collect();
             if !counted
                 .iter()
                 .any(|run| controls.contains(&code(run, name)))
