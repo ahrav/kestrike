@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::{Class, Refusal, STATE, left_out, plain};
+use crate::heap;
 use crate::json::{self, Integer, MAX_DEPTH, Object, Value};
 use crate::paths::tests::on_main_thread_stack;
 use crate::red_green::tree::blob_id;
@@ -358,14 +359,72 @@ fn the_recorded_document_names_the_blob_of_the_tree_s_loss_writer() {
 }
 
 #[test]
-fn a_map_of_a_long_text_refuses_at_its_first_pair() {
-    let long = Value::String(Text::from("a".repeat(1 << 20)));
-    for value in [Value::Array(vec![long.clone()]), long] {
+fn a_map_of_a_long_text_refuses_at_its_first_pair_and_copies_none_of_it() {
+    let long = Text::from("a".repeat(1 << 20));
+    let keyed = |keys: &[&Text]| {
         let mut object = Object::new();
-        object.insert("#map", value);
-        let got = plain(&Value::Object(object))
-            .map(|_| ())
-            .map_err(|refusal| refusal.class());
+        for (at, key) in keys.iter().enumerate() {
+            object.insert((*key).clone(), Value::Integer(Integer::from(at)));
+        }
+        Value::Object(object)
+    };
+    let (two, three) = (Text::from("b"), Text::from("c"));
+    for payload in [
+        Value::Array(vec![Value::String(long.clone())]),
+        Value::String(long.clone()),
+        Value::Array(vec![keyed(&[&long, &two, &three])]),
+        keyed(&[&long]),
+    ] {
+        let mut object = Object::new();
+        object.insert("#map", payload);
+        let value = Value::Object(object);
+        let (got, asked) =
+            heap::asked(|| plain(&value).map(|_| ()).map_err(|refusal| refusal.class()));
         assert_eq!(got, Err(Class::ValueError));
+        assert!(asked < 1 << 12, "{asked} bytes asked");
     }
+}
+
+#[test]
+fn a_tagged_payload_counts_as_a_level_of_nesting() {
+    let reads = std::thread::Builder::new().stack_size(2 << 20).spawn(|| {
+        let tagged = |tag: &str, inner: Value| {
+            let mut object = Object::new();
+            let payload = match tag {
+                "#map" => vec![Value::Array(vec![
+                    Value::Integer(Integer::from(0u64)),
+                    inner,
+                ])],
+                _ => vec![inner],
+            };
+            object.insert(tag, Value::Array(payload));
+            Value::Object(object)
+        };
+        let wrapped = |tag: &str, count: usize, arrays: usize| {
+            let inner = (0..count).fold(Value::Integer(Integer::from(7u64)), |inner, _| {
+                tagged(tag, inner)
+            });
+            (0..arrays).fold(inner, |inner, _| Value::Array(vec![inner]))
+        };
+        for (tag, count, arrays, containers) in [
+            ("#set", 500, 0, 1000),
+            ("#set", 500, 1, 1001),
+            ("#map", 333, 1, 1000),
+            ("#map", 333, 2, 1001),
+        ] {
+            let got = plain(&wrapped(tag, count, arrays))
+                .map(|_| ())
+                .map_err(|refusal| refusal.class());
+            let expected = if containers > MAX_DEPTH {
+                Err(Class::RecursionError)
+            } else {
+                Ok(())
+            };
+            assert_eq!(got, expected, "{tag}: {containers} containers");
+        }
+    });
+    reads
+        .expect("a thread starts")
+        .join()
+        .expect("the reads end");
 }

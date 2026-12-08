@@ -11,7 +11,6 @@
 //! map equality ignores the order of entries, sequence equality keeps the order of members, and a map
 //! used as a key is a type fault.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::rc::Rc;
 
@@ -98,19 +97,24 @@ fn plain(value: &Value) -> Result<Plain, Refusal> {
 
 /// Single-member ITF objects tagged `#bigint` and `#map` decode as integers and maps, respectively.
 fn decode(value: &Value, depth: usize) -> Result<Plain, Refusal> {
+    level(value, depth)?;
     match value {
-        Value::Object(_) | Value::Array(_) if depth >= MAX_DEPTH => too_deep(),
         Value::Object(object) => object_of(object, depth),
-        Value::Array(items) => sequence(items.iter().map(Cow::Borrowed), depth),
+        Value::Array(items) => sequence(items.iter().map(Member::Item), depth),
         _ => Ok(Plain::Atom(value.clone())),
     }
 }
 
-fn too_deep() -> Result<Plain, Refusal> {
-    refuse!(
-        RecursionError,
-        "a value nested deeper than {MAX_DEPTH} levels"
-    )
+fn level(value: &Value, depth: usize) -> Result<(), Refusal> {
+    match value {
+        Value::Object(_) | Value::Array(_) if depth >= MAX_DEPTH => {
+            refuse!(
+                RecursionError,
+                "a value nested deeper than {MAX_DEPTH} levels"
+            )
+        }
+        _ => Ok(()),
+    }
 }
 
 fn object_of(object: &Object, depth: usize) -> Result<Plain, Refusal> {
@@ -120,10 +124,10 @@ fn object_of(object: &Object, depth: usize) -> Result<Plain, Refusal> {
             return integer(held);
         }
         if *key == "#map" {
-            return map_of(held, depth);
+            return map_of(held, depth + 1);
         }
         if *key == "#set" || *key == "#tup" {
-            return sequence(each(held)?, depth);
+            return sequence(members_of(held, depth + 1)?, depth + 1);
         }
     }
     let mut map = Vec::with_capacity(object.len());
@@ -146,44 +150,59 @@ fn integer(held: &Value) -> Result<Plain, Refusal> {
 
 fn map_of(held: &Value, depth: usize) -> Result<Plain, Refusal> {
     let mut map = Vec::new();
-    for pair in each(held)? {
-        let mut members = each(&pair)?;
+    for pair in members_of(held, depth)? {
+        let mut members: Box<dyn Iterator<Item = Member<'_>>> = match pair {
+            Member::Item(value) => members_of(value, depth + 1)?,
+            Member::Key(text) => Box::new(text.code_points().map(Member::Code)),
+            Member::Code(code) => Box::new(std::iter::once(Member::Code(code))),
+        };
         let (Some(key), Some(member), None) = (members.next(), members.next(), members.next())
         else {
             return refuse!(ValueError, "a pair of a map holds other than two members");
         };
-        let key = decode(&key, depth + 1)?;
-        let member = decode(&member, depth + 1)?;
+        let key = key.decode(depth + 2)?;
+        let member = member.decode(depth + 2)?;
         insert(&mut map, key, member)?;
     }
     Ok(Plain::Map(map.into()))
 }
 
-fn sequence<'a>(
-    items: impl Iterator<Item = Cow<'a, Value>>,
-    depth: usize,
-) -> Result<Plain, Refusal> {
+fn sequence<'a>(items: impl Iterator<Item = Member<'a>>, depth: usize) -> Result<Plain, Refusal> {
     let mut decoded = Vec::new();
     for item in items {
-        decoded.push(decode(&item, depth + 1)?);
+        decoded.push(item.decode(depth + 1)?);
     }
     Ok(Plain::Seq(decoded.into()))
 }
 
-fn each(value: &Value) -> Result<Box<dyn Iterator<Item = Cow<'_, Value>> + '_>, Refusal> {
-    let text = |code| {
-        Cow::Owned(Value::String(
-            Text::from_code_points([code]).expect("a code point of a text"),
-        ))
-    };
+enum Member<'a> {
+    Item(&'a Value),
+    Key(&'a Text),
+    Code(u32),
+}
+
+impl Member<'_> {
+    fn decode(&self, depth: usize) -> Result<Plain, Refusal> {
+        match self {
+            Self::Item(value) => decode(value, depth),
+            Self::Key(text) => Ok(Plain::Atom(Value::String((*text).clone()))),
+            Self::Code(code) => {
+                let text = Text::from_code_points([*code]).expect("a code point of a text");
+                Ok(Plain::Atom(Value::String(text)))
+            }
+        }
+    }
+}
+
+fn members_of(
+    value: &Value,
+    depth: usize,
+) -> Result<Box<dyn Iterator<Item = Member<'_>> + '_>, Refusal> {
+    level(value, depth)?;
     Ok(match value {
-        Value::Array(items) => Box::new(items.iter().map(Cow::Borrowed)),
-        Value::Object(object) => Box::new(
-            object
-                .iter()
-                .map(|(key, _)| Cow::Owned(Value::String(key.clone()))),
-        ),
-        Value::String(held) => Box::new(held.code_points().map(text)),
+        Value::Array(items) => Box::new(items.iter().map(Member::Item)),
+        Value::Object(object) => Box::new(object.iter().map(|(key, _)| Member::Key(key))),
+        Value::String(text) => Box::new(text.code_points().map(Member::Code)),
         _ => return refuse!(TypeError, "a {} holds no members", python::type_name(value)),
     })
 }
@@ -479,7 +498,6 @@ fn attach_reason(
     attached.push((attach.clone(), ()));
     let procs = pre.get("procs")?;
     for (q, proc) in items(&procs)? {
-        let volume = ("state ", at, ": the attach of volume ", attach.str());
         if !q.equal(&p)
             && proc.get("op")?.is(&["abandon"])
             && proc.get("vol")?.equal(&attach)
@@ -487,11 +505,13 @@ fn attach_reason(
             && commits(states, at, q, Owed::Retirement)?
         {
             let precedes = " precedes the retirement write of process ";
+            let attaches = "the attach of volume ";
             return Ok(Some(text!(
-                volume.0,
-                volume.1,
-                volume.2,
-                volume.3,
+                "state ",
+                at,
+                ": ",
+                attaches,
+                attach.str(),
                 precedes,
                 q.str()
             )));
@@ -501,11 +521,13 @@ fn attach_reason(
             && commits(states, at, q, Owed::Naming)?
         {
             let precedes = " precedes the naming write of process ";
+            let attaches = "the attach of volume ";
             return Ok(Some(text!(
-                volume.0,
-                volume.1,
-                volume.2,
-                volume.3,
+                "state ",
+                at,
+                ": ",
+                attaches,
+                attach.str(),
                 precedes,
                 q.str()
             )));
