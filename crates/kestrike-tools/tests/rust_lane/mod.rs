@@ -369,7 +369,7 @@ impl Drop for Lane {
     }
 }
 
-fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
+pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
     let path = lane.path(name);
     let bytes = match read_marker(&path) {
         Ok(bytes) => bytes,

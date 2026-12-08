@@ -508,7 +508,10 @@ fn runner_labels_route_short_build_and_heavy_jobs_for_each_event() {
         let found = captured(&runs_on, body);
         let selector =
             Selector::read(&found[1]).unwrap_or_else(|reason| panic!("job {name}: {reason}"));
-        for event in EVENTS {
+        for event in EVENTS
+            .into_iter()
+            .chain((name == "gate").then_some("workflow_run"))
+        {
             let expected = if matches!(event, "pull_request" | "push") && short.contains(&name) {
                 "kestrike-vm-build"
             } else {
@@ -608,15 +611,25 @@ fn controller_process_cases(controller: &str) {
         .split_once("\n      - name: FIS controller process cases\n")
         .expect("the FIS controller job has a process-cases step");
     let step = before(tail, "\n      - ");
-    let _block = step
+    let block = step
         .strip_prefix("        run: |\n")
         .or_else(|| {
             step.split_once("\n        run: |\n")
                 .map(|(_, block)| block)
         })
         .expect("the process-cases step has a literal run block");
+    let block_len: usize = block
+        .split_inclusive('\n')
+        .take_while(|line| line.trim().is_empty() || line.starts_with("         "))
+        .map(str::len)
+        .sum();
+    let block = &block[..block_len];
+    assert!(
+        !block.trim().is_empty(),
+        "the process-cases run block has commands"
+    );
     #[cfg(target_os = "linux")]
-    run_controller_cases(_block);
+    run_controller_cases(block);
 }
 
 #[cfg(target_os = "linux")]
