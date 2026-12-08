@@ -284,19 +284,28 @@ impl Evidence {
     }
 
     /// `judged_as` runs `body` with `run` as the run record and, where `status` is given, with it as the
-    /// answer of [`Evidence::status`], and then puts the read record back.
+    /// answer of [`Evidence::status`]; with no `status` the body keeps the answer in force at the call.
+    /// When `body` returns or unwinds, `judged_as` restores the previous run record, and the previous
+    /// answer where `status` was given.
     pub fn judged_as<T>(
         &mut self,
         run: Object,
         status: Option<Object>,
         body: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let read = std::mem::replace(&mut self.run, run);
-        self.status = status;
-        let result = body(self);
-        self.run = read;
-        self.status = None;
-        result
+        struct Outer<'a>(&'a mut Evidence, Object, Option<Option<Object>>);
+        impl Drop for Outer<'_> {
+            fn drop(&mut self) {
+                std::mem::swap(&mut self.0.run, &mut self.1);
+                if let Some(status) = self.2.take() {
+                    self.0.status = status;
+                }
+            }
+        }
+        let run = std::mem::replace(&mut self.run, run);
+        let status = status.map(|given| self.status.replace(given));
+        let outer = Outer(self, run, status);
+        body(&mut *outer.0)
     }
 }
 

@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -281,6 +282,40 @@ fn judged_as_puts_the_read_record_back_and_drops_the_given_status() {
         |held| (held.live(), held.status()),
     );
     assert_eq!(inside, (false, Ok(given)));
+    assert_eq!(*evidence.run(), record);
+    let read = evidence.status().expect_err("the copy on file is a list");
+    assert_eq!(
+        told(&read),
+        (INVALID, "sweep-status.json is not a JSON object".to_owned())
+    );
+}
+
+#[test]
+fn judged_as_restores_the_view_of_its_caller_behind_a_nested_call_and_an_unwind() {
+    let run = Run::new("r-one");
+    let record = run.record();
+    run.write("sweep-status.json", b"[]");
+    let mut evidence = run.opened(&record);
+    let (outer, inner) = (object(r#"{"view": "outer"}"#), object(r#"{"view": "inner"}"#));
+    let control = object(r#"{"mode": "control"}"#);
+    let seen = evidence.judged_as(control.clone(), Some(outer.clone()), |held| {
+        let kept = held.judged_as(record.clone(), None, |held| (held.live(), held.status()));
+        let between = (held.live(), held.status());
+        let given = held.judged_as(record.clone(), Some(inner.clone()), |held| held.status());
+        [kept, between, (true, given), (held.live(), held.status())]
+    });
+    let (outer, inner) = (Ok(outer), Ok(inner));
+    let expected = [
+        (true, outer.clone()),
+        (false, outer.clone()),
+        (true, inner.clone()),
+        (false, outer.clone()),
+    ];
+    assert_eq!(seen, expected);
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        evidence.judged_as(control, Some(object("{}")), |_| panic!("the body unwinds"))
+    }));
+    assert!(unwound.is_err());
     assert_eq!(*evidence.run(), record);
     let read = evidence.status().expect_err("the copy on file is a list");
     assert_eq!(
