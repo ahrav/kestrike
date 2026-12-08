@@ -32,7 +32,7 @@ mod result_tests;
 mod run_tests;
 
 #[cfg(target_os = "linux")]
-pub use cases::{Reads, RunPaths, run_checks};
+pub use cases::{Outcomes, Reads, RunPaths, judge_cases, run_checks};
 #[cfg(target_os = "linux")]
 pub use identity::{Paths, Shard, identity};
 #[cfg(target_os = "linux")]

@@ -17,19 +17,23 @@
 //! caller's authority and trusts the evidence directory its caller names and each directory above
 //! it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::installation::{REGISTRY, check_identity};
 use super::readers::{joined, read_below, read_json, resolved};
-use super::run::{Run, RunKind, named_run, producer_path, run_record};
-use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, member, text, tool_failure};
+use super::result::{RunnerView, check_result};
+use super::run::{Run, RunKind, check_start, named_run, producer_path, run_record};
+use crate::genmc::refusal::{
+    Code, Error, INTERRUPTED, Refusal, contains, listed, member, text, tool_failure,
+};
 use crate::json::{Integer, Object, Value};
 use crate::ownership::{PathError, is_dir, is_file, is_link};
 use crate::paths::{name, parts_os};
-use crate::python::{ascii_digits, equal, int, repr, str_of, truthy};
+use crate::python::{ascii_digits, equal, hexdigest, int, repr, str_of, truthy, type_name};
+use crate::quint_check::{Case, Command, Expected};
 use crate::text::{Text, newlines, strip_str};
 
 const NULL: &Value = &Value::Null;
@@ -389,5 +393,232 @@ pub fn run_checks(
         directory: raw,
         output,
         quint,
+    })
+}
+
+/// What [`judge_cases`] returns for a case set that credits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcomes {
+    bounds: Object,
+    logs: Option<String>,
+}
+
+impl Outcomes {
+    /// Each case's bounds under its name, in name order.
+    pub fn bounds(&self) -> &Object {
+        &self.bounds
+    }
+
+    /// For a shard, the SHA-256 over the hexadecimal digests of its cases' logs in name order;
+    /// `None` for a single run.
+    pub fn logs(&self) -> Option<&str> {
+        self.logs.as_deref()
+    }
+}
+
+fn mismatch(reason: String) -> Error {
+    Error::Refusal(Refusal::new(Code::Mismatch, reason))
+}
+
+fn version<'r>(registry: &'r Object, tool: &str) -> Result<&'r Value, Error> {
+    member(subscript(registry, tool)?, "version")
+}
+
+fn listed_names<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
+    repr(&Value::Array(
+        names.into_iter().cloned().map(Value::String).collect(),
+    ))
+}
+
+fn path_of(text: &Text) -> Result<PathBuf, Error> {
+    text.to_os().map(PathBuf::from).ok_or_else(|| {
+        Error::Value(format!(
+            "{} holds a surrogate that no file name encodes",
+            text.repr()
+        ))
+    })
+}
+
+/// `pin_of` gives [`check_result`] the case's entry of the registry's `cases` map: `Some` for an
+/// object and `None` for a null. For a pin of another type it returns [`Error::Type`] where the
+/// case is a passing TLC case, whose check reads the pin's `distinct`, and `None` otherwise.
+fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Object>, Error> {
+    let fields = case.fields();
+    match pin {
+        Value::Object(pin) => Ok(Some(pin)),
+        Value::Null => Ok(None),
+        other if fields.command == Command::Tlc && fields.expected == Expected::Ok => Err(
+            Error::Type(format!("'{}' object is not subscriptable", type_name(other))),
+        ),
+        _ => Ok(None),
+    }
+}
+
+/// `judge_cases` checks, in order, [`run_checks`] on the case names, the runner's results record
+/// and [`check_result`] for each case in name order. The results' `revision` must equal
+/// `revision`, where `None` asks for a null or an absent member. With `pinned` true, each case's
+/// result check takes its entry of the registry's `cases` map.
+///
+/// Except for `runtime` and `results`, a member of `results.json` read by lookup counts as null
+/// where absent; a subscript of an absent member is [`Error::Key`], and a read of either kind on a
+/// value that is no object is [`Error::Type`]. `reads` holds the entries of [`run_checks`] and, once
+/// [`read_json`] returns its object, the digest of `results.json`, at every return.
+///
+/// # Errors
+///
+/// It returns the first of these, in order:
+///
+/// 1. An error of [`run_checks`], then a refusal of [`read_json`] for `results.json`.
+/// 2. The tool failure `runner revision <recorded> differs from receipt revision <revision>`, each
+///    as [`repr`] writes it, unless the results' `revision` equals `revision`.
+/// 3. For a shard, the tool failure `Quint shard <index>'s results record another run or attempt`
+///    unless [`named_run`] of the results equals [`run_record`] of the join's run.
+/// 4. For a shard of a host run, a refusal of [`check_start`] for the results' `date`.
+/// 5. The mismatch `the runner's record names a failure: <failure>` for a `failure` other than null.
+/// 6. The mismatch `the runner's record is incomplete` for a `complete` other than the JSON `true`.
+/// 7. The mismatch `the runner ran on a worktree with modified tracked files: <dirty>` for a
+///    `dirty` that [`equal`] holds unequal to an empty list, with `None` for an absent `dirty`.
+/// 8. The tool failure `the runner ran under <runtime>, declared java <version>` unless the
+///    registry's Java version, between double quotes, stands in `runtime` by Python's `in`, where
+///    an absent `runtime` is an empty text. A `runtime` that is a null, a number or a boolean is
+///    [`Error::Type`].
+/// 9. The tool failure `the runner ran quint <quint>, declared <version>` unless `quint` equals the
+///    registry's Quint version.
+/// 10. [`Error::Type`] for `results` that Python cannot iterate and for an element that is no
+///     object, where an absent `results` is an empty list. The tool failure `the results miss
+///     <missing>, add <extra> or repeat a case` where the [`str_of`] of the elements' `case`
+///     values, sorted, differ from the case set's names or two elements share a name.
+/// 11. For each case in name order, with `pinned` true, an error of the subscript `cases[<name>]`
+///     of the registry and then of `pin_of`; then an error of [`check_result`].
+#[allow(clippy::too_many_arguments)]
+pub fn judge_cases(
+    view: &impl RunnerView,
+    registry: (&Object, &str),
+    evidence: &Path,
+    record: &Object,
+    revision: Option<&Text>,
+    cases: &[&Case],
+    pinned: bool,
+    shard: Option<(usize, &Run)>,
+    models: Result<&Object, Error>,
+    directory: &Path,
+    reads: &mut Reads,
+) -> Result<Outcomes, Error> {
+    let names: Vec<&str> = cases
+        .iter()
+        .map(|case| case.fields().name.as_str())
+        .collect();
+    let paths = run_checks(
+        registry, evidence, record, &names, shard, models, directory, reads,
+    )?;
+    let registry = registry.0;
+    let below = Path::new("results.json");
+    let (results, digest) = read_json(evidence, below)?;
+    reads.record(below, &digest);
+    let got = |key: &str| results.get(key).unwrap_or(NULL);
+    let judged = revision.map_or(Value::Null, |revision| Value::String(revision.clone()));
+    if !equal(got("revision"), &judged) {
+        return Err(tool_failure(format!(
+            "runner revision {} differs from receipt revision {}",
+            repr(got("revision")),
+            repr(&judged)
+        )));
+    }
+    if let Some((index, run)) = shard {
+        if !equal(&named_run(&results), &run_record(run)) {
+            return Err(tool_failure(format!(
+                "Quint shard {index}'s results record another run or attempt"
+            )));
+        }
+        if let RunKind::Host(host) = run.kind() {
+            check_start(index, got("date"), host)?;
+        }
+    }
+    if *got("failure") != Value::Null {
+        return Err(mismatch(format!(
+            "the runner's record names a failure: {}",
+            str_of(got("failure"))
+        )));
+    }
+    if *got("complete") != Value::Bool(true) {
+        return Err(mismatch("the runner's record is incomplete".to_owned()));
+    }
+    if !equal(got("dirty"), &Value::Array(Vec::new())) {
+        return Err(mismatch(format!(
+            "the runner ran on a worktree with modified tracked files: {}",
+            str_of(got("dirty"))
+        )));
+    }
+    let java = str_of(version(registry, "java")?);
+    let mut quoted = Text::from("\"");
+    quoted.push_text(&java);
+    quoted.push_str("\"");
+    let empty = Value::String(Text::new());
+    let runtime = results.get("runtime").unwrap_or(&empty);
+    if !contains(runtime, "the runtime", &Value::String(quoted), "the Java version")? {
+        return Err(tool_failure(format!(
+            "the runner ran under {}, declared java {java}",
+            repr(got("runtime"))
+        )));
+    }
+    let quint = version(registry, "quint")?;
+    if !equal(got("quint"), quint) {
+        return Err(tool_failure(format!(
+            "the runner ran quint {}, declared {}",
+            repr(got("quint")),
+            str_of(quint)
+        )));
+    }
+    let none = Value::Array(Vec::new());
+    let listed = listed(results.get("results").unwrap_or(&none), "the results")?;
+    let mut by_name: BTreeMap<Text, &Object> = BTreeMap::new();
+    for result in listed.iter() {
+        let Value::Object(result) = result else {
+            return Err(Error::Type(format!(
+                "'{}' object has no attribute 'get'",
+                type_name(result)
+            )));
+        };
+        by_name.insert(str_of(result.get("case").unwrap_or(NULL)), result);
+    }
+    let declared: BTreeSet<Text> = names.iter().map(|name| Text::from(*name)).collect();
+    let found: BTreeSet<Text> = by_name.keys().cloned().collect();
+    if found != declared || by_name.len() != listed.len() || declared.len() != names.len() {
+        return Err(tool_failure(format!(
+            "the results miss {}, add {} or repeat a case",
+            listed_names(declared.difference(&found)),
+            listed_names(found.difference(&declared))
+        )));
+    }
+    let quint = path_of(paths.quint())?;
+    let output = path_of(paths.output())?;
+    let mut ordered = cases.to_vec();
+    ordered.sort_by(|left, right| left.fields().name.cmp(&right.fields().name));
+    let mut bounds = Object::new();
+    let mut logs = String::new();
+    for case in ordered {
+        let name = case.fields().name.as_str();
+        let pin = if pinned {
+            pin_of(case, member(subscript(registry, "cases")?, name)?)?
+        } else {
+            None
+        };
+        let credited = check_result(
+            view,
+            case,
+            by_name[&Text::from(name)],
+            paths.directory(),
+            Path::new(name),
+            &quint,
+            pin,
+            &output.join(name),
+            shard.is_some(),
+        )?;
+        logs.push_str(credited.digest());
+        bounds.insert(name, Value::Object(credited.bounds().clone()));
+    }
+    Ok(Outcomes {
+        bounds,
+        logs: shard.map(|_| hexdigest(logs.as_bytes())),
     })
 }
