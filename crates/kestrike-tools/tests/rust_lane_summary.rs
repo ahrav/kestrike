@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use kestrike_tools::json::{Value, parse};
 
 use crate::pre_push_checks::push::{Run, top};
+use crate::restart::shell_word;
 use crate::rust_lane::Lane;
 use crate::suite_with_selection::{committed, member, texts};
 
@@ -36,8 +37,8 @@ const COPIED: [&str; 4] = [
 /// `launcher` returns the shell source for the scratch root's `scripts/tool.sh`: the script execs the binary
 /// Cargo built for the cases, with `root` as its top and its own arguments behind.
 fn launcher(root: &Path) -> String {
-    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
-    format!("exec '{binary}' '{}' \"$@\"\n", root.display())
+    let binary = Path::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+    format!("exec {} {} \"$@\"\n", shell_word(binary), shell_word(root))
 }
 
 /// `evidence_dir` panics where `evidence` already stands in the scratch directory, so each case's
@@ -143,8 +144,10 @@ fn committed_checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
     root
 }
 
+/// `checkout`'s root name holds a space and a single quote, so each case that starts the root's launcher
+/// reads both paths of [`launcher`] as single shell words.
 fn checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
-    let root = lane.path("checkout");
+    let root = lane.path("the case's checkout");
     let made = |path: &Path| {
         let parent = path.parent().expect("a file of the root has a parent");
         DirBuilder::new()
