@@ -1,7 +1,10 @@
 //! `gate` rejects `--base` before checking `RESULTS` and rejects unsupported events before decoding it.
 
+use super::entry::delivered;
 use super::{run, test_support::execute};
+use crate::environ::Environ;
 use crate::heap::limited;
+use crate::paths::tests::Scratch;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -89,19 +92,20 @@ fn each_command_refuses_the_arguments_it_lacks_before_it_reads_a_file() {
             "{line:?}: {err}"
         );
     }
-    let (code, out, _) = execute(
-        &[
-            "credit",
-            "--job",
-            "miri",
-            "--evidence",
-            "e",
-            "--module",
-            "m",
-        ],
-        None,
-    );
-    assert_ne!((code, out.as_str()), (2, ""));
+    let top = Scratch::new("entry-credit");
+    let args = [
+        "credit",
+        "--job",
+        "miri",
+        "--evidence",
+        "e",
+        "--module",
+        "m",
+    ]
+    .map(OsString::from);
+    let (mut out, mut err) = (vec![], vec![]);
+    let code = delivered(&top.0, &args, (&Environ::new(), None), &mut out, &mut err);
+    assert_ne!((code, out.as_slice()), (2, &b""[..]));
 }
 
 #[test]
