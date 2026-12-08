@@ -282,24 +282,27 @@ fn the_peak_runner_holds_no_directory_that_would_not_stay_held_and_starts_no_bin
 }
 
 /// After the one-second bound the prober kills and reaps its child, names the held directory and
-/// the bound on standard error, and exits 1.
+/// the bound on standard error, and exits 1, for a step that pauses and for one that stops traced
+/// by the prober. The traced child remains alive while stopped.
 #[test]
 fn a_trying_step_that_does_not_end_is_killed_at_its_bound() {
     domain_or_skip!();
     let t = tree();
-    let at = Instant::now();
-    let args = [os(&t.evidence), "1".as_ref(), "pause".as_ref()];
-    let out = t.started("prober", &args, &[]);
-    let spent = at.elapsed();
-    let mut line = b"peak-rss: a process started with ".to_vec();
-    line.extend_from_slice(t.evidence.as_os_str().as_bytes());
-    line.extend_from_slice(b" held did not end in 1 seconds\n");
-    ended(&out, 1, &line);
-    assert!(spent >= Duration::from_secs(1), "{spent:?}");
-    // The 9 s limit leaves the role's start and the hold's build 8 s, and fails a probe that
-    // waits its 10 s default.
-    assert!(spent < Duration::from_secs(9), "{spent:?}");
-    assert_eq!(t.entries(), Vec::<std::ffi::OsString>::new());
+    for step in ["pause", "traced"] {
+        let at = Instant::now();
+        let args = [os(&t.evidence), "1".as_ref(), step.as_ref()];
+        let out = t.started("prober", &args, &[]);
+        let spent = at.elapsed();
+        let mut line = b"peak-rss: a process started with ".to_vec();
+        line.extend_from_slice(t.evidence.as_os_str().as_bytes());
+        line.extend_from_slice(b" held did not end in 1 seconds\n");
+        ended(&out, 1, &line);
+        assert!(spent >= Duration::from_secs(1), "{spent:?}");
+        // The 9 s limit leaves the role's start and the hold's build 8 s, and fails a probe that
+        // waits its 10 s default.
+        assert!(spent < Duration::from_secs(9), "{spent:?}");
+        assert_eq!(t.entries(), Vec::<std::ffi::OsString>::new());
+    }
 }
 
 /// A step that made its file ends the probe with exit 1 and the line that names the held directory;
@@ -458,6 +461,11 @@ fn a_held_binary_holds_no_descriptor_of_the_hold_and_starts_with_no_new_privs() 
         .map(str::trim)
         .unwrap()
         .to_owned();
+    if own == "1" {
+        eprintln!(
+            "the unheld arm cannot show that the hold sets NoNewPrivs: this thread has it set"
+        );
+    }
     for (hold, flag) in [(os(&t.evidence), "1"), ("".as_ref(), own.as_str())] {
         let status = observe(hold, &["/bin/cat", "/proc/self/status"]);
         let line = status

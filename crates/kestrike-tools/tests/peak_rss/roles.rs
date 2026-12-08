@@ -162,8 +162,9 @@ fn only_a_claimed_wrapper_start_reads_its_arguments() {
     }
 }
 
-/// `fill_landlock_layers` puts this role's process in sixteen Landlock domains, the most the kernel
-/// stacks, each handling only block-device creation, so the kernel refuses a seventeenth.
+/// `fill_landlock_layers` adds Landlock domains to this role's process, each handling only
+/// block-device creation, up to the kernel's limit of sixteen, which counts the domains the role
+/// started in.
 fn fill_landlock_layers() {
     let make_block = 1u64 << 11;
     let zero: libc::c_ulong = 0;
@@ -249,6 +250,16 @@ fn killed(_: &CStr) -> Tried {
     Tried::Refused
 }
 
+fn traced(_: &CStr) -> Tried {
+    // SAFETY: `ptrace` takes the request and three zero words by value, and `raise` signals this
+    // forked child, which stops it with its parent the tracer.
+    unsafe {
+        libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0);
+        libc::raise(libc::SIGSTOP);
+    }
+    Tried::Refused
+}
+
 #[test]
 fn prober() {
     let Some((_, args)) = arguments("prober") else {
@@ -275,11 +286,14 @@ fn prober() {
         Some("made") => made,
         Some("code") => code,
         Some("killed") => killed,
+        Some("traced") => traced,
         _ => panic!("unknown step {step:?}"),
     };
     let seconds: u64 = seconds.to_str().unwrap().parse().unwrap();
-    // SAFETY: `pause` calls `pause`, `record` calls `write`, `open` and `unlink`, `code` calls
-    // `_exit` and `killed` calls `raise`, each async-signal-safe, and none allocates.
+    // SAFETY: `pause` calls `pause`, `record` calls `write` and `try_create` its `open`, `close`
+    // and `unlink`, `code` calls `_exit`, `killed` calls `raise` and `traced` calls `ptrace` and
+    // `raise`, each async-signal-safe, and none allocates or panics. This role's process starts no
+    // other child, and its SIGCHLD keeps the default disposition.
     let code = unsafe { peak_rss::probe(directory, seconds, step) };
     // SAFETY: `waitpid` accepts a null status pointer and returns immediately with `WNOHANG`.
     let left = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };

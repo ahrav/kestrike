@@ -28,7 +28,6 @@ use std::{
         },
     },
     path::Path,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -82,7 +81,8 @@ pub(super) struct Held {
     report: RawFd,
 }
 
-enum Reported {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Reported {
     Nothing,
     Call(u32, i32),
     Garbled(usize),
@@ -225,16 +225,20 @@ fn add_rule(ruleset: &OwnedFd, file: &fs::File, allowed: u64) -> io::Result<()> 
     Ok(())
 }
 
-fn nonblocking(reader: &PipeReader) -> io::Result<()> {
-    let fd = reader.as_raw_fd();
-    // SAFETY: `fd` is open while `reader` lives, and `fcntl` takes integer arguments by value.
+/// `report_pipe` makes the report pipe with both ends close-on-exec and nonblocking.
+fn report_pipe() -> io::Result<(PipeReader, PipeWriter)> {
+    let mut ends: [libc::c_int; 2] = [-1; 2];
+    // SAFETY: `ends` is writable for the two descriptors `pipe2` stores. On success each is a new
+    // descriptor that this function alone owns.
     unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+        if libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) != 0 {
             return Err(io::Error::last_os_error());
         }
+        Ok((
+            OwnedFd::from_raw_fd(ends[0]).into(),
+            OwnedFd::from_raw_fd(ends[1]).into(),
+        ))
     }
-    Ok(())
 }
 
 fn listed(directory: &OsStr) -> io::Result<Vec<OsString>> {
@@ -299,8 +303,7 @@ impl Hold {
         grounds(directory, tmpdir, home)?;
         let ruleset = ruleset().map_err(|error| system("landlock_create_ruleset", &error))?;
         rules(&ruleset, directory)?;
-        let (reader, writer) = io::pipe().map_err(|error| system("pipe", &error))?;
-        nonblocking(&reader).map_err(|error| system("fcntl", &error))?;
+        let (reader, writer) = report_pipe().map_err(|error| system("pipe", &error))?;
         Ok(Self {
             ruleset,
             reader,
@@ -317,7 +320,8 @@ impl Hold {
     }
 
     /// `started` closes the ruleset and the runner's writer; the caller calls it once the child holds
-    /// its own copies, and the returned reader meets its end when the child's copy closes.
+    /// its own copies. The returned reader is nonblocking, so the caller reads it only once the child
+    /// has exec'd or ended, when the pipe holds the whole report.
     pub(super) fn started(self) -> PipeReader {
         self.reader
     }
@@ -348,7 +352,8 @@ impl Held {
     pub(super) unsafe fn restrict(self) -> io::Result<()> {
         let zero: libc::c_ulong = 0;
         // SAFETY: `prctl` takes its option and four integer arguments by value. `syscall` passes the
-        // ruleset's descriptor number and a zero flag, both by value.
+        // ruleset's descriptor number, a zero flag and four zero words, the six words the variadic
+        // call reads, all by value.
         let failed = unsafe {
             if libc::prctl(
                 libc::PR_SET_NO_NEW_PRIVS,
@@ -396,7 +401,9 @@ impl Held {
     }
 }
 
-fn reported(mut reader: PipeReader) -> io::Result<Reported> {
+/// `reported` reads the bytes `reader` holds and decodes them as a report. `WouldBlock` ends the
+/// read, which holds the whole report once the child that writes it has exec'd or ended.
+pub(super) fn reported(mut reader: PipeReader) -> io::Result<Reported> {
     let mut bytes = Vec::new();
     match reader.read_to_end(&mut bytes) {
         Err(error) if error.kind() != io::ErrorKind::WouldBlock => return Err(error),
@@ -426,8 +433,9 @@ fn refusal(directory: &[u8], reason: &[u8]) -> Vec<u8> {
     ])
 }
 
-/// `refused` returns `false` for an empty report. For any other report or a failed read it writes
-/// the refusal of `directory` to standard error and returns `true`.
+/// `refused` returns `false` for an empty report. For any other report or a read that fails with an
+/// error other than `WouldBlock` it writes the refusal of `directory` to standard error and returns
+/// `true`.
 fn refused(directory: &[u8], report: io::Result<Reported>) -> bool {
     let Some(reason) = reason(report) else {
         return false;
@@ -491,19 +499,22 @@ fn token() -> io::Result<[u8; 16]> {
 }
 
 /// `probe_path` joins `PROBE_NAME` and 32 hexadecimal digits of the system's random source to
-/// `directory`.
+/// `directory`. The random source is the kernel's `getrandom`, a precondition of the probe: `token`
+/// retries `getrandom` on `EINTR` and propagates any other error to the probe.
 fn probe_path(directory: &[u8]) -> io::Result<Vec<u8>> {
     let name = joined(&[PROBE_NAME, python::hex(&token()?).as_bytes()]);
     Ok(paths::join(directory, &name))
 }
 
-/// `try_create` is the trying step of [`holds`]: it creates `path` exclusively and removes the file
-/// it made. It returns [`Tried::Refused`] when `open` fails with `EACCES` or `EPERM`, and
-/// [`Tried::Failed`] when `open` fails otherwise or `unlink` fails. It calls `open` and `unlink`,
-/// both async-signal-safe, and allocates nothing.
+/// `try_create` is the trying step of [`holds`]: it creates `path` exclusively, closes the file and
+/// removes it. It returns [`Tried::Refused`] when `open` fails with `EACCES` or `EPERM`, and
+/// [`Tried::Failed`] when `open` fails otherwise, when `close` fails, which leaves the file, or when
+/// `unlink` fails. It calls `open`, `close` and `unlink`, each async-signal-safe, and allocates
+/// nothing.
 pub fn try_create(path: &CStr) -> Tried {
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
-    // SAFETY: `path` is NUL-terminated and outlives both calls.
+    // SAFETY: `path` is NUL-terminated and outlives the calls, and `close` takes `made`, the
+    // descriptor `open` returned, once.
     unsafe {
         let made = libc::open(path.as_ptr(), flags, 0o777 as libc::c_uint);
         if made < 0 {
@@ -512,8 +523,7 @@ pub fn try_create(path: &CStr) -> Tried {
                 errno => Tried::Failed(errno),
             };
         }
-        libc::close(made);
-        if libc::unlink(path.as_ptr()) != 0 {
+        if libc::close(made) != 0 || libc::unlink(path.as_ptr()) != 0 {
             return Tried::Failed(io::Error::last_os_error().raw_os_error().unwrap_or(0));
         }
     }
@@ -537,56 +547,66 @@ fn tried(held: Held, path: &CStr, step: Step) -> ! {
     unsafe { libc::_exit(1) }
 }
 
-/// `ended` returns the raw `waitpid` status of `pid`. Its polling delay starts at
-/// [`process::FIRST_PAUSE`] and doubles up to [`process::POLL`]; each sleep takes the lesser of that
-/// delay and the time left to `bound`. `ended` checks for the child's exit before reading the clock.
-/// Where `waitpid`
-/// returns 0 and `bound` has elapsed since `forked`, it sends one `SIGKILL`, waits for the child with
-/// no bound and returns `None`.
+/// `ended` returns the status of `pid` once `waitpid` reports an exit or a death by signal, and
+/// passes over any other status. Its polling delay starts at [`process::FIRST_PAUSE`] and doubles up
+/// to [`process::POLL`]; each sleep takes the lesser of that delay and the time left to `bound`.
+/// `ended` polls before checking the clock. If the poll returns `None` and at least `bound` has
+/// elapsed since `forked`, `ended` sends one `SIGKILL`, waits for the child's end with no bound and
+/// returns `None`.
 fn ended(pid: libc::pid_t, forked: Instant, bound: Duration) -> io::Result<Option<i32>> {
-    let (mut status, mut pause) = (0, process::FIRST_PAUSE);
+    let mut pause = process::FIRST_PAUSE;
     loop {
-        // SAFETY: `status` is writable, and `pid` is this process's child, unreaped until this call
-        // returns it.
-        match unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) } {
-            0 => {}
-            got if got == pid && ended_status(status) => return Ok(Some(status)),
-            got if got == pid => {}
-            _ => {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(error);
-            }
+        if let Some(status) = waited(pid, libc::WNOHANG)? {
+            return Ok(Some(status));
         }
         let left = bound.saturating_sub(forked.elapsed());
         if left.is_zero() {
             break;
         }
-        thread::sleep(left.min(pause));
+        paused(left.min(pause));
         pause = (pause * 2).min(process::POLL);
     }
     // SAFETY: the unreaped child retains `pid`, so `kill` targets that child.
     if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    while waited(pid, 0)?.is_none() {}
+    Ok(None)
+}
+
+/// `waited` calls `waitpid` with `pid` and `flags`, retries on `EINTR`, and returns the status of
+/// an exit or a death by signal, or `None` for a child that has not changed or has stopped.
+fn waited(pid: libc::pid_t, flags: libc::c_int) -> io::Result<Option<i32>> {
+    let mut status = 0;
     loop {
-        // SAFETY: as for the poll above, without `WNOHANG`.
-        if unsafe { libc::waitpid(pid, &raw mut status, 0) } == pid {
-            if ended_status(status) {
-                return Ok(None);
+        // SAFETY: `status` is writable, and `pid` is this process's child, unreaped until a call
+        // returns its end.
+        match unsafe { libc::waitpid(pid, &raw mut status, flags) } {
+            got if got == pid && ended_status(status) => return Ok(Some(status)),
+            got if got >= 0 => return Ok(None),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
             }
-            continue;
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
         }
     }
 }
 
-fn ended_status(status: i32) -> bool {
+/// `paused` sleeps once for `length`; a signal ends the sleep early, and the caller's clock decides
+/// whether to poll again.
+fn paused(length: Duration) {
+    let request = libc::timespec {
+        tv_sec: length.as_secs() as libc::time_t,
+        tv_nsec: length.subsec_nanos() as libc::c_long,
+    };
+    // SAFETY: `request` is a live `timespec` that the kernel reads, and `nanosleep` accepts a null
+    // remainder pointer.
+    unsafe { libc::nanosleep(&raw const request, std::ptr::null_mut()) };
+}
+
+pub(super) fn ended_status(status: i32) -> bool {
     libc::WIFEXITED(status) || libc::WIFSIGNALED(status)
 }
 
@@ -619,7 +639,13 @@ fn answer(directory: &[u8], path: &[u8], bound: u64, ended: Option<i32>, report:
                     ]));
                 }
                 other => {
-                    refused(directory, other);
+                    refused(
+                        directory,
+                        other.map(|report| match report {
+                            Reported::Nothing => Reported::Garbled(0),
+                            report => report,
+                        }),
+                    );
                 }
             }
             1
@@ -682,6 +708,8 @@ pub unsafe fn probe(directory: &OsStr, bound: u64, step: Step) -> u8 {
 }
 
 pub(super) fn holds(directory: &OsStr) -> u8 {
-    // SAFETY: `try_create` calls `open` and `unlink`, both async-signal-safe, and allocates nothing.
+    // SAFETY: `try_create` calls `open`, `close` and `unlink`, each async-signal-safe, allocates
+    // nothing and holds no call that panics. The caller of [`super::entry`] keeps SIGCHLD waitable
+    // and this process the sole waiter of its children, as that function's doc requires.
     unsafe { probe(directory, PROBE_SECONDS, try_create) }
 }

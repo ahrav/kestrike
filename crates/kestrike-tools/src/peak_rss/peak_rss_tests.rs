@@ -192,8 +192,7 @@ fn only_literal_atoms_and_greedy_repetitions_of_them_are_admitted() {
     }
 }
 
-#[test]
-fn every_descriptor_of_a_built_hold_closes_on_exec() {
+fn built_hold() -> Option<super::hold::Hold> {
     // SAFETY: a null attribute with size 0 and flag 1 asks the kernel for its Landlock ABI version.
     let abi = unsafe {
         libc::syscall(
@@ -208,7 +207,7 @@ fn every_descriptor_of_a_built_hold_closes_on_exec() {
     };
     if abi < 3 {
         eprintln!("skipped: this kernel offers no Landlock ABI 3, {abi}");
-        return;
+        return None;
     }
     let crate_dir =
         crate::paths::realpath(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -221,7 +220,7 @@ fn every_descriptor_of_a_built_hold_closes_on_exec() {
             "skipped: the hold lists {}, which this user cannot list",
             above.display()
         );
-        return;
+        return None;
     }
     let tmpdir = crate_dir.join("tests");
     let hold = super::hold::Hold::build(
@@ -230,6 +229,14 @@ fn every_descriptor_of_a_built_hold_closes_on_exec() {
         None,
     )
     .unwrap_or_else(|reason| panic!("{}", String::from_utf8_lossy(&reason)));
+    Some(hold)
+}
+
+#[test]
+fn every_descriptor_of_a_built_hold_closes_on_exec() {
+    let Some(hold) = built_hold() else {
+        return;
+    };
     for descriptor in hold.descriptors() {
         // SAFETY: `descriptor` stays open while `hold` lives.
         let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
@@ -240,4 +247,76 @@ fn every_descriptor_of_a_built_hold_closes_on_exec() {
         );
         assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{descriptor}");
     }
+}
+
+/// With `copy`, a second writer of the report pipe, open through each read, the nonblocking reader
+/// reads an empty pipe as no refusal and 8 bytes as `Reported::Call(1, 7)`.
+#[test]
+fn a_report_read_ends_at_the_bytes_the_pipe_holds_while_a_writer_copy_stays_open() {
+    use super::hold::{Reported, reported, start_refused};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    for bytes in [
+        None,
+        Some([1u32.to_ne_bytes(), 7i32.to_ne_bytes()].concat()),
+    ] {
+        let Some(hold) = built_hold() else {
+            return;
+        };
+        let [_, reader, writer] = hold.descriptors();
+        // SAFETY: `reader` stays open while `hold` lives, and `fcntl` takes integers by value.
+        let flags = unsafe { libc::fcntl(reader, libc::F_GETFL) };
+        assert_eq!(flags & libc::O_NONBLOCK, libc::O_NONBLOCK, "{flags}");
+        // SAFETY: `writer` stays open while `hold` lives; a nonnegative result is a new descriptor
+        // that `copy` alone owns.
+        let copy = unsafe { libc::fcntl(writer, libc::F_DUPFD_CLOEXEC, 3) };
+        assert!(copy >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `copy` is the open descriptor made above, owned here alone.
+        let mut copy = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(copy) });
+        match bytes {
+            None => assert!(!start_refused(hold)),
+            Some(bytes) => {
+                std::io::Write::write_all(&mut copy, &bytes).unwrap();
+                let report = reported(hold.started()).unwrap();
+                assert_eq!(report, Reported::Call(1, 7));
+            }
+        }
+        drop(copy);
+    }
+}
+
+/// For a basename outside UTF-8, `recorded` closes the opened record and refuses with no row where
+/// the close succeeds, and gives the close's error where it fails; a UTF-8 basename gets its row.
+#[test]
+fn a_record_beside_a_non_utf8_basename_is_closed_and_its_close_error_kept() {
+    use super::run::recorded;
+    use std::io;
+    let closed = |result: io::Result<()>| move |_: Vec<u8>| result;
+    let odd = b"a\xff";
+    let refused = recorded(Ok(Vec::new()), closed(Ok(())), odd, (0, 1));
+    assert_eq!(refused.unwrap_err(), "binary basename is not UTF-8");
+    let failed = recorded(
+        Ok(Vec::new()),
+        closed(Err(io::ErrorKind::Other.into())),
+        odd,
+        (0, 1),
+    );
+    assert_eq!(failed.unwrap().unwrap_err().kind(), io::ErrorKind::Other);
+    let unopened = recorded::<Vec<u8>>(
+        Err(io::ErrorKind::NotFound.into()),
+        closed(Ok(())),
+        odd,
+        (0, 1),
+    );
+    assert_eq!(
+        unopened.unwrap().unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let mut row = Vec::new();
+    let mut kept = |file: &mut Vec<u8>| -> io::Result<()> {
+        row.extend_from_slice(file);
+        Ok(())
+    };
+    let appended = recorded(Ok(Vec::new()), |mut file| kept(&mut file), b"bin", (3, 9));
+    assert!(matches!(appended, Ok(Ok(()))));
+    assert_eq!(row, b"bin\texit 3\t9\n");
 }

@@ -66,7 +66,7 @@ fn leave_group() -> io::Result<()> {
 }
 
 pub(super) fn terminal(status: i32, peak: libc::c_long) -> io::Result<(i32, libc::c_long)> {
-    if !(libc::WIFEXITED(status) || libc::WIFSIGNALED(status)) {
+    if !hold::ended_status(status) {
         return Err(io::Error::other(format!("nonterminal status {status}")));
     }
     if peak < 0 {
@@ -132,6 +132,29 @@ pub(super) fn append<W: Write>(
     written.and(close(file))
 }
 
+/// `recorded` appends the row of `name` to the opened record and returns the append's result. For a
+/// `name` outside UTF-8 it closes the opened record with `close` and returns the refusal where that
+/// close succeeds. `recorded` returns open and close errors as `Ok(Err(e))`; where both the write
+/// and the close fail, the write error takes precedence.
+pub(super) fn recorded<W: Write>(
+    opened: io::Result<W>,
+    close: impl FnOnce(W) -> io::Result<()>,
+    name: &[u8],
+    ended: (i32, libc::c_long),
+) -> Result<io::Result<()>, String> {
+    let file = match opened {
+        Ok(file) => file,
+        Err(e) => return Ok(Err(e)),
+    };
+    if str::from_utf8(name).is_err() {
+        return match close(file) {
+            Ok(()) => Err("binary basename is not UTF-8".into()),
+            Err(e) => Ok(Err(e)),
+        };
+    }
+    Ok(append(file, close, name, ended))
+}
+
 fn finish(end: i32) -> io::Result<u8> {
     if end >= 0 {
         return Ok(end as u8);
@@ -192,13 +215,7 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     // If opening the record fails, the runner skips the UTF-8 check of `name`, reports the
     // recording error, and preserves the child's exit status.
     let opened = open_record(record.as_deref().unwrap_or_default());
-    let appended = match opened {
-        Ok(file) if str::from_utf8(name).is_err() => match crate::fixtures::close(file) {
-            Ok(()) => return Err("binary basename is not UTF-8".into()),
-            Err(e) => Err(e),
-        },
-        opened => opened.and_then(|file| append(file, crate::fixtures::close, name, ended)),
-    };
+    let appended = recorded(opened, crate::fixtures::close, name, ended)?;
     if let Err(e) = appended {
         let label = record
             .as_deref()
