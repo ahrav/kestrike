@@ -21,14 +21,14 @@ use crate::python::{format_general, repr_float};
 use crate::text::text;
 
 use super::super::core::values::{
-    Count, count, counted, cut, fault, held, member, named, object, shown, string, total,
+    Count, count, counted, cut, fault, held, member, object, string, total,
 };
 use super::super::core::{
     BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, INVALID, Section, Verdict, minimum, recorded,
     recorded_exit,
 };
 use super::bound::{Rounding, ceiling, floored, lower_bound, percent, written, yardstick};
-use super::records::{self, NO_EFFECT, listed};
+use super::records::{self, NO_EFFECT, listed, named, shown};
 
 const WITNESSED: &str = "each planted ordering control caught";
 /// The most runs of one control for which the lower bound's arithmetic is checked.
@@ -507,7 +507,8 @@ impl Family for Figure {
             let [chosen] = chosen.as_slice() else {
                 let tail = " begins with the name of no one control of the scenario, so it names no control \
                             its build leaves uncaught";
-                let detail = text!("the control run's label ", label.repr(), tail);
+                let quoted = shown(&Value::String(label.clone()));
+                let detail = text!("the control run's label ", quoted, tail);
                 return Err(Verdict::new(INVALID, cut(&detail, 300)));
             };
             if chosen.caught > 0 {
@@ -516,7 +517,7 @@ impl Family for Figure {
                     chosen.control, chosen.caught, chosen.runs
                 );
                 let tail = " names it as the control its build leaves uncaught";
-                let detail = text!(head, label.repr(), tail);
+                let detail = text!(head, shown(&Value::String(label.clone())), tail);
                 return Err(Verdict::new(INVALID, cut(&detail, 400)));
             }
             unfound.retain(|line| std::ptr::eq(*line, *chosen));

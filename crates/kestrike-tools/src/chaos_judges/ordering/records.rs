@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use crate::chaos_judges::core::values::{
-    Count, count, counted, cut, fault, held, member, natural, object, shown, string,
+    Count, count, counted, cut, fault, held, member, natural, object, string,
 };
 use crate::chaos_judges::core::{
     Evidence, INVALID, SWEEP_FLAGS, Verdict, distinct, identity, kinds, scenario_profiles,
@@ -39,10 +39,21 @@ fn entries(status: &Object) -> Result<&Object, Verdict> {
     object(held(status, "profiles")).ok_or_else(|| fault("the status lost its profiles"))
 }
 
-/// `listed` writes names as a list of quoted strings.
+/// `shown` writes `value` as Python 3.9's `repr` writes it, with each code point that Unicode 13.0
+/// leaves unassigned as its `\u` or `\U` escape.
+pub(super) fn shown(value: &Value) -> String {
+    python::repr_3_9(value)
+}
+
+/// `named` writes a string as it stands and every other value as [`shown`] writes it, which is Python
+/// 3.9's `str` of the value.
+pub(super) fn named(value: &Value) -> Text {
+    python::str_3_9(value)
+}
+
 pub fn listed<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
     let names = names.into_iter().map(|name| Value::String(name.clone()));
-    python::repr(&Value::Array(names.collect()))
+    shown(&Value::Array(names.collect()))
 }
 
 /// `flags` gives the keys of [`FLAGS`] that the status's totals carry, whatever their values, in code

@@ -176,6 +176,43 @@ fn a_control_with_a_listed_suspect_is_invalid_with_its_first_key() {
     );
 }
 
+/// The expected details match `decide` in `chaos/judges/ordering/validity.py` under Python 3.9.25.
+/// Python 3.9.25 escapes U+0378 (unassigned) and U+1FAD7 (assigned in Unicode 14.0). The
+/// 300-character limit applies after escaping, so a detail can end partway through an escape.
+#[test]
+fn a_control_s_first_suspect_key_is_quoted_as_python_3_9_escapes_it() {
+    let run = super::super::super::core::evidence_support::Run::new("r-one");
+    let listed = |keys: &[&str], status: &str| {
+        let lines: String = keys
+            .iter()
+            .zip(3..)
+            .map(|(key, at)| run.suspect("order-1", key, "violation", at))
+            .collect();
+        let (_run, mut evidence) = sweep("{}", status, &lines);
+        let refused = Validity
+            .decide(&Object::new(), &scenario(), &mut evidence)
+            .expect_err("a suspect");
+        told(&refused)
+    };
+    let keys = ["violation: b\u{378}", "violation: a\u{378}\u{1fad7}"];
+    let status = r#"{"profiles": {"order-1": {"suspects": 2,
+        "suspect_keys": {"violation: b\u0378": 1, "violation: a\u0378\ud83e\uded7": 1}}}}"#;
+    let sentence = r"order-1 lists 2 suspects: ['violation: a\u0378\U0001fad7']";
+    assert_eq!(listed(&keys, status), (INVALID, sentence.to_owned()));
+    let key = format!("violation: {}", "\u{378}".repeat(300));
+    let status = format!(
+        r#"{{"profiles": {{"order-1": {{"suspects": 1, "suspect_keys": {{"violation: {}": 1}}}}}}}}"#,
+        r"\u0378".repeat(300)
+    );
+    let whole = format!(
+        "order-1 lists 1 suspects: ['violation: {}",
+        r"\u0378".repeat(300)
+    );
+    let sentence: String = whole.chars().take(300).collect();
+    assert!(sentence.ends_with(r"8\u0378\u0378\u0"));
+    assert_eq!(listed(&[&key], &status), (INVALID, sentence));
+}
+
 /// `count` in `chaos/judges/core/common.py` accepts nonnegative integers, including 2^64, and `decide`
 /// in `chaos/judges/ordering/validity.py` writes each control's runs into the detail.
 #[test]

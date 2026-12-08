@@ -342,6 +342,40 @@ fn every_caught_run_of_a_control_counts_under_the_row_s_rule() {
     assert_eq!(code, HELD, "{detail}");
 }
 
+/// `confidence_of` and `measured` of `chaos/judges/ordering/figure.py` under Python 3.9.25 gave each
+/// detail for the planted value. Python 3.9.25 escapes U+0378, which Unicode leaves unassigned, and
+/// the 600-character limit applies after escaping.
+#[test]
+fn the_figure_quotes_a_code_point_unicode_13_leaves_unassigned_as_python_3_9_escapes_it() {
+    let (code, detail, _) = decided(&Planted {
+        row: r#"{"threshold": {"confidence": "\u03780.95"}}"#,
+        record: "{}",
+        status: "{}",
+        suspects: "",
+    });
+    let sentence =
+        r"i-ord: threshold.confidence is '\u03780.95', which is no share from 0.5 to 0.9999999";
+    assert_eq!((code, detail.as_str()), (INVALID, sentence));
+    let (code, detail, _) = status(
+        r#"{"profiles": {"order-1": {"caught_rules": {"the rule": 3, "other \u0378": 1}}}}"#,
+    );
+    let sentence = "order-1 counts 4 caught runs and caught_rules {'the rule': 3, 'other \\u0378': 1}; every \
+                    caught run of the figure counts under the row's rule \"the rule\"";
+    assert_eq!((code, detail.as_str()), (INVALID, sentence));
+    let long = format!(
+        r#"{{"profiles": {{"order-1": {{"caught_rules": {{"the rule": 3, "{}": 1}}}}}}}}"#,
+        r"\u0378".repeat(600)
+    );
+    let (code, detail, _) = status(&long);
+    let whole = format!(
+        "order-1 counts 4 caught runs and caught_rules {{'the rule': 3, '{}",
+        r"\u0378".repeat(600)
+    );
+    let sentence: String = whole.chars().take(600).collect();
+    assert!(sentence.ends_with(r"u0378\u0378\u0"));
+    assert_eq!((code, detail), (INVALID, sentence));
+}
+
 #[test]
 fn a_control_s_endings_and_its_suspects_other_than_misses_account_for_its_runs() {
     let (code, detail, _) = status(

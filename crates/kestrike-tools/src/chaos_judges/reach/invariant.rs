@@ -11,10 +11,11 @@
 //! scenario is under the floor. Invalid: a control's sweep lists no planted pair. Held otherwise.
 
 use crate::json::{Object, Text};
+use crate::python::str_3_9 as named;
 use crate::text::text;
 
 use super::super::core::rows::is_name;
-use super::super::core::values::{Count, count, fault, held, member, named, object, string};
+use super::super::core::values::{Count, count, fault, held, member, object, string};
 use super::super::core::{
     BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, Section, Verdict, distinct, minimum, reached,
     scenario_profiles,
