@@ -11,6 +11,7 @@
 mod day;
 mod fleet_scenarios;
 mod input;
+mod judges;
 mod lane;
 mod listing;
 mod pattern;
@@ -21,6 +22,10 @@ mod summaries;
 pub use day::Day;
 pub use fleet_scenarios::judge_fleet_scenarios;
 pub use input::{READ_BYTES, read};
+pub use judges::{
+    MIRI_SELECTIONS, SCOPED, check_scoped_filter, judge_asan, judge_loom, judge_miri,
+    judge_ordinary, judge_qualified, judge_run, judge_scoped, judge_sweep, loom_summaries,
+};
 pub use lane::{members_of, selection_of, unbuilt};
 pub use listing::parse_listing;
 pub use pattern::{
