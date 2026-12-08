@@ -896,7 +896,7 @@ fn a_scan_that_cannot_write_its_refusal_is_a_failed_check_and_the_checks_still_r
     let kept = fx.temp.join("errors.kept");
     assert_eq!(behind(&kept, room - opened.len()), opened);
     assert_eq!(
-        behind(&errors, 0),
+        super::file_size::unplaced(&behind(&errors, 0)),
         format!("{announcements}pre-push: {}\n", failed(&head))
     );
     assert_eq!(run.code, Some(1));

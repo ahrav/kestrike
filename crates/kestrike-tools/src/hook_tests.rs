@@ -590,12 +590,17 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::Links, Check::LinksSelfTest, Check::Gameday],
+            [
+                Check::Links,
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::Gameday
+            ],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::Links, Check::LinksSelfTest],
+            [Check::Links, Check::LinksSelfTest, Check::Judges],
             "{path}"
         );
     }
@@ -606,12 +611,17 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
-            [Check::LinksSelfTest, Check::Gameday, Check::HostStop],
+            [
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::Gameday,
+                Check::HostStop
+            ],
             "{path}"
         );
         assert_eq!(
             checks_for(&[path], Some(&none), Some(&none), false, unheld),
-            [Check::LinksSelfTest, Check::HostStop],
+            [Check::LinksSelfTest, Check::Judges, Check::HostStop],
             "{path}"
         );
     }

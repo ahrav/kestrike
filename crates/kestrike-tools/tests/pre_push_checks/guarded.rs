@@ -14,6 +14,7 @@ fn failed(path: &str, commit: &str, said: &str) -> String {
     format!("failed: {path} at {} {said}", &commit[..12])
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_chaos_record_with_an_account_number_fails_the_push() {
     let fx = Fixture::new();

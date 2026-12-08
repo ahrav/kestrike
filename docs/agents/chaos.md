@@ -24,7 +24,7 @@ skill `chaos-enrollment` of plugin `chaos-testing`, and
 | chaos scenario | one profile set at one count set, swept under stated bounds: a scenario row of `chaos/ledger.json` |
 | run | one harness invocation: one `campaign sweep` of a new root under its own campaign name, then `sweep-status`, `confirm`, `findings`; kept under the run directory of the contract |
 | evidence | the harness's copies from the root (sweep-status.json, suspects.jsonl, findings.json) and its own history.jsonl and run.json |
-| judge | a script under the contract's judge directory that reads the evidence and its rows and exits 0 held, 1 broken, 2 invalid, 3 incomplete |
+| judge | a tool of the tools binary, the first word of a row's `judge`, whose library stands under `crates/kestrike-tools/src/chaos_judges/`; it reads the evidence and its rows and exits 0 held, 1 broken, 2 invalid, 3 incomplete |
 | chaos receipt | the judge's record for one row of one run, named by the run id and the row; not a CI lane receipt of `scripts/verify-receipts.py` |
 | fence | a boundary of the worker's credentials or of the harness, with a probe and its refusal receipt |
 | witness, control | a live run in which the check ran on real data; a run of an existing planted control or failing history, or the scenario's own sweep under a control build that the row's `control.how` states, its defect recorded as a label |
@@ -62,9 +62,8 @@ it stops for the owner, since the file is a frozen path.
 
 The harness writes one evidence directory for each run in the contract's run directory
 and one receipt directory for each run beside the fence receipts. A receipt directory
-holds receipts only. Whoever changes a ledger row a recorded run was judged against, or
-the library of the judges or of the harness, records the runs under `chaos/tests/` again
-in the same change, as that README describes. The contract's own runs under `chaos/runs/` and the
+holds receipts only. The runs under `chaos/tests/` are a closed record of the Python
+harness and judges, which no check judges again, as that README describes. The contract's own runs under `chaos/runs/` and the
 claim generated from their receipts follow [The readiness claim](#the-readiness-claim).
 
 A scenario row's `load.reference` starts with the scenario's profiles, comma-separated,
@@ -110,15 +109,15 @@ Run the probe script only when both of these hold:
 - both strings equal the row at the pull request's base, or at the freeze once one
   exists, and either start with `bash scripts/tool.sh chaos-reach-probe` or are the two
   strings of `ks-run-keeps-earlier-runs` given above;
-- every tracked file under `crates/kestrike-tools/src/chaos_harness/` equals that base or
-  freeze, which this command shows by exit 0, with the commit as `<base>`:
+- every tracked file the probe's launcher builds or runs equals that base or freeze, which
+  this command shows by exit 0, with the commit as `<base>`, and no untracked file stands
+  among them:
 
 ```sh
-git diff --quiet <base> -- crates/kestrike-tools/src/chaos_harness/
+git diff --quiet <base> -- scripts/tool.sh Cargo.toml Cargo.lock .cargo crates/kestrike-tools .github/workflows
 ```
 
-A new or changed probe string, and a new or changed file under
-`crates/kestrike-tools/src/chaos_harness/`, wait
+A new or changed probe string, and a new or changed file among those paths, wait
 for review of that exact revision before the probe script runs; the reviewed commit
 then serves as `<base>`. This rule binds an operator, and a deliberate edit by the
 same identity stays the reach that `trusted_base` lists:
@@ -129,8 +128,10 @@ python3 <skill-dir>/scripts/probe_fence.py chaos/ledger.json <fence-id>
 
 Exit 0 means refused with the expected text, and only then does the fence stand.
 On any other exit, stop that step and ask the workstream's lead. A receipt records
-no digest of the probe's source, `crates/kestrike-tools/src/chaos_harness/reach.rs`, so a
-change to that file or to a fence row is reviewed first. Then every fence's probe runs
+no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate,
+`crates/kestrike-tools/`, with the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`,
+and runs the probe from that build, so a change to any of those files or to a fence row is
+reviewed first. Then every fence's probe runs
 again at the reviewed commit, and the new receipts land in a commit that leaves
 `crates/kestrike-tools/src/chaos_harness/` and the probe strings as
 reviewed. Between the two commits the validator also reports `stale-probe` for each

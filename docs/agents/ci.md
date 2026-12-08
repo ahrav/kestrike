@@ -3090,8 +3090,10 @@ require:
   owns it with group and other bits clear, and the removal then acts on the
   other user's entry as far as the starter's permissions reach. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
-  top, so the pushing checkout's build judges the tip's tree, whose receipts,
-  runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the
+  top, so the judges compiled into the pushing checkout's build judge the tip's
+  receipts, runs and ledger; a tip whose judges' library differs from that
+  build's writes another `key.judge` digest, and its replay from that checkout
+  fails. The row passes `TMPDIR` as the
   push gives it, so a relative `TMPDIR` names a directory under the tip's
   worktree; give an absolute path to have the hook and the replay name one
   scratch parent. A person runs it again from the tip's root with the pushing
@@ -3108,7 +3110,9 @@ require:
   `chaos/project.yaml`, `chaos/approval-policy.md` or `chaos/READINESS.md`,
   also runs the chaos libraries' cases,
   `cargo test --locked --package kestrike-tools --lib -- chaos_`, built into
-  `target/tools`;
+  `target/tools`, with the tip placed under `target/pre-push.d` on Linux; on
+  another host the row prints that the chaos judges' cases run on Linux alone
+  and runs none of them;
 - the judges' cases, at a tip that holds
   `crates/kestrike-tools/src/chaos_judges/mod.rs`, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,

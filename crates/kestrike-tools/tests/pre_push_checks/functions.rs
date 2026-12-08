@@ -33,7 +33,7 @@ fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];
     let both = vec![Check::Contract, Check::Judges];
     let judges = "crates/kestrike-tools/src/chaos_judges/core/forms.rs";
-    let judged = vec![Check::Links, Check::Judges];
+    let judged = vec![Check::Links, Check::Contract, Check::Judges];
     for (path, expected) in [
         ("chaos/READINESS.md", &both),
         (judges, &judged),
@@ -569,6 +569,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
                         | Check::LinksSelfTest
                         | Check::TlaCheck
                         | Check::Judges
+                        | Check::Contract
                 ))
     );
     let own = [
@@ -609,9 +610,9 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
             &[Check::Links, Check::HostStop]
-        } else if path.starts_with("crates/kestrike-tools/tests/restart/")
-            || path.starts_with("crates/kestrike-tools/tests/process_support/")
-        {
+        } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
+            &[Check::LinksSelfTest, Check::Judges, Check::HostStop]
+        } else if path.starts_with("crates/kestrike-tools/tests/process_support/") {
             &[Check::LinksSelfTest, Check::HostStop]
         } else {
             &[Check::HostStop]

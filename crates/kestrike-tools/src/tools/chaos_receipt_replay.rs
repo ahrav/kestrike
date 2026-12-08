@@ -71,15 +71,23 @@ mod replayed {
         }
     }
 
-    /// `started_as` names the program each judge starts as: the first argument of this process where
-    /// it holds a slash, made absolute against the working directory, and otherwise
-    /// `std::env::current_exe`.
+    /// `started_as` names the program each judge starts as: the running image, `/proc/self/exe`,
+    /// where this process's first argument holds no slash or names the running image's file, and
+    /// otherwise that argument made absolute against the working directory.
     fn started_as() -> io::Result<std::path::PathBuf> {
         use std::os::unix::ffi::OsStrExt as _;
-        match std::env::args_os().next() {
-            Some(first) if first.as_bytes().contains(&b'/') => std::path::absolute(first),
-            _ => std::env::current_exe(),
-        }
+        let image = std::path::PathBuf::from("/proc/self/exe");
+        let Some(first) = std::env::args_os()
+            .next()
+            .filter(|first| first.as_bytes().contains(&b'/'))
+        else {
+            return Ok(image);
+        };
+        let named = std::path::absolute(first)?;
+        let (running, given) = (std::fs::metadata(&image)?, std::fs::metadata(&named));
+        let same =
+            given.is_ok_and(|given| (given.dev(), given.ino()) == (running.dev(), running.ino()));
+        Ok(if same { image } else { named })
     }
 
     fn written(stream: BorrowedFd<'_>, text: &str) -> bool {

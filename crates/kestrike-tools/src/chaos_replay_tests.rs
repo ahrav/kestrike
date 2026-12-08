@@ -746,7 +746,7 @@ fn a_relative_entry_of_the_judge_s_path_is_read_against_the_held_top() {
             ledger: &ledger,
             program: Path::new("python3"),
         };
-        let started = receipt::started(&judging, Path::new("python3"), &[]).map_err(in_words);
+        let started = receipt::started(&judging, &[]).map_err(in_words);
         let arm = format!("replaced {replaced}, in the held top {in_held}");
         if in_held {
             let output = started.unwrap_or_else(|error| panic!("{arm}: {error}"));
@@ -2591,7 +2591,7 @@ fn a_judge_starts_in_the_held_top_where_another_directory_took_its_name() {
             program: Path::new("python3"),
         };
         let arguments = [".", "judge.sh"].map(OsString::from);
-        let output = receipt::started(&judging, Path::new("python3"), &arguments)
+        let output = receipt::started(&judging, &arguments)
             .map_err(in_words)
             .expect("the judge runs");
         assert!(output.status.success(), "{replaced}: {output:?}");

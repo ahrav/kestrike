@@ -579,9 +579,6 @@ fn checks_in(
         };
         let set = |started: &mut Command| {
             if row.image {
-                if let Some(name) = std::env::args_os().next() {
-                    started.arg0(name);
-                }
                 started.arg(tree);
             }
             started

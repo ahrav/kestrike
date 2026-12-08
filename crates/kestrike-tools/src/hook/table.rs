@@ -131,7 +131,7 @@ pub const ORDER: [Row; 12] = [
             "chaos/READINESS.md",
         ],
         held: Some(CONTRACT),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -327,11 +327,15 @@ const RESTART: [&str; 2] = ["crates/kestrike-tools/src/restart/", RESTART_CASES]
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 4] = [
+const JUDGES_DIRS: [&str; 8] = [
     "chaos/receipts/",
     "crates/kestrike-tools/src/chaos_contract/",
     "crates/kestrike-tools/src/chaos_harness/",
     "crates/kestrike-tools/src/chaos_judges/",
+    "crates/kestrike-tools/src/chaos_replay/",
+    "crates/kestrike-tools/src/chaos_replay_tests.rs",
+    RESTART[0],
+    RESTART_CASES,
 ];
 
 const JUDGES_FILES: [&str; 4] = [
@@ -503,6 +507,21 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
         .any(|path| path.as_ref() == "chaos" || path.as_ref().starts_with("chaos/"))
 }
 
+/// The libraries of the chaos validator, harness and judges, which `frozen_paths` of
+/// `chaos/project.yaml` lists beside its files under `chaos/`.
+const CHAOS_LIBRARIES: [&str; 3] = [
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+];
+
+pub(super) fn contract_change<S: AsRef<str>>(paths: &[S]) -> bool {
+    chaos_change(paths)
+        || paths
+            .iter()
+            .any(|path| at_or_under(&CHAOS_LIBRARIES, path.as_ref()))
+}
+
 /// Whether the tip holds the script of a check that a change to one of its inputs runs only where it is
 /// held. [`super::Plan`] reads each field from the tip, and a field may be
 /// `false` wherever none of its check's inputs changed, since the selection then asks nothing of it.
@@ -577,7 +596,7 @@ pub fn checks_for<S: AsRef<str>>(
     if any(&links_own) {
         checks.push(Check::LinksSelfTest);
     }
-    let chaos = chaos_change(paths);
+    let chaos = contract_change(paths);
     if chaos {
         checks.push(Check::Contract);
     }

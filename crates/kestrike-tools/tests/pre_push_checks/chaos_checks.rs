@@ -59,6 +59,7 @@ fn a_chaos_change_runs_the_contract_check() {
 
 /// A change to the calibration controls runs the judges' test at a tip that holds it and nothing at a tip
 /// that lacks it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds_it() {
     let fx = Fixture::new();
@@ -579,6 +580,7 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failing_contract_check_or_judges_test_fails_the_push() {
     let fx = Fixture::new();
@@ -605,6 +607,7 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 }
 
 /// Without `origin/main`, each tip runs every check and the contract check and judges' test it holds.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let fx = Fixture::new();
@@ -840,29 +843,17 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge() {
-    use crate::chaos_receipt_replay::{Judge, WAIT, receipt};
+fn a_sigterm_to_the_hook_while_the_contract_check_s_child_runs_exits_143_and_leaves_no_child() {
+    use crate::chaos_receipt_replay::{Judge, WAIT};
     let mut fx = Fixture::new();
     let base = contract(&fx);
     fx.set("MARK", fx.logged(".judge"));
-    let starter = fx.bin.join("starter");
-    super::push::executable(
-        &starter,
-        "#!/bin/sh\nif [ \"$1\" = . ]; then shift; exec /bin/sh \"$@\"; fi\nexit 0\n",
-    );
     let head = fx.commit(&[
-        (
-            "chaos/ledger.json",
-            r#"{"invariants": [{"id": "row-a", "judge": "chaos/judges/wait.sh row-a"}]}"#,
-        ),
-        ("chaos/judges/wait.sh", WAIT),
-        ("chaos/receipts/run-a/row-a.json", &receipt("d")),
+        ("chaos/wait.sh", WAIT),
+        ("scripts/tool.sh", "/bin/sh chaos/wait.sh &\nwait\n"),
     ]);
     let judge;
-    let mut command = fx.tool();
-    std::os::unix::process::CommandExt::arg0(&mut command, &starter);
-    command.current_dir(&fx.repo);
-    let tool = super::push::spawn_with_input(&mut command, Fixture::input(&[(&head, &base)]));
+    let tool = fx.start(&Fixture::input(&[(&head, &base)]));
     judge = Judge::published(&fx.logged(".judge"));
     let pid = judge.pid;
     let record = |of: libc::pid_t| {

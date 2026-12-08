@@ -688,11 +688,11 @@ production source files, the files of `src/<judge>/`, and compiled into the bina
 host for one commit's files and changes only when one of those files, or the set the build script
 hashes, does; it covers neither another
 judge's module, the shared modules at the crate's root, a tool's root, the dependencies Cargo resolved,
-the toolchain nor the built image. The judges are `acceptance`, `chaos_judges`, `hardware_lane`, `hit_gate`,
+the toolchain nor the built image. The judges are `acceptance`, `chaos_harness`, `chaos_judges`, `hardware_lane`, `hit_gate`,
 `measurement_frame`, `readiness`, `recovery_packages`, `selector` and `sizing_worksheet`;
 `judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
-prints it again, followed by two spaces and `-`. A chaos judge's receipt holds that digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`. A file of a judge's directory that test code alone reads carries one of four left-out
+prints it again, followed by two spaces and `-`. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`. A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
 `recorded`) or stands on the build script's list `TEST_ONLY`, which `judges::TEST_ONLY` gives; a production file with such a name, or
 with an ending other than `.rs` and `.json`, stands on `PRODUCTION`; and the case

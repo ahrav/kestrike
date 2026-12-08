@@ -413,7 +413,7 @@ pub(super) fn replay(
         })
         .collect::<Result<Vec<_>, Text>>()?;
     judging.interrupt.check().map_err(Failed::Interrupted)?;
-    let output = started(judging, judging.program, &arguments)?;
+    let output = started(judging, &arguments)?;
     let code = python::returncode(output.status);
     let stdout = decoded(output.stdout, "standard output")?;
     let stderr = decoded(output.stderr, "standard error")?;
@@ -482,11 +482,7 @@ pub(super) fn replay(
     Ok(lines)
 }
 
-pub(super) fn started(
-    judging: &Judging<'_>,
-    program: &Path,
-    arguments: &[OsString],
-) -> Result<Output, Failed> {
+pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Failed> {
     #[cfg(test)]
     LIMITS.with_borrow_mut(|limits| limits.push(judging.limit));
     let null = File::options()
@@ -501,7 +497,7 @@ pub(super) fn started(
         })?;
     environ::check(judging.environ)
         .map_err(|error| text!("the judge cannot be started: ", error.to_string()))?;
-    let mut command = Command::new(program);
+    let mut command = Command::new(judging.program);
     command
         .args(arguments)
         .env_clear()

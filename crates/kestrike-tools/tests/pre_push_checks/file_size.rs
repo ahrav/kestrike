@@ -336,6 +336,14 @@ fn a_scan_whose_two_streams_stand_at_the_file_size_limit_exits_120() {
 /// In the `Some(ROOM)` cases, `git worktree add` and each check run with a 1 MiB soft file size limit.
 pub(crate) const ROOM: u64 = 1 << 20;
 
+/// `unplaced` drops each line of `text` that reports a Cargo configuration file above the tip's
+/// worktree, a line that stands only where the case's scratch directory lies below a checkout.
+pub(crate) fn unplaced(text: &str) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| !line.contains("stands above the tip's worktree"))
+        .collect()
+}
+
 /// `behind` returns the bytes of `path` that follow `kept` leading bytes `x`.
 ///
 /// # Panics
@@ -438,7 +446,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
             (None, true) => (0, announcements, started_checks.clone()),
         };
         let shown = format!("{soft:?} {} {emptied}", &head[..12]);
-        assert_eq!(behind(&errors, kept), written, "{shown}");
+        assert_eq!(unplaced(&behind(&errors, kept)), written, "{shown}");
         assert_eq!(run.code, Some(code), "{shown}");
         assert!(run.stdout.is_empty(), "{shown}: {}", run.stdout);
         assert_eq!(fx.ran(), ran, "{shown}");

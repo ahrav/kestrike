@@ -78,9 +78,10 @@ block device.
   `crates/campaign-supervisor/src/protocol/summary.rs`, also run
   `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
   libraries, which hold the judges' copies of the supervisor's tables to those
-  four files.
+  four files. The hook runs those cases on Linux alone.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
-  each of them on the pushed tips that need it; no CI job runs them. See
+  each of them on the pushed tips that need it; no CI job runs the contract
+  check or the replay. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
   enrolls, a file one of its rows names, `tla/check.py`,

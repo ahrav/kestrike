@@ -18,8 +18,8 @@ use super::reads::{
     holds_check, links, null_id, sent_commits, sources,
 };
 use super::table::{
-    JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
-    suite_input, suite_own, tla_check_input, tla_check_own,
+    JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, contract_change, gameday_input, host_stop_input,
+    host_stop_own, suite_input, suite_own, tla_check_input, tla_check_own,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -397,7 +397,7 @@ fn based_checks(
     let ignore_changed = changes_ignore(reads, base, local, paths)?;
     let held = Held {
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
-        replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
+        replay: contract_change(paths) && holds_check(reads, local, Check::Replay)?,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
