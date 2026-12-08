@@ -59,7 +59,7 @@ pub(super) static OUTCOME: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-pub(super) static STARTED: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static STARTED: LazyLock<Regex> = LazyLock::new(|| {
     compiled(r"\Atest (.+?)( - (?:should panic|compile fail|compile))? \.\.\.(?: (.*))?\z")
 });
 
