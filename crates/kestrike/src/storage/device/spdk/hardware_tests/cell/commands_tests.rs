@@ -4099,7 +4099,7 @@ fn stalled_with<L>(
         }
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let (mut pipe, out) = std::io::pipe().unwrap();
+    let (pipe, out) = std::io::pipe().unwrap();
     let again = format!("/proc/self/fd/{}", out.as_raw_fd());
     let mut filling = std::fs::OpenOptions::new();
     let mut filling = (filling.write(true).custom_flags(libc::O_NONBLOCK))
@@ -4167,10 +4167,15 @@ fn stalled_with<L>(
     let (sent, text) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut read = Vec::new();
-        let _ = sent.send(pipe.read_to_end(&mut read).map(|_| read));
+        let mut bounded = pipe.take(ERR_BYTES + 1);
+        let _ = sent.send(bounded.read_to_end(&mut read).map(|_| read));
     });
     let text = text.recv_timeout(Duration::from_secs(CHILD_LIMIT_S));
     let text = text.expect("the child's stream ends").unwrap();
+    assert!(
+        text.len() <= usize::try_from(ERR_BYTES).unwrap(),
+        "the child's error stream exceeded {ERR_BYTES} bytes"
+    );
     let mut clock = super::measure::clock_us;
     let limit = clock().unwrap() + CHILD_LIMIT_S * 1_000_000;
     let ended = super::units::reaped(&mut child.0, case, (&mut clock, limit), &mut || Ok(()));
@@ -4213,6 +4218,44 @@ fn the_stalled_child_guard_bounds_its_reap_and_reports_wait_errors() {
         !guard.contains(".wait()"),
         "the guard does not wait without a limit: {guard}"
     );
+}
+
+const STALLED_OVERRUN: &str = "KESTRIKE_CELL_CASE_STALLED_OVERRUN";
+
+#[test]
+fn a_stalled_child_s_error_stream_rejects_bytes_past_its_limit() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "stalled_overrun_child",
+    );
+    let scratch = Scratch::new();
+    let refused =
+        std::panic::catch_unwind(|| stalled(case, (STALLED_OVERRUN, scratch.path()), || Ok(())));
+    let Err(reason) = refused else {
+        panic!("the drain must refuse the excess bytes");
+    };
+    let reason = reason.downcast_ref::<String>().unwrap();
+    assert_eq!(
+        reason,
+        &format!("the child's error stream exceeded {ERR_BYTES} bytes")
+    );
+}
+
+#[test]
+#[ignore = "child of the stalled error stream case"]
+fn stalled_overrun_child() {
+    use std::io::Write;
+    let root = std::env::var_os(STALLED_OVERRUN).unwrap();
+    let root = Path::new(&root);
+    super::owner_tests::put(&root.join("held"), b"").unwrap();
+    let block = [b'x'; 4096];
+    let mut stderr = std::io::stderr().lock();
+    for _ in 0..=ERR_BYTES / 4096 {
+        if stderr.write_all(&block).is_err() {
+            return;
+        }
+    }
+    super::owner_tests::put(&root.join("ended"), b"").unwrap();
 }
 
 fn counted(dir: &Path) -> usize {
