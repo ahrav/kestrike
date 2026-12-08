@@ -28,7 +28,7 @@ pub use models::{ENDINGS, Listing, MODELS, model_digests, model_files};
 #[cfg(target_os = "linux")]
 pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};
 #[cfg(target_os = "linux")]
-pub use result::{Checked, RunnerView, common_checks};
+pub use result::{Checked, Credited, RunnerView, check_result, common_checks};
 pub use run::{
     CI_RUN, HOST_CLOCK_SLACK_MINUTES, HOST_RUN, HostRun, Run, RunKind, SHARD_DEADLINE_MINUTES,
     SHARD_INPUTS, SHARDS, check_start, host_run_name, minted, named_run, producer_path, run_record,
