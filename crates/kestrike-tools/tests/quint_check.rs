@@ -29,7 +29,7 @@ const PASSES: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nex
 /// run while the script runs `typecheck`.
 const HANGS: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\n: > \"${0%/*}/started\"\nexec sleep 30\n";
 
-fn tree() -> PathBuf {
+pub(super) fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -37,7 +37,7 @@ fn tree() -> PathBuf {
 }
 
 /// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -47,7 +47,7 @@ impl Drop for Scratch {
 
 /// `scratch` makes a directory that holds `quint` with the text `quint`, and `bin/java`, which prints
 /// `stub`, each at mode 0755.
-fn scratch(quint: &str) -> Scratch {
+pub(super) fn scratch(quint: &str) -> Scratch {
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
@@ -59,7 +59,7 @@ fn scratch(quint: &str) -> Scratch {
     dir
 }
 
-fn tool(top: &Path) -> Command {
+pub(super) fn tool(top: &Path) -> Command {
     let mut command = Command::new(BINARY);
     command.arg(top).arg("quint-check");
     command
@@ -95,17 +95,17 @@ fn started(mut command: Command, dir: &Path, workers: &str, path: &OsStr) -> Chi
 /// its path relative to the scratch directory, including the `out/` prefix: a file with its text and a
 /// directory, named with a trailing `/`, with no text. `made` is whether `out` exists.
 #[derive(Debug, PartialEq)]
-struct Outcome {
-    code: Option<i32>,
-    out: String,
-    err: String,
-    made: bool,
-    files: BTreeMap<String, String>,
+pub(super) struct Outcome {
+    pub(super) code: Option<i32>,
+    pub(super) out: String,
+    pub(super) err: String,
+    pub(super) made: bool,
+    pub(super) files: BTreeMap<String, String>,
 }
 
 /// `ended` waits for `child` up to [`WITHIN`], killing its process group and failing the case past it,
 /// and returns what the run left in `dir`.
-fn ended(mut child: Child, dir: &Path) -> Outcome {
+pub(super) fn ended(mut child: Child, dir: &Path) -> Outcome {
     let deadline = Instant::now() + WITHIN;
     let status = loop {
         if let Some(status) = child.try_wait().expect("the run is waited on") {
@@ -135,10 +135,20 @@ fn ended(mut child: Child, dir: &Path) -> Outcome {
     };
     let out = read(child.stdout.as_mut().map(|s| s as &mut dyn Read));
     let out = out
-        .lines()
-        .map(|line| match line.split_once(" (") {
-            Some((head, _)) if line.starts_with("PASS ") => format!("{head}\n"),
-            _ => format!("{line}\n"),
+        .split_inclusive('\n')
+        .map(|line| {
+            if let Some((head, duration)) = line.split_once(" (")
+                && head.starts_with("PASS ")
+                && let Some(duration) = duration.strip_suffix("s)\n")
+                && duration
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                && duration.parse::<f64>().is_ok_and(f64::is_finite)
+            {
+                format!("{head}\n")
+            } else {
+                line.to_owned()
+            }
         })
         .collect();
     let err = read(child.stderr.as_mut().map(|s| s as &mut dyn Read));
@@ -187,17 +197,27 @@ fn ended(mut child: Child, dir: &Path) -> Outcome {
 
 /// `timeless` is the record `text` with `date` and each result's `seconds` removed, as one line.
 fn timeless(text: &str) -> String {
-    let Value::Object(mut record) = json::parse(text).expect("the record parses") else {
+    let Value::Object(mut record) = json::parse_unique(text).expect("the record parses") else {
         panic!("the record is an object");
     };
-    assert!(record.remove("date").is_some(), "the record holds date");
-    if let Some(Value::Array(results)) = record.get_mut("results") {
-        for result in results {
-            let Value::Object(result) = result else {
-                panic!("a result is an object");
-            };
-            assert!(result.remove("seconds").is_some(), "a result holds seconds");
-        }
+    assert!(
+        matches!(record.remove("date"), Some(Value::String(_))),
+        "the record holds a date string"
+    );
+    let Some(Value::Array(results)) = record.get_mut("results") else {
+        panic!("the record holds a result array");
+    };
+    for result in results {
+        let Value::Object(result) = result else {
+            panic!("a result is an object");
+        };
+        assert!(
+            matches!(
+                result.remove("seconds"),
+                Some(Value::Integer(_) | Value::Float(_))
+            ),
+            "a result holds numeric seconds"
+        );
     }
     json::line(&Value::Object(record))
 }
