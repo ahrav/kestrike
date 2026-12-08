@@ -14,7 +14,7 @@ use crate::chaos_contract::values::{
 };
 use crate::json::{Object, Text, Value};
 use crate::paths::{join, parent_os};
-use crate::python::{same, str_3_9, type_name};
+use crate::python::{repr_3_9, same, str_3_9, type_name};
 use crate::text::{is_space, text};
 
 /// `PROJECT_LISTS` pairs each project list key with its empty-list finding code.
@@ -195,9 +195,12 @@ fn refused(class: &str, words: impl Into<Text>) -> Refusal {
 }
 
 fn member<'a>(object: &'a Object, key: &str) -> Result<&'a Value, Refusal> {
-    object
-        .get(key)
-        .ok_or_else(|| refused("KeyError", Text::from(key).repr()))
+    object.get(key).ok_or_else(|| {
+        refused(
+            "KeyError",
+            Text::from(repr_3_9(&Value::String(Text::from(key)))),
+        )
+    })
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, Refusal> {

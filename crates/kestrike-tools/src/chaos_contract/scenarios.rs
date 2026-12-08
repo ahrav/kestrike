@@ -10,7 +10,7 @@ use crate::chaos_contract::values::{
     Parameters, Table, as_dict, as_list, get, is_string, names, number, one_of, positive, text,
 };
 use crate::json::{Integer, Object, Text, Value};
-use crate::python::{equal, less, repr, str_of};
+use crate::python::{equal, less, repr_3_9, str_3_9};
 use crate::text::text;
 
 pub const STATUSES: [&str; 4] = ["open", "held", "broken", "fixed"];
@@ -39,7 +39,7 @@ pub const DERIVED_OWN: [&str; 8] = [
 /// `judge_words` cuts Python's `str` of the member `judge` at white space, the empty text standing for
 /// an absent member.
 pub(super) fn judge_words(row: &Object) -> Vec<Text> {
-    row.get("judge").map(str_of).unwrap_or_default().split()
+    row.get("judge").map(str_3_9).unwrap_or_default().split()
 }
 
 impl Checker {
@@ -130,7 +130,7 @@ impl Checker {
             for name in listed {
                 let known = matches!(name, Value::String(name) if self.invariants.contains(name));
                 if !known {
-                    let detail = text!(repr(name), " is not an invariant row");
+                    let detail = text!(repr_3_9(name), " is not an invariant row");
                     self.add(at, "unknown-invariant", detail);
                 }
             }
@@ -155,7 +155,7 @@ impl Checker {
             } else if !is_string(status, "open") && !receipts {
                 let detail = text!(
                     "status ",
-                    str_of(status),
+                    str_3_9(status),
                     " was not compared with receipts; pass --receipts"
                 );
                 self.add(at, "status-unchecked", detail);

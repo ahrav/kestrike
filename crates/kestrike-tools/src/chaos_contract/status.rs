@@ -11,7 +11,7 @@ use crate::chaos_contract::receipts::{detail, valid};
 use crate::chaos_contract::run::{Reading, Run};
 use crate::chaos_contract::values::{as_dict, get, is_string, names, one_of, text};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::python::{equal, repr_3_9, str_3_9, str_of};
+use crate::python::{equal, repr_3_9, str_3_9};
 use crate::text::text;
 
 fn first(value: &Text, count: usize) -> Text {
@@ -47,7 +47,7 @@ impl Checker {
         if let Some(last) = live.last() {
             for run in &live {
                 if equal(&run.started, &last.started) {
-                    latest.insert(str_of(&run.system_build));
+                    latest.insert(str_3_9(&run.system_build));
                 }
             }
         }
@@ -57,7 +57,7 @@ impl Checker {
                 "live runs of ",
                 latest.len(),
                 " builds started at ",
-                str_of(&last.started),
+                str_3_9(&last.started),
                 ", the latest start, so no build is the latest and no status stands"
             );
             self.add(Some(ident), "latest-build-ambiguous", detail);
@@ -77,7 +77,7 @@ impl Checker {
                 }
                 continue;
             }
-            let name = str_of(&run.system_build);
+            let name = str_3_9(&run.system_build);
             match places.get(&name) {
                 Some(&at) => others[at].1.push(reading),
                 None => {
@@ -139,7 +139,7 @@ impl Checker {
                     " without a verdict of ",
                     verdicts.len(),
                     " live runs of build ",
-                    first(&str_of(build), 12)
+                    first(&str_3_9(build), 12)
                 );
                 if let Some((name, broke, decided, _)) = most {
                     summary = text!(
@@ -160,7 +160,7 @@ impl Checker {
             Some(slot) => slot.1 = summary,
             None => self.summaries.push((ident.clone(), summary)),
         }
-        let shown_status = str_of(&status);
+        let shown_status = str_3_9(&status);
         if !one_of(&status, &["held", "broken", "fixed"]) {
             if broken > 0 {
                 let detail = text!(
@@ -190,7 +190,7 @@ impl Checker {
             return;
         };
         let holds = one_of(&status, &["held", "fixed"]);
-        let build_text = str_of(build);
+        let build_text = str_3_9(build);
         if let Some(wanted) = given(&self.args.build) {
             if build_text != *wanted && !is_string(&status, "broken") {
                 let detail = text!(

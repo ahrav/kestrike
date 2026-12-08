@@ -13,7 +13,7 @@ use crate::chaos_contract::values::{
 };
 use crate::chaos_judges::core::{row_digest, stamp};
 use crate::json::{Object, Text, Value};
-use crate::python::{equal, repr, str_of};
+use crate::python::{equal, repr_3_9, str_3_9};
 use crate::text::text;
 
 /// The seconds since the Unix epoch, rounded down.
@@ -217,9 +217,9 @@ impl Checker {
                     "receipt ",
                     stem,
                     ".json names row ",
-                    repr(row),
+                    repr_3_9(row),
                     " of run ",
-                    repr(run_id)
+                    repr_3_9(run_id)
                 ));
             } else if SHARED
                 .iter()
@@ -279,7 +279,7 @@ impl Checker {
     /// and the tree: its rows, its scenario's members, its command, its judge map and, with a root, the
     /// digest of each file its judge and harness maps name.
     pub fn stale(&mut self, stem: &Text, receipt: &Object) -> Result<Option<Text>, Refusal> {
-        let named = str_of(get(receipt, "scenario"));
+        let named = str_3_9(get(receipt, "scenario"));
         let scenario = self.scenarios.get(&named);
         let row = self
             .scenarios

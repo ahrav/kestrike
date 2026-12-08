@@ -20,7 +20,7 @@ use crate::classes::compiled;
 use crate::json::{Integer, Text, Value};
 use crate::ownership;
 use crate::paths::pure_os;
-use crate::python::str_of;
+use crate::python::{repr_3_9, str_3_9};
 use crate::text::text;
 
 /// `ID` matches one or more `[a-z0-9]+` segments joined by hyphens, with an optional final line feed;
@@ -54,7 +54,7 @@ impl Checker {
         let tool = library(script).is_some();
         if !tool && !inside(&Value::String(script.clone())) {
             let detail = text!(
-                script.repr(),
+                repr_3_9(&Value::String(script.clone())),
                 " must be a path inside the repository with no `..`"
             );
             self.add(row, "bad-judge-path", detail);
@@ -124,7 +124,7 @@ impl Checker {
                     row_id(row).filter(|ident| ident.to_str().is_some_and(|id| ID.is_match(id)));
                 match ident {
                     None => {
-                        let label = str_of(get(as_dict(row), "id"));
+                        let label = str_3_9(get(as_dict(row), "id"));
                         let label = Text::from_code_points(label.code_points().take(40))
                             .expect("the code points of a text");
                         let detail = text!(
