@@ -1,13 +1,17 @@
 //! The invariant judge reports a break only through the row's rule, its text in `control.expect` and its
 //! obligation code in `witness.obligation`, and only on records a verdict can rest on.
 //!
-//! A control run is broken when its defect counts a caught run under the rule's text. A live run is
+//! A control run is broken when its defect counts a caught run under the rule's text; a defect whose
+//! listing declares a failure declares exactly the row's violation, and any other declaration leaves
+//! the row invalid. A live run is
 //! broken when a suspect key of a scenario profile carries the row's obligation and the digest of its
 //! rule and a finding of campaign confirm reproduced one of the key's listed runs, or when a history of
 //! the scenario declares exactly the row's violation and counts a caught run under the text. A suspect
 //! under the rule that confirm did not reproduce, a violation key whose rule is unreadable and a
 //! declared violation with caught runs under other texts each leave the row invalid where no break is
 //! shown.
+//!
+//! [`Validity`] delegates to [`validity`] for a scenario row.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,7 +32,8 @@ use super::{BROKEN, Code, HELD, INVALID, Verdict, identity, rule_digest};
 /// The judge of a history or state invariant on a run of a scenario that lists it.
 pub struct Invariant;
 
-/// The judge of a run's validity for its scenario row, which gives held or no verdict.
+/// The judge of a run's validity for its scenario row. It gives held for a valid run, invalid for a run
+/// that shows nothing about the scenario and incomplete for one that stopped early.
 pub struct Validity;
 
 impl Family for Validity {
@@ -211,12 +216,12 @@ impl Family for Invariant {
                 .to_str()
                 .ok_or_else(|| fault("the control's name is no name"))?;
             let declared = declaration(evidence, name)?;
-            if declared.is_some() && declared != expected {
-                let fails = string(member(
-                    member(held(evidence.run(), "listing"), name),
-                    "fails",
-                ));
-                let fails = fails.map_or_else(|| "None".to_owned(), |fails| cut(fails, 300).repr());
+            let fails = string(member(
+                member(held(evidence.run(), "listing"), name),
+                "fails",
+            ));
+            if let Some(fails) = fails.filter(|_| declared != expected) {
+                let fails = cut(fails, 300).repr();
                 let head = text!("the control ", defect, " declares ", fails);
                 return Err(invalid(text!(
                     head,
@@ -245,6 +250,10 @@ impl Family for Invariant {
         let profiles = distinct(&scenario_profiles(scenario)?);
         let digest = rule_digest(rule).ok_or_else(|| fault("the rule text has no UTF-8 form"))?;
         let mut matched: BTreeSet<(String, Text)> = BTreeSet::new();
+        // Each pending reason refuses held, and either path below that shows a break comes first. The
+        // highest-priority pending reason supplies the invalid verdict's detail: the unreproduced
+        // suspects, then the first unreadable key in profile and key order, then the first history
+        // caught under other texts alone.
         let mut pending: Vec<Text> = Vec::new();
         let mut suspects = 0_u128;
         for profile in &profiles {
@@ -281,11 +290,11 @@ impl Family for Invariant {
             let lines: Vec<&Value> = listed.iter().filter(of_key).collect();
             let findings = evidence.findings()?;
             let found = reproduced(evidence.run(), &lines, &findings);
-            let names: BTreeMap<&str, ()> = matched
+            let names: BTreeSet<&str> = matched
                 .iter()
-                .map(|(profile, _)| (profile.as_str(), ()))
+                .map(|(profile, _)| profile.as_str())
                 .collect();
-            let names = names.into_keys().collect::<Vec<_>>().join(", ");
+            let names = names.into_iter().collect::<Vec<_>>().join(", ");
             let head = format!("{suspects} suspects of {names}");
             if !found.is_empty() {
                 let issues = known_issues(&status, &matched);
