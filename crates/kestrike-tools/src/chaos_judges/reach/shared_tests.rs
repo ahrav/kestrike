@@ -64,7 +64,17 @@ fn events(text: &str, tokens: &Tokens, list: usize) -> Result<Vec<String>, Strin
             return Err(unread());
         }
         let inside = parts(tokens, Some(pair));
-        let event = inside.first().and_then(|(_, name)| spelled(text, name));
+        let [(_, name), (_, paired)] = inside.as_slice() else {
+            return Err(unread());
+        };
+        let reason = matches!(
+            paired.kind(),
+            Kind::Literal {
+                kind: LiteralKind::Integer | LiteralKind::Str,
+                ..
+            }
+        );
+        let event = spelled(text, name).filter(|_| reason);
         events.push(event.ok_or_else(unread)?.to_owned());
     }
     Ok(events)
@@ -179,6 +189,11 @@ fn the_table_reader_refuses_a_table_it_cannot_read_whole() {
     assert_ne!(other[0].0, read[0].0);
     let loose = first.replacen("&[", "[", 1).replacen("],", "], 7,", 1);
     refused(source.replacen(first, &loose, 1), "is no row at line");
+    let pair = first.find("(\"").expect("a first pair");
+    let end = pair + first[pair..].find(')').expect("the pair closes");
+    let name = first[pair..end].split(',').next().expect("the event");
+    let alone = format!("{}{name}{}", &first[..pair], &first[end..]);
+    refused(source.replacen(first, &alone, 1), "pairs no event at line");
     let twice = format!("{first}{first}");
     refused(source.replacen(first, &twice, 1), "repeats the profile");
     let renamed = source.replacen("const REQUIRED: ", "const OTHER: ", 1);
@@ -416,6 +431,21 @@ fn a_missed_run_in_any_record_beside_a_status_without_alarm_is_refused() {
         .strip_prefix("missed runs without alarm: ")
         .and_then(|rest| rest.strip_suffix(tail));
     assert_eq!(listed.map(str::len), Some(300), "{detail}");
+    let keyed = format!(
+        r#"{{"{}": {{"missed": 0, "suspect_keys": {{"control passed: a": 1, "control passed: b": 1,
+            "control passed: c": 1, "control passed: d": 1}}}}}}"#,
+        "p".repeat(250)
+    );
+    let lines =
+        r#"{"key": "other", "profile": "z", "class": "control met no check", "run": 1, "seed": 2}"#;
+    let name = format!("\"{}", "p".repeat(199));
+    let whole = format!(
+        "{name} \"control passed: a\", {name} \"control passed: b\", {name} \"control passed: c\""
+    );
+    assert_eq!(
+        told("{}", &keyed, lines),
+        format!("missed runs without alarm: {}{tail}", &whole[..300])
+    );
 }
 
 const ENTRIES: &str = r#"{"cluster-swarm": {"control": false, "runs": 100, "pass": 90, "caught": 0},

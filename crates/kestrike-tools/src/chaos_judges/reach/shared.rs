@@ -254,41 +254,53 @@ const LISTED: usize = 300;
 /// controls or histories totals, a suspect key or a listed suspect shows a missed run. [`sound`]
 /// rejects statuses containing `alarm` before calling `missed_runs`.
 pub fn missed_runs(status: &Object, entries: &Object, lines: &[Value]) -> Result<(), Verdict> {
-    let mut listed = String::new();
-    let mut add = |shown: &dyn Fn() -> String| {
-        if listed.len() < LISTED {
-            let separator = if listed.is_empty() { "" } else { ", " };
-            listed.push_str(separator);
-            listed.push_str(&shown());
+    fn add(listed: &mut String, shown: String) {
+        if !listed.is_empty() {
+            listed.push_str(", ");
         }
-    };
+        listed.push_str(&shown);
+    }
+    let full = |listed: &String| listed.len() >= LISTED;
+    let mut listed = String::new();
     for (profile, entry) in entries.iter() {
         let name = quoted_name(profile);
         let runs = count(entry, "missed", &text!("profile ", name))?;
-        if runs > 0 {
-            add(&|| format!("{name} {runs}"));
+        if runs > 0 && !full(&listed) {
+            add(&mut listed, format!("{name} {runs}"));
         }
     }
     for group in ["controls", "histories"] {
         let what = text!("the status's ", group);
         let runs = count(held(status, group), "missed", &what)?;
-        if runs > 0 {
-            add(&|| format!("{group} {runs}"));
+        if runs > 0 && !full(&listed) {
+            add(&mut listed, format!("{group} {runs}"));
         }
     }
     let is_missed = |class: &Text| MISSED.iter().any(|missed| *class == *missed);
-    for (profile, entry) in entries.iter() {
+    let keys = entries.iter().flat_map(|(profile, entry)| {
         let keys = object(member(entry, "suspect_keys"));
-        for (key, _) in keys.into_iter().flat_map(Object::iter) {
-            if is_missed(&identity(key).0) {
-                add(&|| format!("{} {}", quoted_name(profile), quoted_name(key)));
-            }
+        let keys = keys.into_iter().flat_map(Object::iter);
+        keys.map(move |(key, _)| (profile, key))
+    });
+    for (profile, key) in keys {
+        if full(&listed) {
+            break;
+        }
+        if is_missed(&identity(key).0) {
+            let shown = format!("{} {}", quoted_name(profile), quoted_name(key));
+            add(&mut listed, shown);
         }
     }
     for line in lines {
+        if full(&listed) {
+            break;
+        }
         let (profile, class) = (member(line, "profile"), member(line, "class"));
         if string(class).is_some_and(is_missed) {
-            add(&|| format!("{} {}", quoted(profile), quoted(class)));
+            add(
+                &mut listed,
+                format!("{} {}", quoted(profile), quoted(class)),
+            );
         }
     }
     if listed.is_empty() {
