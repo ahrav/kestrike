@@ -122,9 +122,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 }
 
 fn local() -> Text {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
+    let seconds = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => i128::from(since.as_secs()),
+        Err(before) => -i128::from(before.duration().as_secs()),
+    };
     Text::from(format!("local-{seconds}-{}", std::process::id()))
 }
 

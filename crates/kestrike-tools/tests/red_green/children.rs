@@ -365,25 +365,15 @@ fn a_missing_runner_or_git_is_one_line_with_exit_1() {
     );
     let binaries = fx.root.join("no-git");
     private_dir(&binaries);
-    let (call, named) = (
-        Call {
-            env: Some(fx.with_env(&[("PATH", binaries.as_os_str())])),
-            ..Call::default()
-        },
-        "red-green: git: ",
-    );
-    {
-        let done = fx.tool(&call);
-        assert_eq!(done.code, 1, "{}", done.shown());
-        assert_eq!(done.stdout, "", "{}", done.shown());
-        let lines: Vec<&str> = done.stderr.lines().collect();
-        assert_eq!(lines.len(), 1, "{}", done.shown());
-        assert!(
-            lines[0].starts_with("red-green: ") && lines[0].contains(named),
-            "{}",
-            lines[0]
-        );
-    }
+    let done = fx.tool(&Call {
+        env: Some(fx.with_env(&[("PATH", binaries.as_os_str())])),
+        ..Call::default()
+    });
+    assert_eq!(done.code, 1, "{}", done.shown());
+    assert_eq!(done.stdout, "", "{}", done.shown());
+    let lines: Vec<&str> = done.stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "{}", done.shown());
+    assert!(lines[0].starts_with("red-green: git: "), "{}", lines[0]);
 }
 
 /// The stub runner's wrapper names the test executable and its starts directory as shell words, so a

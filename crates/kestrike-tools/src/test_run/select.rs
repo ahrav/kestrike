@@ -97,6 +97,8 @@ pub(super) fn spelling(run: &Run<'_>, executable: &Path) -> Text {
         .unwrap_or_else(|| Text::from_os(executable.as_os_str()))
 }
 
+/// `encoded` rests its `expect` on each word being an ASCII literal, the test ID that `to_os` has
+/// accepted, or text returned by [`spelling`] that encodes to its `executable` argument.
 pub(super) fn encoded(word: &Text) -> OsString {
     word.to_os().expect("a spelled word encodes")
 }

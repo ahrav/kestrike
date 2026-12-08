@@ -31,7 +31,11 @@ leg's worktree, started as `/proc/self/exe WORKTREE reproduce-test`, the image
 of this command, with `--attempts 1`, an absolute `--artifacts` path and the
 same package, target, test ID, profile, watchdog and cargo, each value joined
 to its flag; a start that fails, as where `/proc` is not mounted, refuses the
-leg with `a leg could not run: ERROR`. The command judges the legs by its own
+leg with `a leg could not run: ERROR`. Both Cargo starts of a leg take
+`--locked`, so a leg whose tree holds no `Cargo.lock`, or one that does not
+satisfy its manifests, ends with the runner's exit 2 as rejected input; a head
+that changes a manifest carries `Cargo.lock` among the carried paths. The
+command judges the legs by its own
 rules for the runner's exit codes, verdict and `artifact:` line: the
 receipt's `tool` digests the executable that judges, which is the image the
 legs run. A `--cargo` path that holds a

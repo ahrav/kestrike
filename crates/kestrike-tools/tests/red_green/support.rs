@@ -78,7 +78,7 @@ pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// The checkout whose `scripts/` holds the real runner and selector.
+/// The checkout that holds this test executable's sources, the top a run is given by default.
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

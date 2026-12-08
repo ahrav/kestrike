@@ -572,7 +572,8 @@ const TOOL: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 /// When the tool receives SIGHUP during a hung attempt, the row specifies these outcomes:
 /// exit 5, `interruption: interrupted by signal 1`, the record saved and the attempt's group stopped.
-/// The case waits for the attempt's leader and its grandchild before it sends SIGHUP to the tool.
+/// The case waits for the attempt's leader and its grandchild before it sends SIGHUP to the tool, which
+/// `env --default-signal` starts with the three handled signals at their default actions.
 #[test]
 fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
     let row = row_named("a hangup stops the attempt and keeps its record");
@@ -580,8 +581,9 @@ fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
     let (state, digest) = state_of(row);
     let expected = Expected::of(&state, run, &digest);
     expected.answers();
-    let mut command = Command::new(TOOL);
+    let mut command = Command::new("/usr/bin/env");
     command
+        .args(["--default-signal=HUP,INT,TERM", TOOL])
         .arg(&state.path)
         .arg("reproduce-test")
         .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
@@ -707,4 +709,26 @@ fn locked_start(
         shown(&output.stdout),
         shown(&output.stderr),
     )
+}
+
+/// The test fails where the SHA-1 blob ID of the script or of its selector differs from the ID the
+/// document names. The test skips each file for which `fs::read` returns `NotFound`.
+#[test]
+fn the_document_names_the_blobs_of_the_script_and_its_selector_in_the_tree() {
+    let blobs = object(recorded().get("blobs"));
+    for name in ["scripts/reproduce-test.py", "scripts/select-tests.py"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(name);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
+        assert_eq!(
+            string(blobs.get(name)),
+            kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
+            "{name}"
+        );
+    }
 }

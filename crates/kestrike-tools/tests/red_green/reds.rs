@@ -272,10 +272,6 @@ fn the_expected_text_is_read_from_the_lines_framing_leaves() {
     }
 }
 
-/// A runner that does not complete a leg, or that leaves a leg's artifact, verdict or attempt output out
-/// of the receipt, is refused: a runner of exit 2, then a stub runner under the top's `scripts/` that
-/// stops at once, drops the announcement, deletes an attempt output, announces the other leg's artifact
-/// or prints no verdict.
 #[test]
 fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
     let fx = Fixture::new();
