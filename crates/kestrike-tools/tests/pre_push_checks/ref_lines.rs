@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use super::push::{BINARY, Fixture, STUB, ZERO, finished, spawn_with_input, top};
+use super::push::{BINARY, Fixture, RECONCILE, STUB, ZERO, finished, spawn_with_input, top};
 
 fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
     let mut command = fx.command(BINARY);
@@ -19,19 +19,19 @@ fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
 fn checks_run_on_the_pushed_commit_not_the_working_tree() {
     let fx = Fixture::new();
     let head = fx.commit(&[
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("scripts/verify-receipts.py", "import sys\nsys.exit(4)\n"),
+        ("crates/v.rs", "edited\n"),
+        ("scripts/judge-verus.py", "import sys\nsys.exit(4)\n"),
     ]);
-    fs::write(fx.repo.join("scripts/verify-receipts.py"), STUB)
-        .expect("the working copy is written");
+    fs::write(fx.repo.join("scripts/judge-verus.py"), STUB).expect("the working copy is written");
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert!(
-        run.stderr
-            .contains("failed: python3 scripts/verify-receipts.py admit"),
+    assert_eq!(
+        run.failures(),
+        [format!("python3 scripts/{RECONCILE}")],
         "{}",
         run.stderr
     );
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
@@ -77,7 +77,7 @@ fn a_malformed_ref_line_fails() {
 #[test]
 fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
     let mut fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[("crates/v.rs", "edited\n")]);
     let trace = fx.temp.join("trace");
     fx.set("GIT_TRACE", trace.clone());
     let valid = Fixture::input(&[(&head, &fx.base)]);
@@ -100,7 +100,7 @@ fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
     let run = finished(fx.start(&valid));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(trace.exists(), "no Git command started");
-    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
+    assert_eq!(fx.ran(), [RECONCILE]);
     fx.unset("GIT_TRACE");
     assert_eq!(fx.worktrees(), 1);
 }

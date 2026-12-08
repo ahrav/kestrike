@@ -2,8 +2,8 @@
 //! `refs/remotes/origin/main`: the scan's base and the admission's base are the merge base of the
 //! remote-tracking ref, and a clone without that ref whose listing still prints a line ends with exit 2.
 
-use super::admit_base::{SCRIPT, admitted, argv, taught, words};
-use super::push::{Fixture, ZERO};
+use super::admit_base::{taught, words};
+use super::push::{ADMISSION, ADMIT, Fixture, RECONCILE, ZERO};
 use super::sent::tracks_an_unrelated_root;
 
 const FULL: &str = "refs/remotes/origin/main";
@@ -41,8 +41,8 @@ const ALIASES: [&[&str]; 5] = [
     &["update-ref", "refs/remotes/refs/remotes/origin/main/HEAD"],
 ];
 
-/// The stand-ins' log, the admission's arguments, and the lines that announce the scan and the
-/// admission.
+/// The stand-ins' log, the admissions the hook announced, and the lines that announce the scan and
+/// the admission.
 type Shown = (Vec<String>, Vec<String>, Vec<String>);
 
 /// Two commits over the fixture's base; `main` is the commit `refs/remotes/origin/main` names.
@@ -56,7 +56,7 @@ struct History {
 
 /// `history` commits `mid` and then `tip`, a file each, over the fixture's base.
 fn history(mid: (&str, &str), tip: (&str, &str), admits: bool) -> History {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let (mid, tip, main) = (fx.commit(&[mid]), fx.commit(&[tip]), fx.base.clone());
     History {
         fx,
@@ -74,11 +74,11 @@ fn source() -> History {
     history(mid, tip, false)
 }
 
-/// The tip changes the obligation catalog and its admission script holds the quoted `"--base"`, so a
+/// The tip changes the obligation catalog and [`ADMISSION`] at the tip holds the quoted `"--base"`, so a
 /// range that ends at the tip runs the admission with a base.
 fn catalog() -> History {
     let tip = ("verification/obligations.json", "{}");
-    history((SCRIPT, &taught()), tip, true)
+    history((ADMISSION, &taught()), tip, true)
 }
 
 impl History {
@@ -113,12 +113,11 @@ impl History {
         );
         if !self.admits {
             let reconciled = from == self.fx.base;
-            let ran = reconciled.then(|| "judge-verus.py reconcile".to_owned());
+            let ran = reconciled.then(|| RECONCILE.to_owned());
             return (ran.into_iter().collect(), vec![], vec![scan]);
         }
         let announced = vec![scan, format!("pre-push: {tip}: {}", words(&self.main))];
-        let argv = argv(&["admit", "--base", &self.main]);
-        (admitted(&self.main), argv, announced)
+        (vec![], vec![words(&self.main)], announced)
     }
 
     /// `refused` replaces the remote-tracking ref by the ref `below` under its name, pushes the tip
@@ -136,6 +135,7 @@ impl History {
         let whole = refusal.ends_with('\n');
         let matched = run.stderr.starts_with(refusal) && (!whole || run.stderr == refusal);
         assert!(matched, "{below} {remote}: {}", run.stderr);
+        run.admitted(&[]);
         assert_eq!(self.fx.ran(), Vec::<String>::new(), "{below} {remote}");
         let last = self.fx.lines(".git").pop().unwrap_or_default();
         let asked = format!("merge-base {FULL} {}", self.tip);
@@ -143,8 +143,9 @@ impl History {
     }
 
     /// `holds` pushes the tip over each of `remotes`, and once more with `refs` added where it names
-    /// any, and asserts each time that the push exits 0 and shows [`expected`] from the remote commit,
-    /// or from the commit of the remote-tracking ref for a new branch.
+    /// any, and asserts each time that the push shows [`expected`] from the remote commit, or from the
+    /// commit of the remote-tracking ref for a new branch. A push that admits exits 1, since the
+    /// tool's image refuses the fixture's tree, and any other push exits 0.
     ///
     /// [`expected`]: History::expected
     fn holds(&self, refs: &[Named], remotes: &[&str]) {
@@ -163,14 +164,23 @@ impl History {
                 };
                 self.fx.clear();
                 let run = self.fx.push(&[(&self.tip, remote)]);
-                assert_eq!(run.code, Some(0), "{arm} {refs:?} {remote}: {}", run.stderr);
+                let failed = i32::from(self.admits);
+                assert_eq!(
+                    run.code,
+                    Some(failed),
+                    "{arm} {refs:?} {remote}: {}",
+                    run.stderr
+                );
+                let admissions = run.admissions();
+                run.admitted(&admissions);
+                let admissions = admissions.into_iter().map(str::to_owned).collect();
                 let announced = run
                     .stderr
                     .lines()
-                    .filter(|line| line.contains(" --base "))
+                    .filter(|line| line.contains(" --base ") && !line.contains(": failed: "))
                     .map(str::to_owned)
                     .collect();
-                let shown = (self.fx.ran(), self.fx.lines(".argv"), announced);
+                let shown = (self.fx.ran(), admissions, announced);
                 assert_eq!(shown, self.expected(from), "{arm} {refs:?} {remote}");
             }
         }
@@ -262,13 +272,12 @@ fn an_empty_listing_starts_no_merge_base_where_a_branch_carries_the_full_name() 
     tracks_an_unrelated_root(|args| history.fx.git(args));
     history.fx.git(&["branch", FULL, &history.tip]);
     history.fx.wrap_git_around(LOGGED);
-    let every = ["verify-receipts.py admit", "judge-verus.py reconcile"];
-    for (remote, ran) in [(ZERO, &every[..]), (history.mid.as_str(), &every[..1])] {
+    for (remote, ran) in [(ZERO, &[RECONCILE][..]), (history.mid.as_str(), &[][..])] {
         history.fx.clear();
         let run = history.fx.push(&[(&history.tip, remote)]);
-        assert_eq!(run.code, Some(0), "{remote}: {}", run.stderr);
+        assert_eq!(run.code, Some(1), "{remote}: {}", run.stderr);
+        run.admitted(&[ADMIT]);
         assert_eq!(history.fx.ran(), ran, "{remote}");
-        assert_eq!(history.fx.lines(".argv"), argv(&["admit"]), "{remote}");
         let skipped = run
             .stderr
             .contains("no comparison base; weakened-test scan skipped");

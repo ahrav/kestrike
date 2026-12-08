@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 use super::push::directory;
-use super::push::{Fixture, STUB, ZERO};
+use super::push::{ADMIT, Fixture, RECONCILE, STUB, ZERO};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
@@ -597,10 +597,12 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 }
 
 /// Without `origin/main`, each tip runs every check and the contract check and judges' test it holds.
+/// The receipt admission of each tip is one of those checks, and the tool's image refuses the
+/// fixture's tree, so the admissions are the push's failures.
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
-    let fx = Fixture::new();
-    let every = ["verify-receipts.py admit", "judge-verus.py reconcile"];
+    let fx = Fixture::admitting();
+    let every = [RECONCILE];
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
     let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();
@@ -618,7 +620,9 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    run.admitted(&[ADMIT; 3]);
+    assert_eq!(run.failures(), [ADMIT; 3], "{}", run.stderr);
     assert_eq!(fx.ran(), expected);
 }
 

@@ -4,18 +4,24 @@
 
 use std::fs;
 
-use super::push::{BINARY, Fixture, finished, spawn_with_input, top};
+use super::push::{ADMIT, BINARY, Fixture, RECONCILE, finished, spawn_with_input, top};
 use super::sent::tracks_an_unrelated_root;
 
-const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
+/// The checks a push of [`ignore_an_existing_test`]'s tip runs through the stand-in.
+const SELECTION: [&str; 1] = [RECONCILE];
 
+/// `ignore_an_existing_test` commits a test and then, under `message`, the same test with an ignore
+/// attribute beside an edit of the Verus source, which selects the reconciliation.
 fn ignore_an_existing_test(fx: &Fixture, message: &str) -> (String, String) {
     let existing = fx.commit(&[("crates/plain.rs", "#[test]\nfn churn() {}\n")]);
     let head = fx.commit_with(
-        &[(
-            "crates/plain.rs",
-            "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
-        )],
+        &[
+            (
+                "crates/plain.rs",
+                "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
+            ),
+            ("crates/v.rs", "edited\n"),
+        ],
         message,
     );
     (existing, head)
@@ -51,10 +57,10 @@ fn an_existing_test_that_gains_an_ignore_fails_the_push_and_the_checks_still_run
     let checked = run
         .stderr
         .find(&format!(
-            "pre-push: {}: python3 scripts/verify-receipts.py admit",
+            "pre-push: {}: python3 scripts/{RECONCILE}",
             &head[..12]
         ))
-        .expect("the admission is announced");
+        .expect("the reconciliation is announced");
     assert!(scanned < checked, "{}", run.stderr);
 }
 
@@ -157,7 +163,10 @@ fn an_inherited_step_summary_is_left_alone() {
 #[test]
 fn a_scan_that_fails_for_another_reason_fails_the_push() {
     let fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-inventory.json", "not json")]);
+    let head = fx.commit(&[
+        ("scripts/test-inventory.json", "not json"),
+        ("crates/v.rs", "edited\n"),
+    ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
@@ -188,12 +197,12 @@ fn an_acknowledged_ignore_of_an_existing_test_passes_the_push() {
 
 #[test]
 fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     let (_, head) = ignore_an_existing_test(&fx, "change");
     let run = fx.push(&[(&head, super::push::ZERO)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
         run.stderr.contains(&format!(
             "pre-push: {}: no comparison base; weakened-test scan skipped",
@@ -202,10 +211,9 @@ fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check(
         "{}",
         run.stderr
     );
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    run.admitted(&[ADMIT]);
+    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    assert_eq!(fx.ran(), [RECONCILE]);
 }
 
 fn scan_lines<'a>(stderr: &'a str, head: &str) -> Vec<&'a str> {

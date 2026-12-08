@@ -17,12 +17,15 @@ use super::chaos_checks::contract;
 use super::file_size::{ROOM, appending, behind, started};
 use super::lines::{fixture, line, planned};
 use super::push::{
-    BINARY, Fixture, Run, STUB, ZERO, executable, finished, signal_tool, spawn_with_input, which,
+    BINARY, Fixture, RECONCILE, Run, STUB, ZERO, executable, finished, signal_tool,
+    spawn_with_input, which,
 };
 use super::repository::{child, id};
 
-const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
-const EVERY: [&str; 2] = ["verify-receipts.py admit", "judge-verus.py reconcile"];
+/// The check an edit of the Verus source selects, which is every check a tip of [`Fixture::new`]
+/// holds.
+const SELECTION: [&str; 1] = [RECONCILE];
+const EVERY: [&str; 1] = SELECTION;
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -127,7 +130,7 @@ fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_ru
     let manifest = "[package]\nname = \"demo\"\n\n[[bench]]\nname = \"paths\"\npath = \"src/bench.rs\"\nharness = false\n";
     let head = fx.commit(&[
         ("crates/demo/Cargo.toml", manifest),
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("crates/v.rs", "edited\n"),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -156,10 +159,10 @@ fn a_pushed_tip_that_holds_a_bench_target_fails_the_push_and_the_checks_still_ru
     let checked = run
         .stderr
         .find(&format!(
-            "pre-push: {}: python3 scripts/verify-receipts.py admit",
+            "pre-push: {}: python3 scripts/{RECONCILE}",
             &head[..12]
         ))
-        .expect("the admission is announced");
+        .expect("the reconciliation is announced");
     assert!(scanned < refused && refused < checked, "{}", run.stderr);
 }
 
@@ -811,10 +814,7 @@ fn a_failed_scan_leaves_the_later_scans_and_the_checks_to_run() {
     let fx = Fixture::new();
     let older = fx.commit(&[("a.folded", "\n")]);
     fx.git(&["rm", "-q", "--", "a.folded"]);
-    let head = fx.commit(&[
-        ("perf.data", "\n"),
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-    ]);
+    let head = fx.commit(&[("perf.data", "\n"), ("crates/v.rs", "edited\n")]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(

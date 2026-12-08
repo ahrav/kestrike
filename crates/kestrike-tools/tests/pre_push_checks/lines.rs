@@ -5,12 +5,13 @@ use std::ffi::OsString;
 
 use kestrike_tools::hook::{Check, Failure, Plan};
 
+use super::push::{ADMISSION, ARGUMENTS};
 use super::repository::{Repository, STUB, ZERO, child, id};
 use super::sent::tracks_an_unrelated_root;
 
-/// `fixture` is the self-test's base: the admission and reconciliation scripts as stubs, a Verus
-/// inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with `origin/main` at
-/// that commit.
+/// `fixture` is the self-test's base: the receipt verifier's argument rules, the reconciliation script
+/// as a stub, a Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory,
+/// with `origin/main` at that commit.
 pub fn fixture(name: &str) -> (Repository, String) {
     based(Repository::new(name))
 }
@@ -18,7 +19,7 @@ pub fn fixture(name: &str) -> (Repository, String) {
 /// `based` commits the self-test's base in `repository` and puts `origin/main` at it.
 fn based(repository: Repository) -> (Repository, String) {
     let base = repository.commit(&[
-        ("scripts/verify-receipts.py", STUB),
+        (ADMISSION, ARGUMENTS),
         ("scripts/judge-verus.py", STUB),
         (
             "verification/verus/inventory.json",
@@ -953,7 +954,8 @@ fn probed_plan(lines: &[OsString], failing: usize) -> Option<Failure> {
 /// A probe that reports `Err` once any read of a plan returns ends the plan as [`Failure::Cancelled`]
 /// with its code and starts no later Git read, for the reads this fixture's plan makes: a line with no
 /// comparison base, a line whose remote commit the clone lacks so the merge base is read, a changed Rust
-/// file whose ignore spans are read in a batch, each line's batch read of the admission's script, and the
+/// file whose ignore spans are read in a batch, the batch read of the receipt verifier's argument rules
+/// at each line's tip, which both tips hold, and the
 /// guard's batch read of a chaos record the pushed tip holds. In the plan with no failing call, each probe
 /// call finds one more Git command in the trace than the call before it, but for the call that follows the
 /// skipped-scan note, which finds the same count, and no Git command follows the last call. A Git read of
@@ -981,7 +983,7 @@ fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read()
                 .count();
         assert_eq!(
             batches, 4,
-            "the ignore spans, each line's admission script and the guard each read a batch"
+            "the ignore spans, each line's argument rules and the guard each read a batch"
         );
         assert_eq!(NOTES.load(Ordering::SeqCst), 1, "the unbased line is noted");
         assert_eq!(
@@ -1003,14 +1005,14 @@ fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read()
         }
         return;
     }
-    let (repository, _) = fixture("probed");
+    let (repository, base) = fixture("probed");
     let head = repository.commit(&[
         ("crates/plain.rs", "#[test]\n#[ignore]\nfn t() {}\n"),
         ("chaos/runs/r/run.json", "{\"run\": 1}"),
     ]);
     let unbased = repository.git(&[
         "commit-tree",
-        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        &format!("{base}^{{tree}}"),
         "-m",
         "an unrelated root",
     ]);

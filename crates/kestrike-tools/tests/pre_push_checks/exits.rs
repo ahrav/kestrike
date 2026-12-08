@@ -10,7 +10,10 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::push::{Fixture, STUB, directory, executable, finished, spawn_with_input, which};
+use super::chaos_checks::CONTRACT_CHECK;
+use super::push::{
+    Fixture, RECONCILE, STUB, directory, executable, finished, spawn_with_input, which,
+};
 
 const PATHSPEC_MODES: [&str; 4] = [
     "GIT_LITERAL_PATHSPECS",
@@ -19,17 +22,18 @@ const PATHSPEC_MODES: [&str; 4] = [
     "GIT_ICASE_PATHSPECS",
 ];
 
-/// A registry change and an edit of the Verus source select the admission and the reconciliation.
-const SELECTED: [(&str, &str); 2] = [
-    ("scripts/test-registry.json", r#"{"rows": []}"#),
-    ("crates/v.rs", "edited\n"),
-];
+/// An edit of the Verus source and a file under `chaos/` select the reconciliation and the contract
+/// check, each a stand-in at a tip above the base of [`Fixture::checking`].
+const SELECTED: [(&str, &str); 2] = [("crates/v.rs", "edited\n"), ("chaos/notes.md", "n\n")];
+
+/// The command of the reconciliation, as the hook lists it among a push's failures.
+const FIRST: &str = "python3 scripts/judge-verus.py reconcile";
 
 fn reporting(fx: &Fixture) -> String {
     fx.commit(&[
         SELECTED[0],
         SELECTED[1],
-        ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
+        ("scripts/judge-verus.py", &format!("# env\n{STUB}")),
     ])
 }
 
@@ -57,7 +61,7 @@ fn placed<'a>(where_: &'a str, parent: &Path) -> &'a str {
 
 #[test]
 fn a_check_runs_in_the_pushed_tip_s_worktree_with_the_push_s_environment_and_output() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     fx.set("KESTRIKE_PUSH_MARK", "pushed");
     for mode in PATHSPEC_MODES {
@@ -65,10 +69,9 @@ fn a_check_runs_in_the_pushed_tip_s_worktree_with_the_push_s_environment_and_out
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(run.stdout, "output of verify-receipts.py\n");
+    assert_eq!(run.stdout, "output of judge-verus.py\n");
     assert!(
-        run.stderr
-            .contains("\nerror output of verify-receipts.py\n"),
+        run.stderr.contains("\nerror output of judge-verus.py\n"),
         "{}",
         run.stderr
     );
@@ -297,7 +300,7 @@ fn served_by(
 
 #[test]
 fn a_layout_the_tool_refuses_inside_a_user_namespace_is_named() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let scratch = [Path::new("/tmp"), fx.tmp.as_path()];
     let line = |point: &str, kind: &str| {
         let point: String = point
@@ -507,7 +510,7 @@ fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
 /// reads no entry between the link and the resolved directories.
 #[test]
 fn a_linked_tmp_is_taken_only_where_the_link_names_the_resolved_path() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let real = fs::canonicalize(&fx.tmp).expect("the scratch directory resolves");
     let base = real.parent().expect("the scratch directory has a parent");
     let name = real.file_name().expect("the scratch directory has a name");
@@ -552,7 +555,7 @@ fn a_linked_tmp_is_taken_only_where_the_link_names_the_resolved_path() {
 
 #[test]
 fn an_empty_or_unset_tmpdir_puts_the_worktree_under_tmp() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     let input = Fixture::input(&[(&head, &fx.base)]);
     for set in [true, false] {
@@ -598,7 +601,7 @@ fn an_empty_or_unset_tmpdir_puts_the_worktree_under_tmp() {
 fn a_tmp_that_reads_as_another_id_is_refused_with_the_id_and_a_private_directory_proposed() {
     use std::os::unix::fs::MetadataExt;
 
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     fx.unset("TMPDIR");
     let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap_or_default();
@@ -644,7 +647,7 @@ fn a_tmp_that_reads_as_another_id_is_refused_with_the_id_and_a_private_directory
 
 #[test]
 fn a_check_that_cannot_start_exits_1_after_the_worktree_is_removed() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let bare = fx.temp.join("git-only");
     directory(&bare, 0o755);
@@ -668,7 +671,7 @@ fn a_check_that_cannot_start_exits_1_after_the_worktree_is_removed() {
 /// `pre-push: git worktree add` line.
 #[test]
 fn a_worktree_add_whose_output_is_not_utf8_exits_2_before_any_check() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let git = which("git");
     executable(
@@ -700,7 +703,7 @@ fn a_worktree_add_whose_output_is_not_utf8_exits_2_before_any_check() {
 
 #[test]
 fn a_failed_worktree_add_exits_2_after_the_directory_is_removed() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree add' ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
@@ -727,7 +730,7 @@ fn a_failed_worktree_add_exits_2_after_the_directory_is_removed() {
 /// and the checks decide the exit, as the script's removal did.
 #[test]
 fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree remove' ]; then echo 'error: kept by the stand-in' >&2; exit 1; fi",
@@ -737,7 +740,7 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
         fx.tmp.display()
     );
     for (pushes, code) in (1..).zip([0, 1]) {
-        let run = fx.push_with(&[(&head, &fx.base)], &[("verify_receipts", code)]);
+        let run = fx.push_with(&[(&head, &fx.base)], &[("judge_verus", code)]);
         assert_eq!(run.code, Some(code), "{}", run.stderr);
         let named: Vec<&str> = run
             .stderr
@@ -770,7 +773,7 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
 fn a_failed_write_to_standard_error_exits_120_before_any_check() {
     use std::io::Write;
 
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let unread = crate::model_links::runs::unread(
         std::io::pipe().expect("the pipe is made"),
@@ -800,7 +803,7 @@ fn a_failed_write_to_standard_error_exits_120_before_any_check() {
 
 #[test]
 fn a_failed_read_of_standard_input_exits_1() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let mut command = fx.tool();
     command
         .stdin(File::open(&fx.repo).expect("the directory opens"))
@@ -817,7 +820,7 @@ fn a_failed_read_of_standard_input_exits_1() {
 
 #[test]
 fn a_git_that_cannot_start_exits_1_before_any_check() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let empty = fx.temp.join("empty");
     directory(&empty, 0o755);
@@ -843,29 +846,20 @@ fn a_git_that_cannot_start_exits_1_before_any_check() {
 
 #[test]
 fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     for code in [0, 1] {
         fx.clear();
         let mut command = fx.tool();
         ignoring_sigchld(&mut command);
-        command.env("STUB_VERIFY_RECEIPTS", code.to_string());
+        command.env("STUB_JUDGE_VERUS", code.to_string());
         let run = finished(spawn_with_input(
             &mut command,
             Fixture::input(&[(&head, &fx.base)]),
         ));
         assert_eq!(run.code, Some(code), "{}", run.stderr);
-        assert_eq!(
-            run.stderr
-                .contains("failed: python3 scripts/verify-receipts.py admit"),
-            code == 1,
-            "{}",
-            run.stderr
-        );
-        assert_eq!(
-            fx.ran(),
-            ["verify-receipts.py admit", "judge-verus.py reconcile"]
-        );
+        assert_eq!(run.failures(), &[FIRST][..usize::from(code == 1)]);
+        assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
         assert_eq!(fx.worktrees(), 1);
         assert!(fx.left().is_empty(), "{:?}", fx.left());
     }
@@ -873,7 +867,7 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
 
 #[test]
 fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let tools = fx.temp.join("tools");
     let linked = fx.temp.join("git-dir");
@@ -922,10 +916,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
     assert_eq!(fx.worktrees(), 2, "the worktree stays registered");
     fx.git(&["worktree", "prune"]);
@@ -938,7 +929,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
 /// `git worktree prune`, or a doubly forced `git worktree remove`, clears it.
 #[test]
 fn a_half_linked_locked_worktree_stays_registered_after_a_failed_add() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     executable(
         &fx.bin.join("git"),
@@ -978,7 +969,7 @@ fn a_half_linked_locked_worktree_stays_registered_after_a_failed_add() {
 /// delete.
 #[test]
 fn a_locked_only_entry_left_by_a_failed_add_stays_and_is_not_listed() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     executable(
         &fx.bin.join("git"),
@@ -1021,7 +1012,7 @@ fn a_locked_only_entry_left_by_a_failed_add_stays_and_is_not_listed() {
 /// shown as `\x00`, and exits 2.
 #[test]
 fn a_nul_byte_in_a_ref_field_exits_2() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let run = finished(fx.start(&format!("refs/heads/x a\0b refs/heads/x {}\n", fx.base)));
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     assert_eq!(
@@ -1059,7 +1050,7 @@ fn tree_line(line: &str, parent: &Path, ending: &str) -> bool {
 
 #[test]
 fn a_tmpdir_that_names_a_missing_directory_exits_1() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let missing = fx.temp.join("missing");
     let walked = fs::canonicalize(&fx.temp)
@@ -1090,7 +1081,7 @@ fn missing_line(parent: &Path, at: &Path, found: &str) -> String {
 /// A missing ancestor of `TMPDIR` ends the push before the check starts.
 #[test]
 fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directory() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     let gone = fx.temp.join("gone");
     let walked = fs::canonicalize(&fx.temp)
@@ -1125,10 +1116,7 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
         "add\n"
@@ -1169,7 +1157,7 @@ fn unread(fx: &Fixture) -> super::push::Run {
 /// and runs the check in a worktree under it.
 #[test]
 fn a_scratch_parent_others_can_write_is_refused_unless_it_is_sticky() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     let parent = fx.tmp.clone();
     let trace = fx.temp.join("trace");
@@ -1208,7 +1196,7 @@ fn a_scratch_parent_others_can_write_is_refused_unless_it_is_sticky() {
 /// target once the target is the user's alone.
 #[test]
 fn a_linked_scratch_parent_is_judged_by_its_target_and_named_by_the_link() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     let link = fx.temp.join("linked");
     symlink(&fx.tmp, &link).expect("the link is made");
@@ -1233,7 +1221,7 @@ fn a_scratch_path_through_a_link_on_procfs_is_refused_and_the_directory_s_own_pa
     if !cfg!(target_os = "linux") {
         return;
     }
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     let open = File::open(&fx.tmp).expect("the directory opens");
     let task = fs::read_link("/proc/self").expect("the link reads");
@@ -1267,7 +1255,7 @@ fn a_scratch_path_through_a_link_on_procfs_is_refused_and_the_directory_s_own_pa
 /// same `TMPDIR` once the directory above it is the user's alone, which runs the check under it.
 #[test]
 fn a_private_scratch_parent_under_a_directory_others_can_write_is_refused() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     let above = fx.temp.join("above");
     let parent = above.join("private");
@@ -1311,17 +1299,14 @@ fn a_private_scratch_parent_under_a_directory_others_can_write_is_refused() {
 /// left as it was, which adds the worktree and runs the check.
 #[test]
 fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_worktree() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = reporting(&fx);
     let log_adds =
         "if [ \"$1 $2\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi";
     fx.wrap_git_around(log_adds);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
         "add\n"
@@ -1342,7 +1327,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(!fx.logged(".git").exists(), "a worktree was added");
     fx.clear();
-    let second = fx.commit(&[(SELECTED[0].0, r#"{"rows": [ ]}"#)]);
+    let second = fx.commit(&[(SELECTED[0].0, "edited again\n")]);
     fx.wrap_git_around(&format!(
         "if [ \"$1 $2\" = 'worktree remove' ]; then chmod 777 \"$TMPDIR\"; fi\n{log_adds}"
     ));
@@ -1357,7 +1342,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     );
     assert_eq!(
         fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"],
+        [RECONCILE, CONTRACT_CHECK],
         "the first tip's checks run and the second tip's do not"
     );
     assert_eq!(
@@ -1379,7 +1364,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
 
 #[test]
 fn a_scratch_path_of_the_kernel_s_path_limit_or_more_is_refused_within_a_memory_bound() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     let mut long = fx.temp.clone().into_os_string();
     while long.len() + 2 <= 130_000 {
@@ -1449,7 +1434,7 @@ fn a_scratch_path_of_the_kernel_s_path_limit_or_more_is_refused_within_a_memory_
 
 #[test]
 fn a_scratch_path_whose_parent_steps_cancel_through_a_chain_of_relative_links_runs_the_check() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     DirBuilder::new()
         .mode(0o700)
@@ -1485,7 +1470,7 @@ fn a_scratch_path_whose_parent_steps_cancel_through_a_chain_of_relative_links_ru
 
 #[test]
 fn a_tmpdir_that_names_a_file_others_can_write_is_named_as_no_directory() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let file = fx.temp.join("file");
     File::create_new(&file).expect("the file is made");
@@ -1514,7 +1499,7 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let closed = fx.temp.join("closed");
     DirBuilder::new()
@@ -1556,7 +1541,7 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
 /// Git's `worktree add` gets the absolute path, and the check runs there.
 #[test]
 fn a_relative_tmpdir_is_read_against_the_working_directory() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::checking();
     let head = reporting(&fx);
     let parent = fx.temp.join("relative");
     DirBuilder::new()
@@ -1594,11 +1579,11 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&[
         SELECTED[0],
         SELECTED[1],
-        ("scripts/verify-receipts.py", &format!("# locked\n{STUB}")),
+        ("scripts/judge-verus.py", &format!("# locked\n{STUB}")),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     let left = fx.left();
@@ -1621,10 +1606,7 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
     assert_eq!(left.len(), 1, "{left:?}");
     fx.git(&["worktree", "prune"]);
 }
@@ -1633,7 +1615,7 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
 /// with the byte as `\udcff`, and a four-field line whose ref name holds one is planned as any other.
 #[test]
 fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let run = finished(spawn_with_input(&mut fx.tool(), b"ref\xff\n"));
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     assert_eq!(run.stderr, "pre-push: malformed ref line: 'ref\\udcff'\n");
@@ -1642,17 +1624,14 @@ fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {
     line.extend(format!("{head} refs/heads/x {}\n", fx.base).as_bytes());
     let run = finished(spawn_with_input(&mut fx.tool(), line));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
 }
 
 /// A removal that Git refuses with an interior CRLF and a lone CR in its error prints each as one line
 /// feed.
 #[test]
 fn a_refused_removal_s_carriage_returns_read_as_line_feeds() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree remove' ]; then printf 'error: kept\\r\\nby the\\rstand-in\\r\\n' >&2; exit 1; fi",
@@ -1674,7 +1653,7 @@ fn a_refused_removal_s_carriage_returns_read_as_line_feeds() {
 /// removal's line comes first and the add's refusal last.
 #[test]
 fn a_failed_add_beside_a_removal_whose_git_cannot_start_exits_1() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     let tools = fx.temp.join("tools");
     directory(&tools, 0o755);
@@ -1720,7 +1699,7 @@ fn a_failed_add_beside_a_removal_whose_git_cannot_start_exits_1() {
 /// exits 1.
 #[test]
 fn a_git_that_cannot_start_for_the_add_exits_1() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     let head = fx.commit(&[
         SELECTED[0],
         SELECTED[1],

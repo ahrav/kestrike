@@ -37,6 +37,10 @@
 //! arguments to `STUB_LOG.unguarded` and exits 126. Unless the thread is already panicking,
 //! [`Fixture::drop`] panics if it finds an entry at that name.
 //!
+//! The hook starts its own image for the receipt admission at a tip that holds [`ADMISSION`], and the
+//! hook's output records the admission. [`Run::admitted`] checks the hook's announcement, the crash
+//! document the image writes for the fixture's tree and the hook's failure line.
+//!
 //! [`records`] and [`cases`] supply the record and test file contents for `tests/agent_hooks.rs`.
 //! [`hunks`] returns the worktree and staged text of both files.
 //! [`split_hunks`] sets up those [`Hunks`] in a repository, adds an untracked file, and sets
@@ -61,6 +65,24 @@ pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
 /// The stub every check script of the fixtures holds: the interpreter would run it as the stand-in does.
 pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwith open(os.environ[\"STUB_LOG\"], \"a\") as log:\n    log.write(\" \".join([name, *sys.argv[1:]]) + \"\\n\")\nsys.exit(int(os.environ.get(\"STUB_\" + name.replace(\"-\", \"_\").replace(\".py\", \"\").upper(), \"0\")))\n";
+
+/// The file of the receipt verifier's argument rules. A tip that holds it runs the receipt admission,
+/// and the admission of a tip whose file holds `--base` between double quotes takes a base.
+pub const ADMISSION: &str = "crates/kestrike-tools/src/verify_receipts/arguments.rs";
+
+/// [`Fixture::admitting`] commits this text at [`ADMISSION`]. The hook announces the admission of a
+/// tip that holds it as [`ADMIT`] alone.
+pub const ARGUMENTS: &str = "// The receipt verifier's argument rules.\n";
+
+/// The receipt admission's command, as the hook announces it and lists it among a push's failures.
+pub const ADMIT: &str = "bash scripts/tool.sh verify-receipts admit";
+
+/// The contract check's script. A tip that holds it as [`STUB`] logs the check's line, and any change
+/// under `chaos/` selects the check.
+pub const VALIDATOR: &str = "chaos/tools/validate_contract.py";
+
+/// The line the stand-in logs for the reconciliation.
+pub const RECONCILE: &str = "judge-verus.py reconcile";
 
 /// A links registry the check accepts: it enrolls `tla/Lifecycle.tla`, whose one action `A` has a row
 /// with one anchor in `crates/cited.rs`.
@@ -389,6 +411,57 @@ pub struct Run {
     pub stderr: String,
 }
 
+/// The head of the document the tool's image writes to standard output for an `admit` that exits 2.
+pub const CRASHED: &str = r#"{"command": "admit", "code": 2, "#;
+
+impl Run {
+    /// `admissions` lists the receipt admission's commands the hook announced, in order. Each is the
+    /// text behind `pre-push: TIP: ` of a line of standard error whose `TIP` is twelve hexadecimal
+    /// digits and whose command equals [`ADMIT`] or starts with [`ADMIT`] followed by a space.
+    pub fn admissions(&self) -> Vec<&str> {
+        self.stderr
+            .lines()
+            .filter_map(|line| {
+                let (tip, command) = line.strip_prefix("pre-push: ")?.split_once(": ")?;
+                let named = tip.len() == 12 && tip.bytes().all(|byte| byte.is_ascii_hexdigit());
+                let admits = command
+                    .strip_prefix(ADMIT)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+                (named && admits).then_some(command)
+            })
+            .collect()
+    }
+
+    pub fn failures(&self) -> Vec<&str> {
+        self.stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("pre-push: failed: "))
+            .collect()
+    }
+
+    /// `answers` counts the lines of standard output that start with [`CRASHED`], the head of the
+    /// document the tool's image writes when its `admit` ends in a crash, as it does at a tree whose
+    /// test inventory it cannot read.
+    pub fn answers(&self) -> usize {
+        self.stdout
+            .lines()
+            .filter(|line| line.starts_with(CRASHED))
+            .count()
+    }
+
+    /// `admitted` asserts that the hook announced the receipt admissions `commands`, in order, that
+    /// [`Run::answers`] equals their count, and that `commands` are the failure lines that name the
+    /// admission. A case asserts the exit code and the other failures itself.
+    #[track_caller]
+    pub fn admitted(&self, commands: &[&str]) {
+        assert_eq!(self.admissions(), commands, "{}", self.stderr);
+        assert_eq!(self.answers(), commands.len(), "{}", self.stdout);
+        let mut failed = self.failures();
+        failed.retain(|command| command.starts_with(ADMIT));
+        assert_eq!(failed, commands, "{}", self.stderr);
+    }
+}
+
 /// The scratch directory, removed on drop, with the repository `repo`, the stand-in's `bin`, the tool's
 /// `TMPDIR` and the log, and the environment each child starts in.
 pub struct Fixture {
@@ -432,17 +505,34 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    /// `new` builds the self-test's repository: the admission and reconciliation scripts as stubs, a Verus
-    /// inventory that names `crates/v.rs` and a plain Rust file, with `origin/main` at that commit. The
-    /// tool's own image runs the test selection's check only at a tip to which a case commits a test
-    /// inventory.
+    /// `new` builds the self-test's repository: the reconciliation script as a stub, a Verus inventory
+    /// that names `crates/v.rs` and a plain Rust file, with `origin/main` at that commit. The tool's
+    /// own image runs the test selection's check only at a tip to which a case commits a test
+    /// inventory, and the receipt admission only at a tip that holds [`ADMISSION`].
     pub fn new() -> Self {
         Self::with(&[])
+    }
+
+    /// `admitting` is [`Fixture::new`] with [`ADMISSION`] in the base commit, holding [`ARGUMENTS`], so
+    /// each tip a case commits above the base holds the receipt admission's row.
+    pub fn admitting() -> Self {
+        Self::based(&[], &[(ADMISSION, ARGUMENTS)])
+    }
+
+    /// `checking` is [`Fixture::new`] with [`VALIDATOR`] in the base commit, holding [`STUB`], so a
+    /// change under `chaos/` at a tip above the base starts the stand-in for the contract check.
+    pub fn checking() -> Self {
+        Self::based(&[], &[(VALIDATOR, STUB)])
     }
 
     /// `with` is [`Fixture::new`] with `extra` added to the caller's environment before the fixture drops
     /// its `GIT_` and `GITHUB_` variables.
     pub fn with(extra: &[(&str, &str)]) -> Self {
+        Self::based(extra, &[])
+    }
+
+    /// `based` is [`Fixture::with`] with each file of `held` added to the base commit.
+    fn based(extra: &[(&str, &str)], held: &[(&str, &str)]) -> Self {
         subreaper();
         let temp = fresh(probed_root(), "pre-push-tool-");
         assert!(
@@ -526,8 +616,7 @@ impl Fixture {
         };
         fixture.git(&["init", "-q", "-b", "main", "--template="]);
         unpacked(&fixture.repo);
-        fixture.base = fixture.commit(&[
-            ("scripts/verify-receipts.py", STUB),
+        let mut files = vec![
             ("scripts/judge-verus.py", STUB),
             (
                 "verification/verus/inventory.json",
@@ -536,7 +625,9 @@ impl Fixture {
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
             ("Cargo.toml", "[workspace]\n"),
-        ]);
+        ];
+        files.extend_from_slice(held);
+        fixture.base = fixture.commit(&files);
         let base = fixture.base.clone();
         fixture.git(&["update-ref", "refs/remotes/origin/main", &base]);
         fixture
@@ -573,6 +664,19 @@ impl Fixture {
     /// `commit` writes and stages each file, commits, and returns the commit.
     pub fn commit(&self, files: &[(&str, &str)]) -> String {
         self.commit_with(files, "change")
+    }
+
+    /// `checks` commits the reconciliation script holding `first` and the contract check's script
+    /// holding `second`, each a marker line before the stub, then an edit of the Verus source and a
+    /// file under `chaos/`. It returns the two commits: the remote side and the tip of a push whose
+    /// changed files select both checks.
+    pub fn checks(&self, first: &str, second: &str) -> (String, String) {
+        let held = self.commit(&[
+            ("scripts/judge-verus.py", &format!("{first}\n{STUB}")),
+            (VALIDATOR, &format!("{second}\n{STUB}")),
+        ]);
+        let head = self.commit(&[("crates/v.rs", "edited\n"), ("chaos/notes.md", "n\n")]);
+        (held, head)
     }
 
     /// `commit_with` is [`Fixture::commit`] with `message` as the commit message.

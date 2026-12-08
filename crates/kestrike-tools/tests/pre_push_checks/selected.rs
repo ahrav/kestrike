@@ -3,16 +3,13 @@
 
 use std::fs;
 
+use super::chaos_checks::CONTRACT_CHECK;
 #[cfg(target_os = "linux")]
 use super::push::STUB;
-use super::push::{Fixture, ZERO};
+use super::push::{ADMISSION, ADMIT, ARGUMENTS, Fixture, RECONCILE, ZERO};
 #[cfg(target_os = "linux")]
 use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
 use super::sent::tracks_an_unrelated_root;
-
-const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
-const RECONCILE: &str = "judge-verus.py reconcile";
-const EVERY: [&str; 2] = ["verify-receipts.py admit", RECONCILE];
 
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
@@ -34,38 +31,32 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     let host = std::env::var_os("PATH").unwrap_or_default();
     let path = format!("{}:{}", later.display(), host.to_string_lossy());
     let fx = Fixture::with(&[("PATH", &path)]);
-    let head = fx.commit(&[
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("crates/v.rs", "edited\n"),
-    ]);
-    let run = fx.push(&[(&head, &fx.base)]);
+    let (held, head) = fx.checks("", "");
+    let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), strings(&EVERY));
+    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
     assert!(!fx.logged(".unguarded").exists() && !ran.exists());
     fx.clear();
     fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
-    let run = fx.push(&[(&head, &fx.base)]);
+    let run = fx.push(&[(&head, &held)]);
     let guarded = fs::read_to_string(fx.logged(".unguarded")).expect("the guard's record reads");
+    let record = format!("scripts/{RECONCILE}\n-I chaos/tools/{CONTRACT_CHECK}\n");
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(
-        guarded,
-        "scripts/verify-receipts.py admit\nscripts/judge-verus.py reconcile\n"
-    );
+    assert_eq!(guarded, record);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(!ran.exists(), "the guard stands ahead of the later python3");
     fs::remove_file(fx.temp.join("guard/python3")).expect("the guard is removed");
-    let run = fx.push(&[(&head, &fx.base)]);
+    let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(ran.exists(), "the search reaches the later python3");
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(fx)));
     fs::remove_dir_all(&later).expect("the later directory is removed");
     let message = dropped.expect_err("the drop refuses the guard's record");
     assert_eq!(
-        message.downcast_ref::<String>().map(String::as_str),
-        Some(
-            "python3 started with no stand-in first on PATH: scripts/verify-receipts.py admit\n\
-             scripts/judge-verus.py reconcile\n"
-        )
+        message.downcast_ref::<String>(),
+        Some(&format!(
+            "python3 started with no stand-in first on PATH: {record}"
+        ))
     );
 }
 
@@ -138,24 +129,23 @@ fn a_tip_without_a_base_asks_git_once_whether_it_holds_the_registry() {
     assert_eq!(asked(), [listed], "without a base");
 }
 
-/// Changing `scripts/test-registry.json` runs `python3 scripts/verify-receipts.py admit`. When the
-/// admission exits 3, the push exits 1 and standard error names the failed command.
+/// Changing `scripts/test-registry.json` at a tip that holds the verifier's argument rules runs the
+/// receipt admission in the tool's image. The image exits 2 at the fixture's tree, so the push exits 1
+/// and standard error names the failed command. The hook writes its own lines to standard error, and
+/// standard output holds the image's one document.
 #[test]
 fn an_inventory_change_runs_selection_checks_and_a_failure_blocks() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
-    let run = fx.push_with(&[(&head, &fx.base)], &[("verify_receipts", 3)]);
+    let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), strings(&SELECTION));
+    run.admitted(&[ADMIT]);
+    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    let documents: Vec<&str> = run.stdout.lines().collect();
     assert!(
-        run.stderr
-            .contains("failed: python3 scripts/verify-receipts.py admit"),
-        "{}",
-        run.stderr
-    );
-    assert!(
-        run.stdout.is_empty(),
-        "the tool writes its lines to standard error: {}",
+        matches!(documents[..], [document] if document.starts_with(r#"{"command": "admit", "code": 2, "#)),
+        "the hook writes its lines to standard error: {}",
         run.stdout
     );
 }
@@ -178,27 +168,25 @@ fn answered(run: &super::push::Run) -> bool {
 
 /// A push that adds `scripts/test-inventory.json` announces `SELECT_TESTS` once, ahead of the
 /// admission, and starts the tool's own image with the words `select-tests check`. The image emits a
-/// diagnostic for the fixture's tree and exits nonzero, so the push exits 1 with `SELECT_TESTS` as its
-/// sole failure. The admission still runs. The control arm pushes the removal of the file, a change of
-/// the same path at a tip that lacks it: the push passes, the stand-ins log the same checks, and
-/// neither stream names `select-tests`. Both arms run with a comparison base and then as new branches
-/// in a clone without `origin/main`.
+/// diagnostic for the fixture's tree and exits nonzero, as the admission's image does, so the push
+/// exits 1 with `SELECT_TESTS` and the admission as its failures, in that order. The control arm
+/// pushes the removal of the file, a change of the same path at a tip that lacks it: the admission is
+/// the push's one failure, the stand-ins log the same checks, and neither stream names
+/// `select-tests`. Both arms run with a comparison base and then as new branches in a clone without
+/// `origin/main`.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_tip_that_holds_the_test_inventory_starts_the_selection_check_with_the_tool_s_image() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let inventory = "scripts/test-inventory.json";
     let held = fx.commit(&[(inventory, "{}")]);
     fx.git(&["rm", "-q", "--", inventory]);
     fx.git(&["commit", "-q", "-m", "remove"]);
     let lacking = fx.git(&["rev-parse", "HEAD"]);
     let announced = format!("pre-push: {}: {SELECT_TESTS}\n", &held[..12]);
-    let admission = format!(
-        "pre-push: {}: python3 scripts/verify-receipts.py admit\n",
-        &held[..12]
-    );
-    let failed = format!("pre-push: failed: {SELECT_TESTS}");
-    for (based, ran) in [(true, &EVERY[..1]), (false, &EVERY[..])] {
+    let admission = format!("pre-push: {}: {ADMIT}\n", &held[..12]);
+    let every = [RECONCILE];
+    for (based, ran) in [(true, &every[..0]), (false, &every[..])] {
         if !based {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
             tracks_an_unrelated_root(|args| fx.git(args));
@@ -223,19 +211,66 @@ fn a_tip_that_holds_the_test_inventory_starts_the_selection_check_with_the_tool_
             "{based}: {}",
             run.stderr
         );
-        let failures: Vec<&str> = run
-            .stderr
-            .lines()
-            .filter(|line| line.starts_with("pre-push: failed: "))
-            .collect();
-        assert_eq!(failures, [failed.as_str()], "{based}: {}", run.stderr);
+        assert_eq!(
+            run.failures(),
+            [SELECT_TESTS, ADMIT],
+            "{based}: {}",
+            run.stderr
+        );
+        run.admitted(&[ADMIT]);
         assert!(answered(&run), "{based}: {} {}", run.stdout, run.stderr);
+        assert_eq!(fx.ran(), ran, "{based}");
+        fx.clear();
+        let run = fx.push(&[(&lacking, over_lacking)]);
+        assert_eq!(run.code, Some(1), "{based}: {}", run.stderr);
+        assert_eq!(run.failures(), [ADMIT], "{based}: {}", run.stderr);
+        run.admitted(&[ADMIT]);
+        assert!(
+            !run.stderr.contains("select-tests") && !run.stdout.contains("select-tests"),
+            "{based}: {} {}",
+            run.stdout,
+            run.stderr
+        );
+        assert_eq!(fx.ran(), ran, "{based}");
+    }
+}
+
+/// A registry change at a tip that holds the receipt verifier's argument rules announces the admission
+/// once and starts the tool's own image with the words `verify-receipts admit`. The image refuses the
+/// fixture's tree, so the push exits 1 with the admission as its one failure. The control arm pushes
+/// the same change at a tip that lacks the file: the push passes and neither stream names
+/// `verify-receipts`. Both arms run with a comparison base and then as new branches in a clone without
+/// `origin/main`, where the stand-in logs the reconciliation.
+#[test]
+fn a_tip_that_holds_the_verifier_s_argument_rules_starts_the_admission_with_the_tool_s_image() {
+    let fx = Fixture::new();
+    let registry = ("scripts/test-registry.json", r#"{"rows": []}"#);
+    let lacking = fx.commit(&[registry]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
+    let with = fx.commit(&[(ADMISSION, ARGUMENTS)]);
+    let held = fx.commit(&[registry]);
+    let every = [RECONCILE];
+    for (based, ran) in [(true, &every[..0]), (false, &every[..])] {
+        if !based {
+            fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
+        }
+        let (over_held, over_lacking) = if based {
+            (with.as_str(), fx.base.as_str())
+        } else {
+            (ZERO, ZERO)
+        };
+        fx.clear();
+        let run = fx.push(&[(&held, over_held)]);
+        assert_eq!(run.code, Some(1), "{based}: {}", run.stderr);
+        run.admitted(&[ADMIT]);
+        assert_eq!(run.failures(), [ADMIT], "{based}: {}", run.stderr);
         assert_eq!(fx.ran(), ran, "{based}");
         fx.clear();
         let run = fx.push(&[(&lacking, over_lacking)]);
         assert_eq!(run.code, Some(0), "{based}: {}", run.stderr);
         assert!(
-            !run.stderr.contains("select-tests") && !run.stdout.contains("select-tests"),
+            !run.stderr.contains("verify-receipts") && !run.stdout.contains("verify-receipts"),
             "{based}: {} {}",
             run.stdout,
             run.stderr
@@ -248,7 +283,7 @@ fn a_tip_that_holds_the_test_inventory_starts_the_selection_check_with_the_tool_
 /// sibling directory whose name only starts the same runs none.
 #[test]
 fn an_intake_row_change_runs_selection_checks() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     for path in [
         "verification/intake/dsw-4.json",
         "verification/intake/exclusions/old/notes.md",
@@ -258,52 +293,75 @@ fn an_intake_row_change_runs_selection_checks() {
         fx.git(&["checkout", "-q", "--detach", &fx.base]);
         let head = fx.commit(&[(path, "{}\n")]);
         let run = fx.push(&[(&head, &fx.base)]);
-        assert_eq!(run.code, Some(0), "{path:?}: {}", run.stderr);
-        assert_eq!(fx.ran(), strings(&SELECTION), "{path:?}");
+        assert_eq!(run.code, Some(1), "{path:?}: {}", run.stderr);
+        run.admitted(&[ADMIT]);
+        assert!(fx.ran().is_empty(), "{path:?}: {:?}", fx.ran());
     }
     fx.clear();
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let head = fx.commit(&[("verification/intake-old/dsw-4.json", "{}\n")]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.admitted(&[]);
     assert!(fx.ran().is_empty());
 }
 
 /// A change to a source the Verus inventory names runs reconciliation.
 #[test]
 fn a_verus_source_change_runs_reconciliation() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[("crates/v.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.admitted(&[]);
     assert_eq!(fx.ran(), [RECONCILE]);
 }
 
 /// A change to a file no check reads runs no check.
 #[test]
 fn an_unrelated_change_runs_no_check() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.admitted(&[]);
     assert!(fx.ran().is_empty());
 }
 
 /// A new branch compares its tip with its merge base with `origin/main`.
 #[test]
 fn a_new_branch_compares_against_origin_main() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[("crates/v.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.admitted(&[]);
     assert_eq!(fx.ran(), [RECONCILE]);
 }
 
-/// A new branch in a clone without `origin/main` runs every check its tip holds.
+fn ahead(run: &super::push::Run, tip: &str) -> bool {
+    let announced = |command: &str| {
+        run.stderr
+            .find(&format!("pre-push: {}: {command}\n", &tip[..12]))
+    };
+    let admission = announced(ADMIT);
+    admission.is_some() && admission < announced(&format!("python3 scripts/{RECONCILE}"))
+}
+
+/// A new branch in a clone without `origin/main` runs every check its tip holds: the admission, whose
+/// image refuses the fixture's tree, and then the reconciliation.
 #[test]
 fn a_new_branch_without_origin_main_runs_every_check() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
-    assert_eq!(fx.ran(), strings(&EVERY));
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    run.admitted(&[ADMIT]);
+    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    assert!(ahead(&run, &head), "{}", run.stderr);
+    assert_eq!(fx.ran(), [RECONCILE]);
 }
 
 #[cfg(target_os = "linux")]
@@ -389,43 +447,56 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 /// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
 /// change under the links module or the tool's root runs the check and the links cases, a change to
 /// `crates/kestrike-tools/src/classes.rs` runs the links check alone, and a change under the tool's cases
-/// runs the links cases alone.
+/// runs the links cases alone. A change to a script the check loads also runs the receipt admission,
+/// whose image refuses the fixture's tree.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_links_input_runs_its_checks() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let base = links(&fx);
-    let loaded: Vec<String> = strings(&SELECTION)
-        .into_iter()
-        .chain(strings(&LINKS))
-        .collect();
     let rules: Vec<String> = strings(&LINKS)
         .into_iter()
         .chain(strings(&[LINKS_RUN]))
         .collect();
-    let cases: [(&str, Vec<String>); 11] = [
-        (REGISTRY, strings(&LINKS)),
-        ("tla/Lifecycle.tla", strings(&LINKS)),
-        ("tla/Other.tla", vec![]),
-        ("crates/plain.rs", vec![]),
-        ("tla/check.py", loaded.clone()),
-        ("scripts/judge-verus.py", loaded.clone()),
-        ("scripts/judge-rc11.py", loaded),
-        ("crates/kestrike-tools/src/links/check.rs", rules.clone()),
+    let cases: [(&str, bool, Vec<String>); 11] = [
+        (REGISTRY, false, strings(&LINKS)),
+        ("tla/Lifecycle.tla", false, strings(&LINKS)),
+        ("tla/Other.tla", false, vec![]),
+        ("crates/plain.rs", false, vec![]),
+        ("tla/check.py", true, strings(&LINKS)),
+        ("scripts/judge-verus.py", true, strings(&LINKS)),
+        ("scripts/judge-rc11.py", true, strings(&LINKS)),
+        (
+            "crates/kestrike-tools/src/links/check.rs",
+            false,
+            rules.clone(),
+        ),
         (
             "crates/kestrike-tools/src/tools/model_links/command.rs",
+            false,
             rules,
         ),
-        ("crates/kestrike-tools/src/classes.rs", strings(&LINKS)),
-        (LINKS_CASES, strings(&[LINKS_RUN])),
+        (
+            "crates/kestrike-tools/src/classes.rs",
+            false,
+            strings(&LINKS),
+        ),
+        (LINKS_CASES, false, strings(&[LINKS_RUN])),
     ];
-    for (path, expected) in cases {
+    for (path, admits, expected) in cases {
         fx.clear();
         fx.git(&["checkout", "-q", "--detach", &base]);
         let text = fs::read_to_string(fx.repo.join(path)).unwrap_or_default();
         let head = fx.commit(&[(path, &format!("{text}\n"))]);
         let run = fx.push(&[(&head, &base)]);
-        assert_eq!(run.code, Some(0), "{path}: {}", run.stderr);
+        assert_eq!(run.code, Some(i32::from(admits)), "{path}: {}", run.stderr);
+        run.admitted(&[ADMIT][..usize::from(admits)]);
+        assert_eq!(
+            run.failures().len(),
+            usize::from(admits),
+            "{path}: {}",
+            run.stderr
+        );
         assert_eq!(fx.ran(), expected, "{path}");
     }
 }
@@ -528,23 +599,21 @@ fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_kee
 }
 
 /// Without `origin/main`, a tip that holds the registry and the tool's cases runs every check and both
-/// links rows.
+/// links rows. The admission's image refuses the fixture's tree and is the push's one failure.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_registry() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     links(&fx);
     let head = fx.commit(&[(LINKS_CASES, "")]);
     let run = fx.push(&[(&head, ZERO)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let expected: Vec<String> = strings(&EVERY)
-        .into_iter()
-        .chain(strings(&LINKS))
-        .chain(strings(&[LINKS_RUN]))
-        .collect();
-    assert_eq!(fx.ran(), expected);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    run.admitted(&[ADMIT]);
+    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    assert!(ahead(&run, &head), "{}", run.stderr);
+    assert_eq!(fx.ran(), [RECONCILE, LINKS[0], LINKS_RUN]);
 }
 
 /// Without `origin/main`, a tip that holds the links tool and its cases without the registry runs both
@@ -552,7 +621,7 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_regist
 #[cfg(target_os = "linux")]
 #[test]
 fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_that_keeps_only_the_check() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     links(&fx);
@@ -566,11 +635,10 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_that_keeps_on
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
-    let expected: Vec<String> = strings(&EVERY)
-        .into_iter()
-        .chain(strings(&[LINKS_RUN]))
-        .collect();
-    assert_eq!(fx.ran(), expected);
+    run.admitted(&[ADMIT]);
+    assert_eq!(run.failures().len(), 2, "{}", run.stderr);
+    assert!(ahead(&run, &head), "{}", run.stderr);
+    assert_eq!(fx.ran(), [RECONCILE, LINKS_RUN]);
 }
 
 /// The links check's child stays in the process group the hook gives the row, so a SIGTERM to the hook
@@ -625,40 +693,52 @@ fn a_sigterm_to_the_hook_while_the_links_child_holds_ends_the_row_s_group_and_th
 /// The changed files are counted from the remote commit, so a change the remote already holds runs no check.
 #[test]
 fn the_diff_starts_at_the_remote_commit() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let first = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, &first)]).code, Some(0));
+    let run = fx.push(&[(&head, &first)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.admitted(&[]);
     assert!(fx.ran().is_empty());
+}
+
+/// `admitted_alone` asserts that the receipt admission is the one check of the push `run`: the hook
+/// announced it once, the image's refusal of the fixture's tree is the push's one failure, the push
+/// exits 1 and the stand-ins logged no check.
+#[track_caller]
+fn admitted_alone(fx: &Fixture, run: &super::push::Run) {
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    run.admitted(&[ADMIT]);
+    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
 /// A change in an earlier pushed commit selects its checks though the tip changes another file.
 #[test]
 fn the_diff_covers_every_pushed_commit_not_only_the_tip() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
-    assert_eq!(fx.ran(), strings(&SELECTION));
+    admitted_alone(&fx, &fx.push(&[(&head, &fx.base)]));
 }
 
 /// A remote commit this clone lacks compares the tip with its merge base with `origin/main`.
 #[test]
 fn an_unknown_remote_commit_compares_against_origin_main() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[("crates/v.rs", "edited\n")]);
-    assert_eq!(fx.push(&[(&head, &"2".repeat(40))]).code, Some(0));
+    let run = fx.push(&[(&head, &"2".repeat(40))]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.admitted(&[]);
     assert_eq!(fx.ran(), [RECONCILE]);
 }
 
 /// `ran_selection` pushes a commit of `crates/plain.rs` holding `text` over the base and asserts that the
 /// selection checks alone ran.
 fn ran_selection(text: &str) {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[("crates/plain.rs", text)]);
-    let run = fx.push(&[(&head, &fx.base)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), strings(&SELECTION));
+    admitted_alone(&fx, &fx.push(&[(&head, &fx.base)]));
 }
 
 /// An added `#[ignore]` attribute runs the selection checks.
@@ -670,62 +750,59 @@ fn an_ignore_attribute_change_runs_selection_checks() {
 /// A new judge script runs the selection checks.
 #[test]
 fn a_judge_script_change_runs_selection_checks() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[("scripts/judge-kani.py", "x = 1\n")]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
-    assert_eq!(fx.ran(), strings(&SELECTION));
+    admitted_alone(&fx, &fx.push(&[(&head, &fx.base)]));
 }
 
-/// Each input of the admission runs the selection checks, and the Verus inventory reconciliation too.
+/// Each listed input triggers receipt admission. Only `verification/verus/inventory.json` also
+/// triggers reconciliation.
 #[test]
 fn each_admission_input_runs_its_checks() {
-    let fx = Fixture::new();
-    let with_reconcile: Vec<String> = strings(&SELECTION)
-        .into_iter()
-        .chain([RECONCILE.to_owned()])
-        .collect();
-    let cases: [(&str, &str, Vec<String>); 6] = [
-        (
-            "scripts/classify-atomics.py",
-            "x = 1\n",
-            strings(&SELECTION),
-        ),
-        ("tla/check.py", "x = 1\n", strings(&SELECTION)),
-        ("quint/check.py", "x = 1\n", strings(&SELECTION)),
+    let fx = Fixture::admitting();
+    let cases: [(&str, &str, bool); 6] = [
+        ("scripts/classify-atomics.py", "x = 1\n", false),
+        ("tla/check.py", "x = 1\n", false),
+        ("quint/check.py", "x = 1\n", false),
         (
             "verification/atomics/census.json",
             r#"{"surfaces": []}"#,
-            strings(&SELECTION),
+            false,
         ),
-        (
-            "verification/control-less.json",
-            "[]\n",
-            strings(&SELECTION),
-        ),
+        ("verification/control-less.json", "[]\n", false),
         (
             "verification/verus/inventory.json",
             r#"{"sources": {"crates/v.rs": "e"}}"#,
-            with_reconcile,
+            true,
         ),
     ];
-    for (path, content, expected) in cases {
+    for (path, content, reconciles) in cases {
         fx.clear();
         fx.git(&["checkout", "-q", "--detach", &fx.base]);
         let head = fx.commit(&[(path, content)]);
         let run = fx.push(&[(&head, &fx.base)]);
-        assert_eq!(run.code, Some(0), "{path}: {}", run.stderr);
-        assert_eq!(fx.ran(), expected, "{path}");
+        assert_eq!(run.code, Some(1), "{path}: {}", run.stderr);
+        run.admitted(&[ADMIT]);
+        assert_eq!(run.failures(), [ADMIT], "{path}: {}", run.stderr);
+        assert_eq!(ahead(&run, &head), reconciles, "{path}: {}", run.stderr);
+        assert_eq!(fx.ran(), &[RECONCILE][..usize::from(reconciles)], "{path}");
     }
 }
 
-/// `ran_after` pushes `crates/plain.rs` from `before` to `after` and asserts the checks that ran.
-fn ran_after(before: &str, after: &str, expected: &[&str]) {
-    let fx = Fixture::new();
+/// `ran_after` pushes `crates/plain.rs` from `before` to `after` and asserts the checks that ran: the
+/// receipt admission alone where `admits` holds.
+fn ran_after(before: &str, after: &str, admits: bool) {
+    let fx = Fixture::admitting();
     let ignored = fx.commit(&[("crates/plain.rs", before)]);
     let head = fx.commit(&[("crates/plain.rs", after)]);
     let run = fx.push(&[(&head, &ignored)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), strings(expected));
+    if admits {
+        admitted_alone(&fx, &run);
+    } else {
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        run.admitted(&[]);
+        assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    }
 }
 
 /// Renaming an ignored test changes the span from its attribute to its fn name and runs the selection.
@@ -734,7 +811,7 @@ fn renaming_an_ignored_test_runs_selection_checks() {
     ran_after(
         "#[test]\n#[ignore = \"slow\"]\nfn churn() {}\n",
         "#[test]\n#[ignore = \"slow\"]\nfn churn_renamed() {}\n",
-        &SELECTION,
+        true,
     );
 }
 
@@ -745,20 +822,19 @@ fn renaming_an_ignored_test_behind_another_attribute_runs_selection_checks() {
     ran_after(
         &format!("{attributes}fn churn() {{}}\n"),
         &format!("{attributes}fn churn_renamed() {{}}\n"),
-        &SELECTION,
+        true,
     );
 }
 
 /// Deleting a file that holds an ignored test runs the selection checks.
 #[test]
 fn deleting_a_file_with_an_ignored_test_runs_selection_checks() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let ignored = fx.commit(&[("crates/plain.rs", "#[ignore = \"slow\"]\nfn churn() {}\n")]);
     fx.git(&["rm", "-q", "crates/plain.rs"]);
     fx.git(&["commit", "-q", "-m", "delete"]);
     let head = fx.git(&["rev-parse", "HEAD"]);
-    assert_eq!(fx.push(&[(&head, &ignored)]).code, Some(0));
-    assert_eq!(fx.ran(), strings(&SELECTION));
+    admitted_alone(&fx, &fx.push(&[(&head, &ignored)]));
 }
 
 /// An edit beside an ignored test leaves every span equal and runs no check.
@@ -767,47 +843,52 @@ fn an_edit_beside_an_ignored_test_runs_no_check() {
     ran_after(
         "#[ignore = \"slow\"]\nfn churn() {}\n",
         "fn helper() {}\n\n#[ignore = \"slow\"]\nfn churn() { helper() }\n",
-        &[],
+        false,
     );
 }
 
 /// An inventory that is not JSON runs reconciliation on any change, and one that is no object too.
 #[test]
 fn a_malformed_verus_inventory_runs_reconciliation() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[
         ("verification/verus/inventory.json", "not json"),
         ("crates/plain.rs", "edited\n"),
     ]);
-    assert_eq!(fx.push(&[(&head, &fx.base)]).code, Some(0));
-    assert_eq!(fx.ran(), strings(&EVERY));
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    run.admitted(&[ADMIT]);
+    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    assert!(ahead(&run, &head), "{}", run.stderr);
+    assert_eq!(fx.ran(), [RECONCILE]);
     fx.clear();
     fx.git(&["checkout", "-q", "-b", "other", &fx.base]);
     let remote = fx.commit(&[("verification/verus/inventory.json", "[]")]);
     let later = fx.commit(&[("crates/plain.rs", "again\n")]);
-    assert_eq!(fx.push(&[(&later, &remote)]).code, Some(0));
+    let run = fx.push(&[(&later, &remote)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.admitted(&[]);
     assert_eq!(fx.ran(), [RECONCILE]);
 }
 
 /// A tip pushed on several lines runs each of its checks once.
 #[test]
 fn every_pushed_ref_is_checked_once_per_commit() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let plain = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let head = fx.commit(&[("crates/v.rs", "edited\n")]);
     let run = fx.push(&[(&plain, &fx.base), (&head, &plain), (&head, &plain)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.admitted(&[]);
     assert_eq!(fx.ran(), [RECONCILE]);
 }
 
 /// One commit pushed to two refs runs the union of the two lines' checks.
 #[test]
 fn one_commit_pushed_to_two_refs_runs_the_union_of_their_checks() {
-    let fx = Fixture::new();
+    let fx = Fixture::admitting();
     let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
-    let run = fx.push(&[(&head, &head), (&head, &fx.base)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), strings(&SELECTION));
+    admitted_alone(&fx, &fx.push(&[(&head, &head), (&head, &fx.base)]));
 }
 
 /// An added ignore under `cfg_attr` for Miri runs the selection checks.
@@ -839,6 +920,6 @@ fn ignores_with_no_fn_after_them_select_the_checks_when_their_suffix_changes() {
     ran_after(
         "#[ignore]\n#[ignore]\nconst N: u8 = 1;\n",
         "#[ignore]\n#[ignore]\nconst N: u8 = 2;\n",
-        &SELECTION,
+        true,
     );
 }
