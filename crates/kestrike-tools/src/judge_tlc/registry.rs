@@ -361,7 +361,7 @@ fn os_error(error: &io::Error, path: &Path) -> Error {
     ))
 }
 
-fn missing(error: &io::Error) -> bool {
+pub(super) fn missing(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
         Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
