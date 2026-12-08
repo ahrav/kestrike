@@ -628,7 +628,9 @@ fn the_listing_stands_apart_from_a_repository_the_environment_names() {
         ignoring.write(format!("{directory}/ignore").as_bytes(), b"*\nCargo.lock\n");
         ignoring.write(format!("{directory}/attributes").as_bytes(), b"* text\n");
     }
-    let mut planted: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let mut planted: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(name, _)| outside_git(name))
+        .collect();
     set(
         &mut planted,
         [
@@ -758,10 +760,18 @@ fn the_listing_child_receives_the_handed_environment_less_its_git_names() {
         listing(&scratch.0, &environment, &[]).unwrap_or_else(|refusal| panic!("{refusal}"));
     let listed = nul_records(&listed);
     assert!(listed.contains(&&b"KANI_SUBJECTS_SENTINEL=kept"[..]));
-    assert!(
-        !listed.iter().any(|record| record.starts_with(b"GIT_")),
-        "{listed:?}"
-    );
+    let leaked: Vec<String> = listed
+        .iter()
+        .filter(|record| record.starts_with(b"GIT_"))
+        .map(|record| {
+            let name = record
+                .split(|&byte| byte == b'=')
+                .next()
+                .unwrap_or_default();
+            String::from_utf8_lossy(name).into_owned()
+        })
+        .collect();
+    assert_eq!(leaked, Vec::<String>::new());
     let mut admitted = git_command(&scratch.0, &environment, every);
     admitted.arg("ls-files");
     let admitted = crate::restart::bounded(admitted, LIMIT);
@@ -772,19 +782,25 @@ fn the_listing_child_receives_the_handed_environment_less_its_git_names() {
 /// where the handed value differs from this process's.
 #[test]
 fn the_listing_command_shows_only_the_values_it_changes() {
-    let Some(path) = std::env::var_os("PATH").filter(|path| !path.is_empty()) else {
-        panic!("the case runs with a PATH");
-    };
-    let path = path.to_string_lossy().into_owned();
+    assert!(
+        std::env::var_os("PATH").is_some(),
+        "the case runs with a PATH"
+    );
     let mut environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let shown = format!("{:?}", git_command(&top(), &environment, outside_git));
-    assert!(!shown.contains(&path), "{shown}");
+    let shown = format!(
+        "{:?}",
+        git_command(Path::new("/"), &environment, outside_git)
+    );
+    assert!(!shown.contains("PATH="), "the command sets PATH");
     set(
         &mut environment,
         [("PATH", OsString::from("/kani-subjects-changed"))],
     );
-    let shown = format!("{:?}", git_command(&top(), &environment, outside_git));
-    assert!(shown.contains("/kani-subjects-changed"), "{shown}");
+    let shown = format!(
+        "{:?}",
+        git_command(Path::new("/"), &environment, outside_git)
+    );
+    assert!(shown.contains("PATH=\"/kani-subjects-changed\""), "{shown}");
 }
 
 #[test]
@@ -1055,7 +1071,7 @@ fn loose(head: &str) -> regex::Regex {
             regex::escape(rest.trim_end_matches('(').trim())
         ),
         None => format!(
-            r"^\s*{}\s*=",
+            r"^\s*{}\s*=([^=]|$)",
             regex::escape(opened.trim_end_matches([' ', '=']))
         ),
     };
@@ -1151,6 +1167,8 @@ fn each_held_text_of_the_self_test_stands_as_recorded_or_has_left_it() {
     assert!(held_standing(&short.join("\n\n\n"), &held, recorded).is_err());
     let respelled = "def subject_faults (text, harness_files, tracked):\n    return []\n";
     assert!(held_standing(respelled, &held, recorded).is_err());
+    assert!(held_standing("SUBJECTS= 'x'\n", &held, recorded).is_err());
+    assert_eq!(held_standing("SUBJECTS == x\n", &held, recorded), Ok(()));
     match held_script(&top()) {
         Ok(Some(script)) => assert_eq!(held_standing(&script, &held, recorded), Ok(())),
         Ok(None) => {}
@@ -1171,14 +1189,9 @@ fn each_held_text_of_the_self_test_stands_as_recorded_or_has_left_it() {
 #[test]
 fn the_guide_spells_the_harness_pattern_the_census_reads() {
     let guide = String::from_utf8(whole(&top().join("docs/agents/ci.md"))).expect("UTF-8");
-    let spaced = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let guide = spaced(&guide);
     let pattern = rule::HARNESS.as_str();
-    assert!(
-        guide.contains(&format!("`{}`", spaced(pattern))),
-        "{pattern}"
-    );
-    let other = pattern.replacen(" *", "[ \t]*", 1);
+    assert!(guide.contains(&format!("`{pattern}`")), "{pattern}");
+    let other = pattern.replacen(" *", "\t*", 1);
     assert_ne!(other, pattern);
-    assert!(!guide.contains(&format!("`{}`", spaced(&other))), "{other}");
+    assert!(!guide.contains(&format!("`{other}`")), "{other}");
 }
