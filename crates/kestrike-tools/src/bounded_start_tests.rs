@@ -717,7 +717,10 @@ fn in_read(fd: i32) -> bool {
 
 /// A thread of the case sits in `splice` from a socket into the pipe's write end. The socket's
 /// low-water mark of two bytes keeps the call waiting behind the one byte it moves into the pipe,
-/// with the pipe's lock held, until the case sends the second byte. The case starts the reader
+/// with the pipe's lock held, until the case sends the second byte. The splicing thread blocks
+/// every signal `pthread_sigmask` permits it to block before entering `splice`. An interrupting
+/// signal can make `splice` return after the first byte and release the pipe lock. The case
+/// starts the reader
 /// once the pipe polls readable and waits until the reader's thread is inside its read. The turn
 /// then returns at an expired cutoff, and the join names the reader at its bound of 200 ms. After
 /// the second byte the reader's read returns, and the reader drops its share of the state.
@@ -743,6 +746,14 @@ fn a_reader_inside_a_read_that_the_kernel_holds_delays_neither_the_turn_nor_the_
     sink.write_all(b"x")
         .expect("the socket's first byte is written");
     let splicer = std::thread::spawn(move || {
+        // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigfillset` initializes;
+        // `pthread_sigmask` reads the set and stores no old mask through null.
+        let blocked = unsafe {
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut())
+        };
+        assert_eq!(blocked, 0, "{}", io::Error::from_raw_os_error(blocked));
         let null = std::ptr::null_mut();
         // SAFETY: `splice` takes both descriptors, the length and the flags by value, and reads a
         // null offset as the descriptor's own position. The thread owns both descriptors.
