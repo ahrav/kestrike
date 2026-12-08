@@ -25,7 +25,8 @@ pub enum Supervised {
 /// with inherited stdin, output redirected to `stdout` and `stderr`, and exactly `environ` as its
 /// environment, and waits indefinitely for the leader to exit without reaping it. It then stops the
 /// remaining group members via [`process::stop_group`] with SIGTERM, then SIGKILL, each followed by a
-/// grace of up to [`GRACE`], then a final SIGKILL, reaps the leader with no bound and returns its status.
+/// grace of up to [`GRACE`], then a final SIGKILL, reaps the leader within a further [`GRACE`] and
+/// returns its status.
 ///
 /// The caller must remain the child's sole waiter until `supervise` returns and use `SIG_DFL` or a
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
@@ -53,7 +54,8 @@ pub enum Supervised {
 /// <error>` with code [`REJECTED`] before spawning a child. If `supervise` finds a signal in `interrupt`
 /// after acquiring the child, on any wait iteration, or after stopping the group, it returns the refusal
 /// `interrupted by signal <n>`. An empty `argv`, an ignored SIGCHLD, a failed read of the leader's
-/// state, a failed stop and a leader that another waiter reaped are faults.
+/// state, a failed stop, a leader that outlives the reap's bound while `interrupt` holds no signal
+/// and a leader that another waiter reaped are faults.
 pub fn supervise(
     interrupt: &Interrupt,
     argv: &[OsString],
@@ -121,11 +123,16 @@ pub(crate) fn timed(
         limit,
         held,
         &mut process::leader,
+        &mut process::stop_group,
     )
 }
 
 /// `timed_with` is [`timed`] with `reread` as the read of the leader's state that follows a bounded
-/// wait whose last read found the leader running.
+/// wait whose last read found the leader running, and `halt` as the stop of the leader's group.
+///
+/// The stop bounds the reap behind its closing SIGKILL at [`GRACE`]. Where `halt` returns
+/// `GroupStopped::Running`, the leader stays unreaped, and `timed_with` returns [`Timed::Expired`]
+/// for an expired wait, else the interruption where `interrupt` records a signal.
 #[allow(clippy::too_many_arguments)]
 fn timed_with(
     interrupt: &Interrupt,
@@ -137,6 +144,7 @@ fn timed_with(
     limit: Option<Duration>,
     held: &mut dyn FnMut(&Child),
     reread: &mut dyn FnMut(u32) -> io::Result<Leader>,
+    halt: &mut dyn FnMut(&mut Child, &GroupStop<'_>) -> io::Result<GroupStopped>,
 ) -> Result<Timed, Stop> {
     let mut child = match start_leader(argv, stdout, stderr, cwd, environ)? {
         Ok(child) => child,
@@ -154,8 +162,16 @@ fn timed_with(
         waited = reread(child.id());
     }
     let expired = cutoff.is_some() && matches!(waited, Ok(Leader::Running));
-    let stop = GroupStop::new(GRACE, None, None, POLL).with_second_grace();
-    let stopped = process::stop_group(&mut child, &stop);
+    let stop = GroupStop::new(GRACE, None, Some(GRACE), POLL).with_second_grace();
+    let stopped = halt(&mut child, &stop);
+    if matches!(stopped, Ok(GroupStopped::Running)) {
+        if expired {
+            return Ok(Timed::Expired);
+        }
+        if let Some(signal) = interrupt.recorded() {
+            return Err(Stop::interrupted(signal));
+        }
+    }
     let supervised = concluded(interrupt, program, waited, stopped)?;
     Ok(if expired {
         Timed::Expired

@@ -19,7 +19,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Supervised, concluded, supervised};
+use super::{GRACE, Supervised, concluded, supervised};
 use crate::environ::Environ;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
@@ -1152,6 +1152,7 @@ fn reread_in(scratch: &Scratch, reads_again: bool) -> Result<super::Timed, Stop>
                 Ok(Leader::Running)
             }
         },
+        &mut crate::process::stop_group,
     )
 }
 
@@ -1169,4 +1170,60 @@ fn a_leader_that_exits_behind_the_last_sample_gives_its_exit() {
     );
     let sampled = reread_in(&Scratch::new("test-run-sampled"), false);
     assert!(matches!(sampled, Ok(super::Timed::Expired)), "{sampled:?}");
+}
+
+/// `outlived_in` supervises `/usr/bin/sleep 60` under `limit` with a stop callback that leaves it
+/// running and returns `GroupStopped::Running`, and returns the outcome and the reap's bound passed
+/// to the callback. The stand-in leads the group of its own id and stays unreaped behind the call,
+/// so the case ends it through the pidfd the hook opened on it and reaps it by that id.
+fn outlived_in(
+    scratch: &Scratch,
+    interrupt: &Interrupt,
+    limit: Option<Duration>,
+) -> (Result<super::Timed, Stop>, Option<Duration>) {
+    let mut pinned = None;
+    let mut bound = None;
+    let outcome = super::timed_with(
+        interrupt,
+        &words(&["/usr/bin/sleep", "60"]),
+        &scratch.0.join("out"),
+        &scratch.0.join("err"),
+        Some(&scratch.0),
+        &environ(scratch),
+        limit,
+        &mut |child| pinned = Some(Pinned::child(child)),
+        &mut crate::process::leader,
+        &mut |_, stop| {
+            bound = Some(stop.reap());
+            Ok(GroupStopped::Running)
+        },
+    );
+    let pinned = pinned.expect("the hook ran");
+    assert!(!pinned.ended(), "the stand-in outlives the stop");
+    assert_eq!(pinned.signal(libc::SIGKILL).ok(), Some(true));
+    let mut status: libc::c_int = 0;
+    // SAFETY: `waitpid` writes the wait status into `status`, a live `c_int` that the call borrows
+    // for its duration, and reaps `pinned.pid`, a child of this process that no other wait reaped.
+    let reaped = unsafe { libc::waitpid(pinned.pid, &raw mut status, 0) };
+    assert_eq!(reaped, pinned.pid, "the case reaps the stand-in");
+    pinned.released();
+    (outcome, bound.flatten())
+}
+
+/// The stop's reap waits at most [`GRACE`]. A leader that outlives that bound gives the expiry
+/// behind a wait that reached its limit, and the interruption behind a wait that a recorded signal
+/// ended.
+#[test]
+fn a_leader_that_outlives_the_reap_s_bound_gives_the_expiry_or_the_interruption() {
+    let (expired, bound) = outlived_in(
+        &Scratch::new("test-run-outlived"),
+        &Interrupt::new(),
+        Some(Duration::ZERO),
+    );
+    assert!(matches!(expired, Ok(super::Timed::Expired)), "{expired:?}");
+    assert_eq!(bound, Some(GRACE));
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let (interrupted, _) = outlived_in(&Scratch::new("test-run-outlived-signal"), &interrupt, None);
+    assert_eq!(interrupted.err(), Some(Stop::interrupted(libc::SIGTERM)));
 }

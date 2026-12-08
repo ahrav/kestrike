@@ -1733,6 +1733,12 @@ impl<'a> GroupStop<'a> {
     fn ends(&self) -> bool {
         self.ends_grace.is_some_and(|ends| ends())
     }
+
+    /// The bound of the reap behind the closing SIGKILL, `None` for a reap with no bound.
+    #[cfg(test)]
+    pub(crate) const fn reap(&self) -> Option<Duration> {
+        self.reap
+    }
 }
 
 /// How [`stop_group`] left the child.
