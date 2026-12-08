@@ -1,5 +1,4 @@
-//! Python's reading of a JSON value where a rule writes the value into a sentence or reads its
-//! members through Python's `.get`.
+//! Rules apply Python semantics to JSON values.
 
 use super::fault::Fault;
 use crate::json::{Object, Text, Value};
@@ -34,5 +33,43 @@ pub(super) fn members(value: &Value) -> Result<&Object, Fault> {
                 python::type_name(value)
             ),
         )),
+    }
+}
+
+/// # Errors
+///
+/// `member` returns a `TypeError` fault where `value` is no object, and a `KeyError` fault where
+/// the object holds no member `name`.
+pub(super) fn member<'a>(value: &'a Value, name: &str) -> Result<&'a Value, Fault> {
+    let Value::Object(members) = value else {
+        return Err(Fault::new(
+            "TypeError",
+            format!("a {} holds no member '{name}'", python::type_name(value)),
+        ));
+    };
+    members
+        .get(name)
+        .ok_or_else(|| Fault::new("KeyError", format!("'{name}'")))
+}
+
+pub(super) fn items<'a>(value: &'a Value, what: &str) -> Result<&'a [Value], Fault> {
+    match value {
+        Value::Array(items) => Ok(items),
+        _ => Err(Fault::new(
+            "TypeError",
+            format!("{what} are a {}, no list", python::type_name(value)),
+        )),
+    }
+}
+
+/// `key` is `value` where Python takes it as a key of a dictionary: a string, a number, a boolean
+/// or `null`.
+pub(super) fn key(value: &Value) -> Result<&Value, Fault> {
+    match value {
+        Value::Array(_) | Value::Object(_) => Err(Fault::new(
+            "TypeError",
+            format!("unhashable type: '{}'", python::type_name(value)),
+        )),
+        _ => Ok(value),
     }
 }
