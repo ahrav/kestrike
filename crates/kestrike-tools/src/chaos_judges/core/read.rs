@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::chaos_replay::opened_at;
+use crate::fixtures::close;
 use crate::json::Text;
 use crate::text::text;
 
@@ -71,9 +72,11 @@ pub fn read_regular(
         return Err(ReadError::Irregular(named()));
     }
     let mut data = Vec::new();
-    file.take(bound.saturating_add(1))
+    (&file)
+        .take(bound.saturating_add(1))
         .read_to_end(&mut data)
         .map_err(ReadError::System)?;
+    close(file).map_err(ReadError::System)?;
     if u64::try_from(data.len()).map_or(true, |read| read > bound) {
         return Err(ReadError::Large(named(), bound));
     }
