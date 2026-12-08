@@ -1,0 +1,115 @@
+use std::path::Path;
+use std::time::Duration;
+
+use crate::pre_push_checks::push::top;
+use crate::restart::{executable, shell_word};
+use crate::rust_lane::Lane;
+use crate::rust_lane::suite::{PLANTED_ROW, body, first, made};
+use crate::rust_lane_deadline::{cut, lane_script};
+
+const LIBRARY: &str = "#!/usr/bin/env bash\nprintf -v held '%*s' 67108864 ''\n";
+
+#[test]
+fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
+    let lane = Lane::new();
+    let stop = cut(&lane_script(), &["stop_group"]);
+    let record = lane.path("peak-rss.txt");
+    let binary = lane.path("kestrike-0123abcd");
+    let ready = lane.path("ready");
+    executable(
+        &binary,
+        &format!("{LIBRARY}: > {}\nsleep 600 &\nwait\n", shell_word(&ready)),
+    );
+    let leader = lane.path("leader");
+    executable(
+        &leader,
+        &format!(
+            "#!/usr/bin/env bash\n{} run {} &\nwait\n",
+            shell_word(&top().join("scripts/peak-rss.py")),
+            shell_word(&binary)
+        ),
+    );
+    let mut bash = lane.command("bash");
+    bash.args(["-c", &format!("{stop}setsid {} &\nleader=$!\nuntil [ -e {} ]; do sleep 0.05; done\nstop_group \"$leader\"\n",
+        shell_word(&leader), shell_word(&ready))]).env("PEAK_RSS_RECORD", &record);
+    let ran = lane.run_within(bash, Duration::from_secs(120));
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    lane.assert_no_remaining_processes(
+        Duration::from_secs(120),
+        "the stopped group and peak runner",
+    );
+    assert!(
+        record.is_file(),
+        "the runner wrote no line for the binary the stop ended"
+    );
+    let rows = lane.read("peak-rss.txt");
+    let row = rows.lines().next().expect("the runner wrote one row");
+    let [name, end, peak]: [&str; 3] = row
+        .split('\t')
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("three peak fields");
+    assert_eq!((name, end), ("kestrike-0123abcd", "signal 15"));
+    assert!(
+        peak.parse::<u64>().unwrap() >= 64 << 10,
+        "the peak holds the 64 MiB the binary wrote: {row}"
+    );
+}
+
+#[test]
+fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
+    let lane = Lane::new();
+    let script = lane_script();
+    let workspace = body(&script, "workspace");
+    let run = first("(?m)^  RUN=\\(env \"\\$RUNNER=([^\"\\n]+)\"", workspace);
+    let evidence = lane.path("evidence");
+    made(&evidence);
+    let library = lane.path("kestrike-0123abcd");
+    executable(&library, LIBRARY);
+    let later = lane.path("sim_worker-4567");
+    executable(
+        &later,
+        &format!(
+            "#!/usr/bin/env bash\nexec bash -c '\n  echo \"record ${{PEAK_RSS_RECORD-None}}, beside $PEAK_RSS_BESIDE\"\n  if [ -v PEAK_RSS_RECORD ]; then\n    [ \"$PEAK_RSS_RECORD\" = \"$EVIDENCE/peak-rss.txt\" ] || exit 97\n    printf %s \"$1\" > \"$PEAK_RSS_RECORD\"\n  fi\n' bash {}\n",
+            shell_word(Path::new(PLANTED_ROW))
+        ),
+    );
+    let mut seen = Vec::new();
+    for binary in [library, later] {
+        let mut bash = lane.command("bash");
+        bash.args([
+            "-c",
+            "read -r -a runner <<< \"$1\"; exec \"${runner[@]}\" \"$2\"",
+            "runner",
+            &run[1],
+        ])
+        .arg(&binary)
+        .current_dir(top())
+        .env("PEAK_RSS_RECORD", evidence.join("peak-rss.txt"))
+        .env("PEAK_RSS_BESIDE", "kept");
+        let ran = lane.run(bash);
+        assert_eq!(
+            (ran.code, ran.stderr.as_str()),
+            (Some(0), ""),
+            "{}: {ran:?}",
+            binary.display()
+        );
+        seen.push(ran.stdout);
+    }
+    let bound = cut(&script, &["peak_bound"]);
+    let mut bash = lane.command("bash");
+    bash.current_dir(top()).args(["-c", &format!(
+        "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"$1\"; }}\nLIBRARY_PEAK_MIB=32\nUNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+')\n{bound}\npeak_bound\n"
+    )]);
+    let judged = lane.run(bash);
+    assert_eq!(
+        (judged.code, judged.stderr.as_str()),
+        (Some(1), ""),
+        "{judged:?}"
+    );
+    first(
+        r"\Athe library's test process kestrike-0123abcd \(exit 0\) peaked at \d+ MiB resident, above its bound of 32 MiB\n\z",
+        &judged.stdout,
+    );
+    assert_eq!(seen, ["", "record None, beside kept\n"]);
+}

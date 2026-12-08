@@ -66,9 +66,7 @@ impl Fixture {
     }
 
     pub fn write(&self, name: &str, bytes: impl AsRef<[u8]>) {
-        let path = self.lane.path(name);
-        made(path.parent().unwrap());
-        new_file(&path, bytes.as_ref());
+        write_at(&self.lane, name, bytes);
     }
 
     pub fn native(&self, sanitized: bool, instrumented: bool) {
@@ -83,16 +81,40 @@ impl Fixture {
         instrumented: bool,
         first_flag: Option<&str>,
     ) {
-        self.write("install/include/spdk/version.h", "#define SPDK_VERSION_MAJOR 25\n#define SPDK_VERSION_MINOR 5\n#define SPDK_VERSION_PATCH 1\n");
-        self.write(
+        Self::install(
+            &self.lane,
+            march,
+            archives,
+            sanitized,
+            instrumented,
+            first_flag,
+        );
+    }
+
+    fn install(
+        lane: &Lane,
+        march: &str,
+        archives: &[&str],
+        sanitized: bool,
+        instrumented: bool,
+        first_flag: Option<&str>,
+    ) {
+        write_at(
+            lane,
+            "install/include/spdk/version.h",
+            "#define SPDK_VERSION_MAJOR 25\n#define SPDK_VERSION_MINOR 5\n#define SPDK_VERSION_PATCH 1\n",
+        );
+        write_at(
+            lane,
             "install/include/spdk/config.h",
             format!("#define SPDK_CONFIG_ARCH {march}\n#undef SPDK_CONFIG_ASAN\n"),
         );
-        self.write(
+        write_at(
+            lane,
             "install/include/rte_build_config.h",
             format!("#define RTE_MACHINE {march}\n"),
         );
-        made(&self.lane.path("install/lib"));
+        made(&lane.path("install/lib"));
         let mut source = String::from("int x;\nint f(int *p) { return p[1]; }\n");
         if instrumented {
             for id in 0..8000 {
@@ -104,26 +126,26 @@ impl Fixture {
             }
             source.push_str("return s; }");
         }
-        self.write("install/x.c", source);
-        let mut cc = self.lane.command("cc");
-        cc.current_dir(self.lane.path("install"));
+        write_at(lane, "install/x.c", source);
+        let mut cc = lane.command("cc");
+        cc.current_dir(lane.path("install"));
         if instrumented {
             cc.arg("-fsanitize=address");
         }
         cc.args(["-c", "x.c", "-o", "x.o"]);
-        success(&self.lane.run(cc));
+        success(&lane.run(cc));
         for archive in archives {
-            let mut ar = self.lane.command("ar");
-            ar.current_dir(self.lane.path("install"));
+            let mut ar = lane.command("ar");
+            ar.current_dir(lane.path("install"));
             ar.args(["rcs", &format!("lib/{archive}"), "x.o"]);
-            success(&self.lane.run(ar));
+            success(&lane.run(ar));
         }
-        self.pkg_config(march, sanitized, first_flag);
+        Self::pkg_config(lane, march, sanitized, first_flag);
     }
 
-    fn pkg_config(&self, march: &str, sanitized: bool, first_flag: Option<&str>) {
-        let root = self.lane.path("install/include");
-        let lib = self.lane.path("install/lib");
+    fn pkg_config(lane: &Lane, march: &str, sanitized: bool, first_flag: Option<&str>) {
+        let root = lane.path("install/include");
+        let lib = lane.path("install/lib");
         let (root, lib) = (root.to_str().unwrap(), lib.to_str().unwrap());
         assert_eq!(
             shell_word(Path::new(root)),
@@ -151,7 +173,7 @@ impl Fixture {
             first,
             march,
         );
-        executable(&self.lane.bin().join("pkg-config"), &stub);
+        executable(&lane.bin().join("pkg-config"), &stub);
     }
 
     pub fn archives_digest(&self) -> String {
@@ -173,15 +195,8 @@ impl Fixture {
     }
 
     pub fn credit(&self, job: &str, expected: i32, env: &[(&str, OsString)]) -> Value {
-        let workflow = workflow_jobs(&read(WORKFLOW));
-        let section = workflow
-            .get(job)
-            .split_once("\n      - name: Obligation receipt and credit\n")
-            .expect("the workflow names its credit step")
-            .1;
-        let steps = run_values(section.split("\n      - ").next().unwrap());
-        assert_eq!(steps.len(), 1, "one workflow credit step for {job}");
-        let step = steps[0]
+        let credit = receipt_credit(job);
+        let step = credit
             .strip_suffix("--evidence evidence")
             .expect("the workflow passes its evidence path last");
         let mut command = self.lane.command("bash");
@@ -229,6 +244,16 @@ impl Fixture {
         contains(&pins, "rustc 1.99.0");
         pins
     }
+}
+
+pub(crate) fn install_unsanitized(lane: &Lane) {
+    Fixture::install(lane, "x86-64-v2", &ARCHIVES, false, false, None);
+}
+
+fn write_at(lane: &Lane, name: &str, bytes: impl AsRef<[u8]>) {
+    let path = lane.path(name);
+    made(path.parent().unwrap());
+    new_file(&path, bytes.as_ref());
 }
 
 pub(super) fn made(path: &Path) {
