@@ -5,7 +5,7 @@
 //! writes its result once, after every read and check: `judge`'s receipt to its `--output`, or else
 //! the command's text to standard output. [`run`] returns 0, 1, 2 or 120.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -187,19 +187,28 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
 /// fails while a document is parsed or the text of `check` or `judge` is written returns
 /// [`Refusal::unfit`], so the refusal line reads `hit-gate: refused: `.
 fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
-    let path = |name: &str, default: &str| {
-        values
-            .get(name)
-            .map_or_else(|| top.join(default), PathBuf::from)
-    };
-    let (document, digest) = read_document(&path("--manifest", MANIFEST), Form::Text)?;
-    let ids = obligation_ids(&path("--obligations", OBLIGATIONS), Form::Text)?;
+    let manifest =
+        argument_path(values.get("--manifest"), "manifest")?.unwrap_or_else(|| top.join(MANIFEST));
+    let (document, digest) = read_document(&manifest, Form::Text)?;
+    let catalog = argument_path(values.get("--obligations"), "catalog")?
+        .unwrap_or_else(|| top.join(OBLIGATIONS));
+    let ids = obligation_ids(&catalog, Form::Text)?;
     match word {
         "check" => Ok((checked(&document, &ids)?, 0)),
         "schedule" => Ok((scheduled(values, &document, &Text::from(digest), &ids)?, 0)),
         "judge" => judged(values, &document, &Text::from(digest), &ids),
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
+}
+
+fn argument_path(value: Option<&OsStr>, what: &str) -> Result<Option<PathBuf>, Refusal> {
+    if value == Some(OsStr::new("--")) {
+        return Err(Refusal::refused(text!(
+            what,
+            " [] is unreadable: open: path should be string, bytes or os.PathLike, not list"
+        )));
+    }
+    Ok(value.map(PathBuf::from))
 }
 
 fn checked(document: &Value, ids: &ObligationIds) -> Result<String, Refusal> {
@@ -352,7 +361,7 @@ fn judged(
     digest: &Text,
     ids: &ObligationIds,
 ) -> Result<(String, u8), Refusal> {
-    let path = PathBuf::from(values.get("--campaign").unwrap_or_default());
+    let path = argument_path(values.get("--campaign"), "campaign")?.unwrap_or_default();
     let data = read_file(&path, Form::Text, &Text::from("campaign"), None)?;
     let campaign = parse(&data, &text!("campaign ", path.as_path()))?;
     let campaign_sha256 = Text::from(python::hexdigest(&data));
