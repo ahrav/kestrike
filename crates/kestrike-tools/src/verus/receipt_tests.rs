@@ -804,6 +804,31 @@ fn an_undecodable_git_stream_ends_judge_with_exit_1_and_no_document() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn judge_strips_git_s_revision_as_python_s_strip_does() {
+    use std::os::unix::fs::DirBuilderExt;
+    let id = "0123456789abcdef0123456789abcdef01234567";
+    let placed = placed(row("credit-complete-run"));
+    let bin = placed.top().parent().expect("a parent").join("bin");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&bin)
+        .expect("the stand-in's directory is made");
+    crate::fixtures::tests::script(
+        &bin.join("git"),
+        &format!("#!/bin/sh\nprintf '\\037{id}\\037\\n'\n"),
+    );
+    let mut path = bin.into_os_string();
+    path.push(":/usr/bin:/bin");
+    let environ: Environ = vec![("PATH".into(), path)];
+    let args = ["judge", "--evidence", "{evidence}", "--revision", ""];
+    let ended = ran(&placed, &args, &environ);
+    assert_eq!(ended.exit, 0, "{}", ended.stderr);
+    let receipt = parsed(&document(&placed, "receipt.json").expect("written"));
+    assert_eq!(utf8(at(&receipt, "revision")), id);
+}
+
 /// A credited run with a declared source outside the top ends `derive` with exit 2 and `judge` with
 /// exit 1, each with one line; a dependency name that holds a NUL ends both with exit 1.
 #[cfg(target_os = "linux")]

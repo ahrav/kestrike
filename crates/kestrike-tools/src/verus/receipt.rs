@@ -443,7 +443,8 @@ fn derived(
 }
 
 /// `revision_of` returns the object id from `git -C <top> rev-parse --verify --quiet HEAD^{commit}`, or
-/// null where Git exits other than 0 or its trimmed standard output fails `git::is_object_id`.
+/// null if Git exits unsuccessfully or its standard output, trimmed with Python's `str.strip` semantics,
+/// fails `git::is_object_id`.
 ///
 /// # Errors
 ///
@@ -471,7 +472,7 @@ fn revision_of(top: &Path, environ: &Environ) -> Result<Value, Error> {
     };
     let printed = decoded("standard output", &ran.stdout)?;
     decoded("standard error", &ran.stderr)?;
-    let revision = printed.trim();
+    let revision = crate::text::strip_str(&printed);
     Ok(if ran.status.success() && git::is_object_id(revision) {
         text(revision)
     } else {
