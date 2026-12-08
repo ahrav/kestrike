@@ -418,10 +418,10 @@ fn a_graph_that_is_a_fifo_is_no_graph_and_is_read_without_waiting() {
     }
 }
 
-/// The recorded inputs of `check_line` that the Python judge's self-test reads too: a kernel text, the
-/// line of each message that one live `check!` invocation carries, and for each other message the count
-/// of live invocations that carry it. The text's lines end in a line feed or in a carriage return and a
-/// line feed, and it holds a lone carriage return, a form feed and U+2028, none of which ends a line.
+/// The recorded inputs of `check_line`: a kernel text, the line of each message that one live `check!`
+/// invocation carries, and for each other message the count of live invocations that carry it. The
+/// text's lines end in a line feed or in a carriage return and a line feed, and it holds a lone carriage
+/// return, a form feed and U+2028, none of which ends a line.
 const CHECK_LINES: &str = include_str!("../../../../scripts/judge-genmc-fixtures/check-lines.json");
 
 /// What the recorded inputs say of a message: the line of its one live invocation, the count of those
