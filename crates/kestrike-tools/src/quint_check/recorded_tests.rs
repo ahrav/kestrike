@@ -18,6 +18,10 @@ use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
+#[cfg(target_os = "linux")]
+#[path = "run_recorded_tests.rs"]
+mod run_recorded_tests;
+
 fn checked_head(doc: &json::Object) -> Result<(&json::Object, &str), String> {
     let Some(Value::Object(head)) = doc.get("recorded") else {
         return Err("missing recorded head".into());
