@@ -15,6 +15,7 @@ mod gate;
 mod intake;
 mod items;
 mod lane;
+mod models;
 mod module_walk;
 mod policy;
 mod ratchet;
@@ -46,6 +47,7 @@ pub use items::{Item, Items, Kind};
 pub use lane::{
     Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
 };
+pub use models::model_gap;
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
@@ -84,6 +86,8 @@ mod intake_tests;
 mod items_tests;
 #[cfg(test)]
 mod lane_tests;
+#[cfg(test)]
+mod models_tests;
 #[cfg(test)]
 mod module_walk_tests;
 #[cfg(test)]

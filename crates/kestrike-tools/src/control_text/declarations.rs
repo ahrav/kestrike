@@ -42,21 +42,30 @@ pub(super) enum Declaration<'a> {
     Inline(&'a str, Option<&'a str>),
 }
 
-fn spaces(c: char) -> bool {
+pub(super) fn spaces(c: char) -> bool {
     text::is_space(c as u32)
 }
 
 /// A masked byte and its source byte have the same offset. A literal space in a name
 /// consumes one source character, even when its mask occupies several bytes.
+pub(super) fn masked_name_end(
+    code: &str,
+    source: &str,
+    mut pos: usize,
+    name: &str,
+) -> Option<usize> {
+    for expected in name.chars() {
+        if code[pos..].chars().next()? != expected {
+            return None;
+        }
+        pos += source.get(pos..)?.chars().next()?.len_utf8();
+    }
+    Some(pos)
+}
+
 fn after_name<'a>(tail: &'a str, source: &str, name: &str) -> Option<&'a str> {
     let matched = |start: &'a str| {
-        let mut pos = tail.len() - start.len();
-        for expected in name.chars() {
-            if tail[pos..].chars().next()? != expected {
-                return None;
-            }
-            pos += source.get(pos..)?.chars().next()?.len_utf8();
-        }
+        let pos = masked_name_end(tail, source, tail.len() - start.len(), name)?;
         let rest = tail[pos..].trim_start_matches(spaces);
         rest.starts_with([';', '{']).then_some(rest)
     };
@@ -70,7 +79,7 @@ fn after_name<'a>(tail: &'a str, source: &str, name: &str) -> Option<&'a str> {
     matched(trimmed)
 }
 
-fn inline_spans(code: &str) -> Vec<Range<usize>> {
+pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
     let mut headers = INLINE.find_iter(code).peekable();
     if headers.peek().is_none() {
@@ -92,16 +101,7 @@ fn inline_spans(code: &str) -> Vec<Range<usize>> {
             _ => (),
         }
     }
-    // Attribute prefixes can overlap across blocks. Increasing ends retain the first enclosing
-    // span and discard both unfinished headers and bodies wholly inside an earlier span.
-    let mut end = 0;
-    spans.retain(|s| {
-        if s.end <= end {
-            return false;
-        }
-        end = s.end;
-        true
-    });
+    spans.retain(|s| s.end != 0);
     spans
 }
 
@@ -115,7 +115,16 @@ pub(super) struct Scan {
 impl Scan {
     pub(super) fn new(source: &str) -> Self {
         let code = rust_text::code(source);
-        let spans = inline_spans(&code);
+        let mut spans = inline_spans(&code);
+        // Enclosing lookup partitions by end offset, so only increasing ends belong in its index.
+        let mut end = 0;
+        spans.retain(|s| {
+            if s.end <= end {
+                return false;
+            }
+            end = s.end;
+            true
+        });
         Self { code, spans }
     }
 }

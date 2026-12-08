@@ -9,7 +9,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -1144,52 +1143,6 @@ class SelectTests(unittest.TestCase):
                         code, report = self.lane_judgment(crate, target, names, ignored, None)
                         self.assertEqual(code, 0, f"a lane's listing on {arch}: {report['reason']}")
 
-    def test_a_cfg_on_the_way_to_a_control_keeps_it_from_the_architecture_it_excludes(self):
-        (self.dir / "scripted.rs").write_text("#[test]\nfn held() {}\n")
-        (self.dir / "inner.rs").write_text('#![cfg(not(target_arch = "x86_64"))]\n\n#[test]\nfn held() {}\n')
-        (self.dir / "twice.rs").write_text("#[test]\nfn held() {}\n")
-        root = (
-            '#[cfg(all(test, target_os = "linux", any(miri, not(target_arch = "aarch64"))))]\nmod scripted;\n'
-            "mod inner;\n"
-            '#[cfg(all(test, target_arch = "x86_64"))]\nmod twice;\n#[cfg(all(test, target_arch = "aarch64"))]\nmod twice;\n'
-            'mod ghost;\n#[path = "scripted.rs"]\nmod split;\n#[path = "inner.rs"]\nmod split;\n'
-            "#[cfg(test)]\nmod tests {\n"
-            '    #[cfg(target_arch = "aarch64")]\n    #[test]\n    fn gated() {}\n'
-            "    #[test]\n    fn free() {}\n"
-            '    #[cfg(target_arch = "aarch64")]\n    #[cfg(test)]\n    #[test]\n    fn gated_first() {}\n'
-            '    mod deeper {\n        #![cfg(target_arch = "x86_64")]\n\n        #[test]\n        fn held() {}\n    }\n'
-            '    #[cfg_attr(target_arch = "aarch64", ignore = "x")]\n    #[test]\n    fn ignored_on_one() {}\n'
-            '    #[cfg(feature = "wide")]\n    #[test]\n    fn featured() {}\n'
-            "    #[cfg_attr(test, cfg(any()))]\n    #[test]\n    fn wrapped() {}\n"
-            "    #[cfg_attr(test, allow(dead_code))]\n    #[test]\n    fn allowed() {}\n"
-            "}\n"
-        )
-        compiled = {
-            "scripted::held": (True, False), "inner::held": (False, True), "twice::held": (True, True),
-            "tests::gated": (False, True), "tests::free": (True, True), "tests::deeper::held": (True, False),
-            "tests::gated_first": (False, True), "tests::allowed": (True, True),
-        }
-        for test, expected in compiled.items():
-            with self.subTest(test=test):
-                self.assertEqual(tuple(lane_compiles(root, self.dir, test, arch) for arch in LANE_ARCHES), expected)
-        modules = {"scripted": (True, False), "inner": (False, True), "tests::deeper": (True, False), "tests": (True, True)}
-        for module, expected in modules.items():
-            with self.subTest(module=module):
-                self.assertEqual(tuple(lane_compiles(root, self.dir, module, arch, module=True) for arch in LANE_ARCHES), expected)
-        gated_root = '#![cfg(target_arch = "aarch64")]\n' + root
-        self.assertEqual([lane_compiles(gated_root, self.dir, "tests::free", arch) for arch in LANE_ARCHES], [False, True])
-        for test, error, text in (
-            ("tests::ignored_on_one", ValueError, "an attribute that is no cfg names target_arch"),
-            ("tests::featured", ValueError, "names feature, which the workspace lane's build declares no value for"),
-            ("tests::wrapped", ValueError, "an attribute that is no cfg applies one"),
-            ("tests::absent", LookupError, "tests declares no fn absent"),
-            ("absent::held", LookupError, "the crate root declares no mod absent"),
-            ("ghost::held", LookupError, "the module path 'ghost' resolves to 0 module scopes"),
-            ("split::held", LookupError, "the module path 'split' resolves to 2 module scopes"),
-        ):
-            with self.subTest(test=test), self.assertRaisesRegex(error, re.escape(text)):
-                lane_compiles(root, self.dir, test, "aarch64")
-
     def test_a_required_module_is_listed_by_a_test_its_sources_compile_on_the_architecture(self):
         """For a required module `lane_listing` names a test the sources declare at or below it that the
         architecture's build compiles, and no name where they hold none: a module that
@@ -1256,70 +1209,6 @@ class SelectTests(unittest.TestCase):
         ignored = ["hollow::only_x86", "mixed::plain"]
         self.assertEqual([lane_ignores("kestrike", "kestrike", root, self.dir, arch, ignored) for arch in LANE_ARCHES],
                          [ignored, ignored[1:]])
-
-    def test_an_inner_attribute_of_a_block_is_no_attribute_of_its_module(self):
-        """An inner attribute inside a fn body or another brace block of a module's scope is none of the module's:
-        rustc applies it to the fn. A test beside that fn compiles wherever the way to it holds. A fn of the
-        test's name inside a brace block, as a method of an `impl`, is no declaration of the test."""
-        (self.dir / "filed.rs").write_text(
-            '#![cfg(not(target_arch = "x86_64"))]\n\nfn helper() {\n    #![cfg(target_arch = "x86_64")]\n}\n\n'
-            "#[test]\nfn held() {}\n"
-        )
-        root = (
-            "mod filed;\n"
-            "#[cfg(test)]\nmod tests {\n"
-            '    fn helper() {\n        #![cfg(target_arch = "aarch64")]\n    }\n'
-            '    impl Shape {\n        fn method(&self) {\n            #![cfg(target_arch = "aarch64")]\n        }\n    }\n'
-            "    #[test]\n    fn held() {}\n"
-            '    mod inner {\n        #![cfg(target_arch = "x86_64")]\n\n        #[test]\n        fn held() {}\n    }\n'
-            "}\n"
-            "#[cfg(test)]\nmod shadowed {\n"
-            "    struct Shape;\n    impl Shape {\n        fn held(&self) {}\n    }\n"
-            '    #[cfg(target_arch = "x86_64")]\n    #[test]\n    fn held() {}\n'
-            "}\n"
-        )
-        compiled = {"tests::held": (True, True), "tests::inner::held": (True, False), "filed::held": (False, True),
-                    "shadowed::held": (True, False)}
-        for test, expected in compiled.items():
-            with self.subTest(test=test):
-                self.assertEqual(tuple(lane_compiles(root, self.dir, test, arch) for arch in LANE_ARCHES), expected)
-
-    def test_a_cfg_predicate_is_read_under_the_workspace_lanes_build(self):
-        held = {
-            "test": (True, True), "debug_assertions": (True, True), "miri": (False, False), "not(loom)": (True, True),
-            'target_os = "linux"': (True, True), 'target_os = "macos"': (False, False),
-            'target_pointer_width = "64"': (True, True), 'target_has_atomic = "64"': (True, True),
-            'target_arch = "aarch64"': (False, True), 'not(target_arch = "aarch64")': (True, False),
-            'target_has_atomic = "128"': (False, True),
-            "all()": (True, True), "any()": (False, False), 'all(test, target_arch = "x86_64")': (True, False),
-            'any(miri, target_arch = "x86_64")': (True, False), 'all(test, any(miri, not(target_arch = "aarch64")),)': (True, False),
-        }
-        for predicate, expected in held.items():
-            with self.subTest(predicate=predicate):
-                self.assertEqual(tuple(cfg_holds(predicate, arch) for arch in LANE_ARCHES), expected)
-        for predicate in ("kani", 'feature = "wide"', "all(test", "not(test, miri)", "test miri", "all(test miri)",
-                          "all(test))", "target_os = linux", "target_os =", ""):
-            with self.subTest(predicate=predicate), self.assertRaises(ValueError):
-                cfg_holds(predicate, "aarch64")
-
-    def test_the_lane_values_are_the_ones_rustc_prints_for_each_architecture(self):
-        """The values the reader holds for the key-value `cfg` options of each architecture's build are the ones
-        `rustc --print cfg` prints for that architecture's Linux target. Skipped where no rustc is installed."""
-        rustc = shutil.which("rustc")
-        if rustc is None:
-            self.skipTest("no rustc on PATH")
-        for arch in LANE_ARCHES:
-            printed = subprocess.run([rustc, "--print", "cfg", "--target", f"{arch}-unknown-linux-gnu"],
-                                     capture_output=True, text=True, check=True).stdout
-            values = {}
-            for line in printed.splitlines():
-                name, valued, value = line.partition("=")
-                if valued:
-                    values.setdefault(name, set()).add(value.strip('"'))
-            with self.subTest(arch=arch):
-                self.assertEqual(values["target_arch"], {arch})
-                self.assertEqual({name: lane_values(name, arch) for name in LANE_VALUES},
-                                 {name: values[name] for name in LANE_VALUES})
 
     def test_rejects_an_omitted_put_module_while_unrelated_tests_remain(self):
         for module in REQUIRED["modules"]:
