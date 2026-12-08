@@ -1,7 +1,8 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
-use crate::fixtures::args::{Options, Parsed, parse};
+use crate::args::Parsed as Read;
+use crate::fixtures::args::{Flag, Options, Parsed, parse, parse_flagged};
 
 fn read(args: &[&str]) -> Parsed {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -141,4 +142,80 @@ fn help_wins_once_the_reader_reaches_it() {
             "{text}"
         );
     }
+}
+
+const DEEP: Flag = Flag {
+    name: &["--deep"],
+    help: "write the deep instance's traces",
+};
+
+fn flagged(args: &[&str]) -> Read<(Options, bool)> {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    parse_flagged("tool", "About.", &DEEP, &args)
+}
+
+#[test]
+fn a_flag_is_absent_or_present_once_twice_or_by_a_prefix_and_refuses_a_value() {
+    let options = || Options {
+        quint: OsString::from("q"),
+        output: OsString::from("o"),
+    };
+    let base = ["--quint", "q", "--output", "o"];
+    for (flags, set) in [
+        (&[][..], false),
+        (&["--deep"], true),
+        (&["--deep", "--deep"], true),
+        (&["--de"], true),
+        (&["--d"], true),
+    ] {
+        let args: Vec<&str> = base.iter().chain(flags).copied().collect();
+        assert_eq!(flagged(&args), Read::Run((options(), set)), "{args:?}");
+    }
+    let usage = "usage: tool [-h] --quint QUINT --output OUTPUT [--deep]";
+    for (value, shown) in [("x", "x"), ("", "")] {
+        let flag = format!("--deep={value}");
+        let args: Vec<&str> = base.iter().copied().chain([flag.as_str()]).collect();
+        let text =
+            format!("{usage}\ntool: error: argument --deep: ignored explicit argument '{shown}'\n");
+        assert_eq!(flagged(&args), Read::Refused { code: 2, text });
+    }
+    assert_eq!(
+        flagged(&["--deep"]),
+        Read::Refused {
+            code: 2,
+            text: format!(
+                "{usage}\ntool: error: the following arguments are required: --quint, --output\n"
+            ),
+        }
+    );
+    assert_eq!(
+        flagged(&["-h"]),
+        Read::Help(format!(
+            "{usage}\n\nAbout.\n\noptional arguments:\n  -h, --help       show this help message and exit\n  \
+             --quint QUINT\n  --output OUTPUT\n  --deep           write the deep instance's traces\n"
+        ))
+    );
+    assert_eq!(
+        read(&["--deep"]),
+        refused("the following arguments are required: --quint, --output")
+    );
+    assert_eq!(
+        read(&["--quint", "q", "--output", "o", "--deep"]),
+        refused("unrecognized arguments: --deep")
+    );
+}
+
+#[test]
+fn a_flag_named_as_an_option_of_the_writer_or_past_the_help_column_is_refused_before_any_argument()
+{
+    let refused = |name: &'static [&'static str; 1]| {
+        let flag = Flag { name, help: "h" };
+        let args = [OsString::from("--help")];
+        std::panic::catch_unwind(|| parse_flagged("tool", "About.", &flag, &args)).is_err()
+    };
+    for name in [&["--help"], &["--quint"], &["--output"], &["-h"], &["--"]] {
+        assert!(refused(name), "{name:?}");
+    }
+    assert!(refused(&["--sixteen-bytes-"]));
+    assert!(!refused(&["--fifteen-bytes"]));
 }
