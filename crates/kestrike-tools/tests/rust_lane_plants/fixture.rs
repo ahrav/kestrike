@@ -141,12 +141,13 @@ impl Plants {
             .tree()
             .make_directory(OsStr::new("fallback"))
             .unwrap();
+        executable(&self.lane.bin().join(ROLE), ROLE_LAUNCHER);
         executable(
             &self.lane.bin().join("cargo"),
             concat!(
                 "#!/bin/bash\n",
                 "PLANT_LOG=$(printf '%s | target=%s' \"$*\" \"${CARGO_TARGET_DIR:-}\")$'\\n' \\\n",
-                "STUB_PLANT_ROLE=build \"$STUB_TEST\" --exact \"$STUB_TEST_CASE\" --nocapture >/dev/null || exit 64\n",
+                "plant-role build || exit 64\n",
                 "exit \"$STUB_BUILD_EXIT\"\n",
             ),
         );
@@ -155,7 +156,8 @@ impl Plants {
             &self.lane.bin().join("mktemp"),
             concat!(
                 "#!/bin/bash\n[ \"$#\" -eq 2 ] && [ \"$1\" = -d ] || exit 64\n",
-                "PLANT_OPERAND=\"$2\" STUB_PLANT_ROLE=allocate \"$STUB_TEST\" --exact \"$STUB_TEST_CASE\" --nocapture 3>&1 >/dev/null || exit 64\n",
+                "made=$(PLANT_OPERAND=\"$2\" plant-role allocate 3>&1 >/dev/null) || exit 64\n",
+                "[ -n \"$made\" ] || exit 64\nprintf '%s\\n' \"$made\"\n",
             ),
         );
     }
@@ -209,6 +211,9 @@ impl Plants {
             "evidence is inside lane scratch"
         );
         self.bind_role(&mut command);
+        if let Some(case) = settings.role_case {
+            command.env("STUB_TEST_CASE", case);
+        }
         command
             .env("EVIDENCE", &evidence)
             .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
@@ -284,6 +289,7 @@ pub(super) struct Settings<'a> {
     pub(super) rebuilt: Option<&'a str>,
     pub(super) reason: &'a str,
     pub(super) judge_exit: u8,
+    pub(super) role_case: Option<&'a str>,
     pub(super) evidence: Option<&'a Path>,
     pub(super) read_evidence: Option<&'a Path>,
     pub(super) env: &'a [(&'a str, Option<&'a OsStr>)],
@@ -349,22 +355,27 @@ impl PlantRun<'_> {
     }
 }
 
-const LAUNCHER: &str = r#"plant_role() {
-  STUB_PLANT_ROLE="$1" "$STUB_TEST" --exact "$STUB_TEST_CASE" --nocapture >/dev/null
-}
-[ "$1" = plant-runner ] || exit 64
+pub(super) const ROLE: &str = "plant-role";
+
+const ROLE_LAUNCHER: &str = r#"#!/bin/bash
+[ "$#" -eq 1 ] || exit 64
+ack=$(STUB_PLANT_ROLE="$1" STUB_PLANT_ACK=9 "$STUB_TEST" --exact "$STUB_TEST_CASE" --nocapture 9>&1 >/dev/null) || exit 64
+[ "$ack" = "role $1 done" ] || exit 64
+"#;
+
+const LAUNCHER: &str = r#"[ "$1" = plant-runner ] || exit 64
 shift
 if [ "$1" = judge ]; then
   shift
-  printf '%s\0' "$@" | plant_role judge || exit 64
+  printf '%s\0' "$@" | plant-role judge || exit 64
   if [ -n "$STUB_REASON" ]; then
     printf '%s\n' "$STUB_REASON"
     exit 1
   fi
   exit "$STUB_JUDGE_EXIT"
 fi
-printf '%s\0' "$@" | plant_role argv || exit 64
-printf '%s\n' "${RUSTUP_TOOLCHAIN:-}" | plant_role toolchain || exit 64
+printf '%s\0' "$@" | plant-role argv || exit 64
+printf '%s\n' "${RUSTUP_TOOLCHAIN:-}" | plant-role toolchain || exit 64
 printf '%s\n' "launcher: a line ahead of the runner's" 'work: /work/made' >&2
 campaign=
 while [ "$#" -gt 0 ]; do
@@ -376,10 +387,10 @@ while [ "$#" -gt 0 ]; do
     *) exit 2 ;;
   esac
 done
-PLANT_OPERAND="$campaign" plant_role handoff || exit 64
+PLANT_OPERAND="$campaign" plant-role handoff || exit 64
 if [ "$STUB_SLEEP" -ne 0 ]; then sleep "$STUB_SLEEP"; fi
 if [ -n "${STUB_SCORE+x}" ]; then
-  plant_role score || exit 64
+  plant-role score || exit 64
   printf '%s\n' "$STUB_SENTENCE"
 fi
 exit "$STUB_RUNNER_EXIT"

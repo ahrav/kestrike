@@ -157,10 +157,26 @@ fn stand_in(operation: &str) -> io::Result<()> {
     }
 }
 
+fn acknowledge(operation: &str) -> io::Result<()> {
+    let Some(named) = env::var_os("STUB_PLANT_ACK") else {
+        return Ok(());
+    };
+    let descriptor: u32 = named
+        .to_str()
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| io::Error::other("STUB_PLANT_ACK names no descriptor"))?;
+    OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/self/fd/{descriptor}"))?
+        .write_all(format!("role {operation} done\n").as_bytes())
+}
+
 #[test]
 fn plant_stand_in() -> Result<(), String> {
     match env::var("STUB_PLANT_ROLE") {
-        Ok(operation) => stand_in(&operation).map_err(|error| format!("{operation}: {error}")),
+        Ok(operation) => stand_in(&operation)
+            .and_then(|()| acknowledge(&operation))
+            .map_err(|error| format!("{operation}: {error}")),
         Err(env::VarError::NotPresent) => Ok(()),
         Err(error) => Err(error.to_string()),
     }

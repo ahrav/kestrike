@@ -42,7 +42,7 @@ fn the_plants_lane_leaves_no_directory_of_the_run_behind_a_copy_that_fails() {
     new_dir(&full);
     crate::restart::executable(
         &full.join("cp"),
-        "#!/bin/sh\nPLANT_OPERAND=\"$2\" STUB_PLANT_ROLE=copy-part \"$STUB_TEST\" --exact \"$STUB_TEST_CASE\" --nocapture >/dev/null || exit 64\nexit 1\n",
+        "#!/bin/sh\nPLANT_OPERAND=\"$2\" plant-role copy-part || exit 64\nexit 1\n",
     );
     let path = std::env::join_paths(
         [full, f.lane.bin()]
@@ -72,6 +72,50 @@ fn the_plants_lane_leaves_no_directory_of_the_run_behind_a_copy_that_fails() {
     .unwrap();
     let failure = run.read("failure.txt");
     assert!(pattern.is_match(&failure), "{failure}");
+}
+
+#[test]
+fn a_role_name_that_runs_no_stand_in_fails_the_lane_before_it_copies_anything() {
+    for case in [
+        "rust_lane_plants::role::no_such_stand_in",
+        "rules_held_twice::the_rule_line_is_no_row",
+    ] {
+        let f = Plants::new(&store(), false);
+        let run = f.run(
+            Some(&f.score(None)),
+            Settings {
+                role_case: Some(case),
+                ..Settings::default()
+            },
+        );
+        run.expect(1);
+        assert_eq!(
+            run.read("failure.txt"),
+            "campaign failed; see campaign.txt in the evidence\n",
+            "{case}"
+        );
+        assert_eq!(run.calls(), "", "{case}");
+        for name in ["allocated", "argv", "campaign-ran"] {
+            assert!(!f.lane.path(name).exists(), "{case}: {name}");
+        }
+        assert!(
+            entries(&f.lane.path("tmp"))
+                .iter()
+                .all(|name| !name.starts_with("plants.")),
+            "{case}"
+        );
+        let mut direct = f.lane.command(fixture::ROLE);
+        f.bind_role(&mut direct);
+        direct.arg("toolchain").env("STUB_TEST_CASE", case);
+        let refused = f.lane.run(direct);
+        assert_eq!(refused.code, Some(64), "{case}: {refused:?}");
+        let mut direct = f.lane.command(fixture::ROLE);
+        f.bind_role(&mut direct);
+        direct.arg("toolchain");
+        let ran = f.lane.run(direct);
+        assert_eq!(ran.code, Some(0), "{case}: {ran:?}");
+        assert_eq!(f.lane.read("toolchain"), "", "{case}");
+    }
 }
 
 #[test]
