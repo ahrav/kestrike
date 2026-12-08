@@ -5,20 +5,38 @@ use crate::chaos_contract::python_text::Raised;
 use crate::json::{self, MAX_INTEGER_DIGITS};
 use crate::python_errors::json_decode_text;
 
-/// `first_deep` gives the byte offset and the kind of the first array or object of `text` that opens
-/// with `depth` arrays and objects open around it; `true` marks an array. It reads quotes, escapes
-/// and brackets alone.
-fn first_deep(text: &str, depth: usize) -> Option<(usize, bool)> {
+/// What passes the recursion limit: an array or an object that opens, or one of the constants
+/// `NaN`, `Infinity` and `-Infinity`, whose reading calls a Python object.
+#[derive(Clone, Copy)]
+enum Excess {
+    Array,
+    Object,
+    Constant,
+}
+
+/// `first_deep` gives the byte offset and the kind of the first [`Excess`] of `text` that stands
+/// with `depth` arrays and objects open around it.
+fn first_deep(text: &str, depth: usize) -> Option<(usize, Excess)> {
     let mut open: usize = 0;
     let mut quoted = false;
     let mut bytes = text.bytes().enumerate();
     while let Some((at, byte)) = bytes.next() {
+        let rest = &text.as_bytes()[at..];
         match (quoted, byte) {
             (true, b'\\') => {
                 bytes.next();
             }
             (_, b'"') => quoted = !quoted,
-            (false, b'[' | b'{') if open >= depth => return Some((at, byte == b'[')),
+            (false, b'[') if open >= depth => return Some((at, Excess::Array)),
+            (false, b'{') if open >= depth => return Some((at, Excess::Object)),
+            (false, b'N' | b'I' | b'-')
+                if open >= depth
+                    && [&b"NaN"[..], b"Infinity", b"-Infinity"]
+                        .iter()
+                        .any(|constant| rest.starts_with(constant)) =>
+            {
+                return Some((at, Excess::Constant));
+            }
             (false, b'[' | b'{') => open += 1,
             (false, b']' | b'}') => open = open.saturating_sub(1),
             _ => {}
@@ -27,13 +45,15 @@ fn first_deep(text: &str, depth: usize) -> Option<(usize, bool)> {
     None
 }
 
-fn deep(array: bool) -> Raised {
-    let kind = if array { "array" } else { "object" };
+fn deep(excess: Excess) -> Raised {
+    let place = match excess {
+        Excess::Array => "decoding a JSON array from a unicode string",
+        Excess::Object => "decoding a JSON object from a unicode string",
+        Excess::Constant => "calling a Python object",
+    };
     Raised::new(
         "RecursionError",
-        format!(
-            "maximum recursion depth exceeded while decoding a JSON {kind} from a unicode string"
-        ),
+        format!("maximum recursion depth exceeded while {place}"),
     )
 }
 
@@ -57,20 +77,20 @@ fn wide(text: &str, at: usize) -> Raised {
 
 /// `raised` gives the exception for `text`, which the reader read (`refused` is `None`) or refused
 /// with an error, where `depth` nested arrays and objects fit under the recursion limit.
-/// `raised` returns `RecursionError` when nesting exceeds `depth` and `refused` is `None`, the first
-/// excess opening precedes `error.offset()`, or `error.reason()` is `json::DEPTH_REASON`.
+/// `raised` returns `RecursionError` when [`first_deep`] finds an excess and `refused` is `None`,
+/// the excess precedes `error.offset()`, or `error.reason()` is `json::DEPTH_REASON`.
 /// For other refusals, `raised` returns `ValueError` for `json::DIGITS_REASON`, `JSONDecodeError`
 /// when [`json_decode_text`] supplies a message, and `ValueError` with `error.to_string()` otherwise.
 /// It gives `None` for a text that was read and fits.
 pub fn raised(text: &str, refused: Option<&json::Error>, depth: usize) -> Option<Raised> {
     let excess = first_deep(text, depth);
     let Some(error) = refused else {
-        return excess.map(|(_, array)| deep(array));
+        return excess.map(|(_, excess)| deep(excess));
     };
-    if let Some((at, array)) = excess
+    if let Some((at, excess)) = excess
         && (at < error.offset() || error.reason() == json::DEPTH_REASON)
     {
-        return Some(deep(array));
+        return Some(deep(excess));
     }
     if error.reason() == json::DIGITS_REASON {
         return Some(wide(text, error.offset()));
