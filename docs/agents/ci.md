@@ -3666,11 +3666,10 @@ The contract check starts as the tip's own launcher, `bash scripts/tool.sh
 chaos-validate-contract ...` in the tip's worktree, so the tip's own validator
 judges the tip's contract; a push that changes `chaos/` builds the tip's tools
 in the worktree once for each tip. The receipt replay and the links check start
-as the hook's own image, under the name the hook was started as,
-`/proc/self/exe <worktree> chaos-receipt-replay` and
-`/proc/self/exe <worktree> model-links check`; the replay's judges start as the
-program of that name with `.` and the ledger row's judge words, and the links
-check's child starts as `python3 -I -B`. Each check starts with the
+as the hook's own image, `/proc/self/exe <worktree> chaos-receipt-replay` and
+`/proc/self/exe <worktree> model-links check`; the replay's judges start as that
+running image with `.` and the ledger row's judge words, and the links check's
+child starts as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 
