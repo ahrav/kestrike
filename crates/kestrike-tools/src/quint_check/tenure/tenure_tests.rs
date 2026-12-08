@@ -475,6 +475,38 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
 }
 
 #[test]
+fn cases_builds_from_the_rows_it_is_given() {
+    const MADE: &[Replacement] = &[("made old", "made new")];
+    let made = vec![("made old".to_owned(), "made new".to_owned())];
+    let mut runs = RUNS.to_vec();
+    let unregisters = |run: &&mut Run| run.0 == "midTenureResetUnregisters";
+    runs.iter_mut().find(unregisters).unwrap().2 = "madeEnd";
+    let mut edits = RUN_MUTATIONS.to_vec();
+    let reused = |row: &&mut RunEdits| row.0 == "reusedAttachmentKey";
+    edits.iter_mut().find(reused).unwrap().1 = MADE;
+    let mut mutants = MUTANTS.to_vec();
+    let drops = |m: &&mut ModelMutant| m.name() == "restart-drops-report-2";
+    let dropped = mutants.iter_mut().find(drops).unwrap();
+    *dropped = mutant(dropped.name(), dropped.invariant(), MADE);
+    let built = cases(&runs, &edits, &mutants).unwrap();
+    let named = |cases: &'_ [Case], name: &str| -> crate::quint_check::CaseFields {
+        let case = cases.iter().find(|c| c.fields().name == name);
+        case.unwrap().fields().clone()
+    };
+    for name in [
+        "tenure-run-reusedAttachmentKey",
+        "tenure-run-midTenureReset-drop-report-2",
+        "tenure-mutant-restart-drops-report-2",
+    ] {
+        assert_eq!(named(&built, name).mutations, made, "{name}");
+        assert_ne!(named(&ALL, name).mutations, made, "{name}");
+    }
+    let keeps = "tenure-run-midTenureResetUnregisters-keeps-registration";
+    assert!(named(&built, keeps).extra.ends_with(" implies (madeEnd)\n"));
+    assert!(!named(&ALL, keeps).extra.contains("madeEnd"));
+}
+
+#[test]
 fn tenure_s_prune_refuses_what_items_cannot_split() {
     let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
     let standbys = include_str!("../standbys/standbys_recorded.json");
