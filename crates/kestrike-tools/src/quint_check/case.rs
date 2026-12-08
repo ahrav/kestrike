@@ -134,8 +134,9 @@ impl Case {
 
 /// Validation reports the first conflict in this order: depth on a violation, trace or after on
 /// a pass, a step beside a recipe or on a session case, two properties, an invalid TLC property,
-/// then a recipe on a session case. A zero count is set. Empty steps, properties and recipes
-/// count as unset during validation and retain their values in the resulting case.
+/// `true` or `false` as the property of a case of another command, then a recipe on a session
+/// case. A zero count is set. Empty steps, properties and recipes count as unset during
+/// validation and retain their values in the resulting case.
 impl TryFrom<CaseFields> for Case {
     type Error = Refusal;
 
@@ -171,6 +172,20 @@ impl TryFrom<CaseFields> for Case {
         {
             return Err(refuse(&format!(
                 "a tlc case names one property, a model definition, as its invariant or temporal property, not {}",
+                property_repr(prop)
+            )));
+        }
+        // Quint 0.33.0 drops `true` from its invariant list, so a simulation or a check that names
+        // `true` or `false` checks no property.
+        if matches!(prop, "true" | "false") {
+            let kind = match f.command {
+                Command::Tlc => "tlc",
+                Command::Typecheck => "typecheck",
+                Command::Replay => "replay",
+                Command::Simulate => "simulate",
+            };
+            return Err(refuse(&format!(
+                "a {kind} case names a model definition as its invariant or temporal property, not {}",
                 property_repr(prop)
             )));
         }
