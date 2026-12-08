@@ -738,6 +738,18 @@ fn a_run_that_records_no_exit_or_exits_otherwise_than_0_is_a_tool_failure() {
         ),
         (
             "with",
+            "\u{ff11}",
+            format!("the run with the cbmc arguments exited 1{failed}"),
+        ),
+        (
+            "with",
+            "\u{ff11}x",
+            "the run with the cbmc arguments records no exit code: invalid literal for int() with \
+             base 10: '\u{ff11}x'"
+                .to_owned(),
+        ),
+        (
+            "with",
             "",
             "the run with the cbmc arguments records no exit code: invalid literal for int() with \
              base 10: ''"
@@ -748,6 +760,9 @@ fn a_run_that_records_no_exit_or_exits_otherwise_than_0_is_a_tool_failure() {
         comparison.arm(arm, &comparison.argv(&["m::a"], arm), code, &exported);
         assert_eq!(refused(comparison.compared()), reason);
     }
+    comparison.record(runs, runs);
+    comparison.arm("with", &comparison.argv(&["m::a"], "with"), "\u{0660}", &exported);
+    assert_eq!(comparison.compared().map(|(_, code)| code).ok(), Some(0));
     comparison.record(runs, runs);
     let argv = comparison.evidence.join("compare-with.argv");
     fs::remove_file(&argv).expect("the argv is removed");

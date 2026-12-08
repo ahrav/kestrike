@@ -19,7 +19,7 @@ use super::declaration::{Declaration, declaration_with_unlisted};
 use crate::genmc::refusal::{Error, read_json, tool_failure};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::pure_bytes;
-use crate::python::{int, repr, str_of, truthy, type_name};
+use crate::python::{int, int_text, repr, str_of, truthy, type_name};
 use crate::rust_text::utf8_text;
 use crate::text::Text;
 
@@ -439,7 +439,7 @@ fn compared_run(
         .map_err(|error| error.to_string())
         .and_then(|bytes| {
             let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
-            int(&Value::String(Text::from(text.as_str()).strip()))
+            int_text(&Text::from(text.as_str()).strip().to_string())
         });
     let code = code.map_err(|error| {
         tool_failure(format!(

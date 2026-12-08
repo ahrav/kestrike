@@ -1294,6 +1294,10 @@ fn a_malformed_option_is_refused_and_writes_no_record() {
             "record needs --workers of 2 to 999999: '1'",
         ),
         (
+            &[("workers", "\u{ff11}"), ("total", "1800")],
+            "record needs --workers of 2 to 999999: '\u{ff11}'",
+        ),
+        (
             &[("workers", "2"), ("total", "1e400")],
             "record needs --total as a number: '1e400'",
         ),
@@ -1324,6 +1328,10 @@ fn a_malformed_option_is_refused_and_writes_no_record() {
         (
             &[("index", "0"), ("start", "0")],
             "record needs --index of at least 1: '0'",
+        ),
+        (
+            &[("index", "\u{0660}"), ("start", "0")],
+            "record needs --index of at least 1: '\u{0660}'",
         ),
         (
             &[("index", "1"), ("start", "nan")],

@@ -28,7 +28,7 @@ use crate::json::{Integer, Object, Value, indented};
 use crate::ownership::PathError;
 use crate::process::{INTERRUPT, Interrupted, captured_within, refuse_ignored_sigchld};
 use crate::python::{
-    ascii_digits, equal, hexdigest, int, int_space, less, repr, repr_float, round, str_of,
+    ascii_digits, equal, hexdigest, int_space, int_text, less, repr, repr_float, round, str_of,
 };
 use crate::text::{Text, strip_str};
 
@@ -1051,7 +1051,7 @@ fn whole(
 ) -> Result<Integer, Error> {
     let shown = option_repr(value);
     let converted = value
-        .and_then(|value| int(&Value::String(Text::from(value))).ok())
+        .and_then(|value| int_text(value).ok())
         .ok_or_else(|| failure(format!("record needs {name} as a number: {shown}")))?;
     if converted < *least || most.is_some_and(|most| converted > Integer::from(most)) {
         let bound = most.map_or_else(
