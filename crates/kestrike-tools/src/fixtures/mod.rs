@@ -29,9 +29,9 @@ mod write;
 
 // A module compiled for every target calls `close`.
 pub(crate) use write::close;
-// Outside `write`, only modules compiled for Linux call `fits`.
-#[cfg(target_os = "linux")]
-pub(crate) use write::fits;
 pub use write::{Model, Rewrite, Style, Trace, keep, traces, write};
+// Outside `write`, only modules compiled for Linux call `drained` and `fits`.
+#[cfg(target_os = "linux")]
+pub(crate) use write::{drained, fits};
 #[cfg(test)]
-pub(crate) use write::{generate, replace};
+pub(crate) use write::{generate, generate_closing, replace};

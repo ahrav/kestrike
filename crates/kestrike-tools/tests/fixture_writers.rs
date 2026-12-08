@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use kestrike_tools::fixtures::Style;
 use kestrike_tools::json::{self, Object, Value};
 
+use crate::pre_push_checks::file_size::started;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 struct Writer {
@@ -33,7 +35,7 @@ struct Writer {
 }
 
 /// Each `case.qnt` text is the case module of one directed and one seeded trace of the model.
-const WRITERS: [Writer; 13] = [
+const WRITERS: [Writer; 15] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -318,6 +320,63 @@ const WRITERS: [Writer; 13] = [
         ),
     },
     Writer {
+        tool: "fill_fixtures",
+        style: Style::Record,
+        count: 9,
+        recipes: &[
+            "replacement",
+            "exhausted",
+            "full",
+            "in_progress",
+            "second_record",
+        ],
+        model: "fill",
+        fixtures: "crates/kestrike/src/storage/fill_replay_fixtures",
+        directed: (
+            "second_record",
+            "module fillCase {\n  import fill(BOUND = 5).* from \"./fill\"\n  action recipe = any \
+             {\n    all { Set(0).contains(turn), begin(0) },\n    all { Set(1, 2, 4).contains(turn), \
+             begin(1) },\n    all { Set(3).contains(turn), revoke(1) },\n  }\n}\n",
+        ),
+        seeded: (
+            "step_d",
+            "module fillCase {\n  import fill(BOUND = 8).* from \"./fill\"\n}\n",
+        ),
+    },
+    Writer {
+        tool: "put_fixtures",
+        style: Style::Record,
+        count: 17,
+        recipes: &[
+            "published",
+            "out_of_order",
+            "successor",
+            "failed_header",
+            "failed_payload",
+            "cancel_draining",
+            "cancel_authority",
+            "conflict_ended",
+            "conflict_draining",
+            "revoked_at_data",
+            "revoked_failed",
+            "revoked_at_completion",
+            "revoked_behind_base",
+            "revoked_behind_base_failed",
+        ],
+        model: "put",
+        fixtures: "crates/kestrike/src/net/put_replay_fixtures",
+        directed: (
+            "cancel_authority",
+            "module putCase {\n  import put(BOUND = 2).* from \"./put\"\n  action recipe = any {\n    \
+             all { Set(0).contains(turn), begin },\n    all { Set(1).contains(turn), cancel },\n  \
+             }\n}\n",
+        ),
+        seeded: (
+            "step_b",
+            "module putCase {\n  import put(BOUND = 10).* from \"./put\"\n}\n",
+        ),
+    },
+    Writer {
         tool: "extent_fixtures",
         style: Style::Record,
         count: 10,
@@ -397,6 +456,8 @@ const WRITERS: [Writer; 13] = [
         ),
     },
 ];
+
+const SEEDED_BOUNDS: [(&str, &str); 1] = [("put_fixtures", "10")];
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -542,6 +603,10 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
         .collect::<Vec<_>>();
     call.push(format!("{}Case", writer.model));
     let directed = matches!(record.get("recipe"), Some(Value::Array(recipe)) if !recipe.is_empty());
+    let steps = SEEDED_BOUNDS
+        .iter()
+        .find(|&&(tool, _)| tool == writer.tool && !directed)
+        .map_or(steps, |&(_, bound)| bound.to_owned());
     match (directed, writer.style) {
         (true, _) => call.extend(["--step".to_owned(), "recipe".to_owned()]),
         (false, Style::Record) => call.extend(["--step".to_owned(), "step".to_owned()]),
@@ -1126,6 +1191,193 @@ fn a_long_trace_exits_1_naming_the_trace() {
     );
 }
 
+fn resized(trace: &Committed, count: usize) -> String {
+    let mut data = parsed(&reply(trace));
+    let Some(Value::Array(states)) = data.get_mut("states") else {
+        panic!("a reply holds states");
+    };
+    let last = states.last().cloned().expect("a trace has states");
+    states.resize(count, last);
+    json::text(&Value::Object(data))
+}
+
+/// The put writer stops at the first step-count mismatch, reports the actual and declared counts, and
+/// preserves Quint's reply bytes. For an eight-state `step_a` reply, the fill writer reports that the
+/// trace stopped before its final action.
+#[test]
+fn a_put_trace_of_another_count_than_its_declared_one_exits_1_with_both_counts() {
+    let put = &WRITERS[11];
+    for (name, count, held, declared, later) in [
+        ("published", 7, "6", 7, "out_of_order"),
+        ("step_a", 5, "4", 5, "step_b"),
+        ("step_a", 11, "10", 5, "step_b"),
+        ("step_a", 0, "-1", 5, "step_b"),
+    ] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, put, &output, |trace| {
+            if trace.name == name {
+                resized(trace, count)
+            } else {
+                reply(trace)
+            }
+        });
+        let result = write_traces(put, &quint, &output);
+        assert_eq!(result.status.code(), Some(1), "{name} of {count} states");
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "put_fixtures: {name}: the trace holds {held} steps, not the {declared} declared\n"
+            )
+        );
+        assert_eq!(
+            fs::read(output.join(format!("{name}.itf.json"))).expect("Quint's trace stays"),
+            fs::read(scratch.0.join(format!("replies/{name}.reply"))).expect("the reply reads")
+        );
+        assert!(!output.join(later).exists(), "{name} of {count} states");
+        if name == "step_a" {
+            assert_eq!(
+                fs::read(output.join("published.itf.json")).expect("an earlier trace stays"),
+                committed_trace(put, "published").bytes
+            );
+        }
+    }
+    let fill = &WRITERS[10];
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    let quint = stand_in(&scratch.0, fill, &output, |trace| {
+        if trace.name == "step_a" {
+            resized(trace, 8)
+        } else {
+            reply(trace)
+        }
+    });
+    let result = write_traces(fill, &quint, &output);
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        stderr(&result),
+        "fill_fixtures: step_a: the trace stopped before its final action\n"
+    );
+    assert_eq!(
+        fs::read(output.join("step_a.itf.json")).expect("Quint's trace stays"),
+        fs::read(scratch.0.join("replies/step_a.reply")).expect("the reply reads")
+    );
+    assert!(!output.join("step_b").exists());
+}
+
+/// On JSON or UTF-8 decoding failure, the put writer exits with status 1 and reports the trace name and
+/// the decoder's error message. The fill writer names the trace's file for the same reply.
+#[test]
+fn a_put_reply_that_the_reader_refuses_exits_1_naming_the_trace_and_the_readers_words() {
+    for (bytes, words) in [
+        (b"{".to_vec(), json::parse("{").unwrap_err().to_string()),
+        (
+            vec![0xff],
+            String::from_utf8(vec![0xff]).unwrap_err().to_string(),
+        ),
+    ] {
+        for writer in [&WRITERS[11], &WRITERS[10]] {
+            let scratch = Scratch::new();
+            let output = scratch.0.join("out");
+            let quint = stand_in(&scratch.0, writer, &output, reply);
+            let first = writer.recipes[0];
+            fs::write(scratch.0.join(format!("replies/{first}.reply")), &bytes)
+                .expect("the reply is written");
+            let result = write_traces(writer, &quint, &output);
+            assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+            let expected = if writer.tool == "put_fixtures" {
+                format!("put_fixtures: {first}: the trace quint wrote is not JSON: {words}\n")
+            } else {
+                let file = output.join(format!("{first}.itf.json"));
+                format!("{}: {}: {words}\n", writer.tool, file.display())
+            };
+            assert_eq!(stderr(&result), expected);
+            let left = fs::read(output.join(format!("{first}.itf.json"))).expect("the reply stays");
+            assert!(left == bytes, "{}: Quint's bytes stand", writer.tool);
+            assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+        }
+    }
+}
+
+/// When Quint writes `[]`, the put and the fill writer each exit 1 and name the trace's file.
+#[test]
+fn a_reply_of_an_array_exits_1_naming_the_traces_file() {
+    for writer in [&WRITERS[11], &WRITERS[10]] {
+        let scratch = Scratch::new();
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, reply);
+        let first = writer.recipes[0];
+        fs::write(scratch.0.join(format!("replies/{first}.reply")), "[]")
+            .expect("the reply is written");
+        let result = write_traces(writer, &quint, &output);
+        let file = output.join(format!("{first}.itf.json"));
+        assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+        assert_eq!(
+            stderr(&result),
+            format!(
+                "{}: {}: the trace is a JSON value other than an object\n",
+                writer.tool,
+                file.display()
+            )
+        );
+    }
+}
+
+/// The writer refuses to launch Quint when `SIGCHLD` is ignored because Linux automatically reaps children on exit.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ignored_sigchld_ends_the_run_at_the_first_trace() {
+    for writer in [&WRITERS[10], &WRITERS[11]] {
+        for disposition in [libc::SIG_IGN, libc::SIG_DFL] {
+            let scratch = Scratch::new();
+            let output = scratch.0.join("out");
+            let quint = stand_in(&scratch.0, writer, &output, reply);
+            let mut command = Command::new(BINARY);
+            command.arg(top()).arg(writer.tool).args([
+                "--quint".as_ref(),
+                quint.as_os_str(),
+                "--output".as_ref(),
+                output.as_os_str(),
+            ]);
+            // SAFETY: the `pre_exec` closure calls only the async-signal-safe `libc::signal` and captures
+            // `disposition` by value.
+            unsafe {
+                command.pre_exec(move || {
+                    libc::signal(libc::SIGCHLD, disposition);
+                    Ok(())
+                });
+            }
+            let result = command.output().expect("the binary starts");
+            let first = writer.recipes[0];
+            let trace = output.join(format!("{first}.itf.json"));
+            let second = output.join(writer.recipes[1]);
+            if disposition == libc::SIG_DFL {
+                assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+                assert_eq!(
+                    fs::read(&trace).unwrap(),
+                    committed_trace(writer, first).bytes
+                );
+                assert!(second.is_dir(), "{}", writer.tool);
+                continue;
+            }
+            assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
+            assert_eq!(
+                stderr(&result),
+                format!(
+                    "{}: {first}: Quint did not start: SIGCHLD is ignored, so the child's exit cannot be read\n",
+                    writer.tool
+                )
+            );
+            for path in [trace, second] {
+                assert_eq!(
+                    fs::symlink_metadata(path).unwrap_err().kind(),
+                    io::ErrorKind::NotFound
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_trace_with_null_and_a_float_keeps_both() {
     let writer = &WRITERS[1];
@@ -1293,7 +1545,6 @@ fn limited(
     limit: usize,
     disposition: libc::sighandler_t,
 ) -> Output {
-    let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
     let mut command = Command::new(BINARY);
     command.arg(top()).arg(writer.tool).args([
         "--quint".as_ref(),
@@ -1301,8 +1552,15 @@ fn limited(
         "--output".as_ref(),
         output.as_os_str(),
     ]);
-    // SAFETY: the closure makes two calls into libc, `setrlimit` and `signal`, each one system call that
-    // allocates nothing and takes no lock, and reads only the copied `limit` and `disposition`.
+    bounded(command, limit, disposition)
+}
+
+/// The executed binary inherits `limit` bytes as its soft and hard ceiling on file growth.
+fn bounded(mut command: Command, limit: usize, disposition: libc::sighandler_t) -> Output {
+    let limit = libc::rlim_t::try_from(limit).expect("the limit fits rlim_t");
+    started(&mut command, disposition, None);
+    // SAFETY: the closure calls `setrlimit`, one system call that allocates nothing and takes no lock on
+    // glibc, and reads the copied `limit`.
     unsafe {
         command.pre_exec(move || {
             let bound = libc::rlimit {
@@ -1312,11 +1570,86 @@ fn limited(
             if libc::setrlimit(libc::RLIMIT_FSIZE, &bound) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            libc::signal(libc::SIGXFSZ, disposition);
             Ok(())
         });
     }
     command.output().expect("the binary starts")
+}
+
+/// A hard `RLIMIT_CORE` of 0 suppresses file-based core dumps when the default `SIGXFSZ` action terminates
+/// a writer. Linux still sends the dump to a configured pipe handler.
+#[test]
+fn a_bounded_child_starts_with_a_core_limit_of_0() {
+    for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "ulimit -H -c"]);
+        let result = bounded(command, 1 << 20, disposition);
+        assert_eq!(
+            (
+                result.status.code(),
+                String::from_utf8_lossy(&result.stdout)
+            ),
+            (Some(0), "0\n".into()),
+            "{disposition}: {}",
+            stderr(&result)
+        );
+    }
+}
+
+/// With `SIGXFSZ` set to `SIG_DFL` and unblocked, a writer exits 120 when `RLIMIT_FSIZE` cuts off its output
+/// to a regular file: the help on standard output, a parser refusal and a failed run's diagnostic on
+/// standard error, each into an empty file and into a file already at the limit. Under a limit of 1 MiB the
+/// writer preserves the exit status for each invocation when its output fits.
+#[test]
+fn a_stream_that_the_file_size_limit_stops_exits_120() {
+    for writer in [&WRITERS[10], &WRITERS[11]] {
+        for (arg, stream, code) in [
+            ("-h", "stdout", 0),
+            ("--bogus", "stderr", 2),
+            ("--quint", "stderr", 1),
+        ] {
+            for (limit, filled, expected) in [(16, 0, 120), (16, 16, 120), (1 << 20, 0, code)] {
+                let scratch = Scratch::new();
+                let path = scratch.0.join(stream);
+                fs::write(&path, vec![b'.'; filled]).expect("the stream's file is made");
+                let file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .expect("the stream's file opens");
+                let mut command = Command::new(BINARY);
+                command.arg(top()).arg(writer.tool).arg(arg);
+                if arg == "--quint" {
+                    command
+                        .arg("/nonexistent/quint")
+                        .arg("--output")
+                        .arg(scratch.0.join("out"));
+                }
+                if stream == "stdout" {
+                    command.stdout(file);
+                } else {
+                    command.stderr(file);
+                }
+                let result = bounded(command, limit, libc::SIG_DFL);
+                let what = format!(
+                    "{} {arg} at a limit of {limit} behind {filled} bytes",
+                    writer.tool
+                );
+                assert_eq!(
+                    result.status.code(),
+                    Some(expected),
+                    "{what}: {:?}",
+                    result.status
+                );
+                if stream == "stdout" && expected == 120 {
+                    assert!(
+                        stderr(&result).starts_with(&format!("{}: standard output: ", writer.tool)),
+                        "{what}: {}",
+                        stderr(&result)
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A model copy one byte over the file size limit is refused before its write: the writer exits 1 with one
