@@ -131,18 +131,21 @@ impl Trace {
         self
     }
 
-    /// The writer appends `fields` to the record after all style fields.
+    /// The writer's record ends with these fields. Repeated `closing` calls preserve field order within and
+    /// across calls.
     ///
     /// # Panics
     ///
-    /// `closing` panics if `fields` contains one of the keys that [`Trace::new`] refuses in `meta`.
+    /// `closing` panics if `fields` contains one of the keys that [`Trace::new`] refuses in `meta`, or a key
+    /// that `meta`, an earlier `closing` call or an earlier entry of `fields` holds.
     pub fn closing(mut self, fields: Vec<(&'static str, Value)>) -> Self {
         for (at, (key, _)) in fields.iter().enumerate() {
             own(key);
-            let taken = self.meta.iter().chain(&fields[..at]).any(|(k, _)| k == key);
+            let held = self.meta.iter().chain(&self.closing);
+            let taken = held.chain(&fields[..at]).any(|(k, _)| k == key);
             assert!(!taken, "the writer's record holds {key} once");
         }
-        self.closing = fields;
+        self.closing.extend(fields);
         self
     }
 

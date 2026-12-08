@@ -647,7 +647,54 @@ fn a_record_key_a_meta_key_and_a_repeated_key_are_refused_as_closing_fields() {
     assert!(std::panic::catch_unwind(twice).is_err());
     let held = || own("volume").closing(vec![("volume", one())]);
     assert!(std::panic::catch_unwind(held).is_err());
+    let again = || {
+        let first = seeded("t", 0).closing(vec![("commands", one())]);
+        first.closing(vec![("commands", one())])
+    };
+    assert!(
+        std::panic::catch_unwind(again).is_err(),
+        "a key of an earlier call"
+    );
     own("volume").closing(vec![("commands", one()), ("ahead", one())]);
+}
+
+#[test]
+fn the_record_closes_with_the_fields_of_every_closing_call_in_call_order() {
+    let model = tools::grace_fixtures::MODEL;
+    let scratch = Scratch::new("closing-calls");
+    let quint = scratch.0.join("quint");
+    script(&quint, &writer("", ""));
+    let output = scratch.0.join("out");
+    let trace = seeded("first", 0)
+        .closing(vec![("commands", Value::Integer(3u64.into()))])
+        .closing(vec![("ahead", Value::Integer(1u64.into()))]);
+    let outcome = generate(
+        &model,
+        &checkout(),
+        quint.as_os_str(),
+        &output,
+        &[trace],
+        keep,
+    );
+    assert_eq!(outcome, Ok(()));
+    let record = record(&output.join("first.itf.json"), model.name);
+    let keys: Vec<&str> = record
+        .iter()
+        .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "recipe",
+            "seed",
+            "steps",
+            "model_sha256",
+            "commands",
+            "ahead"
+        ]
+    );
+    assert_eq!(record.get("commands"), Some(&Value::Integer(3u64.into())));
+    assert_eq!(record.get("ahead"), Some(&Value::Integer(1u64.into())));
 }
 
 #[test]
