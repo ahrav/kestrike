@@ -132,7 +132,7 @@ fn each_replay_binds_the_committed_traces_and_gives_its_model_whole() {
     let tests = [
         "failover::detect_route_replay_tests::generated_detect_traces_replay",
         "failover::detect_route_replay_tests::generated_route_traces_replay",
-        WITNESS_REPLAY_TEST,
+        "failover::detect_route_replay_tests::witness::generated_detect_witness_traces_replay",
     ];
     for ((name, _, family), test) in REPLAYS.into_iter().zip(tests) {
         let replay = case(name);
