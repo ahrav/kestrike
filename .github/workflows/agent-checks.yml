@@ -1148,6 +1148,7 @@ jobs:
           path: ${{ steps.prepare.outputs.path }}/shards
           merge-multiple: false
       - name: Pinned toolchain
+        if: always() && steps.checkout.outcome == 'success'
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
