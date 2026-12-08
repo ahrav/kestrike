@@ -1,11 +1,8 @@
-//! On Linux, [`run`] catches SIGXFSZ and then runs the Quint runner's cases through
-//! [`crate::quint_check::bridge::run`]; on another host it refuses the run with exit 2.
-
 pub const NAME: &str = "quint-check";
 
 /// `run` writes one line on standard error and returns 2 where SIGXFSZ cannot be caught, or 120
-/// where that write returns an error. Otherwise it returns the exit of
-/// [`crate::quint_check::bridge::run`].
+/// where that write returns an error. Otherwise it calls [`crate::quint_check::bridge::run`], which
+/// returns 2 where it cannot start the Quint runner.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;

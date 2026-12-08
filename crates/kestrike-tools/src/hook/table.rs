@@ -545,7 +545,7 @@ pub fn checks_for<S: AsRef<str>>(
             SELECTION_INPUTS.contains(&path)
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with(INTAKE_PREFIX)
-                || path.starts_with(QUINT_CHECK_PREFIX)
+                || at_or_under(&[QUINT_CHECK_PREFIX], path)
         })
     {
         checks.extend([Check::SelectTests, Check::Admit]);

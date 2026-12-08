@@ -133,10 +133,12 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
-The tool `quint-check` starts `python3 quint/check.py` with the operands it
-is given and returns the script's exit; the script writes the output
-directory. The lane, `bash scripts/rust-lane.sh quint`, installs the pinned
-tools itself and starts the runner through the same command.
+The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
+the toolchain the workflow pins, and the tool then replaces its own process
+with `python3 quint/check.py` and the operands it is given, so the script's
+exit is the run's and the script writes the output directory. The lane,
+`bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
+starts the runner through the same command.
 
 ### Registry, counts and the recipe step
 

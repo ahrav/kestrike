@@ -683,13 +683,13 @@ class JudgeQuint(unittest.TestCase):
         self.refused(judge_quint.TOOL_FAILURE, "changed since the identity")
 
     def test_another_command_is_a_tool_failure(self):
-        for start, stop, words in ((0, 1, ["/bin/bash"]), (0, 1, ["/bin/sh"]), (0, 3, ["/usr/bin/python3", "quint/check.py"]), (1, 2, ["tool.sh"]),
-                                   (2, 3, ["judge-quint"]), (1, 2, []), (4, 5, ["/opt/other/quint"]), (6, 7, ["1"]), (8, 9, ["/tmp/elsewhere"]),
-                                   (9, 9, ["--case"])):
+        for start, stop, words in ((0, 1, ["/bin/bash"]), (8, 9, ["{quint}/."]), (0, 1, ["/bin/sh"]), (0, 1, ["/bin/bash5"]), (0, 3, ["/usr/bin/python3", "quint/check.py"]),
+                                   (1, 2, ["tool.sh"]), (2, 3, ["judge-quint"]), (1, 2, []), (4, 5, ["/opt/other/quint"]), (6, 7, ["1"]), (8, 9, ["/tmp/elsewhere"]),
+                                   (9, 9, ["--case"]), (9, 9, ["--case", next(iter(CASES))])):
             with self.subTest(start=start, words=words):
                 self.setUp()
-                self.argv[start:stop] = words
-                self.refused(judge_quint.TOOL_FAILURE, "runner command differs") if words != ["/bin/bash"] else self.assertTrue(self.judge()["credited"])
+                self.argv[start:stop] = [word.format(quint=self.evidence / "quint") for word in words]
+                self.assertTrue(self.judge()["credited"]) if words in (["/bin/bash"], ["{quint}/."]) else self.refused(judge_quint.TOOL_FAILURE, "runner command differs")
 
     def test_an_interrupted_run_is_incomplete(self):
         for code in judge_quint.INTERRUPTED:
