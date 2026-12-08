@@ -2541,13 +2541,12 @@ sys.exit(1 if red else 0)
 EOF
 }
 
-# The runner's files: the runner, which is the tool `plant-runner` of the tools crate, the cases that hold it, and
-# the scripts the runner copies beside the proof's worktree. A name that ends in `/` is a directory and stands for
+# A name that ends in `/` is a directory and stands for
 # every file under it. The modules of the tools crate that the runner shares with other tools stand outside the
 # rule.
 PLANTS_RUNNER_FILES=(crates/kestrike-tools/src/plants/ crates/kestrike-tools/src/plants_tests.rs
   crates/kestrike-tools/src/tools/plant_runner/ crates/kestrike-tools/tests/plant_runner/
-  scripts/reproduce-test.py scripts/select-tests.py)
+)
 # The files whose change makes the whole plant store due: the runner's, and the checkout's lock. Every tree the
 # runner reruns a proof or builds an archive in is a worktree of the head and holds the head's lock, and the runner
 # gives no verdict in a tree with another, so a change of the lock changes the dependencies of every plant's run,

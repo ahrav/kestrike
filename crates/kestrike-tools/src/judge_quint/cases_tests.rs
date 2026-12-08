@@ -28,7 +28,7 @@ const STEPS: [(&str, usize); 9] = [
     ("3", 6),
     ("4", 11),
     ("5", 40),
-    ("6", 22),
+    ("6", 25),
     ("7", 9),
     ("8", 25),
     ("pass", 30),
@@ -488,7 +488,7 @@ fn a_shard_whose_quint_entry_is_a_link_or_no_directory_is_a_tool_failure() {
 }
 
 #[test]
-fn a_single_runs_quint_path_and_eighth_line_are_resolved_under_the_working_directory() {
+fn a_single_runs_quint_path_and_ninth_line_are_resolved_under_the_working_directory() {
     replayed("4");
 }
 

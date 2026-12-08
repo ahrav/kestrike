@@ -242,6 +242,15 @@ fn failure(evidence: &Path, reads: &mut Reads) -> Result<Option<Value>, Error> {
 /// `quint.argv` and of `quint.exit` once each decodes as UTF-8, and of `results.json` once
 /// [`read_json`] returns its object; the entries stand at every return, a refusal's included.
 ///
+/// The command is the lines of `quint.argv`, split at each line boundary [`Text::splitlines`]
+/// takes. It passes where its first line's last path component is `bash` and the rest is
+/// `scripts/tool.sh`, `quint-check`, `--quint`, the record's `quint.path` as recorded, `--workers`,
+/// the registry's `workers` as [`str_of`] writes it, `--output`, the output directory and, for a
+/// shard, `--case` and a name for each distinct case in ascending byte order. For a single run the
+/// output directory is the evidence's `quint` directory with its links resolved, and a command of
+/// exactly 9 lines is compared after `resolved_in` resolves its last line against `directory`. For
+/// a shard the output directory is the record's `shard.output`.
+///
 /// # Errors
 ///
 /// `run_checks` returns the first of these, in order:
@@ -258,7 +267,7 @@ fn failure(evidence: &Path, reads: &mut Reads) -> Result<Option<Value>, Error> {
 ///    from `resolved_in` for that entry.
 /// 4. For a single run, [`Error::Key`] for a record without `quint` or `quint.path`,
 ///    [`Error::Type`] for a `quint.path` that is no text, and an error from `resolved_in` for that
-///    path.
+///    path, then for the last line of a command of 9 lines.
 /// 5. For a shard, the tool failure `Quint shard <index> records another shard, run or attempt`
 ///    unless the record's `shard` is an object whose `index` is the JSON integer `index` and whose
 ///    [`named_run`] equals the [`run_record`] of the join's run. Under a host run, the tool failure
@@ -343,11 +352,11 @@ pub fn run_checks(
         output.clone(),
     ];
     want.extend(options);
-    let bash = argv
+    let launcher = argv
         .first()
         .and_then(Text::to_str)
         .is_some_and(|first| name(first) == "bash");
-    if !bash || argv[1..] != want[..] {
+    if !launcher || argv[1..] != want[..] {
         return Err(tool_failure(
             "the lane's runner command differs from its declared Quint argv".to_owned(),
         ));

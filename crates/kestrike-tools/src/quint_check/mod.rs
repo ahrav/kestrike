@@ -12,13 +12,16 @@ mod burst;
 mod capture;
 mod case;
 mod claims;
+mod creation;
 mod custody;
 mod dispatch;
 pub mod endbind;
+mod episode;
 mod escrow;
 pub mod forms;
 mod gate;
 mod grace;
+mod identity;
 mod judge;
 #[cfg(target_os = "linux")]
 pub mod listing;
@@ -26,10 +29,13 @@ mod lookup;
 mod loss;
 mod marklog;
 mod mempool;
+mod parked;
 mod projection;
 mod reclaim;
 mod register;
+mod report;
 mod run_table;
+mod saturation;
 #[cfg(target_os = "linux")]
 pub mod served;
 mod session;
@@ -43,6 +49,8 @@ mod suffix;
 pub mod tenure;
 mod traces;
 mod watchdog;
+mod watermark;
+mod window;
 
 #[cfg(test)]
 mod case_tests;

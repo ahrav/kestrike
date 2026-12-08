@@ -227,7 +227,6 @@ class JudgeQuint(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(recorded.encode()).hexdigest(),
                                  hashlib.sha256((ROOT / "quint" / model).read_bytes()).hexdigest())
 
-
     def test_a_passing_blocked_case_reports_its_gate_and_receives_no_credit(self):
         report = self.judge()
         receipt = json.loads((self.evidence / "receipt.json").read_text())
@@ -306,7 +305,6 @@ class JudgeQuint(unittest.TestCase):
         self.assert_fixtures_bind(directory, 'loss', declared, 'step_racing_7900',
                                   (('model_sha256', '0' * 64), ('seed', '0x7901'), ('root', 'failed'),
                                    ('prefix', prefix[::-1]), ('steps', 0)))
-
 
     def test_core_rust_and_fixture_digests_are_identity_inputs(self):
         failover = 'crates/kestrike/src/failover/'
