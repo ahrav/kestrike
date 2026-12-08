@@ -696,7 +696,9 @@ fn a_command_that_is_no_utf8_is_refused() {
     let batch = Batch::new(b"cargo\n\xff\n", b"out\n", b"0\n");
     assert_eq!(
         refused(batch.read(&batch.entry(HARNESSES), "4")),
-        failed("kani-1.argv is not UTF-8: invalid utf-8 sequence of 1 bytes from index 6")
+        failed(
+            "kani-1.argv is not UTF-8: 'utf-8' codec can't decode byte 0xff in position 6: invalid start byte"
+        )
     );
 }
 

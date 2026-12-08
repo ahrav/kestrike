@@ -476,7 +476,7 @@ pub fn read_batch(
         failure(format!(
             "{} is not UTF-8: {}",
             files.argv,
-            error.utf8_error()
+            super::judge::decode_error(error.as_bytes(), &error.utf8_error())
         ))
     })?;
     let argv: Vec<String> = Text::from(argv.replace("\r\n", "\n"))
@@ -502,7 +502,7 @@ pub fn read_batch(
             "{RUN_RECORD} records another harness list for the batch than the declaration's"
         )));
     }
-    let Some(code) = exit_code(&exit) else {
+    let Some(code) = super::output::exit_status(&exit) else {
         return Err(failure(format!(
             "the run records no exit code in {}: {}",
             files.exit,
@@ -510,17 +510,6 @@ pub fn read_batch(
         )));
     };
     Ok((code, String::from_utf8_lossy(&txt).into_owned()))
-}
-
-fn exit_code(data: &[u8]) -> Option<u64> {
-    let blank = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\n');
-    let start = data.iter().position(|byte| !blank(byte))?;
-    let end = data.iter().rposition(|byte| !blank(byte))? + 1;
-    let digits = &data[start..end];
-    if digits.len() > 3 || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
 fn git(environ: &Environ, args: &[&OsStr]) -> Result<Output, Error> {
@@ -1062,7 +1051,7 @@ fn recorded_codes(evidence: &Path, run: &Value, count: usize) -> Result<Vec<Opti
     for files in batch_files(count).iter().take(recorded) {
         let path = evidence.join(&files.exit);
         codes.push(if is_file(&path)? {
-            exit_code(&read_bytes(&path)?)
+            super::output::exit_status(&read_bytes(&path)?)
         } else {
             None
         });

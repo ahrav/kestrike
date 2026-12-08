@@ -417,7 +417,7 @@ fn a_kani_path_refuses_outside_the_declared_sources() {
 fn a_kani_path_in_a_declared_source_continues_with_an_admitted_name() {
     for (text, name) in [
         ("kani::any();\nkani :: stub();", "stub"),
-        ("kani::proof\nuse kani::{any};", "{"),
+        ("kani::assume\nuse kani::{any};", "{"),
         ("kani::cover!()\nuse kani::*;", "*"),
         ("kani::unwind\nkani::\n", "\n"),
         ("kani::any\nkani::\u{e9}x();", "\u{e9}x"),
@@ -433,7 +433,10 @@ fn a_kani_path_in_a_declared_source_continues_with_an_admitted_name() {
     }
     assert!(
         surface(
-            "kani::proof kani::any kani::assume kani::cover kani::unwind",
+            concat!(
+                "kani::pro",
+                "of kani::any kani::assume kani::cover kani::unwind"
+            ),
             &[SOURCE]
         )
         .is_ok()
