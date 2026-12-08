@@ -570,6 +570,43 @@ fn plant_role(f: &Plants, operation: &str) -> std::process::Command {
 }
 
 #[test]
+fn a_plant_role_refuses_a_missing_or_foreign_token_and_a_tree_of_another_identity() {
+    let f = Plants::new(&store(), false);
+    let other = crate::rust_lane::Lane::new();
+    let role = || {
+        let mut cmd = plant_role(&f, "score");
+        cmd.env("STUB_SCORE", "written");
+        cmd
+    };
+    let mut no_token = role();
+    no_token.env_remove("STUB_PLANT_TOKEN");
+    let mut foreign_token = role();
+    foreign_token.env("STUB_PLANT_TOKEN", crate::rust_lane::marker());
+    let mut no_identity = role();
+    no_identity.env_remove("STUB_TREE_ID");
+    let mut other_tree = role();
+    other_tree.env("STUB_TREE", other.tree().for_child());
+    for (cmd, refusal) in [
+        (no_token, "STUB_PLANT_TOKEN is missing"),
+        (foreign_token, "the role's token is not the held tree's"),
+        (no_identity, "STUB_TREE_ID is missing"),
+        (other_tree, "directory is not the held tree"),
+    ] {
+        let run = f.lane.run(cmd);
+        assert_eq!(run.code, Some(101), "{refusal}: {run:?}");
+        assert!(run.stderr.contains(refusal), "{refusal}: {run:?}");
+        assert!(!f.root.join("target").exists(), "{refusal}");
+        assert!(!other.path("root").exists(), "{refusal}");
+    }
+    let run = f.lane.run(role());
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(
+        f.lane.read_path(&f.root.join("target/plants/score.json")),
+        "written"
+    );
+}
+
+#[test]
 fn plant_writers_and_handoff_refuse_paths_outside_their_owned_entries() {
     let f = Plants::new(&store(), false);
     let file = f.lane.path("tmp/campaign");

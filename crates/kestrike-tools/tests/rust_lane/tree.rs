@@ -38,12 +38,21 @@ impl Tree {
         child_access(&self.0)
     }
 
-    pub(crate) fn from_parent_fd(path: &Path) -> io::Result<Self> {
-        OpenOptions::new()
+    pub(crate) fn identity(&self) -> io::Result<OsString> {
+        let info = self.0.metadata()?;
+        Ok(format!("{}:{}", info.dev(), info.ino()).into())
+    }
+
+    pub(crate) fn from_parent_fd(path: &Path, identity: &OsStr) -> io::Result<Self> {
+        let tree = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY)
             .open(path)
-            .map(Self)
+            .map(Self)?;
+        if tree.identity()? != identity {
+            return Err(io::Error::other("directory is not the held tree"));
+        }
+        Ok(tree)
     }
 
     fn path(&self) -> PathBuf {
@@ -321,6 +330,20 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_of_another_identity_is_refused_as_the_held_tree() {
+        let (lane, other) = (Lane::new(), Lane::new());
+        let (tree, identity) = (lane.tree(), lane.tree().identity().unwrap());
+        assert_ne!(identity, other.tree().identity().unwrap());
+        Tree::from_parent_fd(&tree.for_child(), &identity).unwrap();
+        for path in [other.tree().for_child(), other.dir().to_owned()] {
+            let refused = Tree::from_parent_fd(&path, &identity).err();
+            let text = refused.map(|error| error.to_string());
+            assert_eq!(text.as_deref(), Some("directory is not the held tree"));
+        }
+        assert!(Tree::from_parent_fd(&tree.for_child(), OsStr::new("")).is_err());
+    }
+
+    #[test]
     fn a_lane_prefix_with_a_separator_is_refused_and_makes_no_directory() {
         let outer = Lane::new();
         let name = outer.dir().file_name().unwrap().to_str().unwrap();
@@ -361,7 +384,8 @@ mod tests {
     #[test]
     fn evidence_reads_refuse_links_fifos_and_values_over_the_cap() {
         if let Some(root) = std::env::var_os("STUB_READ_TREE") {
-            let tree = Tree::from_parent_fd(Path::new(&root)).unwrap();
+            let identity = std::env::var_os("STUB_READ_TREE_ID").expect("the tree's identity");
+            let tree = Tree::from_parent_fd(Path::new(&root), &identity).unwrap();
             assert_eq!(tree.optional(Path::new("missing"), 4).unwrap(), None);
             assert_eq!(tree.bytes(Path::new("valid"), 4), b"1234");
             for bad in ["linked", "fifo", "oversized"] {
@@ -384,7 +408,8 @@ mod tests {
                 "--exact",
                 "rust_lane::tree::tests::evidence_reads_refuse_links_fifos_and_values_over_the_cap",
             ])
-            .env("STUB_READ_TREE", tree.for_child());
+            .env("STUB_READ_TREE", tree.for_child())
+            .env("STUB_READ_TREE_ID", tree.identity().unwrap());
         let run = lane.run_within(child, Duration::from_secs(5));
         assert_eq!(run.code, Some(0), "{run:?}");
         assert!(run.stdout.contains("1 passed"), "{run:?}");

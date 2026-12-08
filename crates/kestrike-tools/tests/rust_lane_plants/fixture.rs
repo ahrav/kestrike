@@ -8,13 +8,13 @@ use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
 
-use super::role::{RUN, expected_cache};
+use super::role::{RUN, TOKEN, expected_cache};
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
-use crate::rust_lane::Lane;
 use crate::rust_lane::fixture::{copy_with_cpu, git, git_env, stop_at};
 use crate::rust_lane::scan::{field, string};
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree, child_access};
+use crate::rust_lane::{Lane, marker};
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, new_file};
 
 pub(super) const STORE: &str = "verification/plants";
@@ -45,6 +45,7 @@ pub(super) struct Plants {
     pub(super) head: String,
     pub(super) tree: Tree,
     campaign: File,
+    token: String,
     store: Store,
 }
 
@@ -64,12 +65,17 @@ impl Plants {
         let (parent, leaf) = lane.tree().parent(&path, true).unwrap();
         let campaign = parent.create_held(&leaf, b"").unwrap();
         lane.tree().create(Path::new("cargo-calls"), b"").unwrap();
+        let token = marker();
+        lane.tree()
+            .create(Path::new(TOKEN), token.as_bytes())
+            .unwrap();
         let mut result = Self {
             lane,
             root,
             head: String::new(),
             tree,
             campaign,
+            token,
             store: store.clone(),
         };
         for (name, record) in store {
@@ -110,6 +116,8 @@ impl Plants {
         command
             .env("STUB_FIXTURE", self.lane.dir())
             .env("STUB_TREE", self.lane.tree().for_child())
+            .env("STUB_TREE_ID", self.lane.tree().identity().unwrap())
+            .env("STUB_PLANT_TOKEN", &self.token)
             .env("STUB_CAMPAIGN_FD", child_access(&self.campaign))
             .env("STUB_TEST", std::env::current_exe().unwrap())
             .env("STUB_TEST_CASE", RUN);

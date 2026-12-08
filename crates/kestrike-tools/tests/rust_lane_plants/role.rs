@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::rust_lane::{marker, tree::Tree};
 
 pub(super) const RUN: &str = "rust_lane_plants::role::plant_stand_in";
+pub(super) const TOKEN: &str = "role-token";
 const CAMPAIGN_LIMIT: u64 = 4096;
 
 pub(super) fn expected_cache() -> PathBuf {
@@ -92,8 +93,23 @@ fn handoff(tree: &Tree, root: &Path) -> io::Result<PathBuf> {
     Ok(relative)
 }
 
+fn held_tree() -> io::Result<Tree> {
+    let tree = Tree::from_parent_fd(
+        Path::new(&required("STUB_TREE")?),
+        &required("STUB_TREE_ID")?,
+    )?;
+    let given = required("STUB_PLANT_TOKEN")?;
+    let written = tree
+        .optional(Path::new(TOKEN), CAMPAIGN_LIMIT)?
+        .ok_or_else(|| io::Error::other("the held tree has no role token"))?;
+    if written != given.as_encoded_bytes() {
+        return Err(io::Error::other("the role's token is not the held tree's"));
+    }
+    Ok(tree)
+}
+
 fn stand_in(operation: &str) -> io::Result<()> {
-    let tree = Tree::from_parent_fd(Path::new(&required("STUB_TREE")?))?;
+    let tree = held_tree()?;
     let root = PathBuf::from(required("STUB_FIXTURE")?);
     match operation {
         "build" => {
