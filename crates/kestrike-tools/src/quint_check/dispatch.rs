@@ -115,6 +115,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("prefix", &super::prefix::FAMILY),
     ("preserve", &super::preserve::FAMILY),
     ("put", &super::put::FAMILY),
+    ("read", &super::read::READ),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
     ("report", &super::report::FAMILY),

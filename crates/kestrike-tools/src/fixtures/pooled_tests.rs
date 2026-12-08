@@ -1,5 +1,6 @@
 use super::*;
-use crate::fixtures::{Style, keep};
+use crate::args::Parsed;
+use crate::fixtures::Style;
 use crate::paths::tests::Scratch;
 
 const DOCUMENT: &str = include_str!("pooled_recorded.json");
@@ -84,8 +85,18 @@ fn corpus(document: &str) -> Object {
     );
     let blobs = object(field(provenance, "blobs"));
     assert_eq!(blobs.len(), BLOBS.len());
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for (path, blob) in BLOBS {
         assert_eq!(word(blobs, path), blob);
+        match fs::read(top.join(path)) {
+            Ok(bytes) => assert_eq!(
+                crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
+                blob,
+                "{path}"
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => panic!("{path}: {error}"),
+        }
     }
     let series = array(field(&data, "series"));
     assert_eq!(
@@ -169,6 +180,9 @@ fn the_pool_stops_claiming_after_failure_and_reports_the_first_declared_failure(
 
 const QUINT: &str = r#"#!/bin/sh
 set -eu
+for entry in ../*.itf.json; do
+    [ ! -e "$entry" ] && [ ! -L "$entry" ] || { echo 'premature publication' >&2; exit 3; }
+done
 name=${PWD##*/}
 replies=../../replies
 printf '%s\0' "$@" | cmp -s - "$replies/$name.argv" || { echo 'stand-in: argv mismatch' >&2; exit 3; }
@@ -245,15 +259,17 @@ fn replay(document: &Object) -> Result<(), String> {
                 output: out.clone().into_os_string(),
             },
             jobs: 1,
-            limit: Some(Duration::from_secs(300)),
+            limit: (kind != "child").then_some(Duration::from_secs(300)),
         };
-        let actual = generate(&pool, &scratch.0, &options, || Ok(traces), keep);
+        let actual = generate(&pool, &scratch.0, &options, || Ok(traces), accept);
         let code = Value::Integer(Integer::from(u64::from(actual.is_err())));
         if field(row, "exit") != &code {
             return Err(format!("{family}/{kind}: wrong exit, {actual:?}"));
         }
         if let Err(actual) = actual {
             let expected = word(row, "stderr");
+            let name = word(object(&jobs[1]), "name");
+            assert!(actual.starts_with(&format!("{name}: ")), "{actual}");
             let (matched, identity) = match kind {
                 "missing" => (
                     actual.contains("Quint wrote no readable trace: No such file or directory"),
@@ -274,9 +290,6 @@ fn replay(document: &Object) -> Result<(), String> {
                     "{family}/{kind}: {actual:?}, expected {expected:?}"
                 ));
             }
-            if kind != "missing" && kind != "malformed" && kind != "child" {
-                assert_eq!(actual, expected);
-            }
         }
         assert_eq!(word(row, "stdout"), "");
         let names = fs::read_to_string(replies.join("started")).unwrap();
@@ -286,19 +299,30 @@ fn replay(document: &Object) -> Result<(), String> {
                 .map(|job| word(object(job), "name"))
                 .collect::<Vec<_>>()
         );
-        let mut files: Vec<_> = fs::read_dir(&out)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| entry.file_type().unwrap().is_file())
-            .map(|entry| entry.file_name().into_string().unwrap())
-            .collect();
+        let workers: BTreeSet<_> = jobs.iter().map(|job| word(object(job), "name")).collect();
+        let mut files = Vec::new();
+        for entry in fs::read_dir(&out).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            let kind = entry.file_type().unwrap();
+            if !workers.contains(name.as_str()) {
+                assert!(kind.is_file(), "{family}/{name}: unexpected entry type");
+                files.push(name);
+            } else {
+                assert!(kind.is_dir(), "{family}/{name}: worker is not a directory");
+            }
+        }
         files.sort_unstable();
-        let expected_files = if kind == "writes" {
-            array(field(row, "files"))
-                .iter()
-                .map(text)
-                .collect::<Vec<_>>()
+        let recorded_files: Vec<_> = array(field(row, "files")).iter().map(text).collect();
+        let expected_files = if kind == "writes" || family == "loss" {
+            recorded_files
         } else {
+            let mut legacy = vec![format!("{}.itf.json", word(object(&jobs[0]), "name"))];
+            if kind == "equal" {
+                legacy.push(format!("{}.itf.json", word(object(&jobs[1]), "name")));
+            }
+            legacy.sort_unstable();
+            assert_eq!(recorded_files, legacy);
             Vec::new()
         };
         assert_eq!(files, expected_files, "{family}/{kind}");
@@ -310,6 +334,7 @@ fn replay(document: &Object) -> Result<(), String> {
         }
         for job in jobs {
             let name = word(object(job), "name");
+            assert!(!out.join(name).join(format!("{name}.itf.json.new")).exists());
             assert_eq!(
                 fs::read_to_string(out.join(name).join(format!("{family}.qnt"))).unwrap(),
                 word(series, "model")
@@ -383,4 +408,202 @@ fn pooled_writers_replay_the_frozen_rows() {
             .unwrap_err()
             .contains("standbys/writes: wrong exit")
     );
+}
+
+#[test]
+fn accepted_pool_options_keep_seconds_and_explicit_width() {
+    let parse = |extra: &[&str]| {
+        let args = ["--quint", "q", "--output", "out"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        parse_pooled("tenure_fixtures", "", &args, Duration::from_secs(73))
+    };
+    for (extra, limit, width) in [
+        (&[][..], Some(73), None),
+        (&["--jobs", "2", "--timeout", "9"][..], Some(9), Some(2)),
+        (
+            &["--jobs", "99999999999999999999999999", "--timeout", "0"][..],
+            None,
+            Some(usize::MAX),
+        ),
+    ] {
+        let Parsed::Run(opts) = parse(extra) else {
+            panic!("options refused: {extra:?}")
+        };
+        assert_eq!(opts.limit, limit.map(Duration::from_secs));
+        assert_eq!(
+            opts.jobs,
+            width.unwrap_or_else(|| crate::cpuinfo::online().map_or(1, |count| count.get().min(8)))
+        );
+    }
+    let Parsed::Refused { code: 2, text } = parse(&["--timeout", "18446744073709551616"]) else {
+        panic!("an overflowing timeout passed");
+    };
+    assert!(text.ends_with(": error: --timeout exceeds the supported second count\n"));
+}
+
+#[test]
+fn a_path_parent_component_uses_the_kernel_destination() {
+    let scratch = Scratch::new("pool-which-parent");
+    fs::create_dir_all(scratch.0.join("parent/child")).unwrap();
+    std::os::unix::fs::symlink(scratch.0.join("parent/child"), scratch.0.join("link")).unwrap();
+    super::super::tests::script(&scratch.0.join("q"), "#!/bin/sh\necho lexical\n");
+    super::super::tests::script(&scratch.0.join("parent/q"), "#!/bin/sh\necho resolved\n");
+    let path = scratch.0.join("link/..");
+    let program = executable(OsStr::new("q"), Some(path.as_os_str())).unwrap();
+    let ran = std::process::Command::new(program).output().unwrap();
+    assert!(ran.status.success());
+    assert_eq!(ran.stdout, b"resolved\n");
+}
+
+#[test]
+fn the_model_read_and_output_size_use_the_binding_limit() {
+    let scratch = Scratch::new("pooled-size");
+    let model = scratch.0.join("model.qnt");
+    let file = fs::File::create_new(&model).unwrap();
+    file.set_len(FIXTURE_LIMIT).unwrap();
+    assert_eq!(bounded_file(&model).unwrap().0.len() as u64, FIXTURE_LIMIT);
+    file.set_len(FIXTURE_LIMIT + 1).unwrap();
+    assert_eq!(
+        bounded_file(&model).unwrap_err(),
+        format!("the file exceeds {FIXTURE_LIMIT} bytes")
+    );
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    let data = |len| {
+        let mut object = Object::new();
+        object.insert("p", Value::String("a".repeat(len).into()));
+        object
+    };
+    let overhead = json::dump(&Value::Object(data(0))).len();
+    assert_eq!(encoded(data(limit - overhead)).unwrap().len(), limit);
+    assert!(
+        encoded(data(limit - overhead + 1))
+            .unwrap_err()
+            .contains("exceeds")
+    );
+}
+
+#[test]
+fn an_unlimited_quint_exit_still_reports_the_child_status() {
+    let scratch = Scratch::new("quint-unlimited");
+    let exe = scratch.0.join("quint");
+    super::super::tests::script(&exe, "#!/bin/sh\nexit 9\n");
+    let result =
+        super::super::quint::run_with_limit(exe.as_os_str(), &[], &scratch.0, Stdio::null, None);
+    assert!(
+        matches!(result, Err(super::super::quint::Failure::Exit(status)) if status.code() == Some(9))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pooled_children_close_inheritable_descriptors() {
+    let scratch = Scratch::new("pool-close-fds");
+    let exe = scratch.0.join("quint");
+    let file = fs::File::create_new(scratch.0.join("held")).unwrap();
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: fcntl duplicates an open descriptor; this call owns the returned descriptor.
+    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
+    assert!(fd >= 100);
+    // SAFETY: the preceding successful fcntl handed this test sole ownership of fd.
+    let held = unsafe { OwnedFd::from_raw_fd(fd) };
+    let script = format!("#!/bin/sh\n[ ! -e /proc/self/fd/{fd} ]\n");
+    super::super::tests::script(&exe, &script);
+    assert!(!std::process::Command::new(&exe).status().unwrap().success());
+    super::super::quint::run_with_limit(exe.as_os_str(), &[], &scratch.0, Stdio::null, None)
+        .unwrap();
+    drop(held);
+}
+
+#[test]
+fn empty_output_publication_preserves_a_file_created_after_preflight() {
+    let scratch = Scratch::new("pool-collision");
+    let trace = Trace::new("a".into(), 0, None, 1, |_, _| String::new(), vec![]);
+    let staged = scratch.0.join("stage");
+    let final_path = scratch.0.join(leaf(&trace));
+    fs::write(&staged, b"new").unwrap();
+    fs::write(&final_path, b"sentinel").unwrap();
+    let result = publish(
+        OutputPolicy::Empty,
+        &scratch.0,
+        &[trace],
+        vec![Staged {
+            states: "[]".into(),
+            path: Some(staged.clone()),
+        }],
+    );
+    assert!(result.unwrap_err().contains("publishing after 0 traces"));
+    assert_eq!(fs::read(final_path).unwrap(), b"sentinel");
+    assert!(!staged.exists());
+}
+
+#[test]
+fn a_refused_kill_reports_the_still_running_child() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("2")
+        .spawn()
+        .unwrap();
+    let failure = super::super::quint::expired(&mut child, Duration::from_secs(1), |_| {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    });
+    let still_running = child.try_wait().unwrap().is_none();
+    if still_running {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    let super::super::quint::Failure::Signal {
+        error,
+        status: Ok(None),
+        ..
+    } = failure
+    else {
+        panic!("expected a signal failure while the child was running");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(still_running);
+}
+
+#[test]
+fn a_successful_worker_cannot_claim_after_a_sibling_error() {
+    let traces = ["first", "second", "third"]
+        .map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
+    let mut work = Queue {
+        pending: traces.iter().enumerate(),
+        done: Vec::new(),
+        stopped: false,
+    };
+    let (first, _) = work.claim().unwrap();
+    let (second, _) = work.claim().unwrap();
+    work.complete(first, Err("first".into()));
+    work.complete(second, Ok(()));
+    assert!(work.claim().is_none());
+    assert_eq!(
+        work.pending.next().map(|(_, trace)| trace.name()),
+        Some("third")
+    );
+}
+
+#[test]
+fn successful_pool_results_keep_declaration_order_after_out_of_order_completion() {
+    use std::sync::mpsc;
+    let traces = ["first", "second", "third"]
+        .map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
+    let (claimed, ready) = mpsc::channel();
+    let ready = Mutex::new(ready);
+    let output = scheduled(&traces, 2, |trace| {
+        match trace.name() {
+            "first" => ready
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap(),
+            "third" => claimed.send(()).unwrap(),
+            _ => (),
+        }
+        Ok(trace.name().to_owned())
+    })
+    .unwrap();
+    assert_eq!(output, ["first", "second", "third"]);
 }

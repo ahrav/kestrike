@@ -16,14 +16,13 @@ fn each_trace_starts_at_its_root_and_steps_its_recipe() {
     let rows = rows("rows");
     let declared = replay_declaration().unwrap();
     assert_eq!((rows.len(), declared.traces().len()), (22, 22));
-    for (row, trace) in rows.iter().zip(declared.traces()) {
+    let frames = project(|recipe| Ok(recipe.frame())).unwrap();
+    assert_eq!(frames.len(), rows.len());
+    for ((row, trace), frame) in rows.iter().zip(declared.traces()).zip(frames) {
         let row = object(row);
         assert_eq!(trace.name(), text(row.get("name").unwrap()));
         assert_eq!(trace.model(), "tenure.qnt");
-        assert_eq!(
-            replay_case_text(trace).unwrap(),
-            text(row.get("case").unwrap())
-        );
+        assert_eq!(frame, text(row.get("case").unwrap()));
         let mut metadata = object(row.get("meta").unwrap()).clone();
         assert!(metadata.remove("model_sha256").is_some());
         assert_eq!(trace.metadata(), &metadata, "{}", trace.name());

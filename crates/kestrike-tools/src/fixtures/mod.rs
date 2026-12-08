@@ -28,13 +28,14 @@ pub(crate) mod tests;
 mod pooled;
 mod write;
 
-pub use pooled::{OutputPolicy, PoolStyle, Pooled, write_pooled};
+pub use pooled::{OutputPolicy, PoolStyle, Pooled, Validate, accept, write_pooled};
 
 // A module compiled for every target calls `close`.
 pub(crate) use write::close;
-pub use write::{Model, Rewrite, Style, Trace, keep, traces, write};
+pub use write::{Model, Rewrite, Style, Trace, keep, traces, write, write_flagged};
 // Outside `write`, only modules compiled for Linux call `drained` and `fits`.
 #[cfg(target_os = "linux")]
 pub(crate) use write::{drained, fits};
+
 #[cfg(test)]
-pub(crate) use write::{generate, generate_closing, replace};
+pub(crate) use write::{arguments, generate, generate_closing, read_trace, replace};
