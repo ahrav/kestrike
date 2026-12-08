@@ -165,19 +165,15 @@ fn an_inventory_change_runs_selection_checks_and_a_failure_blocks() {
 const SELECT_TESTS: &str = "bash scripts/tool.sh select-tests check";
 
 /// `answered` returns true if standard output or standard error holds a line, outside the hook's
-/// `pre-push: ` lines, that starts with `select-tests: ` or
-/// `kestrike-tools: no tool is named select-tests;`. Either prefix identifies output of the hook's
-/// image started with `select-tests` as its tool word.
+/// `pre-push: ` lines, that starts with `select-tests: `, the prefix of output of the hook's image
+/// started with `select-tests` as its tool word.
 #[cfg(target_os = "linux")]
 fn answered(run: &super::push::Run) -> bool {
     run.stderr
         .lines()
         .chain(run.stdout.lines())
         .filter(|line| !line.starts_with("pre-push: "))
-        .any(|line| {
-            line.starts_with("select-tests: ")
-                || line.starts_with("kestrike-tools: no tool is named select-tests;")
-        })
+        .any(|line| line.starts_with("select-tests: "))
 }
 
 /// A push that adds `scripts/test-inventory.json` announces `SELECT_TESTS` once, ahead of the
