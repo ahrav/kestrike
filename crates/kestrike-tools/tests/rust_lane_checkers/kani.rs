@@ -75,13 +75,12 @@ fn kani_lane(
 fn cancelled_kani_step_leaves_no_process() {
     let lane = Lane::new();
     let env = kani_toolchain(&lane);
-    let left = cancel(
-        &lane,
-        "kani",
-        commands().get("kani"),
-        top(),
-        &borrowed(&env),
-    );
+    let mut env = borrowed(&env);
+    env.extend([
+        ("CARGO_BUILD_JOBS", OsStr::new("")),
+        ("KANI_JOBS", OsStr::new("")),
+    ]);
+    let left = cancel(&lane, "kani", commands().get("kani"), top(), &env);
     assert_eq!(left, Vec::new());
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
     let pins = lane.read("evidence/pins.txt");
@@ -129,7 +128,13 @@ fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
         let run = run_file(&lane, "installed\n");
         let mut env = borrowed(&env);
         env.push(("STUB_RUN", run.as_os_str()));
-        let step = kani_lane(&lane, top(), &["kani", "pr"], &env, &[]);
+        let step = kani_lane(
+            &lane,
+            top(),
+            &["kani", "pr"],
+            &env,
+            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+        );
         assert_eq!(step.code, Some(1), "{broken}: {}", step.stderr);
         assert!(
             read_file(&log).lines().any(|line| line == "setup"),
@@ -170,7 +175,13 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
     );
     env.push(("STUB_RUN", run.as_os_str()));
     env.push(("STUB_ENV_DUMP", dump.as_os_str()));
-    let step = kani_lane(&lane, top(), &["kani", "pr"], &env, &[]);
+    let step = kani_lane(
+        &lane,
+        top(),
+        &["kani", "pr"],
+        &env,
+        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+    );
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let received = env_dump(&dump);
     let survived: Vec<&String> = received
@@ -546,7 +557,13 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         ("STUB_RUN", run.as_os_str()),
         ("STUB_ENV_DUMP", dump.as_os_str()),
     ]);
-    let step = kani_lane(&lane, top(), &["kani", "pr"], &env, &[]);
+    let step = kani_lane(
+        &lane,
+        top(),
+        &["kani", "pr"],
+        &env,
+        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+    );
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
         !step.stderr.contains("survived clearing"),
