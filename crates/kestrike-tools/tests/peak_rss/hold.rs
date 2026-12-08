@@ -57,7 +57,7 @@ macro_rules! domain_or_skip {
 
 /// `unlisted_ancestor` searches from the physical scratch root upward, returning the first directory
 /// that `read_dir` refuses; each case's hold lists those directories.
-fn unlisted_ancestor() -> Option<std::path::PathBuf> {
+pub(super) fn unlisted_ancestor() -> Option<std::path::PathBuf> {
     let root = fs::canonicalize(crate::scratch_support::scratch_root()).unwrap();
     root.ancestors()
         .find(|above| fs::read_dir(above).is_err())

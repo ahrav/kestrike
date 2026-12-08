@@ -121,10 +121,14 @@ fn each_command_ends_alike_under_a_top_that_does_not_exist() {
     let holds = [top(), missing].map(|top| bounded(started(&top, &["holds", held]), LIMIT));
     assert_eq!(ended(&holds[0]), ended(&holds[1]));
     let refusal = super::hold::landlock_refusal();
-    if refusal.is_none() && !base.starts_with("/tmp") {
+    let unlisted = super::hold::unlisted_ancestor();
+    let tmp = fs::canonicalize("/tmp").unwrap();
+    if refusal.is_none() && unlisted.is_none() && !base.starts_with(&tmp) {
         assert_eq!(ended(&holds[0]), (Some(0), &b""[..], &b""[..]));
     } else {
-        eprintln!("holds under a missing top compared without a hold: {refusal:?}, {base:?}");
+        eprintln!(
+            "holds under a missing top compared without a hold: {refusal:?}, {unlisted:?}, {base:?}"
+        );
     }
 }
 

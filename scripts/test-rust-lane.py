@@ -353,11 +353,11 @@ def first_tool_call():
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(launcher.pid, signal.SIGKILL)
-        try:
+        with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
             launcher.communicate(timeout=60)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            launcher.kill()
-            launcher.wait()
+        launcher.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            launcher.wait(timeout=60)
         return None, None, f"the launcher's first call of peak-rss did not end in 1800 seconds or failed: {error}"
     last = stderr.splitlines()[-1:]
     missing = (r"tool\.sh: no rustup on PATH|tool\.sh: the pinned toolchain \S+ is not installed; install it with: "
@@ -368,8 +368,7 @@ def first_tool_call():
         return None, None, f"the launcher's first call of peak-rss ended {launcher.returncode}: {stderr}"
     stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', WORKFLOW.read_text()).group(1)
     try:
-        probe = subprocess.run(["rustc", f"+{stable}", "-vV"], env=env, capture_output=True, text=True,
-                               timeout=60, check=False)
+        probe = subprocess.run(["rustc", f"+{stable}", "-vV"], env=env, capture_output=True, encoding="utf-8", timeout=60, check=False)
     except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired) as error:
         return None, None, f"rustc +{stable} -vV gave no host target: {error}"
     host = re.search(r"(?m)^host: (\S+)$", probe.stdout)
@@ -381,8 +380,8 @@ def first_tool_call():
 def caller_homes():
     """`RUSTUP_HOME` and `CARGO_HOME` as this test's process resolves them, each an absolute path, for a lane that
     starts the launcher in a stand-in checkout under a scratch `HOME`, which holds no toolchain."""
-    return {"RUSTUP_HOME": os.path.abspath(os.environ.get("RUSTUP_HOME") or os.path.expanduser("~/.rustup")),
-            "CARGO_HOME": os.path.abspath(os.environ.get("CARGO_HOME") or os.path.expanduser("~/.cargo"))}
+    return {name: os.path.join(os.getcwd(), os.environ.get(name) or os.path.expanduser(default))
+            for name, default in (("RUSTUP_HOME", "~/.rustup"), ("CARGO_HOME", "~/.cargo"))}
 
 
 def plant_lock(path, text):
@@ -4442,7 +4441,7 @@ class LaneCancellation(unittest.TestCase):
                    CARGO_TARGET_DIR=str(self.dir / "target"))
         built = f"target/tools/{self.needs_the_tool()}/debug/kestrike-tools"
         cargo = shutil.which("cargo")
-        probe = cargo and subprocess.run(["rustc", "-vV"], env=env, capture_output=True, text=True, timeout=60, check=False)
+        probe = cargo and subprocess.run(["rustc", "-vV"], env=env, capture_output=True, encoding="utf-8", timeout=60, check=False)
         if not probe or probe.returncode or f"\nrelease: {stable}\n" not in probe.stdout:
             self.skipTest(f"no cargo and rustc {stable} on PATH; the cases below start the pinned stable's Cargo")
         self.assertTrue(os.access(ROOT / built, os.X_OK), "Cargo starts the file as the program")
@@ -5459,4 +5458,5 @@ class EventPolicy(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     unittest.main()

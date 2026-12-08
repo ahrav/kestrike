@@ -715,14 +715,16 @@ fn answer(directory: &[u8], path: &[u8], bound: u64, ended: Option<i32>, report:
 /// signal or with another code gives no line. Where the kernel refuses the `SIGKILL`, `probe` polls
 /// the child with `bound` as the grace period, checking the child before checking elapsed time.
 /// It returns 1 with the line `peak-rss: kill: <error>`, or `peak-rss: waitpid: <error>` where a
-/// poll of that grace period fails.
+/// poll of that grace period fails. Where that grace period ends with the child running, `probe`
+/// returns without reaping it.
 ///
 /// # Safety
 ///
 /// `step` runs in a child forked from a process that may hold other threads. It calls only
 /// async-signal-safe functions, allocates nothing, takes no lock, runs no destructor and does not
 /// panic. From the call to its return, the caller keeps SIGCHLD waitable and makes no other wait
-/// that can reap the forked child, so the id `probe` signals stays that child's.
+/// that can reap the forked child, so the id `probe` signals stays that child's. A child that
+/// `probe` returns without reaping stays the caller's to reap.
 pub unsafe fn probe(directory: &OsStr, bound: u64, step: Step) -> u8 {
     let directory = directory.as_bytes();
     if let Err(reason) = process::refuse_ignored_sigchld() {
