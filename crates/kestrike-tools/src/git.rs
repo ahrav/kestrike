@@ -468,6 +468,7 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
 /// kill behind a failed read fails, the wait fails, or [`reaped`] fails.
 #[cfg(target_os = "linux")]
 pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
+    drop(child.stdin.take());
     let read = match child.stdout.take().zip(child.stderr.take()) {
         None => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
