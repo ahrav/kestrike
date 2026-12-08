@@ -191,3 +191,161 @@ fn only_literal_atoms_and_greedy_repetitions_of_them_are_admitted() {
         assert!(compile(refused.as_ref()).is_err(), "{refused}");
     }
 }
+
+fn built_hold() -> Option<super::hold::Hold> {
+    // SAFETY: a null attribute with size 0 and flag 1 asks the kernel for its Landlock ABI version.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            1 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+        )
+    };
+    if abi < 3 {
+        eprintln!("skipped: this kernel offers no Landlock ABI 3, {abi}");
+        return None;
+    }
+    let crate_dir =
+        crate::paths::realpath(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let directory = crate_dir.join("src");
+    if let Some(above) = crate_dir
+        .ancestors()
+        .find(|above| std::fs::read_dir(above).is_err())
+    {
+        eprintln!(
+            "skipped: the hold lists {}, which this user cannot list",
+            above.display()
+        );
+        return None;
+    }
+    let tmpdir = crate_dir.join("tests");
+    let hold = super::hold::Hold::build(
+        directory.as_os_str().as_encoded_bytes(),
+        Some(tmpdir.as_os_str()),
+        None,
+    )
+    .unwrap_or_else(|reason| panic!("{}", String::from_utf8_lossy(&reason)));
+    Some(hold)
+}
+
+#[test]
+fn every_descriptor_of_a_built_hold_closes_on_exec() {
+    let Some(hold) = built_hold() else {
+        return;
+    };
+    for descriptor in hold.descriptors() {
+        // SAFETY: `descriptor` stays open while `hold` lives.
+        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+        assert!(
+            flags >= 0,
+            "{descriptor}: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC, "{descriptor}");
+    }
+}
+
+/// With `copy`, a second writer of the report pipe, open through each read, the nonblocking reader
+/// reads an empty pipe as no refusal and 8 bytes as `Reported::Call(1, 7)`.
+#[test]
+fn a_report_read_ends_at_the_bytes_the_pipe_holds_while_a_writer_copy_stays_open() {
+    use super::hold::{Reported, reported, start_refused};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    for bytes in [
+        None,
+        Some([1u32.to_ne_bytes(), 7i32.to_ne_bytes()].concat()),
+    ] {
+        let Some(hold) = built_hold() else {
+            return;
+        };
+        let [_, reader, writer] = hold.descriptors();
+        // SAFETY: `reader` stays open while `hold` lives, and `fcntl` takes integers by value.
+        let flags = unsafe { libc::fcntl(reader, libc::F_GETFL) };
+        assert_eq!(flags & libc::O_NONBLOCK, libc::O_NONBLOCK, "{flags}");
+        // SAFETY: `writer` stays open while `hold` lives; a nonnegative result is a new descriptor
+        // that `copy` alone owns.
+        let copy = unsafe { libc::fcntl(writer, libc::F_DUPFD_CLOEXEC, 3) };
+        assert!(copy >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `copy` is the open descriptor made above, owned here alone.
+        let mut copy = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(copy) });
+        match bytes {
+            None => assert!(!start_refused(hold)),
+            Some(bytes) => {
+                std::io::Write::write_all(&mut copy, &bytes).unwrap();
+                let report = reported(hold.started()).unwrap();
+                assert_eq!(report, Reported::Call(1, 7));
+            }
+        }
+        drop(copy);
+    }
+}
+
+/// For a basename outside UTF-8, `recorded` closes the opened record and refuses with no row where
+/// the close succeeds, and gives the close's error where it fails; a UTF-8 basename gets its row.
+#[test]
+fn a_record_beside_a_non_utf8_basename_is_closed_and_its_close_error_kept() {
+    use super::run::recorded;
+    use std::io;
+    let closed = |result: io::Result<()>| move |_: Vec<u8>| result;
+    let odd = b"a\xff";
+    let refused = recorded(Ok(Vec::new()), closed(Ok(())), odd, (0, 1));
+    assert_eq!(refused.unwrap_err(), "binary basename is not UTF-8");
+    let failed = recorded(
+        Ok(Vec::new()),
+        closed(Err(io::ErrorKind::Other.into())),
+        odd,
+        (0, 1),
+    );
+    assert_eq!(failed.unwrap().unwrap_err().kind(), io::ErrorKind::Other);
+    let unopened = recorded::<Vec<u8>>(
+        Err(io::ErrorKind::NotFound.into()),
+        closed(Ok(())),
+        odd,
+        (0, 1),
+    );
+    assert_eq!(
+        unopened.unwrap().unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let mut row = Vec::new();
+    let mut kept = |file: &mut Vec<u8>| -> io::Result<()> {
+        row.extend_from_slice(file);
+        Ok(())
+    };
+    let appended = recorded(Ok(Vec::new()), |mut file| kept(&mut file), b"bin", (3, 9));
+    assert!(matches!(appended, Ok(Ok(()))));
+    assert_eq!(row, b"bin\texit 3\t9\n");
+}
+
+#[test]
+fn the_parents_of_a_path_are_its_own_prefixes_nearest_first() {
+    use super::hold::parents;
+    type Pairs = &'static [(&'static [u8], &'static [u8])];
+    let rows: [(&[u8], Pairs); 4] = [
+        (b"/", &[]),
+        (b"/a", &[(b"/", b"a")]),
+        (b"//x", &[(b"//", b"x")]),
+        (
+            b"/a/bc/d",
+            &[(b"/a/bc", b"d"), (b"/a", b"bc"), (b"/", b"a")],
+        ),
+    ];
+    for (path, expected) in rows {
+        assert_eq!(parents(path).collect::<Vec<_>>(), expected, "{path:?}");
+    }
+    let names = 15_000;
+    let deep = b"/x".repeat(names);
+    let mut count = 0;
+    for (index, (parent, name)) in parents(&deep).enumerate() {
+        let end = (2 * (names - 1 - index)).max(1);
+        assert_eq!(parent.as_ptr(), deep.as_ptr());
+        assert_eq!(parent, &deep[..end]);
+        assert_eq!(name, b"x");
+        count += 1;
+    }
+    assert_eq!(count, names);
+}

@@ -32,18 +32,20 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 30] = [
+const MAKERS: [(&str, &str); 32] = [
     // `started_by` is the body of `process::spawned`: it names each command by one candidate's
     // path, and by the bare program on the hook path. The second row is the command for a
     // target other than Linux.
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
     // These register `exec_last` last, behind a hook of their own where they have one.
+    ("src/bounded_start.rs", "spawned"),
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
+    ("src/guest_binder/supervise.rs", "start"),
+    ("src/hardware_run/controller.rs", "ask"),
     ("src/links/child.rs", "start"),
     ("src/peak_rss/run.rs", "start"),
-    ("src/plants/child.rs", "asked"),
     ("src/plants/child.rs", "logged"),
     ("src/red_green/legs.rs", "run_leg"),
     ("src/test_run/supervise.rs", "start_leader"),
