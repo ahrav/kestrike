@@ -23,6 +23,7 @@ use crate::hit_gate::{LIMIT, headroom, ran as ran_help, sized};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
+mod command_replay;
 mod recorder;
 mod replay;
 

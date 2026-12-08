@@ -311,7 +311,7 @@ fn replayed(row: &Object, top_files: &Object) -> (std::process::Output, Object) 
 /// `compared` returns one line for each mismatch of `row` against the run: the exit code, and each
 /// stream and each entry of `after` or of the recorded `after` whose name `difference.outputs` lacks.
 /// A name `difference.outputs` holds is a mismatch where the run's output equals the recorded one.
-fn compared(row: &Object, output: &std::process::Output, after: &Object) -> Vec<String> {
+pub(super) fn compared(row: &Object, output: &std::process::Output, after: &Object) -> Vec<String> {
     let name = string(row.get("name"));
     let skipped = differing(row);
     let mut failed = Vec::new();

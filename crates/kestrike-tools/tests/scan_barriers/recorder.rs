@@ -42,6 +42,7 @@ const VERSION: &str =
     "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'stand-in 1.0'; exit 0; fi\n";
 
 /// `Case::env` supplements the shared environment.
+#[derive(Clone)]
 struct Case {
     name: String,
     source: &'static str,
@@ -422,8 +423,35 @@ fn corpus(rules: &Object, identity: &Object) -> Vec<Case> {
             case.difference = stated(&case.name);
         }
     }
+    let launched: Vec<Case> = LAUNCHED
+        .iter()
+        .map(|name| {
+            let mut case = cases
+                .iter()
+                .find(|case| case.name == *name)
+                .unwrap_or_else(|| panic!("the corpus holds {name}"))
+                .clone();
+            case.name = format!("launcher {name}");
+            case.source = "launcher";
+            case
+        })
+        .collect();
+    cases.extend(launched);
     cases
 }
+
+/// The cases `command_replay.rs` starts through `scripts/tool.sh`: a passing and a refusing one for
+/// each command the lane starts.
+const LAUNCHED: [&str; 8] = [
+    "lane limits",
+    "limits with a word",
+    "lane select",
+    "select none",
+    "lane identity",
+    "identity with no LTO",
+    "lane scan, the image's own declaration",
+    "declaration refused",
+];
 
 /// The rows of `rules_recorded.json` and `identity_recorded.json` whose standard error the script
 /// writes in the interpreter's words or as a traceback, each with the stated difference it falls under.
@@ -755,6 +783,9 @@ fn refusals(good: &str, sites: &Value) -> Vec<Case> {
     unborn.repository = false;
     cases.push(unborn);
     cases.push(plain("limits", generated, &["limits"], &[]));
+    let mut worded = plain("limits with a word", generated, &["limits", "extra"], &[]);
+    worded.difference = Some((USAGE, &["stderr"]));
+    cases.push(worded);
     cases
 }
 
@@ -882,7 +913,7 @@ fn record(base: &str) {
         .stdin(Stdio::null());
     let version = bounded(version, WITHIN);
     let mut sources = Object::new();
-    for name in ["self-test", "lane", "generated"] {
+    for name in ["self-test", "lane", "generated", "launcher"] {
         let count = cases.iter().filter(|case| case.source == name).count();
         sources.insert(
             name,
