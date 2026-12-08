@@ -829,26 +829,46 @@ fn the_listing_and_attempts_run_from_the_package_root() {
     replayed(row_named(ROOT_ROW), Watch::None);
 }
 
-/// The rows hold the selector's reading of an attempt's output only while `scripts/select-tests.py`
-/// is the text the recorder loaded, so a change of the selector fails this case until the rows are
-/// recorded again.
+/// The head names the blob of `scripts/select-tests.py` that the recorder loaded, as 40 lowercase
+/// hexadecimal digits. Both scripts the recorder loaded stand cut in the tree, so the case compares
+/// the head with no file.
 #[test]
-fn the_recorded_selector_is_the_selector_in_the_tree() {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+fn the_recorded_head_names_the_selector_s_blob() {
+    let loaded = object(recorded().get("loaded"));
+    let selector = string(loaded.get("scripts/select-tests.py"));
     assert!(
-        top.join("Cargo.toml").is_file(),
-        "the workspace's top is found"
+        selector.len() == 40
+            && selector
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+        "{selector}"
     );
-    let path = "scripts/select-tests.py";
-    let script = match fs::read(top.join(path)) {
+}
+
+/// `CUT_SELECTOR` is the Git blob id of `scripts/select-tests.py` that its Python loaders last passed
+/// against. The receipt verifier judges a lane's run with the file's `verdict` beside the tool's report.
+/// `the_cut_selector_library_is_its_pinned_blob` fails when the file's blob id differs from
+/// `CUT_SELECTOR` and passes when the file is missing.
+const CUT_SELECTOR: &str = "67ea9ca3e01de49003c92423e7269673b2b28c5b";
+
+#[test]
+fn the_cut_selector_library_is_its_pinned_blob() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py");
+    let script = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{path}: {error}"),
+        Err(error) => panic!("{}: {error}", path.display()),
     };
-    let loaded = object(recorded().get("loaded"));
     assert_eq!(
-        string(loaded.get(path)),
         kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&script),
+        CUT_SELECTOR
+    );
+    let text = String::from_utf8(script).expect("UTF-8");
+    assert!(
+        text.ends_with(
+            "if __name__ == \"__main__\":\n    sys.exit(print(\"select-tests.py: start bash scripts/tool.sh select-tests\", file=sys.stderr) or 2)\n"
+        ),
+        "a direct start of the file refuses with exit 2 and names the tool"
     );
 }
 

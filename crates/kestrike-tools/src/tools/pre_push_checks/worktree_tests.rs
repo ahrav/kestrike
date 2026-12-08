@@ -617,7 +617,8 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             skipped.is_some(),
             matches!(
                 row.check,
-                Check::HostStop
+                Check::SelectTests
+                    | Check::HostStop
                     | Check::Gameday
                     | Check::Suite
                     | Check::TlaCheck
