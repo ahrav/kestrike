@@ -10,7 +10,8 @@ use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, forms};
 #[path = "preserve_tests.rs"]
 mod tests;
 
-const CONSTANTS: &[(&str, &str)] = &[("BOUND", "9")];
+const BOUND: &str = "9";
+const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 const DAMAGE_BOUND: &str = "8";
 const WITNESSES: &[&str] = &[
     "witnessWarm",
@@ -919,7 +920,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let bound = setting(case, "BOUND", CONSTANTS[0].1);
+    let bound = setting(case, "BOUND", BOUND);
     framed(case, source, "preserve", &format!("BOUND = {bound}"))
 }
 
