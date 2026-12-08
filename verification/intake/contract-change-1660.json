@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-1660",
+  "kind": "contract-change",
+  "pull_request": 1660,
+  "changed": "Two records of verification/obligations.json name the tool scan-tag-compare in the place of its script. The invariant of barrier-credit-derives-the-scan-verdict-from-the-extents reads the bound callers.txt and exit.txt as the tool scan-tag-compare's callers-gaps reads them. The invariant of aggregation-judges-checker-and-fuzz-lanes-again-from-their-evidence derives a tag comparison lane's receipt by the tool scan-tag-compare's derive in a child of the verifier, where the other checker lanes' judges run in process.",
+  "property_action": {
+    "action": "none",
+    "reason": "The verifier judges the same evidence by the same rules; only the program that judges a tag comparison lane, and the one that reads the barrier lane's callers' run, changes from the script to its Rust tool."
+  }
+}

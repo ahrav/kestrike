@@ -1090,8 +1090,8 @@ class LaneCancellation(unittest.TestCase):
         """Run `rust-lane.sh LANE` for a tag comparison inspection lane under a `uname -m` reporting `machine`, stub
         native pins, stub `llvm-cxxfilt-22` and `llvm-objdump-22` (the latter reporting `objdump`), and a release
         build naming one stub test executable whose caller passes; return the step and its evidence directory. The
-        stub executable is no ELF file, so the inspection refuses it after the lane has written its pins and
-        identity."""
+        stand-in launcher answers `limits` and `select`, records its words in `tool.txt` and the environment of
+        `identity` in `tool-env.txt`, and exits 2 at `scan`."""
         run = Path(tempfile.mkdtemp(dir=self.dir))
         root, evidence = run / "root", run / "evidence"
         (root / "scripts").mkdir(parents=True)
@@ -1100,8 +1100,8 @@ class LaneCancellation(unittest.TestCase):
                                                          "#define SPDK_VERSION_PATCH 1\n")
         (run / "cpuinfo").write_text(self.AARCH64_CPUINFO if machine == "aarch64" else self.X86_CPUINFO)
         (root / "scripts/rust-lane.sh").write_text((ROOT / "scripts/rust-lane.sh").read_text().replace("/proc/cpuinfo", str(run / "cpuinfo")))
-        for script in ("scan-tag-compare.py", "scan-barriers.py", "judge-rc11.py"):
-            (root / "scripts" / script).symlink_to(ROOT / "scripts" / script)
+        tool = f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> {run}/tool.txt\n[ "$2" != identity ] || env > {run}/tool-env.txt\n'
+        (root / "scripts/tool.sh").write_text(tool + f'case $2 in limits) echo limit ;; select) echo {run}/kestrike-0000000000000002 ;; scan) exit 2 ;; esac\n')
         (root / "verification").symlink_to(ROOT / "verification")
         exe = run / "kestrike-0000000000000002"
         exe.write_text("#!/usr/bin/env bash\necho 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; "
@@ -1139,25 +1139,22 @@ class LaneCancellation(unittest.TestCase):
         step, evidence, exe = self.tag_compare_lane("tag-compare-aarch64", "aarch64")
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("the inspection exited 2 before writing report.json", (evidence / "failure.txt").read_text())
-        identity = json.loads((evidence / "identity.json").read_text())
-        self.assertEqual((identity["profile"], identity["lto"], identity["rustflags"], identity["target_features"]),
-                         ("release", "false", "-C symbol-mangling-version=v0 -C target-feature=+lse", ["neon", "aes", "lse"]))
+        handed, words = env_dump(evidence.parent / "tool-env.txt"), (evidence.parent / "tool.txt").read_text()
+        self.assertIn(f"scan-tag-compare identity --cargo-json {evidence}/build.json --target-features neon,aes,lse --pins", words)
+        self.assertIn(f"scan-tag-compare scan --executable {exe} --evidence {evidence}", words)
         build_env = env_dump(evidence.parent / "cargo-env.txt")
-        self.assertEqual(build_env["RUSTFLAGS"], identity["rustflags"])
+        self.assertEqual((build_env["RUSTFLAGS"], handed["RUSTFLAGS"]), ("-C symbol-mangling-version=v0 -C target-feature=+lse",) * 2)
         self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
-        self.assertEqual(identity["sha256"], hashlib.sha256(exe.read_bytes()).hexdigest())
-        self.assertIn("CARGO_PROFILE_RELEASE_LTO", identity["profile_env"])
-        # The lane builds the library test target at its own unit count, whatever the step's environment names,
-        # and the identity records the count the build ran under.
+        self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", handed)
+        self.assertEqual(handed["CARGO_PROFILE_RELEASE_LTO"], "false")
         self.assertEqual(build_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
-        self.assertEqual((identity["codegen_units"], identity["profile_env"]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]),
-                         ("16", "16"))
+        self.assertEqual(handed["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
         self.assertIn("- objdump LLVM (http://llvm.org/):   LLVM version 22.1.8", (evidence / "pins.txt").read_text())
         step, evidence, _ = self.tag_compare_lane("tag-compare-x86-64", "x86_64")
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("the inspection exited 2 before writing report.json", (evidence / "failure.txt").read_text())
-        identity = json.loads((evidence / "identity.json").read_text())
-        self.assertEqual((identity["rustflags"], identity["target_features"]), ("-C symbol-mangling-version=v0", ["neon", "aes"]), step.stderr)
+        self.assertIn("--target-features neon,aes --pins", (evidence.parent / "tool.txt").read_text())
+        self.assertEqual(env_dump(evidence.parent / "tool-env.txt")["RUSTFLAGS"], "-C symbol-mangling-version=v0")
         build_env = env_dump(evidence.parent / "cargo-env.txt")
         self.assertEqual(build_env["RUSTFLAGS"], "-C symbol-mangling-version=v0")
         self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
@@ -2775,7 +2772,7 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lanes = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", script, re.M)
         self.assertEqual(len(lanes), 1, lanes)
-        self.assertEqual(load("scan_tag_compare", ROOT / "scripts/scan-tag-compare.py").CODEGEN_UNITS, lanes[0])
+        self.assertEqual(re.findall(r'^pub const CODEGEN_UNITS: &str = "(\d+)";$', (ROOT / "crates/kestrike-tools/src/scan_tag_compare/run.rs").read_text(), re.M), lanes)
         with self.subTest(script="reproduce-test.py"):
             self.assertEqual(load("reproduce_test", ROOT / "scripts/reproduce-test.py").LIBRARY_TEST_UNITS, lanes[0])
         # The orderings check is a Rust tool here, and its count is a constant of its pins module.

@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::command::command;
-use super::run::{COMMITTED, DECLARATION, JUDGES, LIMITS, load_declaration};
+use super::run::{BARRIER_SCRIPT, COMMITTED, DECLARATION, JUDGES, LIMITS, load_declaration};
 use super::walk_tests::fixture;
 use crate::fixtures::tests::script;
 use crate::json::{self, Object, Value};
@@ -45,8 +45,8 @@ fn declaration() -> Value {
     Value::Object(declared)
 }
 
-/// `top` copies the other `COMMITTED` files into the scratch checkout and writes `declared` as JSON
-/// at `DECLARATION`.
+/// `top` copies the other `COMMITTED` files, and `BARRIER_SCRIPT` where the checkout holds it, into
+/// the scratch checkout and writes `declared` as JSON at `DECLARATION`.
 fn top(scratch: &Scratch, declared: &Value) -> PathBuf {
     let top = scratch.0.join("top");
     for name in COMMITTED {
@@ -57,6 +57,9 @@ fn top(scratch: &Scratch, declared: &Value) -> PathBuf {
         }
     }
     fs::write(top.join(DECLARATION), json::text(declared)).unwrap();
+    if checkout().join(BARRIER_SCRIPT).is_file() {
+        fs::copy(checkout().join(BARRIER_SCRIPT), top.join(BARRIER_SCRIPT)).unwrap();
+    }
     top
 }
 
@@ -234,6 +237,12 @@ fn a_run_credits_where_the_decision_passes_and_the_control_is_flagged_on_both_ta
         };
         let mut keys: Vec<String> = inputs.iter().map(|(name, _)| name.to_string()).collect();
         keys.sort();
+        let barriers = keys.iter().position(|key| key == BARRIER_SCRIPT);
+        assert_eq!(
+            barriers.is_some(),
+            checkout().join(BARRIER_SCRIPT).is_file()
+        );
+        keys.retain(|key| key != BARRIER_SCRIPT);
         assert_eq!(
             keys,
             [

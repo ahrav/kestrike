@@ -1,0 +1,2176 @@
+{
+ "callers-gaps": {
+  "2319af230bbba5d7dbf15826a9db5f041fba1e7083ec4a4e4c0cdec9a4a4f479": [
+   "no ok line for storage::barrier_tests::the_sequence_callers_bracket_and_terminate_a_shard"
+  ],
+  "a50aa7f6d2ace4469878a08ec70c31afc97213b634be71dd48b85186de47b868": [],
+  "d2217f46ba0ad886d2c332d20ec97791b12da68747ec7472eab825d6aae8961f": [
+   "no recorded callers' run: [Errno 2] No such file or directory: '/home/tsw/.tmp/kestrike-barriers-g_yv4ri9/lanes/evidence-barriers-7-1/callers.txt'"
+  ],
+  "df1fae2edc4fd1f894788d1d84a4f04fdb7dc71fb75dc81123f364ff31762a36": [
+   "the callers exited 101"
+  ]
+ },
+ "derive": {
+  "stale": {
+   "receipt": {
+    "assumptions": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "bounds": {
+     "machine": null,
+     "sha256": null
+    },
+    "ci": {
+     "GITHUB_JOB": null,
+     "GITHUB_RUN_ATTEMPT": null,
+     "GITHUB_RUN_ID": null
+    },
+    "completion": "tool failure",
+    "detail": "the identity binds revision '0000000000000000000000000000000000000000', the judgment is for '0123456789abcdef0123456789abcdef01234567'",
+    "executed": [],
+    "executions": 0,
+    "failed": [],
+    "inputs": {},
+    "job": "tag-compare-aarch64",
+    "lane": "tag-compare-aarch64",
+    "module": null,
+    "replay": "bash scripts/rust-lane.sh tag-compare-aarch64",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "selection": {
+     "credited": false,
+     "reason": "the identity binds revision '0000000000000000000000000000000000000000', the judgment is for '0123456789abcdef0123456789abcdef01234567'"
+    },
+    "tool": {
+     "judges": {
+      "scan_barriers": "48a93b7706571c70fbb95a89fd7a57af6482d8b0cf866754bf625129fb19d99e",
+      "scan_tag_compare": "3bb30d0101301e886b1874d0b72600aae910f7ccd9b28e8fb58b0f86b7c92ba9"
+     },
+     "name": "scan-tag-compare",
+     "provenance": [
+      "- pin"
+     ]
+    },
+    "violation": null
+   },
+   "report": {
+    "code": 2,
+    "credited": false,
+    "identity": {
+     "cargo_profile": {
+      "debug_assertions": false,
+      "opt_level": "3"
+     },
+     "ci": {
+      "GITHUB_RUN_ID": "7"
+     },
+     "codegen_units": "16",
+     "executable": "kestrike",
+     "lto": "false",
+     "native_build": [
+      "- pin"
+     ],
+     "profile": "release",
+     "profile_env": {
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+      "CARGO_PROFILE_RELEASE_LTO": "false"
+     },
+     "revision": "0000000000000000000000000000000000000000",
+     "rustflags": "-C symbol-mangling-version=v0",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "target_features": [
+      "neon"
+     ]
+    },
+    "limits": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "reason": "the identity binds revision '0000000000000000000000000000000000000000', the judgment is for '0123456789abcdef0123456789abcdef01234567'"
+   }
+  },
+  "tag": {
+   "receipt": {
+    "assumptions": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "bounds": {
+     "machine": "aarch64",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "ci": {
+     "GITHUB_JOB": null,
+     "GITHUB_RUN_ATTEMPT": null,
+     "GITHUB_RUN_ID": null
+    },
+    "completion": "completed",
+    "detail": null,
+    "executed": [
+     "early-return-control",
+     "tag-decision"
+    ],
+    "executions": 2,
+    "failed": [],
+    "inputs": {},
+    "job": "tag-compare-aarch64",
+    "lane": "tag-compare-aarch64",
+    "module": null,
+    "replay": "bash scripts/rust-lane.sh tag-compare-aarch64",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "selection": {
+     "credited": true,
+     "reason": null
+    },
+    "tool": {
+     "judges": {
+      "scan_barriers": "48a93b7706571c70fbb95a89fd7a57af6482d8b0cf866754bf625129fb19d99e",
+      "scan_tag_compare": "3bb30d0101301e886b1874d0b72600aae910f7ccd9b28e8fb58b0f86b7c92ba9"
+     },
+     "name": "scan-tag-compare",
+     "provenance": [
+      "- pin"
+     ]
+    },
+    "violation": null
+   },
+   "report": {
+    "code": 0,
+    "credited": true,
+    "identity": {
+     "cargo_profile": {
+      "debug_assertions": false,
+      "opt_level": "3"
+     },
+     "ci": {
+      "GITHUB_RUN_ID": "7"
+     },
+     "codegen_units": "16",
+     "executable": "kestrike",
+     "lto": "false",
+     "native_build": [
+      "- pin"
+     ],
+     "profile": "release",
+     "profile_env": {
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+      "CARGO_PROFILE_RELEASE_LTO": "false"
+     },
+     "revision": "0123456789abcdef0123456789abcdef01234567",
+     "rustflags": "-C symbol-mangling-version=v0",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "target_features": [
+      "neon"
+     ]
+    },
+    "limits": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "machine": "aarch64",
+    "objdump": null,
+    "reason": null,
+    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "sites": [
+     {
+      "address": "0x0",
+      "calls": [
+       "kestrike::net::tag_compare_tests::accepted",
+       "kestrike::net::tag_compare_tests::rejected",
+       "subtle::black_box::<u8>"
+      ],
+      "decision": [
+       "0x111a350"
+      ],
+      "expect": "pass",
+      "extent": [
+       {
+        "address": "0x111a314",
+        "instruction": "sub sp, sp, #32"
+       },
+       {
+        "address": "0x111a318",
+        "instruction": "stp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a31c",
+        "instruction": "add x29, sp, #16"
+       },
+       {
+        "address": "0x111a320",
+        "data": "tag[0-7]",
+        "instruction": "ldp x10, x9, [x0]"
+       },
+       {
+        "address": "0x111a324",
+        "instruction": "add x8, sp, #8"
+       },
+       {
+        "address": "0x111a328",
+        "data": "expected[0-7]",
+        "instruction": "ldp x12, x11, [x1]"
+       },
+       {
+        "address": "0x111a32c",
+        "data": "tag[0-7] expected[0-7]",
+        "instruction": "eor x10, x12, x10"
+       },
+       {
+        "address": "0x111a330",
+        "data": "tag[8-15] expected[8-15]",
+        "instruction": "eor x9, x11, x9"
+       },
+       {
+        "address": "0x111a334",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "orr x9, x9, x10"
+       },
+       {
+        "address": "0x111a338",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "str x9, [sp, #8]"
+       },
+       {
+        "address": "0x111a33c",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "ldr x8, [sp, #8]"
+       },
+       {
+        "address": "0x111a340",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "cmp x8, #0"
+       },
+       {
+        "address": "0x111a344",
+        "data": "tag[0-15] expected[0-15]",
+        "depends": "tag[0-15] expected[0-15]",
+        "instruction": "cset w0, eq",
+        "role": "decision value"
+       },
+       {
+        "address": "0x111a348",
+        "instruction": "bl 0xfca454"
+       },
+       {
+        "address": "0x111a34c",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "tst w0, #0xff"
+       },
+       {
+        "address": "0x111a350",
+        "depends": "tag[0-15] expected[0-15]",
+        "instruction": "b.eq 0x111a364",
+        "role": "decision"
+       },
+       {
+        "address": "0x111a354",
+        "instruction": "bl 0x10c7b38"
+       },
+       {
+        "address": "0x111a358",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a35c",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a360",
+        "instruction": "ret"
+       },
+       {
+        "address": "0x111a364",
+        "instruction": "bl 0x10c7b54"
+       },
+       {
+        "address": "0x111a368",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a36c",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a370",
+        "instruction": "ret"
+       }
+      ],
+      "falsifiers": [],
+      "met": true,
+      "paths": 2,
+      "reason": null,
+      "site": "tag-decision",
+      "size": 4,
+      "symbol": "tag_compare_decision",
+      "verdict": "pass"
+     },
+     {
+      "address": "0x0",
+      "calls": [
+       "kestrike::net::tag_compare_tests::accepted",
+       "kestrike::net::tag_compare_tests::rejected"
+      ],
+      "decision": [],
+      "expect": "control",
+      "extent": [
+       {
+        "address": "0x111a374",
+        "instruction": "sub sp, sp, #32"
+       },
+       {
+        "address": "0x111a378",
+        "instruction": "stp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a37c",
+        "instruction": "add x29, sp, #16"
+       },
+       {
+        "address": "0x111a380",
+        "data": "tag[0]",
+        "instruction": "ldrb w9, [x0]"
+       },
+       {
+        "address": "0x111a384",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a388",
+        "data": "tag[0]",
+        "instruction": "sturb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a38c",
+        "data": "expected[0]",
+        "instruction": "ldrb w8, [x1]"
+       },
+       {
+        "address": "0x111a390",
+        "data": "tag[0]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a394",
+        "data": "tag[0]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a398",
+        "depends": "tag[0] expected[0]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a39c",
+        "data": "tag[1]",
+        "instruction": "ldrb w8, [x0, #1]"
+       },
+       {
+        "address": "0x111a3a0",
+        "data": "tag[1]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3a4",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a3a8",
+        "data": "expected[1]",
+        "instruction": "ldrb w8, [x1, #1]"
+       },
+       {
+        "address": "0x111a3ac",
+        "data": "tag[1]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3b0",
+        "data": "tag[1]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a3b4",
+        "depends": "tag[1] expected[1]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a3b8",
+        "data": "tag[2]",
+        "instruction": "ldrb w8, [x0, #2]"
+       },
+       {
+        "address": "0x111a3bc",
+        "data": "tag[2]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3c0",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a3c4",
+        "data": "expected[2]",
+        "instruction": "ldrb w8, [x1, #2]"
+       },
+       {
+        "address": "0x111a3c8",
+        "data": "tag[2]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3cc",
+        "data": "tag[2]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a3d0",
+        "depends": "tag[2] expected[2]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a3d4",
+        "data": "tag[3]",
+        "instruction": "ldrb w8, [x0, #3]"
+       },
+       {
+        "address": "0x111a3d8",
+        "data": "tag[3]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3dc",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a3e0",
+        "data": "expected[3]",
+        "instruction": "ldrb w8, [x1, #3]"
+       },
+       {
+        "address": "0x111a3e4",
+        "data": "tag[3]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3e8",
+        "data": "tag[3]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a3ec",
+        "depends": "tag[3] expected[3]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a3f0",
+        "data": "tag[4]",
+        "instruction": "ldrb w8, [x0, #4]"
+       },
+       {
+        "address": "0x111a3f4",
+        "data": "tag[4]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3f8",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a3fc",
+        "data": "expected[4]",
+        "instruction": "ldrb w8, [x1, #4]"
+       },
+       {
+        "address": "0x111a400",
+        "data": "tag[4]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a404",
+        "data": "tag[4]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a408",
+        "depends": "tag[4] expected[4]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a40c",
+        "data": "tag[5]",
+        "instruction": "ldrb w8, [x0, #5]"
+       },
+       {
+        "address": "0x111a410",
+        "data": "tag[5]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a414",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a418",
+        "data": "expected[5]",
+        "instruction": "ldrb w8, [x1, #5]"
+       },
+       {
+        "address": "0x111a41c",
+        "data": "tag[5]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a420",
+        "data": "tag[5]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a424",
+        "depends": "tag[5] expected[5]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a428",
+        "data": "tag[6]",
+        "instruction": "ldrb w8, [x0, #6]"
+       },
+       {
+        "address": "0x111a42c",
+        "data": "tag[6]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a430",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a434",
+        "data": "expected[6]",
+        "instruction": "ldrb w8, [x1, #6]"
+       },
+       {
+        "address": "0x111a438",
+        "data": "tag[6]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a43c",
+        "data": "tag[6]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a440",
+        "depends": "tag[6] expected[6]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a444",
+        "data": "tag[7]",
+        "instruction": "ldrb w8, [x0, #7]"
+       },
+       {
+        "address": "0x111a448",
+        "data": "tag[7]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a44c",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a450",
+        "data": "expected[7]",
+        "instruction": "ldrb w8, [x1, #7]"
+       },
+       {
+        "address": "0x111a454",
+        "data": "tag[7]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a458",
+        "data": "tag[7]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a45c",
+        "depends": "tag[7] expected[7]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a460",
+        "data": "tag[8]",
+        "instruction": "ldrb w8, [x0, #8]"
+       },
+       {
+        "address": "0x111a464",
+        "data": "tag[8]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a468",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a46c",
+        "data": "expected[8]",
+        "instruction": "ldrb w8, [x1, #8]"
+       },
+       {
+        "address": "0x111a470",
+        "data": "tag[8]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a474",
+        "data": "tag[8]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a478",
+        "depends": "tag[8] expected[8]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a47c",
+        "data": "tag[9]",
+        "instruction": "ldrb w8, [x0, #9]"
+       },
+       {
+        "address": "0x111a480",
+        "data": "tag[9]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a484",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a488",
+        "data": "expected[9]",
+        "instruction": "ldrb w8, [x1, #9]"
+       },
+       {
+        "address": "0x111a48c",
+        "data": "tag[9]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a490",
+        "data": "tag[9]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a494",
+        "depends": "tag[9] expected[9]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a498",
+        "data": "tag[10]",
+        "instruction": "ldrb w8, [x0, #10]"
+       },
+       {
+        "address": "0x111a49c",
+        "data": "tag[10]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4a0",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a4a4",
+        "data": "expected[10]",
+        "instruction": "ldrb w8, [x1, #10]"
+       },
+       {
+        "address": "0x111a4a8",
+        "data": "tag[10]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4ac",
+        "data": "tag[10]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a4b0",
+        "depends": "tag[10] expected[10]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a4b4",
+        "data": "tag[11]",
+        "instruction": "ldrb w8, [x0, #11]"
+       },
+       {
+        "address": "0x111a4b8",
+        "data": "tag[11]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4bc",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a4c0",
+        "data": "expected[11]",
+        "instruction": "ldrb w8, [x1, #11]"
+       },
+       {
+        "address": "0x111a4c4",
+        "data": "tag[11]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4c8",
+        "data": "tag[11]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a4cc",
+        "depends": "tag[11] expected[11]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a4d0",
+        "data": "tag[12]",
+        "instruction": "ldrb w8, [x0, #12]"
+       },
+       {
+        "address": "0x111a4d4",
+        "data": "tag[12]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4d8",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a4dc",
+        "data": "expected[12]",
+        "instruction": "ldrb w8, [x1, #12]"
+       },
+       {
+        "address": "0x111a4e0",
+        "data": "tag[12]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4e4",
+        "data": "tag[12]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a4e8",
+        "depends": "tag[12] expected[12]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a4ec",
+        "data": "tag[13]",
+        "instruction": "ldrb w8, [x0, #13]"
+       },
+       {
+        "address": "0x111a4f0",
+        "data": "tag[13]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4f4",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a4f8",
+        "data": "expected[13]",
+        "instruction": "ldrb w8, [x1, #13]"
+       },
+       {
+        "address": "0x111a4fc",
+        "data": "tag[13]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a500",
+        "data": "tag[13]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a504",
+        "depends": "tag[13] expected[13]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a508",
+        "data": "tag[14]",
+        "instruction": "ldrb w8, [x0, #14]"
+       },
+       {
+        "address": "0x111a50c",
+        "data": "tag[14]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a510",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a514",
+        "data": "expected[14]",
+        "instruction": "ldrb w8, [x1, #14]"
+       },
+       {
+        "address": "0x111a518",
+        "data": "tag[14]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a51c",
+        "data": "tag[14]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a520",
+        "depends": "tag[14] expected[14]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a524",
+        "data": "tag[15]",
+        "instruction": "ldrb w8, [x0, #15]"
+       },
+       {
+        "address": "0x111a528",
+        "data": "tag[15]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a52c",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a530",
+        "data": "expected[15]",
+        "instruction": "ldrb w8, [x1, #15]"
+       },
+       {
+        "address": "0x111a534",
+        "data": "tag[15]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a538",
+        "data": "tag[15]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a53c",
+        "depends": "tag[15] expected[15]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a540",
+        "instruction": "bl 0x10c7b38"
+       },
+       {
+        "address": "0x111a544",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a548",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a54c",
+        "instruction": "ret"
+       },
+       {
+        "address": "0x111a550",
+        "instruction": "bl 0x10c7b54"
+       },
+       {
+        "address": "0x111a554",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a558",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a55c",
+        "instruction": "ret"
+       }
+      ],
+      "falsifiers": [
+       "falsifier: a branch on a partial comparison"
+      ],
+      "met": true,
+      "paths": 17,
+      "reason": "16 falsifiers, first b.ne 0x111a550 at 0x111a398 (falsifier: a branch on a partial comparison)",
+      "site": "early-return-control",
+      "size": 4,
+      "symbol": "tag_compare_early_return",
+      "verdict": "flagged"
+     }
+    ]
+   }
+  },
+  "unflagged": {
+   "receipt": {
+    "assumptions": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "bounds": {
+     "machine": "aarch64",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "ci": {
+     "GITHUB_JOB": null,
+     "GITHUB_RUN_ATTEMPT": null,
+     "GITHUB_RUN_ID": null
+    },
+    "completion": "completed",
+    "detail": "early-return-control pass, expected control: None",
+    "executed": [],
+    "executions": 0,
+    "failed": [],
+    "inputs": {},
+    "job": "tag-compare-aarch64",
+    "lane": "tag-compare-aarch64",
+    "module": null,
+    "replay": "bash scripts/rust-lane.sh tag-compare-aarch64",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "selection": {
+     "credited": false,
+     "reason": "early-return-control pass, expected control: None"
+    },
+    "tool": {
+     "judges": {
+      "scan_barriers": "48a93b7706571c70fbb95a89fd7a57af6482d8b0cf866754bf625129fb19d99e",
+      "scan_tag_compare": "3bb30d0101301e886b1874d0b72600aae910f7ccd9b28e8fb58b0f86b7c92ba9"
+     },
+     "name": "scan-tag-compare",
+     "provenance": [
+      "- pin"
+     ]
+    },
+    "violation": null
+   },
+   "report": {
+    "code": 1,
+    "credited": false,
+    "identity": {
+     "cargo_profile": {
+      "debug_assertions": false,
+      "opt_level": "3"
+     },
+     "ci": {
+      "GITHUB_RUN_ID": "7"
+     },
+     "codegen_units": "16",
+     "executable": "kestrike",
+     "lto": "false",
+     "native_build": [
+      "- pin"
+     ],
+     "profile": "release",
+     "profile_env": {
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+      "CARGO_PROFILE_RELEASE_LTO": "false"
+     },
+     "revision": "0123456789abcdef0123456789abcdef01234567",
+     "rustflags": "-C symbol-mangling-version=v0",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "target_features": [
+      "neon"
+     ]
+    },
+    "limits": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "machine": "aarch64",
+    "objdump": null,
+    "reason": "early-return-control pass, expected control: None",
+    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "sites": [
+     {
+      "address": "0x0",
+      "calls": [
+       "kestrike::net::tag_compare_tests::accepted",
+       "kestrike::net::tag_compare_tests::rejected",
+       "subtle::black_box::<u8>"
+      ],
+      "decision": [
+       "0x111a350"
+      ],
+      "expect": "pass",
+      "extent": [
+       {
+        "address": "0x111a314",
+        "instruction": "sub sp, sp, #32"
+       },
+       {
+        "address": "0x111a318",
+        "instruction": "stp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a31c",
+        "instruction": "add x29, sp, #16"
+       },
+       {
+        "address": "0x111a320",
+        "data": "tag[0-7]",
+        "instruction": "ldp x10, x9, [x0]"
+       },
+       {
+        "address": "0x111a324",
+        "instruction": "add x8, sp, #8"
+       },
+       {
+        "address": "0x111a328",
+        "data": "expected[0-7]",
+        "instruction": "ldp x12, x11, [x1]"
+       },
+       {
+        "address": "0x111a32c",
+        "data": "tag[0-7] expected[0-7]",
+        "instruction": "eor x10, x12, x10"
+       },
+       {
+        "address": "0x111a330",
+        "data": "tag[8-15] expected[8-15]",
+        "instruction": "eor x9, x11, x9"
+       },
+       {
+        "address": "0x111a334",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "orr x9, x9, x10"
+       },
+       {
+        "address": "0x111a338",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "str x9, [sp, #8]"
+       },
+       {
+        "address": "0x111a33c",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "ldr x8, [sp, #8]"
+       },
+       {
+        "address": "0x111a340",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "cmp x8, #0"
+       },
+       {
+        "address": "0x111a344",
+        "data": "tag[0-15] expected[0-15]",
+        "depends": "tag[0-15] expected[0-15]",
+        "instruction": "cset w0, eq",
+        "role": "decision value"
+       },
+       {
+        "address": "0x111a348",
+        "instruction": "bl 0xfca454"
+       },
+       {
+        "address": "0x111a34c",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "tst w0, #0xff"
+       },
+       {
+        "address": "0x111a350",
+        "depends": "tag[0-15] expected[0-15]",
+        "instruction": "b.eq 0x111a364",
+        "role": "decision"
+       },
+       {
+        "address": "0x111a354",
+        "instruction": "bl 0x10c7b38"
+       },
+       {
+        "address": "0x111a358",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a35c",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a360",
+        "instruction": "ret"
+       },
+       {
+        "address": "0x111a364",
+        "instruction": "bl 0x10c7b54"
+       },
+       {
+        "address": "0x111a368",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a36c",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a370",
+        "instruction": "ret"
+       }
+      ],
+      "falsifiers": [],
+      "met": true,
+      "paths": 2,
+      "reason": null,
+      "site": "tag-decision",
+      "size": 4,
+      "symbol": "tag_compare_decision",
+      "verdict": "pass"
+     },
+     {
+      "address": "0x0",
+      "calls": [
+       "kestrike::net::tag_compare_tests::accepted",
+       "kestrike::net::tag_compare_tests::rejected",
+       "subtle::black_box::<u8>"
+      ],
+      "decision": [
+       "0x111a350"
+      ],
+      "expect": "control",
+      "extent": [
+       {
+        "address": "0x111a314",
+        "instruction": "sub sp, sp, #32"
+       },
+       {
+        "address": "0x111a318",
+        "instruction": "stp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a31c",
+        "instruction": "add x29, sp, #16"
+       },
+       {
+        "address": "0x111a320",
+        "data": "tag[0-7]",
+        "instruction": "ldp x10, x9, [x0]"
+       },
+       {
+        "address": "0x111a324",
+        "instruction": "add x8, sp, #8"
+       },
+       {
+        "address": "0x111a328",
+        "data": "expected[0-7]",
+        "instruction": "ldp x12, x11, [x1]"
+       },
+       {
+        "address": "0x111a32c",
+        "data": "tag[0-7] expected[0-7]",
+        "instruction": "eor x10, x12, x10"
+       },
+       {
+        "address": "0x111a330",
+        "data": "tag[8-15] expected[8-15]",
+        "instruction": "eor x9, x11, x9"
+       },
+       {
+        "address": "0x111a334",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "orr x9, x9, x10"
+       },
+       {
+        "address": "0x111a338",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "str x9, [sp, #8]"
+       },
+       {
+        "address": "0x111a33c",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "ldr x8, [sp, #8]"
+       },
+       {
+        "address": "0x111a340",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "cmp x8, #0"
+       },
+       {
+        "address": "0x111a344",
+        "data": "tag[0-15] expected[0-15]",
+        "depends": "tag[0-15] expected[0-15]",
+        "instruction": "cset w0, eq",
+        "role": "decision value"
+       },
+       {
+        "address": "0x111a348",
+        "instruction": "bl 0xfca454"
+       },
+       {
+        "address": "0x111a34c",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "tst w0, #0xff"
+       },
+       {
+        "address": "0x111a350",
+        "depends": "tag[0-15] expected[0-15]",
+        "instruction": "b.eq 0x111a364",
+        "role": "decision"
+       },
+       {
+        "address": "0x111a354",
+        "instruction": "bl 0x10c7b38"
+       },
+       {
+        "address": "0x111a358",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a35c",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a360",
+        "instruction": "ret"
+       },
+       {
+        "address": "0x111a364",
+        "instruction": "bl 0x10c7b54"
+       },
+       {
+        "address": "0x111a368",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a36c",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a370",
+        "instruction": "ret"
+       }
+      ],
+      "falsifiers": [],
+      "met": false,
+      "paths": 2,
+      "reason": null,
+      "site": "early-return-control",
+      "size": 4,
+      "symbol": "tag_compare_early_return",
+      "verdict": "pass"
+     }
+    ]
+   }
+  },
+  "unfolded": {
+   "receipt": {
+    "assumptions": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "bounds": {
+     "machine": "aarch64",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "ci": {
+     "GITHUB_JOB": null,
+     "GITHUB_RUN_ATTEMPT": null,
+     "GITHUB_RUN_ID": null
+    },
+    "completion": "completed",
+    "detail": "tag-decision flagged, expected pass: 1 falsifiers, first ccmp x10, x11, #0, eq at 0x140960 (falsifier: a conditional select on a partial comparison)",
+    "executed": [],
+    "executions": 0,
+    "failed": [],
+    "inputs": {},
+    "job": "tag-compare-aarch64",
+    "lane": "tag-compare-aarch64",
+    "module": null,
+    "replay": "bash scripts/rust-lane.sh tag-compare-aarch64",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "selection": {
+     "credited": false,
+     "reason": "tag-decision flagged, expected pass: 1 falsifiers, first ccmp x10, x11, #0, eq at 0x140960 (falsifier: a conditional select on a partial comparison)"
+    },
+    "tool": {
+     "judges": {
+      "scan_barriers": "48a93b7706571c70fbb95a89fd7a57af6482d8b0cf866754bf625129fb19d99e",
+      "scan_tag_compare": "3bb30d0101301e886b1874d0b72600aae910f7ccd9b28e8fb58b0f86b7c92ba9"
+     },
+     "name": "scan-tag-compare",
+     "provenance": [
+      "- pin"
+     ]
+    },
+    "violation": null
+   },
+   "report": {
+    "code": 1,
+    "credited": false,
+    "identity": {
+     "cargo_profile": {
+      "debug_assertions": false,
+      "opt_level": "3"
+     },
+     "ci": {
+      "GITHUB_RUN_ID": "7"
+     },
+     "codegen_units": "16",
+     "executable": "kestrike",
+     "lto": "false",
+     "native_build": [
+      "- pin"
+     ],
+     "profile": "release",
+     "profile_env": {
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+      "CARGO_PROFILE_RELEASE_LTO": "false"
+     },
+     "revision": "0123456789abcdef0123456789abcdef01234567",
+     "rustflags": "-C symbol-mangling-version=v0",
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "target_features": [
+      "neon"
+     ]
+    },
+    "limits": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "machine": "aarch64",
+    "objdump": null,
+    "reason": "tag-decision flagged, expected pass: 1 falsifiers, first ccmp x10, x11, #0, eq at 0x140960 (falsifier: a conditional select on a partial comparison)",
+    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "sites": [
+     {
+      "address": "0x0",
+      "calls": [
+       "kestrike::net::tag_compare_tests::accepted",
+       "kestrike::net::tag_compare_tests::rejected",
+       "subtle::black_box::<u8>"
+      ],
+      "decision": [
+       "0x140970"
+      ],
+      "expect": "pass",
+      "extent": [
+       {
+        "address": "0x14094c",
+        "instruction": "stp x29, x30, [sp, #-16]!"
+       },
+       {
+        "address": "0x140950",
+        "instruction": "mov x29, sp"
+       },
+       {
+        "address": "0x140954",
+        "data": "expected[0-7]",
+        "instruction": "ldp x8, x11, [x1]"
+       },
+       {
+        "address": "0x140958",
+        "data": "tag[0-7]",
+        "instruction": "ldp x9, x10, [x0]"
+       },
+       {
+        "address": "0x14095c",
+        "data": "tag[0-7]",
+        "instruction": "cmp x9, x8"
+       },
+       {
+        "address": "0x140960",
+        "data": "tag[8-15]",
+        "depends": "tag[0-7] expected[0-7]",
+        "instruction": "ccmp x10, x11, #0, eq",
+        "role": "falsifier: a conditional select on a partial comparison"
+       },
+       {
+        "address": "0x140964",
+        "data": "tag[0-15] expected[0-15]",
+        "depends": "tag[0-15] expected[0-15]",
+        "instruction": "cset w0, eq",
+        "role": "decision value"
+       },
+       {
+        "address": "0x140968",
+        "instruction": "bl 0x1406b8"
+       },
+       {
+        "address": "0x14096c",
+        "data": "tag[0-15] expected[0-15]",
+        "instruction": "tst w0, #0xff"
+       },
+       {
+        "address": "0x140970",
+        "depends": "tag[0-15] expected[0-15]",
+        "instruction": "b.eq 0x14097c",
+        "role": "decision"
+       },
+       {
+        "address": "0x140974",
+        "instruction": "ldp x29, x30, [sp], #16"
+       },
+       {
+        "address": "0x140978",
+        "instruction": "b 0x1406cc"
+       },
+       {
+        "address": "0x14097c",
+        "instruction": "ldp x29, x30, [sp], #16"
+       },
+       {
+        "address": "0x140980",
+        "instruction": "b 0x1406e8"
+       }
+      ],
+      "falsifiers": [
+       "falsifier: a conditional select on a partial comparison"
+      ],
+      "met": false,
+      "paths": 2,
+      "reason": "1 falsifiers, first ccmp x10, x11, #0, eq at 0x140960 (falsifier: a conditional select on a partial comparison)",
+      "site": "tag-decision",
+      "size": 4,
+      "symbol": "tag_compare_decision",
+      "verdict": "flagged"
+     },
+     {
+      "address": "0x0",
+      "calls": [
+       "kestrike::net::tag_compare_tests::accepted",
+       "kestrike::net::tag_compare_tests::rejected"
+      ],
+      "decision": [],
+      "expect": "control",
+      "extent": [
+       {
+        "address": "0x111a374",
+        "instruction": "sub sp, sp, #32"
+       },
+       {
+        "address": "0x111a378",
+        "instruction": "stp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a37c",
+        "instruction": "add x29, sp, #16"
+       },
+       {
+        "address": "0x111a380",
+        "data": "tag[0]",
+        "instruction": "ldrb w9, [x0]"
+       },
+       {
+        "address": "0x111a384",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a388",
+        "data": "tag[0]",
+        "instruction": "sturb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a38c",
+        "data": "expected[0]",
+        "instruction": "ldrb w8, [x1]"
+       },
+       {
+        "address": "0x111a390",
+        "data": "tag[0]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a394",
+        "data": "tag[0]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a398",
+        "depends": "tag[0] expected[0]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a39c",
+        "data": "tag[1]",
+        "instruction": "ldrb w8, [x0, #1]"
+       },
+       {
+        "address": "0x111a3a0",
+        "data": "tag[1]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3a4",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a3a8",
+        "data": "expected[1]",
+        "instruction": "ldrb w8, [x1, #1]"
+       },
+       {
+        "address": "0x111a3ac",
+        "data": "tag[1]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3b0",
+        "data": "tag[1]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a3b4",
+        "depends": "tag[1] expected[1]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a3b8",
+        "data": "tag[2]",
+        "instruction": "ldrb w8, [x0, #2]"
+       },
+       {
+        "address": "0x111a3bc",
+        "data": "tag[2]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3c0",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a3c4",
+        "data": "expected[2]",
+        "instruction": "ldrb w8, [x1, #2]"
+       },
+       {
+        "address": "0x111a3c8",
+        "data": "tag[2]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3cc",
+        "data": "tag[2]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a3d0",
+        "depends": "tag[2] expected[2]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a3d4",
+        "data": "tag[3]",
+        "instruction": "ldrb w8, [x0, #3]"
+       },
+       {
+        "address": "0x111a3d8",
+        "data": "tag[3]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3dc",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a3e0",
+        "data": "expected[3]",
+        "instruction": "ldrb w8, [x1, #3]"
+       },
+       {
+        "address": "0x111a3e4",
+        "data": "tag[3]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3e8",
+        "data": "tag[3]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a3ec",
+        "depends": "tag[3] expected[3]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a3f0",
+        "data": "tag[4]",
+        "instruction": "ldrb w8, [x0, #4]"
+       },
+       {
+        "address": "0x111a3f4",
+        "data": "tag[4]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a3f8",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a3fc",
+        "data": "expected[4]",
+        "instruction": "ldrb w8, [x1, #4]"
+       },
+       {
+        "address": "0x111a400",
+        "data": "tag[4]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a404",
+        "data": "tag[4]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a408",
+        "depends": "tag[4] expected[4]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a40c",
+        "data": "tag[5]",
+        "instruction": "ldrb w8, [x0, #5]"
+       },
+       {
+        "address": "0x111a410",
+        "data": "tag[5]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a414",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a418",
+        "data": "expected[5]",
+        "instruction": "ldrb w8, [x1, #5]"
+       },
+       {
+        "address": "0x111a41c",
+        "data": "tag[5]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a420",
+        "data": "tag[5]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a424",
+        "depends": "tag[5] expected[5]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a428",
+        "data": "tag[6]",
+        "instruction": "ldrb w8, [x0, #6]"
+       },
+       {
+        "address": "0x111a42c",
+        "data": "tag[6]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a430",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a434",
+        "data": "expected[6]",
+        "instruction": "ldrb w8, [x1, #6]"
+       },
+       {
+        "address": "0x111a438",
+        "data": "tag[6]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a43c",
+        "data": "tag[6]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a440",
+        "depends": "tag[6] expected[6]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a444",
+        "data": "tag[7]",
+        "instruction": "ldrb w8, [x0, #7]"
+       },
+       {
+        "address": "0x111a448",
+        "data": "tag[7]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a44c",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a450",
+        "data": "expected[7]",
+        "instruction": "ldrb w8, [x1, #7]"
+       },
+       {
+        "address": "0x111a454",
+        "data": "tag[7]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a458",
+        "data": "tag[7]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a45c",
+        "depends": "tag[7] expected[7]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a460",
+        "data": "tag[8]",
+        "instruction": "ldrb w8, [x0, #8]"
+       },
+       {
+        "address": "0x111a464",
+        "data": "tag[8]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a468",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a46c",
+        "data": "expected[8]",
+        "instruction": "ldrb w8, [x1, #8]"
+       },
+       {
+        "address": "0x111a470",
+        "data": "tag[8]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a474",
+        "data": "tag[8]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a478",
+        "depends": "tag[8] expected[8]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a47c",
+        "data": "tag[9]",
+        "instruction": "ldrb w8, [x0, #9]"
+       },
+       {
+        "address": "0x111a480",
+        "data": "tag[9]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a484",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a488",
+        "data": "expected[9]",
+        "instruction": "ldrb w8, [x1, #9]"
+       },
+       {
+        "address": "0x111a48c",
+        "data": "tag[9]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a490",
+        "data": "tag[9]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a494",
+        "depends": "tag[9] expected[9]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a498",
+        "data": "tag[10]",
+        "instruction": "ldrb w8, [x0, #10]"
+       },
+       {
+        "address": "0x111a49c",
+        "data": "tag[10]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4a0",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a4a4",
+        "data": "expected[10]",
+        "instruction": "ldrb w8, [x1, #10]"
+       },
+       {
+        "address": "0x111a4a8",
+        "data": "tag[10]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4ac",
+        "data": "tag[10]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a4b0",
+        "depends": "tag[10] expected[10]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a4b4",
+        "data": "tag[11]",
+        "instruction": "ldrb w8, [x0, #11]"
+       },
+       {
+        "address": "0x111a4b8",
+        "data": "tag[11]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4bc",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a4c0",
+        "data": "expected[11]",
+        "instruction": "ldrb w8, [x1, #11]"
+       },
+       {
+        "address": "0x111a4c4",
+        "data": "tag[11]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4c8",
+        "data": "tag[11]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a4cc",
+        "depends": "tag[11] expected[11]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a4d0",
+        "data": "tag[12]",
+        "instruction": "ldrb w8, [x0, #12]"
+       },
+       {
+        "address": "0x111a4d4",
+        "data": "tag[12]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4d8",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a4dc",
+        "data": "expected[12]",
+        "instruction": "ldrb w8, [x1, #12]"
+       },
+       {
+        "address": "0x111a4e0",
+        "data": "tag[12]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4e4",
+        "data": "tag[12]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a4e8",
+        "depends": "tag[12] expected[12]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a4ec",
+        "data": "tag[13]",
+        "instruction": "ldrb w8, [x0, #13]"
+       },
+       {
+        "address": "0x111a4f0",
+        "data": "tag[13]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a4f4",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a4f8",
+        "data": "expected[13]",
+        "instruction": "ldrb w8, [x1, #13]"
+       },
+       {
+        "address": "0x111a4fc",
+        "data": "tag[13]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a500",
+        "data": "tag[13]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a504",
+        "depends": "tag[13] expected[13]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a508",
+        "data": "tag[14]",
+        "instruction": "ldrb w8, [x0, #14]"
+       },
+       {
+        "address": "0x111a50c",
+        "data": "tag[14]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a510",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a514",
+        "data": "expected[14]",
+        "instruction": "ldrb w8, [x1, #14]"
+       },
+       {
+        "address": "0x111a518",
+        "data": "tag[14]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a51c",
+        "data": "tag[14]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a520",
+        "depends": "tag[14] expected[14]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a524",
+        "data": "tag[15]",
+        "instruction": "ldrb w8, [x0, #15]"
+       },
+       {
+        "address": "0x111a528",
+        "data": "tag[15]",
+        "instruction": "sturb w8, [x29, #-4]"
+       },
+       {
+        "address": "0x111a52c",
+        "instruction": "sub x8, x29, #4"
+       },
+       {
+        "address": "0x111a530",
+        "data": "expected[15]",
+        "instruction": "ldrb w8, [x1, #15]"
+       },
+       {
+        "address": "0x111a534",
+        "data": "tag[15]",
+        "instruction": "ldurb w9, [x29, #-4]"
+       },
+       {
+        "address": "0x111a538",
+        "data": "tag[15]",
+        "instruction": "cmp w9, w8"
+       },
+       {
+        "address": "0x111a53c",
+        "depends": "tag[15] expected[15]",
+        "instruction": "b.ne 0x111a550",
+        "role": "falsifier: a branch on a partial comparison"
+       },
+       {
+        "address": "0x111a540",
+        "instruction": "bl 0x10c7b38"
+       },
+       {
+        "address": "0x111a544",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a548",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a54c",
+        "instruction": "ret"
+       },
+       {
+        "address": "0x111a550",
+        "instruction": "bl 0x10c7b54"
+       },
+       {
+        "address": "0x111a554",
+        "instruction": "ldp x29, x30, [sp, #16]"
+       },
+       {
+        "address": "0x111a558",
+        "instruction": "add sp, sp, #32"
+       },
+       {
+        "address": "0x111a55c",
+        "instruction": "ret"
+       }
+      ],
+      "falsifiers": [
+       "falsifier: a branch on a partial comparison"
+      ],
+      "met": true,
+      "paths": 17,
+      "reason": "16 falsifiers, first b.ne 0x111a550 at 0x111a398 (falsifier: a branch on a partial comparison)",
+      "site": "early-return-control",
+      "size": 4,
+      "symbol": "tag_compare_early_return",
+      "verdict": "flagged"
+     }
+    ]
+   }
+  },
+  "unrun": {
+   "receipt": {
+    "assumptions": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "bounds": {
+     "machine": null,
+     "sha256": null
+    },
+    "ci": {
+     "GITHUB_JOB": null,
+     "GITHUB_RUN_ATTEMPT": null,
+     "GITHUB_RUN_ID": null
+    },
+    "completion": "tool failure",
+    "detail": "no recorded callers' run: [Errno 2] No such file or directory: '/home/tsw/.tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'",
+    "executed": [],
+    "executions": 0,
+    "failed": [],
+    "inputs": {},
+    "job": "tag-compare-aarch64",
+    "lane": "tag-compare-aarch64",
+    "module": null,
+    "replay": "bash scripts/rust-lane.sh tag-compare-aarch64",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "selection": {
+     "credited": false,
+     "reason": "no recorded callers' run: [Errno 2] No such file or directory: '/home/tsw/.tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'"
+    },
+    "tool": {
+     "judges": {
+      "scan_barriers": "48a93b7706571c70fbb95a89fd7a57af6482d8b0cf866754bf625129fb19d99e",
+      "scan_tag_compare": "3bb30d0101301e886b1874d0b72600aae910f7ccd9b28e8fb58b0f86b7c92ba9"
+     },
+     "name": "scan-tag-compare",
+     "provenance": [
+      "- pin"
+     ]
+    },
+    "violation": null
+   },
+   "report": {
+    "code": 2,
+    "credited": false,
+    "limits": [
+     "linked extent only: the judgment covers the declared callers' own instructions and lists each callee they call; a callee's result carries the bytes of as many arguments as the declaration gives it",
+     "anchor proxy: the decision caller realizes the production comparison in the release library-test build; other sites that inline it are outside the judgment",
+     "inspected build: the inspected executable is the library test target at 16 codegen units with LTO off, and the release profile builds one unit; the credit covers the anchor in that executable alone, and no one-unit build has been inspected (#1593)",
+     "forward paths: the walk follows every path through the extent's forward branches, up to 4096, and refuses a backward branch",
+     "over-approximation: arithmetic spreads every source byte over its result, so a full dependency can stand for a partial one; the callers' tests at every mismatch position cover the decision's meaning",
+     "dependency, not timing: a credited site has no partial-comparison branch, select or address in its extent; instruction latency and microarchitectural timing are outside the judgment"
+    ],
+    "reason": "no recorded callers' run: [Errno 2] No such file or directory: '/home/tsw/.tmp/kestrike-receipts-l2475i_d/unrun/exit.txt'"
+   }
+  }
+ }
+}
