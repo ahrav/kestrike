@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::coverage::{declared, framed, framed_argv, setting, steps};
 use super::dispatch::{Family, Module};
-use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, forms};
+use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, Traces, forms};
 
 #[cfg(test)]
 #[path = "preserve_tests.rs"]
@@ -951,5 +951,5 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: false,
+    binds_traces: Traces::None,
 };

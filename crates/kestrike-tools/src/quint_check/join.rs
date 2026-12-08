@@ -6,7 +6,8 @@ use std::path::Path;
 use super::coverage::{read, setting, steps, verify};
 use super::dispatch::{Family, Module};
 use super::{
-    Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, forms, projection_cases,
+    Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
+    projection_cases,
 };
 use crate::classes;
 
@@ -316,5 +317,5 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
