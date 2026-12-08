@@ -342,7 +342,19 @@ struct Declared {
 
 fn declared(family: &Family) -> Result<(Value, Declared), String> {
     let document = json::parse_unique(family.declared).map_err(|error| error.to_string())?;
-    let cases = array(object(&document)?, "cases")?;
+    let forms = forms(family.name, &document)?;
+    Ok((document, forms))
+}
+
+/// `forms` reads the cases of `family`'s declared recording `document`.
+///
+/// # Errors
+///
+/// `forms` refuses a case of a form no probe names, a form with no case, and a trace length that
+/// fails to parse as `usize` or belongs to a case other than a [`Kind::Mutant`] following an
+/// earlier mutant.
+fn forms(family: &str, document: &Value) -> Result<Declared, String> {
+    let cases = array(object(document)?, "cases")?;
     let mut names = Vec::new();
     let mut kinds: [Option<String>; 6] = Default::default();
     let mut recipe = 0;
@@ -390,18 +402,15 @@ fn declared(family: &Family) -> Result<(Value, Declared), String> {
     }
     let mut first = Vec::new();
     for kind in kinds {
-        first.push(kind.ok_or_else(|| format!("{}: a form declares no case", family.name))?);
+        first.push(kind.ok_or_else(|| format!("{family}: a form declares no case"))?);
     }
     let kinds = first.try_into().expect("six forms give six cases");
-    Ok((
-        document,
-        Declared {
-            names,
-            kinds,
-            recipe,
-            traced,
-        },
-    ))
+    Ok(Declared {
+        names,
+        kinds,
+        recipe,
+        traced,
+    })
 }
 
 /// `provenance` holds the head to the script's blob, the interpreter, the two blobs the family's
@@ -1264,5 +1273,48 @@ fn an_altered_declared_trace_and_its_removed_refusal_row_each_fail_the_watchdog_
     assert_eq!(
         refusal(family, &removed),
         format!("watchdog: the row {refused} is missing")
+    );
+}
+
+#[test]
+fn a_trace_length_is_read_from_a_later_mutant_and_refused_on_every_other_case() {
+    let family = &FAMILIES[7];
+    let document = json::parse_unique(family.declared).expect("the declared recording is JSON");
+    let traced = "watchdog-mutant-DeadlineFromOwnArm";
+    let read = forms(family.name, &document).expect("the declared cases are read");
+    assert_eq!(read.traced, Some((traced.to_owned(), 3, 3)));
+    for other in &FAMILIES[..7] {
+        let (_, read) = declared(other).expect("the declared cases are read");
+        assert_eq!(read.traced, None, "{}", other.name);
+    }
+    let with = |name: &str, trace: Value| {
+        let Value::Object(mut document) = document.clone() else {
+            panic!("the document is an object");
+        };
+        let Some(Value::Array(mut cases)) = document.remove("cases") else {
+            panic!("the document holds cases");
+        };
+        let case = cases.iter_mut().find_map(|case| match case {
+            Value::Object(case) if text(case, "name") == Ok(name) => Some(case),
+            _ => None,
+        });
+        case.expect("the document declares the case")
+            .insert("trace", trace);
+        document.insert("cases", Value::Array(cases));
+        forms(family.name, &Value::Object(document)).map(|read| read.traced)
+    };
+    let four = || Value::Integer(4u64.into());
+    for name in ["watchdog-safety", "watchdog-mutant-ContainsAtMostOnce"] {
+        assert_eq!(
+            with(name, four()),
+            Err(format!("{name}: the case's trace length has no probe"))
+        );
+    }
+    assert_eq!(with(traced, four()), Ok(Some((traced.to_owned(), 4, 3))));
+    assert_eq!(with(traced, Value::Null), Ok(None));
+    let text = with(traced, Value::String("3".into())).expect_err("a text is no trace length");
+    assert!(
+        text.starts_with(&format!("{traced}: ")) && text.ends_with(" is no trace length"),
+        "{text}"
     );
 }
