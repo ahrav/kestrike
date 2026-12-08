@@ -94,7 +94,7 @@ fn supervision_rows_name_the_current_binder_blob() {
     assert_eq!(word(field(&ROWS, "python")), "3.9.25");
     assert_eq!(
         word(field(&ROWS, "blob")),
-        "1fd9aa6d134b908aae2b92a0c1336e5420f3145f"
+        super::decoding_tests::BINDER_BLOB
     );
 }
 
@@ -975,7 +975,7 @@ fn a_stop_without_a_status_refuses_even_when_the_leader_has_exited() {
 
 /// A failed read of the leader's state enters the stop unless `getpgid` of the leader's id names
 /// another group. The tested arm differs from the control arms in the group alone: the control arms
-/// give the leader's own id or a failed `getpgid`.
+/// give the leader's own id, a failed `getpgid` or the answer of `NORMAL.group`.
 #[test]
 fn a_failed_grace_read_of_an_id_in_another_group_enters_no_stop() {
     launch("foreign", "pass");
@@ -992,7 +992,12 @@ fn foreign_group(dir: &Path, args: &Args, sup: &Supervision<'_>) {
     let own = |pid: u32| Ok(pid);
     let failed = |_: u32| Err(io::Error::from_raw_os_error(libc::ESRCH));
     type Group<'g> = &'g dyn Fn(u32) -> io::Result<u32>;
-    let arms: [(Group<'_>, bool); 3] = [(&other, false), (&own, true), (&failed, true)];
+    let arms: [(Group<'_>, bool); 4] = [
+        (&other, false),
+        (&own, true),
+        (&failed, true),
+        (NORMAL.group, true),
+    ];
     for (group, stops) in arms {
         entered.set(0);
         let mut record = Record::new(args);

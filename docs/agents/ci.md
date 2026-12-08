@@ -787,7 +787,19 @@ when the step's test selection or the nightly pin changes.
   and a qemu receipt names its harness scripts/guest-binder.py in
   `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
-  lane's header lists them. `verification/qemu/measurement.json` records a
+  lane's header lists them. The guest's init, in the initrd, receives the
+  `KESTRIKE_GUEST_*` inputs and the case's exact ID
+  (`KESTRIKE_GUEST_TEST_ID`) on the kernel command line, prints
+  `guest-binder: ready <facts>` once the guest can run the case, runs the case
+  as root by exact ID among the ignored cases with
+  `--test-threads=1 --nocapture`, prints `guest-binder: exit <code>` and powers
+  the guest off; a well-formed `<code>` is an optional `-` and one to three
+  ASCII digits (`EXIT_CODE` of `crates/kestrike-tools/src/guest_binder/console.rs`).
+  The receipt verifier requires `kernel=`, `modules=` and `iommu=` among the
+  ready facts. The binder's deadlines, grace and outcomes stand in
+  `crates/kestrike-tools/src/guest_binder/supervise.rs` and
+  `crates/kestrike-tools/src/guest_binder/outcome.rs`.
+  `verification/qemu/measurement.json` records a
   KVM measurement under the heavy runner's 4-CPU, 12 GiB quota with a guest
   of two CPUs, 2048 MiB, and a 64 MiB backing file; the envelope and receipt
   reject other guest settings. Before changing guest inputs, accelerator, or

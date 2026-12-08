@@ -40,7 +40,7 @@ mod stream_tests;
 mod supervise_tests;
 
 pub use check::{Checked, VERSION_LIMIT, check, sha256};
-pub use command::{INTERRUPT, TOOL, entry};
+pub use command::{INTERRUPT, entry};
 pub use console::{
     CONSOLE_BYTES, EXIT_CODE, Kind, LINE_CHARS, PASSING, PREFIX, REPORT_BOUND, console_entries,
     console_exit, console_lines, console_ready, console_reports, console_summary, exit_code,

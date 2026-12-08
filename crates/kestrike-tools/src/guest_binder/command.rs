@@ -21,7 +21,7 @@ use crate::process::Interrupt;
 use crate::stream::Unbuffered;
 use crate::text::{Text, text};
 
-pub const TOOL: &str = "guest-binder";
+const TOOL: &str = "guest-binder";
 const INVENTORY: &str = "scripts/test-inventory.json";
 const FAULT: u8 = 1;
 const STREAM_FAILED: u8 = 120;
@@ -106,10 +106,7 @@ pub fn entry(top: &Path, args: &[OsString]) -> u8 {
                 .map_or(STREAM_FAILED, |()| code);
         }
     };
-    let parsed = match options(&values) {
-        Ok(parsed) => parsed,
-        Err(message) => return faulted(&mut err, &message),
-    };
+    let parsed = options(&values);
     if let Err(error) = install() {
         return faulted(
             &mut err,
@@ -141,40 +138,46 @@ fn inventory_ids(path: &Path) -> Result<Vec<Text>, String> {
     }
 }
 
-fn options(values: &Values) -> Result<Args, String> {
+/// `options` reads values that `OPTIONS` has checked: each integer by `args::integer_check` and
+/// each `--accel` by `accel`.
+fn options(values: &Values) -> Args {
     let path = |name| PathBuf::from(values.get(name).unwrap_or_default());
     let integer = |name, default: u64| {
-        values
-            .get(name)
-            .map_or(Ok(Integer::from(default)), |given| {
-                args::integer(&Text::from_os(given))
-            })
+        values.get(name).map_or(Integer::from(default), |given| {
+            args::integer(&Text::from_os(given)).expect("the reader admitted the integer")
+        })
     };
     let accel = match values.get("--accel").map(|given| given.as_bytes()) {
         None | Some(b"kvm") => Accel::Kvm,
-        Some(_) => Accel::Tcg,
+        Some(b"tcg") => Accel::Tcg,
+        Some(_) => unreachable!("the reader admits kvm and tcg alone"),
     };
-    Ok(Args {
+    Args {
         qemu: path("--qemu"),
         kernel: path("--kernel"),
         initrd: path("--initrd"),
         artifacts: path("--artifacts"),
         accel,
-        memory_mib: integer("--memory-mib", 2048)?,
-        cpus: integer("--cpus", 2)?,
-        backing_mib: integer("--backing-mib", 64)?,
-        handshake_seconds: integer("--handshake-seconds", 120)?,
-        deadline_seconds: integer("--deadline-seconds", 600)?,
-    })
+        memory_mib: integer("--memory-mib", 2048),
+        cpus: integer("--cpus", 2),
+        backing_mib: integer("--backing-mib", 64),
+        handshake_seconds: integer("--handshake-seconds", 120),
+        deadline_seconds: integer("--deadline-seconds", 600),
+    }
 }
 
+/// The handlers register inside `process::blocked`, so a SIGTERM or SIGINT sent meanwhile stays
+/// pending until the mask is set back.
 fn install() -> io::Result<()> {
-    for signal in [libc::SIGTERM, libc::SIGINT] {
-        // SAFETY: the action calls `Interrupt::record`, which runs a lock-free compare-exchange and a
-        // lock-free bounded increment on atomics of a static, so the action is async-signal-safe.
-        unsafe { signal_hook::low_level::register(signal, move || INTERRUPT.record(signal)) }?;
-    }
-    Ok(())
+    crate::process::blocked(|| {
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            // SAFETY: the action calls `Interrupt::record`, which runs a lock-free compare-exchange
+            // and a lock-free bounded increment on atomics of a static, so the action is
+            // async-signal-safe.
+            unsafe { signal_hook::low_level::register(signal, move || INTERRUPT.record(signal)) }?;
+        }
+        Ok(())
+    })?
 }
 
 fn guest(args: Args, ids: &[Text], environment: &Environment) -> Result<Finished, RunFault> {

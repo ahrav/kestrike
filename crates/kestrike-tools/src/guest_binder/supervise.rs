@@ -285,32 +285,25 @@ impl Supervision<'_> {
         }
     }
 
-    /// The returned flag is false where the leader is gone from this process's hold: a read state
-    /// of `Reaped`, or a failed read behind which `getpgid` of `pid` returns a group other than
-    /// `pid`, since QEMU leads its own group.
-    fn closed(&self, pid: u32, settings: &Settings) -> (Result<(), Stop>, bool) {
+    /// Where `settings.left` fails and `settings.group` returns a group other than `pid`, `closed`
+    /// returns `Leader::Reaped`: QEMU leads its own group while this process holds it.
+    fn closed(&self, pid: u32, settings: &Settings) -> Result<Leader, Stop> {
         (settings.at_grace)(self.interrupt);
         match (settings.left)(pid, settings.grace) {
-            Ok(Leader::Exited) => (Ok(()), true),
-            Ok(Leader::Reaped) => (Ok(()), false),
-            Ok(Leader::Running) => (
-                Err(Stop::new(
-                    if self.interrupt.recorded().is_some() {
-                        Outcome::Interrupted
-                    } else {
-                        Outcome::Deadline
-                    },
-                    format!(
-                        "QEMU outlived the {}-second grace period after the console closed",
-                        settings.grace.as_secs_f64()
-                    ),
-                )),
-                true,
-            ),
-            Err(error) => {
-                let other = (settings.group)(pid).is_ok_and(|group| group != pid);
-                (Err(Stop::resource(&error)), !other)
-            }
+            Ok(state @ (Leader::Exited | Leader::Reaped)) => Ok(state),
+            Ok(Leader::Running) => Err(Stop::new(
+                if self.interrupt.recorded().is_some() {
+                    Outcome::Interrupted
+                } else {
+                    Outcome::Deadline
+                },
+                format!(
+                    "QEMU outlived the {}-second grace period after the console closed",
+                    settings.grace.as_secs_f64()
+                ),
+            )),
+            Err(_) if (settings.group)(pid).is_ok_and(|group| group != pid) => Ok(Leader::Reaped),
+            Err(error) => Err(Stop::resource(&error)),
         }
     }
 
@@ -352,11 +345,10 @@ impl Supervision<'_> {
                     drop(lines);
                     let outcome = match code {
                         Some(code) => Ok(Some(code)),
-                        None => {
-                            let (closed, kept) = self.closed(child.id(), settings);
-                            held = kept;
-                            closed.map(|()| None)
-                        }
+                        None => self.closed(child.id(), settings).map(|state| {
+                            held = state != Leader::Reaped;
+                            None
+                        }),
                     };
                     (outcome, Some(end), None)
                 }

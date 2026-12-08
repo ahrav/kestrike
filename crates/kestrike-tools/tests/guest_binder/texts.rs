@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use kestrike_tools::guest_binder::{
-    BOUNDS, CONSOLE_BYTES, LINE_CHARS, Outcome, PASSING, PREFIX, REPORT_BOUND, REPORTS,
+    BOUNDS, CONSOLE_BYTES, EXIT_CODE, LINE_CHARS, Outcome, PASSING, PREFIX, REPORT_BOUND, REPORTS,
 };
 
 fn text(relative: &str) -> String {
@@ -63,8 +63,15 @@ fn verifier_holds(source: &str) -> Result<(), String> {
         }
     }
     let pattern = assigned(source, "GUEST_EXIT_CODE")?;
-    if pattern != r#"re.compile(r"-?[0-9]{1,3}")"# {
-        return Err(format!("GUEST_EXIT_CODE is {pattern}"));
+    let library = EXIT_CODE.as_str();
+    let whole = library
+        .strip_prefix(r"\A")
+        .and_then(|rest| rest.strip_suffix(r"\z"))
+        .ok_or_else(|| format!("the library's EXIT_CODE is {library}"))?;
+    if pattern != format!("re.compile(r\"{whole}\")") {
+        return Err(format!(
+            "GUEST_EXIT_CODE is {pattern}, the library {library}"
+        ));
     }
     Ok(())
 }

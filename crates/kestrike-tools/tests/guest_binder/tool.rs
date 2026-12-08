@@ -11,6 +11,7 @@ use std::time::Duration;
 use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::{self, Value};
 
+use crate::fis_support::tree;
 use crate::genmc_declaration::{Scratch, member, string};
 use crate::pre_push_checks::file_size::started;
 use crate::restart::bounded;
@@ -21,13 +22,6 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// The limited arm's output file holds `FILLED` bytes, and the arm's soft file size limit is
 /// `FILLED` bytes.
 const FILLED: u64 = 1 << 20;
-
-fn tree() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the checkout's top resolves")
-}
 
 fn binder(args: &[&std::ffi::OsStr]) -> Command {
     let mut command = Command::new(BINARY);
@@ -61,7 +55,9 @@ fn help_into(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>)
             break status;
         }
         if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
+            let group = libc::pid_t::try_from(child.id()).expect("a child id fits a pid_t");
+            // SAFETY: the unreaped child leads process group `group`, so the id names no other group.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
             let _ = child.wait();
             panic!("the binary ends within {LIMIT:?}");
         }
