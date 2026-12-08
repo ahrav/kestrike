@@ -185,6 +185,7 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         ("top", &["quint"]),
         ("tracked", &["quint", "1"]),
         ("alias", &["quint"]),
+        ("named", &["quint", "1"]),
     ] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
@@ -192,6 +193,7 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
             "top" => root.clone(),
             "tracked" => root.join("held"),
             "alias" => root.join("real/held"),
+            "named" => root.join("verification"),
             _ => lane.path("held"),
         };
         earlier(&held);
@@ -217,6 +219,16 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
                 let spelled = root.join("alias/held");
                 let reason = format!(
                     "{lead} Git tracks real/held/quint.argv under {}\n",
+                    spelled.display()
+                );
+                (spelled, reason)
+            }
+            "named" => {
+                git(&lane, &root, &["add", "verification/quint/expected.json"]);
+                symlink("verification", root.join("v")).expect("the link is made");
+                let spelled = PathBuf::from(format!("{}/v/", root.display()));
+                let reason = format!(
+                    "{lead} Git tracks verification/quint/expected.json under {}\n",
                     spelled.display()
                 );
                 (spelled, reason)
