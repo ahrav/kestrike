@@ -103,9 +103,10 @@ it. An open refuses a canonical owner file naming this device whose cell-owner-s
 with nothing attached and both files kept. A zeroing removes the owner file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
-start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
-too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
+start exits 0 for a warm or cold open it reports successfully, 1 for a refused open or a unit that ended
+with no open record, 2 if a unit of the cycle is still active or the state directory's lifecycle lock is held.
+start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
+the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
 directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
 standing identity record is a refused state directory, exit 2, and so is
@@ -139,10 +140,10 @@ names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
-end failed, and 2 where it ended none and no custody mark holds it at 1. While a start of the state directory
-runs, stop ends the cycle's units
-and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases
-nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
+end failed, and 2 where it ended none and no custody mark holds it at 1.
+While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
+retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
+releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
 A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where
