@@ -179,6 +179,11 @@ sys.exit(1 if failed else 0)
 # `target-feature=+lse` as two arguments, as rustc reads them.
 STUB_LSE = ("previous=; for argument; do [ \"$previous $argument\" != '-C target-feature=+lse' ] || "
             "echo 'target_feature=\"lse\"'; previous=$argument; done")
+BARRIER_TOOL = r"""#!/usr/bin/env bash
+word=$2; printf '%s\n' "$*" >> "$STUB_TOOL.txt"; env > "$STUB_TOOL-$word.txt"; while [ $# -gt 0 ]; do case $1 in --output) output=$2 ;; --identity) identity=$2 ;; esac; shift; done
+case $word in limits) printf 'the first limit\nthe second limit\n' ;; select) printf '%s\n' "$STUB_EXE" ;; identity) printf '{"revision": "stand-in", "ci": {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2"}}\n' > "$output" ;;
+  scan) printf '{"credited": false, "executable": "x", "identity": %s, "reason": "refused"}\n' "$(cat "$identity")" > "$output"; exit 2 ;; esac
+"""
 
 
 def env_dump(path):
@@ -855,14 +860,14 @@ class LaneCancellation(unittest.TestCase):
                       named=None, linked=False, aliased=False):
         """Run `rust-lane.sh barriers` from a copy of the lane that reads `cpuinfo` and a pinned SPDK header, under
         stub native pins, an AArch64 `uname -m`, a stub `llvm-cxxfilt-22` reporting `demangler`, the `LLVM` pin
-        `llvm`, a build naming one stub test executable whose declared callers pass, and return the step and its
-        evidence directory. The stub executable is no ELF file, so the scan refuses it after the lane has written
-        its pins and identity. The lane starts in `root`, beside the evidence directory, with `EVIDENCE` set to
+        `llvm`, a build naming one stub test executable whose declared callers pass, and a stand-in launcher that
+        appends each call's words to `tool.txt` and its environment to `tool-<command>.txt` beside `root`, writes a
+        fixed `identity.json`, and at `scan` writes a refused report that embeds it and exits 2; return the step and
+        its evidence directory. The lane starts in `root`, beside the evidence directory, with `EVIDENCE` set to
         `named`, in which `{run}` stands for the name of the directory that holds both, or else to the evidence
         directory's absolute path; with `linked` the directory is a link to another. With `aliased` both lie one
-        level down, in `actual`, and the lane starts in `alias`, a link to `root` beside `actual`, with `PWD`
-        naming the link, so the name the shell keeps for its directory and the directory's physical path have
-        different parents."""
+        level down, in `actual`, and the lane starts in `alias`, a link to `root` beside `actual`, with `PWD` naming
+        the link, so the name the shell keeps for its directory and the directory's physical path differ."""
         run = Path(tempfile.mkdtemp(dir=self.dir))
         home = run / "actual" if aliased else run
         root, evidence = home / "root", home / "evidence"
@@ -881,7 +886,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("/proc/cpuinfo", lane)
         lane = lane.replace("/proc/cpuinfo", str(run / "cpuinfo"))
         (root / "scripts/rust-lane.sh").write_text(lane)
-        (root / "scripts/scan-barriers.py").symlink_to(ROOT / "scripts/scan-barriers.py")
+        (root / "scripts/tool.sh").write_text(BARRIER_TOOL)
         (root / "verification").symlink_to(ROOT / "verification")
         exe = run / "kestrike-0000000000000001"
         callers = len(json.loads((ROOT / "verification/barriers/expected.json").read_text())["callers"])
@@ -912,6 +917,7 @@ class LaneCancellation(unittest.TestCase):
         env = dict(self.env, HOME=str(run / "home"), EVIDENCE=named.format(run=home.name) if named else str(evidence),
                    GITHUB_STEP_SUMMARY=str(run / "summary.md"),
                    STUB_RUN=str(run / "build.json"), GITHUB_RUN_ID="4242", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="barriers",
+                   STUB_EXE=str(exe), STUB_TOOL=str(home / "tool"),
                    LLVM=llvm, STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse",
                    **({"PWD": str(start)} if aliased else {}))
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "barriers"], cwd=start, env=env,
@@ -998,43 +1004,41 @@ class LaneCancellation(unittest.TestCase):
                 self.assertIn("stray []", log.read_text(), "every untracked file the job wrote lies under the artifacts")
 
     def test_the_barrier_identity_names_the_scanned_build_and_binds_its_revision(self):
+        """The lane hands the tool's `identity` the build's flags, CI run, features, pins and output, and its `scan` the identity file the lane wrote."""
         step, evidence = self.barriers_lane(self.AARCH64_CPUINFO)
         self.assertEqual(step.returncode, 1, step.stderr)
         self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-        identity = json.loads((evidence / "identity.json").read_text())
-        revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        self.assertEqual(identity["profile"], "test")
-        self.assertEqual(identity["cargo_profile"], self.ARTIFACT_PROFILE)
-        self.assertEqual(identity["lto"], "false")
-        self.assertEqual(identity["revision"], revision)
-        self.assertEqual(identity["ci"], {"GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_JOB": "barriers"})
-        self.assertEqual(identity["rustflags"], "-C symbol-mangling-version=v0 -C target-feature=+lse")
+        tool = env_dump(evidence.parent / "tool-identity.txt")
+        handed = {"CARGO_PROFILE_DEV_LTO": "false", "RUSTFLAGS": "-C symbol-mangling-version=v0 -C target-feature=+lse", "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_JOB": "barriers"}
+        self.assertEqual({key: tool.get(key) for key in handed}, handed)
         # The library-test build, the stub cargo's last call, ran under the flags the identity records, and the
         # encoded variable the caller set, which would replace them, was cleared.
         build_env = env_dump(evidence.parent / "cargo-env.txt")
-        self.assertEqual(build_env["RUSTFLAGS"], identity["rustflags"])
+        self.assertEqual(build_env["RUSTFLAGS"], tool["RUSTFLAGS"])
         self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", build_env)
-        self.assertEqual(identity["target_features"], ["neon", "lse"])
-        self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"], identity)
+        self.assertIn(f"scan-barriers identity --cargo-json {evidence}/build.json --target-features neon,lse --pins {evidence}/pins.txt --output {evidence}/identity.json", (evidence.parent / "tool.txt").read_text())
+        self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"], json.loads((evidence / "identity.json").read_text()))
         summary = (evidence.parent / "summary.md").read_text()
-        self.assertIn(f"- revision {revision}, run 4242 attempt 2; the scan gates rust-gate and credits no "
-                      "obligation record\n", summary)
+        self.assertIn("- revision stand-in, run 4242 attempt 2; the scan gates rust-gate and credits no obligation record\n", summary)
 
     def test_a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a_link_stays_refused(self):
-        """The writer of `identity.json` and `report.json` refuses a path that holds a `..` step. The lane folds
-        the leading step of `../evidence` against its starting directory, so both files are written beside `root`,
-        and it folds each of two leading steps that a doubled slash parts, which names the same directory by way
-        of the one above; the fold leaves a link at the directory's own name in place, and the writer refuses it.
-        The step is folded where the kernel takes it, from the starting directory's physical path: a lane started
-        in a link to the checkout, which its shell keeps as the directory's name, writes beside the checkout and
-        makes no directory beside the link."""
+        """The tool's writer of `identity.json` and `report.json` refuses a path that holds a `..` step and one under
+        a linked directory. The lane folds the leading step of `../evidence` against its starting directory, so it
+        hands the tool both files beside `root`, and it folds each of two leading steps that a doubled slash parts,
+        which names the same directory by way of the one above; the fold leaves a link at the directory's own name
+        in place, which the lane hands the tool as it stands. The step is folded where the kernel takes it, from the
+        starting directory's physical path: a lane started in a link to the checkout, which its shell keeps as the
+        directory's name, hands paths beside the checkout and makes no directory beside the link."""
+        def handed(evidence):
+            words = (evidence.parent / "tool.txt").read_text()
+            for handed in (f" --output {evidence}/identity.json\n", f" --output {evidence}/report.json --demangler ", f" --identity {evidence}/identity.json --extents {evidence}/extents.json\n"):
+                self.assertIn(handed, words)
         for named in ("../evidence", "..//../{run}/evidence"):
             with self.subTest(named=named):
                 step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named)
                 self.assertEqual(step.returncode, 1, step.stderr)
                 self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-                self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
-                                 json.loads((evidence / "identity.json").read_text()))
+                handed(evidence)
         with self.subTest(start="a link to the checkout"):
             step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named="../evidence", aliased=True)
             beside_link = evidence.parent.parent
@@ -1044,15 +1048,13 @@ class LaneCancellation(unittest.TestCase):
             self.assertFalse((beside_link / "evidence").exists(),
                              "the lane took the parent of the link's name for the parent of its starting directory")
             self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-            self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
-                             json.loads((evidence / "identity.json").read_text()))
+            handed(evidence)
         for named in (None, "../evidence"):
             with self.subTest(named=named):
                 step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named, linked=True)
                 self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn("the build identity was refused", (evidence / "failure.txt").read_text(), step.stderr)
-                self.assertIn("a symbolic link", (evidence / "identity.txt").read_text())
-                self.assertEqual(sorted(path.name for path in evidence.glob("*.json")), ["build.json"])
+                self.assertTrue(evidence.is_symlink())
+                handed(evidence)
 
     def test_the_barrier_scan_requires_the_pinned_demangler_before_building(self):
         version = "LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n"
@@ -1066,9 +1068,7 @@ class LaneCancellation(unittest.TestCase):
                 self.assertFalse((evidence / "build.json").exists())
         step, evidence = self.barriers_lane(self.AARCH64_CPUINFO)
         self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-        report = json.loads((evidence / "report.json").read_text())
-        self.assertEqual(report["demangler"]["command"], [str(self.dir / "bin" / "llvm-cxxfilt-22")])
-        self.assertEqual(report["demangler"]["version"], ["LLVM (http://llvm.org/):", "  LLVM version 22.1.8"])
+        self.assertIn(f" --demangler {self.dir / 'bin' / 'llvm-cxxfilt-22'} ", (evidence.parent / "tool.txt").read_text())
 
     def test_the_lane_pins_name_the_aarch64_core_and_keep_the_x86_cache_key(self):
         import hashlib

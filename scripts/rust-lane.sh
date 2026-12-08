@@ -2191,12 +2191,12 @@ build_target_features() {
 
 # The AArch64 barrier scan: one library-test build under the workspace
 # profile with v0 symbol names, the barrier callers run by exact ID, then
-# scripts/scan-barriers.py checks each site in verification/barriers/expected.json
+# the tool scan-barriers checks each site in verification/barriers/expected.json
 # for sufficient fences in its linked function extent.
 barriers() {
   local exe code callers features
   summary "### Barrier scan limits"
-  python3 scripts/scan-barriers.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-barriers limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = aarch64 ] || fail "the barrier scan needs a native AArch64 host, not $(uname -m)"
   demangler
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=false
@@ -2210,7 +2210,7 @@ barriers() {
   deadline 40m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the library-test build exited $code"; }
-  exe=$(python3 scripts/scan-barriers.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-barriers select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/barriers/expected.json)
@@ -2220,12 +2220,12 @@ barriers() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the barrier callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-barriers.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-barriers identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
+  bash scripts/tool.sh scan-barriers scan --executable "$exe" --output "$EVIDENCE/report.json" \
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
     2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"

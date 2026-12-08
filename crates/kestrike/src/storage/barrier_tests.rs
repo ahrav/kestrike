@@ -1,5 +1,5 @@
 //! Native callers of three production barrier sites, kept in the linked
-//! library-test executable for `scripts/scan-barriers.py`: the sequence
+//! library-test executable for `scan-barriers`: the sequence
 //! bracket's begin and the shard's terminal store, each followed by a
 //! release fence, and the fill run's acquire fence after an occupied word.
 //!

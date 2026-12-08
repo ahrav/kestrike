@@ -3091,44 +3091,44 @@ def lane_receipt(job, module, evidence):
         return verify.build_receipt(select, job, module, evidence, REVISION)
 
 
-scan_barriers = load("scan_barriers", ROOT / "scripts/scan-barriers.py")
-NOP_WORD, ISH_WORD = 0xD503201F, 0xD5033BBF
+JUDGED = {row["extents"] if isinstance(row["extents"], str) else json.dumps(row["extents"], sort_keys=True): (row["exit"], row["document"]) for row in read_json(ROOT / "scripts/scan-tool-fixtures/barrier-judgments.json")["rows"]}
+
+
+def recorded_judgment(_tool, *words, accept=()):
+    """The exit and document the tool `scan-barriers` printed for the extents record at the last word, from the recorded rows; a record no row holds is a `KeyError` that names it."""
+    text = Path(words[-1]).read_text() if Path(words[-1]).is_file() else "absent"
+    return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
+
+
+setattr(verify, "tool_document", recorded_judgment)
 
 
 def barrier_extents(credited=True):
-    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its
-    place when `credited` is false."""
-    sites = read_json(verify.BARRIERS)["sites"]
+    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its place when `credited` is false."""
     return {"machine": "aarch64", "sha256": "e" * 64, "sites": {
-        site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [],
-                       "words": [f"{NOP_WORD:#010x}", f"{(ISH_WORD if credited or index else NOP_WORD):#010x}"]}
-        for index, site in enumerate(sites)}}
+        site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [], "words": ["0xd503201f", "0xd5033bbf" if credited or index else "0xd503201f"]}
+        for index, site in enumerate(read_json(verify.BARRIERS)["sites"])}}
 
 
 def barrier_evidence(path, credited=True):
-    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report
-    `scan-barriers.py` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
+    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report the tool `scan-barriers` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
     path.mkdir()
     extents = barrier_extents(credited)
-    _, sites, passed = scan_barriers.judge(extents, read_json(verify.BARRIERS)["sites"])
+    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
     ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"}
     identity = {"revision": REVISION, "ci": dict(ci), "executable": "/build/kestrike-1", "sha256": extents["sha256"]}
-    report = {"credited": passed, "sha256": extents["sha256"], "sites": sites, "ci": dict(ci), "identity": identity,
-              "executable": identity["executable"], "machine": "aarch64"}
-    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
+    report = {**recorded_judgment("scan-barriers", path / "extents.json")[1], "ci": dict(ci), "identity": identity, "executable": identity["executable"]}
     (path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     (path / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
     callers = read_json(verify.BARRIERS)["callers"]
-    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers)
-                                      + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
+    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
     (path / "exit.txt").write_text("0\n")
     return report
 
 
 class BarrierRejudge(unittest.TestCase):
-    """Credit of the barrier lane judges its bound extents record again with `scan-barriers.py`'s judgment and refuses
-    a saved positive report that disagrees, on the direct path, the import path and aggregation."""
+    """Credit of the barrier lane judges its bound extents record again with the tool `scan-barriers`' judgment and refuses a saved positive report that disagrees, on the direct path, the import path and aggregation."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-barriers-")
@@ -3413,7 +3413,7 @@ class BarrierRejudge(unittest.TestCase):
                 barrier_evidence(self.path)
                 damage(self.path / "extents.json")
                 code, report = self.credit()
-                self.assertEqual(code, verify.REFUSED)
+                self.assertEqual(code, verify.REFUSED, report)
                 self.assertIn("unbound-input", self.codes(report), report)
                 self.assertIn("unbound-input", self.aggregate()["reason"])
 
