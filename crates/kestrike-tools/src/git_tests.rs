@@ -1637,6 +1637,25 @@ fn collected_reads_both_streams_past_a_pipe_s_capacity_and_reaps_the_child() {
 }
 
 #[test]
+fn collected_drops_a_piped_standard_input_so_a_reader_of_it_ends() {
+    let child = Command::new("/bin/cat")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = crate::git::collected(child).unwrap();
+    assert_eq!(
+        (
+            output.status.code(),
+            output.stdout.len(),
+            output.stderr.len()
+        ),
+        (Some(0), 0, 0)
+    );
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn a_failed_pipe_read_kills_the_child_and_returns_the_read_s_error() {
     let mut child = Command::new("/bin/sleep")
