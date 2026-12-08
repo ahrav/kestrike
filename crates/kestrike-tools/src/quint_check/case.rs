@@ -109,7 +109,7 @@ static PROPERTY: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A{}+\z", *python::WORD)));
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"[\p{Cn}\P{age:13.0}]"));
 
-fn property_repr(prop: &str) -> String {
+pub(super) fn property_repr(prop: &str) -> String {
     UNASSIGNED
         .replace_all(&Text::from(prop).repr(), |m: &regex::Captures<'_>| {
             let code = u32::from(

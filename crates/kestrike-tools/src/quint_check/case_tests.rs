@@ -60,7 +60,7 @@ fn count(v: &Value) -> Option<Integer> {
         _ => panic!("bad count: {v:?}"),
     }
 }
-fn fields(v: &Value) -> CaseFields {
+pub(super) fn fields(v: &Value) -> CaseFields {
     let mut f = CaseFields::new("stray");
     for (key, v) in object(v).iter() {
         match key.to_str().unwrap() {

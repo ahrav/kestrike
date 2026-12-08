@@ -145,7 +145,7 @@ pub use entry::{entry, run};
 pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};
-pub use judge::{Judged, Judgment, LINES, judge};
+pub use judge::{Judged, Judgment, judge};
 pub use lane_case::{LaneCase, LaneStart};
 pub use lane_role::close_seconds;
 pub use mappings::{MAPPINGS_BYTES, mapped_volume};

@@ -7,8 +7,11 @@
 pub mod acceptance;
 pub mod args;
 #[cfg(target_os = "linux")]
+pub mod bounded_start;
+#[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;
+pub mod control_text;
 pub mod cpuinfo;
 pub mod decimal;
 pub mod environ;
@@ -35,7 +38,9 @@ pub mod hook;
 pub mod host_stop;
 #[cfg(target_os = "linux")]
 pub mod host_stop_controller;
+pub mod install_digest;
 pub mod json;
+pub mod judge_tlc;
 pub mod judges;
 #[cfg(target_os = "linux")]
 pub mod links;
@@ -48,6 +53,8 @@ pub mod normal;
 pub mod orderings;
 pub mod ownership;
 pub mod paths;
+#[cfg(target_os = "linux")]
+pub mod peak_rss;
 #[cfg(target_os = "linux")]
 pub mod plants;
 #[cfg(target_os = "linux")]
@@ -71,6 +78,8 @@ pub mod rust_text;
 pub mod rust_tokens;
 #[cfg(target_os = "linux")]
 pub mod scan_barriers;
+#[cfg(target_os = "linux")]
+pub mod scan_tag_compare;
 pub mod selector;
 pub mod shell;
 #[cfg(target_os = "linux")]
@@ -83,3 +92,5 @@ pub mod test_run;
 pub mod text;
 pub mod tla_check;
 pub mod tools;
+pub mod verify_receipts;
+pub mod verus;

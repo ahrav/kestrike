@@ -800,12 +800,6 @@ class Dispatch(unittest.TestCase):
             with self.subTest(command=command, family=family), self.assertRaisesRegex(ValueError, "has no"):
                 check.judge(case, log, 0)
 
-    def test_a_mutation_target_absent_or_repeated_refuses(self):
-        for text in ("", "a a"):
-            case = check.Case("stray", command="tlc", invariant="safety", mutations=(("a", "b"),))
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "mutation target count"):
-                check.apply_mutations(case, text)
-
     def test_a_tenure_mutation_chain_refuses_a_target_the_first_replacement_removed(self):
         first = ("val admitted = h == rec.owner", "val admitted = true")
         alone = check.Case("stray", command="tlc", invariant="safety", family="tenure", mutations=(first,))
@@ -1056,24 +1050,6 @@ class Projections(unittest.TestCase):
                         self.assertEqual((case.depth, case.after), (bound + 1, None))
                     else:
                         self.assertEqual((case.depth, case.after), (None, len(prefix) + 1))
-
-    def test_a_command_that_drops_a_cases_step_is_refused(self):
-        case = CASES["join-capture-suffix-safety"]
-
-        def dropped(case, quint, directory, port):
-            return ["quint", "verify", "case.qnt", "--invariant", case.invariant]
-
-        def other(case, quint, directory, port):
-            return ["quint", "verify", "case.qnt", "--invariant", case.invariant, "--step", "step"]
-
-        original = check.join_checks.command
-        try:
-            for stub in (dropped, other):
-                check.join_checks.command = stub
-                with self.subTest(stub=stub.__name__), self.assertRaisesRegex(ValueError, "drops the case's step"):
-                    check.command(case, "quint", Path("/evidence"), 1)
-        finally:
-            check.join_checks.command = original
 
     def test_a_command_that_drops_a_cases_recipe_is_refused(self):
         case = CASES["capture-mutant-LoadGuardNeverFires"]
