@@ -3,7 +3,13 @@
 //! for an unset variable), and the two output streams. The caller handles startup failures
 //! before submitting those inputs.
 
+#[cfg(target_os = "linux")]
+mod admit;
 mod arguments;
+#[cfg(target_os = "linux")]
+mod catalog;
+#[cfg(target_os = "linux")]
+mod census;
 #[cfg(target_os = "linux")]
 mod checker;
 mod completion;
@@ -53,7 +59,7 @@ pub use contract::{
     names_record,
 };
 pub use controls::{control_gaps, control_runs};
-pub use entry::run;
+pub use entry::{run, serve};
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
 pub use histories::history_names;
@@ -63,7 +69,7 @@ pub use lane::{
     Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
 };
 pub use lane_listings::{LaneJudge, libtest_roots};
-pub use models::model_gap;
+pub use models::{Models, model_gap};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 #[cfg(target_os = "linux")]
 pub use peak::peak_gap;
@@ -89,10 +95,11 @@ pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure
 pub use world_tests::rule_texts;
 
 #[cfg(all(test, target_os = "linux"))]
+mod catalog_tests;
+#[cfg(all(test, target_os = "linux"))]
 mod checker_inputs_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod checker_tests;
-#[cfg(all(test, target_os = "linux"))]
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
