@@ -459,12 +459,13 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
 }
 
 /// `collected` reads the standard output and the standard error of `child` to their ends in one poll
-/// loop, then waits for `child`. A failed read kills `child` ahead of that wait.
+/// loop, then waits for `child`. A failed read kills `child` ahead of that wait. A wait status that is
+/// neither an exit nor a signal's end calls [`reaped`] before `child` is dropped.
 ///
 /// # Errors
 ///
 /// Either output pipe is missing, a pipe cannot be made nonblocking, a poll or a read fails, the
-/// kill behind a failed read fails, or the wait fails.
+/// kill behind a failed read fails, the wait fails, or [`reaped`] fails.
 #[cfg(target_os = "linux")]
 pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
     let read = match child.stdout.take().zip(child.stderr.take()) {
@@ -481,6 +482,9 @@ pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
         child.kill()?;
     }
     let status = child.wait()?;
+    if status.code().is_none() && status.signal().is_none() {
+        reaped(&child)?;
+    }
     let [stdout, stderr] = read?;
     Ok(Output {
         status,
@@ -697,9 +701,9 @@ fn polled(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> io::Result<Optio
 #[cfg(target_os = "linux")]
 fn reaped(child: &Child) -> io::Result<()> {
     let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-    // SAFETY: `kill` reads two integers and no memory. `drained` calls `reaped` only behind a wait of
-    // `child` that reported a status other than an exit or a signal's end, and its caller is the one
-    // waiter of `child`, so no wait has reaped `pid` and the id still names `child`.
+    // SAFETY: `kill` reads two integers and no memory. `drained` and `collected` call `reaped` only
+    // behind a wait of `child` that reported a status other than an exit or a signal's end, and each
+    // caller is the one waiter of `child`, so no wait has reaped `pid` and the id still names `child`.
     if unsafe { libc::kill(pid, libc::SIGKILL) } == -1 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() == Some(libc::ESRCH) {
