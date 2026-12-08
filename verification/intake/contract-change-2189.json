@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-2189",
+  "kind": "contract-change",
+  "pull_request": 2189,
+  "changed": "The invariant and the reference of the obligation record miri-controls-and-guest-exit-derive-from-their-bound-logs, and the invariant of the obligation record lane-outputs-replace-only-regular-files. The guest binder's script is deleted with its self-test, and the tool guest-binder that scripts/tool.sh starts runs the guest in its place. In miri-controls-and-guest-exit-derive-from-their-bound-logs the console is framed by scripts/verify-receipts.py's own console_lines as the tool guest-binder reads it, in place of guest-binder.py's console_lines as the live harness reads it, and the reference names scripts/verify-receipts.py's own console readers in place of guest-binder.py's. In lane-outputs-replace-only-regular-files the LIMITS clause on the writers that write by pathname names crates/kestrike-tools/src/guest_binder/, the library module of the tool guest-binder, in place of scripts/guest-binder.py. No other word of either record changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property each record states is unchanged: the verifier's console readers are the script's own functions moved into the verifier, so the gaps they return, the cases, their verdicts and the controls stand as they were. The clauses name the programs that now read the console and write the guest's files by pathname in place of the deleted script."
+  }
+}

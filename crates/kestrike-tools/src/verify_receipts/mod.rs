@@ -9,8 +9,15 @@ mod gate;
 mod policy;
 mod report;
 mod results;
+mod shapes;
+mod shared;
 
 pub use entry::run;
+pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
+pub use shared::{
+    Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
+    same_json,
+};
 
 #[cfg(test)]
 mod delivery_tests;
@@ -20,6 +27,10 @@ mod entry_tests;
 mod policy_tests;
 #[cfg(test)]
 mod recorded_tests;
+#[cfg(test)]
+mod shapes_tests;
+#[cfg(test)]
+mod shared_tests;
 #[cfg(test)]
 mod table_tests;
 #[cfg(test)]

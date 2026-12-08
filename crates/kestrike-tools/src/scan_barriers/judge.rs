@@ -9,7 +9,7 @@ use regex::Regex;
 use super::declaration::Site;
 use super::refusal::{Class, End, Fault, Refusal};
 use super::words::{decode, sufficient, word_value};
-use crate::classes::{Class as Codes, compiled};
+use crate::classes::compiled;
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::text::{Text, text};
@@ -26,23 +26,6 @@ pub const LIMITS: [&str; 2] = [
 
 pub static ADDRESS: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A0x[0-9a-f]{1,16}\z"));
 pub static SHA256: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[0-9a-f]{64}\z"));
-
-/// The code points that Python 3.9's `repr` escapes as unassigned: those Unicode 13.0 had not
-/// assigned, and the noncharacters.
-static UNASSIGNED: LazyLock<Codes> = LazyLock::new(|| Codes::new(r"[\p{Cn}\P{age:13.0}]"));
-
-/// `value` as Python 3.9's `repr` writes it: [`python::repr`] with each [`UNASSIGNED`] code point
-/// written as its `\u` or `\U` escape.
-pub(super) fn repr(value: &Value) -> String {
-    python::repr(value)
-        .chars()
-        .map(|c| match u32::from(c) {
-            _ if !UNASSIGNED.contains(c) => c.to_string(),
-            code @ ..=0xFFFF => format!("\\u{code:04x}"),
-            code => format!("\\U{code:08x}"),
-        })
-        .collect()
-}
 
 /// `Sentence` carries a validation message from `judge`. `Raised` pairs the Python exception class
 /// with the tool's statement: for `ValueError`, the message of a word that is no hexadecimal
@@ -320,7 +303,7 @@ pub fn judge(extents: &Value, sites: &[Site]) -> Result<Judgment, Malformed> {
         || !matches!(record.get("sha256"), Some(Value::String(text))
             if text.to_str().is_some_and(|text| SHA256.is_match(text)))
     {
-        let shown = machine.map_or_else(|| "None".to_owned(), repr);
+        let shown = machine.map_or_else(|| "None".to_owned(), python::repr_3_9);
         return Err(Malformed::Sentence(text!(
             "the extents record names machine ",
             shown,

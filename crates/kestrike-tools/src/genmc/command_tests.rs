@@ -24,6 +24,35 @@ const EDITS: [(&str, &str); 2] = [
     ("judge-genmc.py", "judge-genmc"),
 ];
 
+/// The first pair expands the five-command list of a usage block or a help text to the entry's seven
+/// commands; the second appends `derive` and `declared-sources` to a refusal's choice list.
+pub(crate) const SEVEN: [(&str, &str); 2] = [
+    (
+        "{options,cases,identity,config,judge}",
+        "{options,cases,identity,config,judge,derive,declared-sources}",
+    ),
+    (
+        "'config', 'judge')",
+        "'config', 'judge', 'derive', 'declared-sources')",
+    ),
+];
+
+/// The script refuses `derive` as an unknown word; the entry serves it and reports the usage fault of a
+/// `derive` call missing all three required options. The pair's second member holds the text after the
+/// error prefix.
+const SERVED: [(&str, &str); 1] = [(
+    "arguments-derive",
+    "derive needs --profile, --evidence and --revision\n",
+)];
+
+fn letter_of(row: &Object) -> Option<&str> {
+    let name = utf8(at(row, "name"));
+    if SERVED.iter().any(|(served, _)| *served == name) {
+        return Some("d");
+    }
+    row.get("differs").map(utf8)
+}
+
 /// The members a row may hold. `dashes` marks a row recorded beside a `--/cargo-config.json` in the
 /// script's working directory; the replay runs in the test's own working directory, so such a row
 /// replays as `config-evidence-dashes` does and holds through the usage fault `parse` gives.
@@ -231,7 +260,7 @@ fn edited(text: &[u8]) -> Vec<u8> {
     for (from, to) in EDITS {
         text = text.replace(from, to);
     }
-    text.into_bytes()
+    seven(text.as_bytes())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -323,18 +352,31 @@ fn usage_edited(stderr: &[u8]) -> Vec<u8> {
     let (block, last) = stderr.split_at(at);
     let mut out = edited(block);
     out.extend_from_slice(b"judge-genmc: error: ");
-    out.extend_from_slice(&last[prefix.len() - 1..]);
+    out.extend_from_slice(&seven(&last[prefix.len() - 1..]));
     out
 }
 
 fn stated(row: &Object, top: &Path) -> Ended {
     let stated = members(at(row, "entry"));
-    ended(
+    let ended = ended(
         at(stated, "exit"),
         at(stated, "stdout"),
         at(stated, "stderr"),
         top,
-    )
+    );
+    Ended {
+        exit: ended.exit,
+        stdout: seven(&ended.stdout),
+        stderr: seven(&ended.stderr),
+    }
+}
+
+pub(crate) fn seven(text: &[u8]) -> Vec<u8> {
+    let mut text = text.to_vec();
+    for (from, to) in SEVEN {
+        text = substituted(&text, from.as_bytes(), to.as_bytes());
+    }
+    text
 }
 
 fn mismatch(row: &Object) -> Option<String> {
@@ -346,8 +388,31 @@ fn mismatch(row: &Object) -> Option<String> {
         return None;
     };
     let line = || with_top(utf8(at(row, "line")).as_bytes(), &top);
-    let held = match row.get("differs").map(utf8) {
+    let held = match letter_of(row) {
         None => entry == recorded,
+        Some("d") => {
+            let usage = usage_edited(&recorded.stderr);
+            let prefix = b"judge-genmc: error: ";
+            let cut = usage
+                .windows(prefix.len())
+                .position(|window| window == prefix)
+                .expect("the edited usage fault holds the entry's error prefix")
+                + prefix.len();
+            let name = utf8(at(row, "name"));
+            let (_, words) = SERVED
+                .iter()
+                .find(|(served, _)| *served == name)
+                .expect("a served row");
+            let mut stderr = usage[..cut].to_vec();
+            stderr.extend_from_slice(words.as_bytes());
+            entry
+                == Ended {
+                    exit: 2,
+                    stdout: Vec::new(),
+                    stderr,
+                }
+                && entry != recorded
+        }
         Some("u") => {
             entry
                 == Ended {
@@ -449,7 +514,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     assert_eq!(names.len(), count, "each row has a name of its own");
     let mut letters = std::collections::BTreeMap::new();
     for row in rows().iter().map(members) {
-        let letter = row.get("differs").map_or("-", utf8);
+        let letter = letter_of(row).unwrap_or("-");
         *letters.entry(letter).or_insert(0) += 1;
     }
     let letters: Vec<(&str, usize)> = letters.into_iter().collect();
@@ -459,11 +524,12 @@ fn the_document_names_its_recording_and_each_stated_difference() {
             139,
             vec![
                 ("-", 60),
+                ("d", 1),
                 ("h", 4),
                 ("o", 2),
                 ("p", 1),
                 ("t", 22),
-                ("u", 31),
+                ("u", 30),
                 ("v", 4),
                 ("w", 11),
                 ("x", 4)
@@ -497,7 +563,7 @@ fn errno(stderr: &[u8]) -> Option<&str> {
     std::str::from_utf8(&stderr[at..at + digits]).ok()
 }
 
-struct Refusing;
+pub(super) struct Refusing;
 
 impl Write for Refusing {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -509,7 +575,7 @@ impl Write for Refusing {
     }
 }
 
-struct Short;
+pub(super) struct Short;
 
 impl Write for Short {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -720,25 +786,85 @@ fn profile_cases_returns_the_sorted_union_of_any_values() {
 }
 
 #[test]
-fn judge_is_parsed_and_not_served() {
+fn judge_refuses_each_usage_fault_in_the_parsers_order() {
     let (_scratch, top) = declared();
-    for words in [
-        vec!["judge"],
-        vec!["judge", "--evidence", "/nowhere", "--toolchain", "/nowhere"],
+    for (words, fault) in [
+        (&["judge"][..], "judge needs --profile and --toolchain"),
+        (
+            &["judge", "--evidence", "/nowhere", "--toolchain", "/nowhere"],
+            "judge needs --profile and --toolchain",
+        ),
+        (
+            &[
+                "judge",
+                "--profile",
+                "pr",
+                "--evidence",
+                "/nowhere",
+                "--toolchain=",
+            ],
+            "judge needs --profile and --toolchain",
+        ),
+        (
+            &["judge", "--profile", "pr", "--toolchain", "/nowhere"],
+            "judge needs --evidence",
+        ),
     ] {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        assert_eq!(
-            command(
-                &top,
-                &arguments(&words),
-                &Vec::new(),
-                &mut stdout,
-                &mut stderr
-            ),
-            2
+        let exit = command(
+            &top,
+            &arguments(words),
+            &Vec::new(),
+            &mut stdout,
+            &mut stderr,
         );
+        assert_eq!(exit, 2, "{words:?}");
+        assert!(stdout.is_empty(), "{words:?}");
+        let ending = format!("judge-genmc: error: {fault}\n");
+        assert!(stderr.ends_with(ending.as_bytes()), "{words:?}: {stderr:?}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn judge_derive_and_declared_sources_are_refused_off_linux() {
+    let (_scratch, top) = declared();
+    let commands: [&[&str]; 3] = [
+        &[
+            "judge",
+            "--profile",
+            "pr",
+            "--toolchain",
+            "/nowhere",
+            "--evidence",
+            "/nowhere",
+        ],
+        &[
+            "derive",
+            "--profile",
+            "pr",
+            "--evidence",
+            "/nowhere",
+            "--revision",
+            "0",
+        ],
+        &["declared-sources"],
+    ];
+    for words in commands {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = command(
+            &top,
+            &arguments(words),
+            &Vec::new(),
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 2);
         assert!(stdout.is_empty());
-        let line = "judge-genmc: the command judge is not served yet\n";
-        assert_eq!(String::from_utf8(stderr).expect("UTF-8"), line);
+        let line = format!(
+            "judge-genmc: the command {} is served on Linux alone\n",
+            words[0]
+        );
+        assert_eq!(stderr, line.as_bytes());
     }
 }

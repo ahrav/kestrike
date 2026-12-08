@@ -7,8 +7,10 @@
 //! The finished-console readers compute from their arguments, count Unicode scalar values and
 //! split words with [`crate::text::words`]. [`decode_console`] counts normalized code points across reads. [`log_console`] delivers the
 //! text within the character budget after each part's flush.
+//! [`Supervision`] owns QEMU's session and judges the flushed console within the run's deadlines.
 
 mod check;
+mod command;
 mod console;
 mod decoding;
 mod inputs;
@@ -17,6 +19,7 @@ mod log;
 mod outcome;
 mod record;
 mod run;
+mod supervise;
 mod witnesses;
 
 #[cfg(test)]
@@ -33,8 +36,11 @@ mod recorded_tests;
 mod run_tests;
 #[cfg(test)]
 mod stream_tests;
+#[cfg(test)]
+mod supervise_tests;
 
 pub use check::{Checked, VERSION_LIMIT, check, sha256};
+pub use command::{INTERRUPT, entry};
 pub use console::{
     CONSOLE_BYTES, EXIT_CODE, Kind, LINE_CHARS, PASSING, PREFIX, REPORT_BOUND, console_entries,
     console_exit, console_lines, console_ready, console_reports, console_summary, exit_code,
@@ -47,4 +53,5 @@ pub use log::log_console;
 pub use outcome::{Ended, OUTCOMES, Outcome, RunFault, Stop};
 pub use record::{Input, Record};
 pub use run::{Environment, Finished, Run, remove_tree, wall_seconds};
+pub use supervise::Supervision;
 pub use witnesses::{REPORTS, namespace_gaps, ordered};

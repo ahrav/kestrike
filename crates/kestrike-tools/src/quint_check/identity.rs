@@ -1,0 +1,96 @@
+//! Identity cases bound each reach case at five actions, or six for `witnessStaleRelease`, check two
+//! directed runs and add one mutant for each listed invariant.
+
+use super::dispatch::Module;
+use super::{Case, Family, Refusal, Traces, forms};
+use crate::fixtures::case::turned;
+
+#[cfg(test)]
+#[path = "identity_tests.rs"]
+mod tests;
+
+const FAMILY_NAME: &str = "identity";
+const BOUND: &str = "6";
+
+#[rustfmt::skip]
+const WITNESSES: [&str; 21] = [
+    "witnessAdmitted", "witnessBusy", "witnessStale", "witnessExhausted", "witnessPeerPressure",
+    "witnessTablePressure", "witnessEnded", "witnessEndedReplaced", "witnessUnbound", "witnessReleasedBound",
+    "witnessReleasedBesideSuccessor", "witnessStaleRelease", "witnessReplaced",
+    "witnessDrainingAfterReplacement", "witnessSuccessorBesideUnbound", "witnessReadmittedAfterReplacement",
+    "witnessOlder", "witnessFresh", "witnessSame", "witnessWrongOperation", "witnessWrongOperationRow",
+];
+
+#[rustfmt::skip]
+const RUNS: [(&str, &[&str], &str); 2] = [
+    ("identity-run-successor",
+        &[r#"admit(1, 1, 1, "PUT", 1)"#, "end(1, 1)", "unbind(1, 1)", "refuse(1, 1, 1)",
+          r#"admit(1, 1, 2, "GET", 2)"#, "release(1, 1, 1, 1)", "refuse(1, 1, 1)"],
+        r#"st.ev.res == "Busy" and st.admits.get((1, 1, 1, 1)) == 1 and st.wire.get((1, 1)).active == 2 and st.tgen.get(1) == 2"#),
+    ("identity-run-replacement",
+        &[r#"admit(1, 1, 1, "GET", 1)"#, "replace(1)", "refuse(1, 1, 1)", "end(1, 1)",
+          "release(1, 1, 1, 1)", r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 1, 1, 1)"],
+        r#"st.ev.res == "StaleRelease" and st.admits.get((1, 1, 1, 1)) == 1 and st.admits.get((2, 1, 1, 1)) == 1 and st.wire.get((1, 1)).active == 1"#),
+];
+
+/// Each mutant's first field is the invariant that rejects it.
+#[rustfmt::skip]
+const MUTANTS: [(&str, &[&str], forms::Mutation); 5] = [
+    ("OneAdmission",
+        &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 1, 1, 1)", r#"admit(1, 1, 1, "GET", 1)"#],
+        ("else if (g <= w.mark) \"Stale\"\n", "")),
+    ("OneBindingPerHandle", &[r#"admit(1, 1, 1, "GET", 1)"#, r#"admit(1, 1, 2, "GET", 2)"#],
+        ("if (w.active != 0) \"Busy\"\n    else if (g <= w.mark)", "if (g <= w.mark)")),
+    ("ExactBinding", &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 2, 1, 1)"],
+        ("tick, w.active == h or (rec.unbound and rec.peer == p), rec.ended,", "tick, rec.ended,")),
+    ("Capacity",
+        &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "unbind(1, 1)", r#"admit(1, 1, 2, "GET", 2)"#,
+          r#"admit(1, 2, 1, "GET", 3)"#],
+        ("else if (held(p).size() >= SHARE) \"PeerPressure\"\n", "")),
+    ("ExactRelease",
+        &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 1, 1, 1)", r#"admit(1, 1, 2, "GET", 1)"#,
+          "end(1, 1)", "release(1, 1, 1, 1)"],
+        ("val exact = tg == st.tgen.get(h)", "val exact = true")),
+];
+
+fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut cases = vec![forms::typecheck(FAMILY_NAME)?, forms::safety(FAMILY_NAME)?];
+    for witness in WITNESSES {
+        let mut f = forms::reach(FAMILY_NAME, witness)?.fields().clone();
+        let bound = if witness == "witnessStaleRelease" {
+            "6"
+        } else {
+            "5"
+        };
+        f.settings.insert("BOUND".into(), bound.into());
+        cases.push(Case::try_from(f)?);
+    }
+    for (name, recipe, outcome) in RUNS {
+        cases.extend(forms::directed(FAMILY_NAME, name, recipe, outcome)?);
+    }
+    for (invariant, recipe, mutation) in MUTANTS {
+        let name = format!("{FAMILY_NAME}-mutant-{invariant}");
+        cases.push(forms::mutant(
+            FAMILY_NAME,
+            name,
+            invariant,
+            &[recipe],
+            mutation,
+            None,
+        )?);
+    }
+    Ok(cases)
+}
+
+pub(super) const FAMILY: Family = Family {
+    constants: &[("BOUND", BOUND)],
+    module: &Module {
+        witness_model: None,
+        cases,
+    },
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, turned),
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
+    },
+    binds_traces: Traces::None,
+};

@@ -1,0 +1,6 @@
+layout_table
+bindings
+layout.inc
+layout_table
+^(color|shade_.*)$
+ignored

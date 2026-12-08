@@ -1,0 +1,657 @@
+//! Each recorded case row holds the case's fields, its argv and the names of its input texts with
+//! their SHA-256 digests. `compare` checks every name and argv, and the digest of each text that
+//! `holds` admits.
+
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use super::super::case_tests::{array, fields, object, text};
+use super::super::dispatch::Family;
+use super::super::{Case, DISPATCH, InputTexts, Refusal, recorded_tests};
+use super::super::{CaseFields, Command, forms};
+use super::{FAMILY, read, read_closing};
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+use crate::python::hexdigest as hex;
+use crate::red_green::tree::blob_id;
+use crate::text::Text;
+
+pub(in crate::quint_check) struct Recorded {
+    pub(in crate::quint_check) cases: Vec<Value>,
+    pub(in crate::quint_check) refusals: Vec<Value>,
+    pub(in crate::quint_check) held: BTreeSet<String>,
+    pub(in crate::quint_check) passed: Vec<String>,
+}
+
+pub(in crate::quint_check) fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+fn is_digest(pin: &str) -> bool {
+    pin.len() == 64 && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn copied_unmutated(cases: &[Value], name: &str, tree: &[u8]) -> bool {
+    if tree.contains(&b'\r') {
+        return false;
+    }
+    let digest = hex(tree);
+    cases.iter().map(object).any(|row| {
+        let declared = object(row.get("fields").unwrap());
+        text(declared.get("command").unwrap()) == "typecheck"
+            && array(declared.get("mutations").unwrap()).is_empty()
+            && array(row.get("texts").unwrap()).iter().any(|pair| {
+                matches!(array(pair), [file, copy] if text(file) == name && text(copy) == digest)
+            })
+    })
+}
+
+pub(in crate::quint_check) fn recorded(document: &str, module: &[u8], models: &[&str]) -> Recorded {
+    recorded_from(document, module, models, &source())
+}
+
+pub(in crate::quint_check) fn recorded_from(
+    document: &str,
+    module: &[u8],
+    models: &[&str],
+    source: &Path,
+) -> Recorded {
+    let rows = |member| recorded_tests::rows(document, member).unwrap();
+    let Value::Object(doc) = json::parse_unique(document).unwrap() else {
+        panic!("the recording is an object")
+    };
+    let head = object(doc.get("recorded").unwrap());
+    assert_eq!(
+        text(head.get("module").unwrap()),
+        blob_id::<sha1::Sha1>(module),
+        "the recording names another blob of the family's module"
+    );
+    let pins = rows("models");
+    let names: Vec<&str> = pins
+        .iter()
+        .map(|model| match array(model) {
+            [name, Value::String(_)] => text(name),
+            _ => panic!("a model row is a name and a digest: {model:?}"),
+        })
+        .collect();
+    assert_eq!(names, models, "the recording pins other models");
+    let cases = rows("cases");
+    let mut held = BTreeSet::new();
+    let mut passed = Vec::new();
+    for (name, model) in names.into_iter().zip(&pins) {
+        let digest = text(&array(model)[1]);
+        assert!(is_digest(digest), "{name}: its pin is no SHA-256: {digest}");
+        let tree = std::fs::read(source.join(name)).unwrap();
+        if hex(&tree) == digest {
+            held.insert(name.to_owned());
+            continue;
+        }
+        assert!(
+            !copied_unmutated(&cases, name, &tree),
+            "{name}: its pin {digest} is not the SHA-256 of the tree's model, whose text the typecheck row holds"
+        );
+        passed.push(name.to_owned());
+    }
+    Recorded {
+        cases,
+        refusals: rows("refusals"),
+        held,
+        passed,
+    }
+}
+
+fn strings(argv: &[OsString]) -> Vec<&str> {
+    argv.iter().map(|arg| arg.to_str().unwrap()).collect()
+}
+
+pub(in crate::quint_check) fn compare(
+    cases: &[Case],
+    rows: &[Value],
+    holds: impl Fn(&str) -> bool,
+    inputs: impl Fn(&Case) -> Result<InputTexts, Refusal>,
+    command: impl Fn(&Case) -> Result<Vec<OsString>, Refusal>,
+) -> Result<(), String> {
+    if cases.len() != rows.len() {
+        return Err(format!("{} cases against {} rows", cases.len(), rows.len()));
+    }
+    for (case, row) in cases.iter().zip(rows) {
+        let row = object(row);
+        let name = &case.fields().name;
+        let declared = object(row.get("fields").unwrap());
+        assert_eq!(declared.len(), 16, "{name}");
+        let want = fields(row.get("fields").unwrap());
+        if case.fields() != &want {
+            return Err(format!("{name}: {:?} differs from {want:?}", case.fields()));
+        }
+        let argv = command(case).map_err(|e| e.to_string())?;
+        let recorded: Vec<&str> = array(row.get("argv").unwrap()).iter().map(text).collect();
+        if strings(&argv) != recorded {
+            return Err(format!("{name}: argv {argv:?} differs from {recorded:?}"));
+        }
+        let texts = inputs(case).map_err(|e| e.to_string())?;
+        let recorded = array(row.get("texts").unwrap());
+        if texts.len() != recorded.len() {
+            return Err(format!(
+                "{name}: {} texts against {}",
+                texts.len(),
+                recorded.len()
+            ));
+        }
+        for ((file, body), row) in texts.iter().zip(recorded) {
+            let [want, digest] = array(row) else {
+                panic!("a text row is a name and a digest: {row:?}")
+            };
+            let digest = text(digest);
+            assert!(
+                is_digest(digest),
+                "{name}: the digest of {file} is no SHA-256"
+            );
+            if file != text(want) || holds(file) && hex(body.as_bytes()) != digest {
+                return Err(format!("{name}: text {file} differs from the row {row:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn notices(recorded: &Recorded) -> Vec<String> {
+    let notice = |name| {
+        format!(
+            "{name}: the tree's digest differs from the recording; its copies' digests are passed over"
+        )
+    };
+    recorded.passed.iter().map(notice).collect()
+}
+
+pub(in crate::quint_check) fn holds_recording(
+    family: &Family,
+    direct: &[Case],
+    recorded: &Recorded,
+    holds: impl Fn(&str) -> bool + Copy,
+) {
+    for notice in notices(recorded) {
+        println!("{notice}");
+    }
+    let source = source();
+    let evidence = Path::new("/evidence");
+    let quint = OsStr::new("quint");
+    compare(
+        direct,
+        &recorded.cases,
+        holds,
+        |case| (family.inputs)(case, &source),
+        |case| (family.argv)(case, quint, evidence, Some(1), None),
+    )
+    .unwrap();
+    let through = |rows: &[Value]| {
+        compare(
+            &DISPATCH.family_cases(&direct[0], None).unwrap(),
+            rows,
+            holds,
+            |case| DISPATCH.inputs(case, &source),
+            |case| DISPATCH.command(case, quint, evidence, Some(1), None),
+        )
+    };
+    through(&recorded.cases).unwrap();
+    let mut changed = recorded.cases.clone();
+    let Some(Value::Object(row)) = changed.last_mut() else {
+        panic!("the recording holds a case row")
+    };
+    let Some(Value::Array(argv)) = row.get_mut("argv") else {
+        panic!("a case row holds its argv")
+    };
+    argv.push(Value::String(Text::from("--changed")));
+    assert!(through(&changed).unwrap_err().contains("argv"));
+    let mut changed = recorded.cases.clone();
+    let Some(Value::Object(row)) = changed.last_mut() else {
+        panic!("the recording holds a case row")
+    };
+    let Some(Value::Array(texts)) = row.get_mut("texts") else {
+        panic!("a case row holds its texts")
+    };
+    let Some(Value::Array(pair)) = texts.iter_mut().find(|pair| holds(text(&array(pair)[0])))
+    else {
+        println!("no text of the last row is held; the digest control is passed over");
+        return;
+    };
+    let file = text(&pair[0]).to_owned();
+    pair[1] = Value::String(Text::from("0".repeat(64).as_str()));
+    assert!(
+        through(&changed)
+            .unwrap_err()
+            .contains(&format!("text {file}"))
+    );
+}
+
+pub(in crate::quint_check) fn probes(family: &str) -> Vec<CaseFields> {
+    let probe =
+        |command, invariant: Option<&str>, temporal: Option<&str>, step: Option<&str>| CaseFields {
+            command,
+            invariant: invariant.map(Into::into),
+            temporal: temporal.map(Into::into),
+            step: step.map(Into::into),
+            family: family.into(),
+            ..CaseFields::new("stray")
+        };
+    let mut probes = Vec::new();
+    for command in [Command::Replay, Command::Simulate] {
+        probes.push(probe(command, None, None, None));
+        probes.push(probe(command, Some("safety"), None, None));
+        probes.push(probe(command, Some("safety"), None, Some("next")));
+    }
+    probes.push(probe(Command::Tlc, None, Some("live"), None));
+    probes.push(probe(Command::Tlc, Some(""), Some("live"), None));
+    probes.push(probe(Command::Tlc, Some(""), Some("live"), Some("next")));
+    probes
+}
+
+pub(in crate::quint_check) fn command_row(recorded: &Recorded, probe: &CaseFields) -> Value {
+    let declares = |row: &&Value| {
+        let row = object(row);
+        text(row.get("op").unwrap()) == "command" && &fields(row.get("fields").unwrap()) == probe
+    };
+    recorded.refusals.iter().find(declares).unwrap().clone()
+}
+
+pub(in crate::quint_check) fn with_result(mut row: Value, result: Value) -> Value {
+    let Value::Object(members) = &mut row else {
+        panic!("a refusal row is an object")
+    };
+    *members.get_mut("result").unwrap() = result;
+    row
+}
+
+pub(in crate::quint_check) fn command_failure(
+    refusals: Vec<Value>,
+    family: &str,
+    probes: &[CaseFields],
+) -> String {
+    let changed = Recorded {
+        cases: Vec::new(),
+        refusals,
+        held: BTreeSet::new(),
+        passed: Vec::new(),
+    };
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        recorded_commands_give_the_scripts_argv_or_refuse(&changed, family, probes)
+    }))
+    .unwrap_err();
+    refused.downcast_ref::<String>().unwrap().clone()
+}
+
+/// For a `tlc` probe with a nonempty step and no invariant, a family whose argv holds the step
+/// under a named invariant records the script's argv, and a family whose argv drops the step
+/// records the script's refusal. The command rows declare `probes`, each once and in the given order.
+pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
+    recorded: &Recorded,
+    family: &str,
+    probes: &[CaseFields],
+) {
+    let quint = OsStr::new("quint");
+    let evidence = Path::new("/evidence");
+    let mut walked = Vec::new();
+    for row in recorded.refusals.iter().map(object) {
+        if text(row.get("op").unwrap()) != "command" {
+            continue;
+        }
+        let declared = fields(row.get("fields").unwrap());
+        assert_eq!(
+            declared.family, family,
+            "a command row declares the family {family}: {row:?}"
+        );
+        walked.push(declared.clone());
+        let case = Case::try_from(declared.clone()).unwrap();
+        let result = DISPATCH.command(&case, quint, evidence, Some(1), None);
+        let no_invariant = format!("stray: the {family} command names no invariant");
+        let unnamed = declared.invariant.as_deref().unwrap_or_default().is_empty();
+        let step = declared.step.as_deref().filter(|step| !step.is_empty());
+        let stepped = declared.command == Command::Tlc && step.is_some();
+        let dropped =
+            step.map(|step| format!("stray: the {family} command drops the case's step {step}"));
+        let keeps = || {
+            let named = Case::try_from(CaseFields {
+                invariant: Some("safety".into()),
+                temporal: None,
+                ..declared.clone()
+            })
+            .unwrap();
+            match DISPATCH.command(&named, quint, evidence, Some(1), None) {
+                Ok(_) => true,
+                Err(refusal) => {
+                    assert_eq!(Some(refusal.to_string()), dropped, "{row:?}");
+                    false
+                }
+            }
+        };
+        let kept = stepped && keeps();
+        let script = match row.get("result").unwrap() {
+            Value::Array(script) => script,
+            sentence => {
+                assert!(
+                    stepped && unnamed && !kept,
+                    "a refusal row declares a tlc case with no invariant and a step the family's argv drops: {row:?}"
+                );
+                assert_eq!(Some(text(sentence)), dropped.as_deref());
+                assert_eq!(result.unwrap_err().to_string(), no_invariant, "{row:?}");
+                continue;
+            }
+        };
+        let after = |flag: &str| {
+            let at = script
+                .iter()
+                .position(|v| v == &Value::String(Text::from(flag)));
+            at.and_then(|at| script.get(at + 1))
+        };
+        let empty = Value::String(Text::from(""));
+        let hole = match &declared.invariant {
+            None => &Value::Null,
+            Some(_) => &empty,
+        };
+        if unnamed && declared.command != Command::Typecheck {
+            assert_eq!(after("--invariant"), Some(hole), "{row:?}");
+            let named = step.map(|step| Value::String(Text::from(step)));
+            assert!(
+                !stepped || kept && after("--step") == named.as_ref(),
+                "the script refuses a tlc case whose step the family's argv drops: {row:?}"
+            );
+            assert_eq!(result.unwrap_err().to_string(), no_invariant, "{row:?}");
+        } else if after("--step") == Some(&Value::Null) {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("stray: the {family} command names no step"),
+                "{row:?}"
+            );
+        } else {
+            let want: Vec<&str> = script.iter().map(text).collect();
+            assert_eq!(strings(&result.unwrap()), want, "{row:?}");
+        }
+    }
+    assert_eq!(
+        walked, probes,
+        "the command rows declare the family's probes, each once and in the recorder's order"
+    );
+}
+
+static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
+    recorded(
+        include_str!("coverage_recorded.json"),
+        include_bytes!("../../../../quint/coverage_check.py"),
+        &["coverage.qnt"],
+    )
+});
+
+#[test]
+fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_while_the_model_is_recorded()
+ {
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    assert_eq!(cases.len(), 44);
+    holds_recording(&FAMILY, &cases, &RECORDED, |name| {
+        name == "case.qnt" || RECORDED.held.contains(name)
+    });
+}
+
+#[test]
+fn a_command_without_its_invariant_refuses_where_the_script_leaves_a_hole() {
+    recorded_commands_give_the_scripts_argv_or_refuse(&RECORDED, "coverage", &probes("coverage"));
+}
+
+fn stray(f: CaseFields) -> Case {
+    Case::try_from(CaseFields {
+        family: "coverage".into(),
+        ..CaseFields {
+            name: "stray".into(),
+            ..f
+        }
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_binds_no_traces() {
+    let mut unknown = CaseFields::new("stray");
+    unknown.invariant = Some("safety".into());
+    unknown.settings.insert("BOUNDS".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(unknown), &source())
+            .unwrap_err()
+            .to_string(),
+        "stray: settings ['BOUNDS'] name no coverage constant"
+    );
+    let mut typecheck = CaseFields::new("stray");
+    typecheck.command = Command::Typecheck;
+    typecheck.settings.insert("BOUND".into(), "9".into());
+    assert_eq!(
+        DISPATCH
+            .inputs(&stray(typecheck), &source())
+            .unwrap_err()
+            .to_string(),
+        "stray: a typecheck applies no settings"
+    );
+    let mut replay = CaseFields::new("stray");
+    replay.command = Command::Replay;
+    let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
+    let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["coverage.qnt", "case.qnt"]);
+    let constants = DISPATCH
+        .constants(&forms::safety("coverage").unwrap())
+        .unwrap();
+    assert_eq!(
+        constants.entries(),
+        &[
+            ("BOUND".into(), "9".into()),
+            ("TENURES".into(), "2".into()),
+            ("FENCED_FIRST".into(), "true".into())
+        ]
+    );
+}
+
+#[test]
+fn an_empty_invariant_refuses_as_an_unset_one_and_a_named_one_gives_the_verify_argv() {
+    let argv = |invariant: Option<&str>, step: Option<&str>| {
+        let mut f = CaseFields::new("stray");
+        f.invariant = invariant.map(Into::into);
+        f.temporal = Some("live".into());
+        if invariant.is_some_and(|p| !p.is_empty()) {
+            f.temporal = None;
+        }
+        f.step = step.map(Into::into);
+        DISPATCH.command(
+            &stray(f),
+            OsStr::new("quint"),
+            Path::new("/e"),
+            Some(1),
+            None,
+        )
+    };
+    for invariant in [None, Some("")] {
+        for step in [None, Some("next")] {
+            assert_eq!(
+                argv(invariant, step).unwrap_err().to_string(),
+                "stray: the coverage command names no invariant"
+            );
+        }
+    }
+    let named = argv(Some("safety"), None).unwrap();
+    assert_eq!(
+        strings(&named[named.len() - 2..]),
+        ["--invariant", "safety"]
+    );
+}
+
+#[test]
+fn read_refuses_a_missing_or_undecodable_model_and_a_failed_close_and_mutates_the_normalized_text()
+{
+    let root = Scratch::new("coverage-read");
+    let missing = read(&root.0, "coverage.qnt").unwrap_err().to_string();
+    assert!(missing.starts_with(&format!("{}: ", root.0.join("coverage.qnt").display())));
+    std::fs::write(root.0.join("coverage.qnt"), [b'a', 0xff]).unwrap();
+    let undecodable = read(&root.0, "coverage.qnt").unwrap_err().to_string();
+    assert!(undecodable.contains("valid UTF-8"), "{undecodable}");
+    let closed = read_closing(&root.0, "coverage.qnt", |file| {
+        crate::fixtures::close(file)?;
+        Err(std::io::Error::other("close failed"))
+    });
+    assert_eq!(
+        closed.unwrap_err().to_string(),
+        format!("{}: close failed", root.0.join("coverage.qnt").display())
+    );
+    std::fs::write(root.0.join("coverage.qnt"), "one\r\ntwo\rthree\n").unwrap();
+    let mut f = CaseFields::new("stray");
+    f.invariant = Some("safety".into());
+    f.mutations = vec![("one\ntwo\nthree".into(), "joined".into())];
+    let texts = DISPATCH.inputs(&stray(f.clone()), &root.0).unwrap();
+    assert_eq!(texts[0], ("coverage.qnt".into(), "joined\n".into()));
+    f.mutations = vec![("one\r\ntwo".into(), "x".into())];
+    assert_eq!(
+        DISPATCH.inputs(&stray(f), &root.0).unwrap_err().to_string(),
+        "stray: mutation target is not unique"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the recording pins other models")]
+fn a_recording_that_pins_no_model_fails_the_family() {
+    let document = include_str!("coverage_recorded.json");
+    let pin = document
+        .lines()
+        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .unwrap();
+    let emptied = document.replacen(pin, "],", 1);
+    recorded(
+        &emptied,
+        include_bytes!("../../../../quint/coverage_check.py"),
+        &["coverage.qnt"],
+    );
+}
+
+#[test]
+fn a_pin_is_sixty_four_lowercase_hexadecimal_digits() {
+    let pin = hex(b"model");
+    assert!(is_digest(&pin));
+    for malformed in ["", &pin[..63], &pin.to_uppercase(), &pin.replace('a', "g")] {
+        assert!(!is_digest(malformed), "{malformed}");
+    }
+    let document = include_str!("coverage_recorded.json");
+    let row = document
+        .lines()
+        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .unwrap();
+    let shortened = document.replacen(row, &row.replacen('0', "", 1), 1);
+    let refused = std::panic::catch_unwind(|| {
+        recorded(
+            &shortened,
+            include_bytes!("../../../../quint/coverage_check.py"),
+            &["coverage.qnt"],
+        );
+    })
+    .unwrap_err();
+    let message = refused.downcast_ref::<String>().unwrap();
+    assert!(message.contains("its pin is no SHA-256"), "{message}");
+}
+
+fn recording_of(model: &str) -> String {
+    let document = include_str!("coverage_recorded.json");
+    let row = document
+        .lines()
+        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .unwrap();
+    let pinned = row.split('"').nth(3).unwrap();
+    assert!(is_digest(pinned));
+    document.replace(pinned, &hex(model.as_bytes()))
+}
+
+#[test]
+fn a_well_formed_pin_of_another_model_fails_while_the_source_holds_the_recorded_model() {
+    let root = Scratch::new("coverage-pin");
+    let model = "module coverage {}\n";
+    std::fs::write(root.0.join("coverage.qnt"), model).unwrap();
+    let module = include_bytes!("../../../../quint/coverage_check.py");
+    let document = recording_of(model);
+    let held = recorded_from(&document, module, &["coverage.qnt"], &root.0);
+    assert!(held.held.contains("coverage.qnt") && held.passed.is_empty());
+    let wrong = hex(b"model");
+    let row = document
+        .lines()
+        .find(|line| line.starts_with("[\"coverage.qnt\""))
+        .unwrap();
+    let changed = document.replacen(row, &row.replace(&hex(model.as_bytes()), &wrong), 1);
+    assert_ne!(changed, document);
+    let refused = std::panic::catch_unwind(|| {
+        recorded_from(&changed, module, &["coverage.qnt"], &root.0);
+    })
+    .unwrap_err();
+    let message = refused.downcast_ref::<String>().unwrap();
+    assert!(
+        message.contains(&format!("coverage.qnt: its pin {wrong} is not the SHA-256")),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_model_that_differs_from_the_recorded_one_in_line_ends_alone_is_passed_over() {
+    let root = Scratch::new("coverage-line-ends");
+    std::fs::write(root.0.join("coverage.qnt"), "module coverage {}\r\n").unwrap();
+    let module = include_bytes!("../../../../quint/coverage_check.py");
+    let document = recording_of("module coverage {}\n");
+    let passed = recorded_from(&document, module, &["coverage.qnt"], &root.0);
+    assert!(passed.held.is_empty());
+    assert_eq!(passed.passed, ["coverage.qnt"]);
+    assert_eq!(notices(&passed).len(), 1);
+}
+
+#[test]
+fn a_command_row_of_another_family_fails_the_command_comparison() {
+    let mut row = RECORDED
+        .refusals
+        .iter()
+        .find(|row| {
+            let declared = fields(object(row).get("fields").unwrap());
+            declared.command == Command::Simulate && declared.invariant.is_none()
+        })
+        .unwrap()
+        .clone();
+    let Value::Object(members) = &mut row else {
+        panic!("a refusal row is an object")
+    };
+    let Some(Value::Object(declared)) = members.get_mut("fields") else {
+        panic!("a refusal row holds its fields")
+    };
+    *declared.get_mut("family").unwrap() = Value::String(Text::from("loss"));
+    let message = command_failure(vec![row], "coverage", &[]);
+    assert!(
+        message.contains("a command row declares the family"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_two_empty_invariant_rows_fail_the_command_comparison_with_their_results_exchanged() {
+    let declared = |at: usize| fields(object(&RECORDED.refusals[at]).get("fields").unwrap());
+    let empty: Vec<usize> = (0..RECORDED.refusals.len())
+        .filter(|&at| {
+            text(object(&RECORDED.refusals[at]).get("op").unwrap()) == "command"
+                && declared(at).invariant.as_deref() == Some("")
+        })
+        .collect();
+    let [stepless, stepped] = empty[..] else {
+        panic!("two command rows declare an empty invariant: {empty:?}")
+    };
+    assert_eq!(declared(stepless).step, None);
+    assert_eq!(declared(stepped).step.as_deref(), Some("next"));
+    for (kept, taken, sentence) in [
+        (stepless, stepped, "a refusal row declares a tlc case"),
+        (
+            stepped,
+            stepless,
+            "the script refuses a tlc case whose step",
+        ),
+    ] {
+        let taken = object(&RECORDED.refusals[taken]).get("result").unwrap();
+        let row = with_result(RECORDED.refusals[kept].clone(), taken.clone());
+        let message = command_failure(vec![row], "coverage", &[]);
+        assert!(message.contains(sentence), "{message}");
+    }
+}

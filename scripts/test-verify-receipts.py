@@ -323,24 +323,6 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.quint_credit(join, self.HOST)
         self.assertEqual((code, report["refusals"]), (0, []), report)
 
-    def test_a_receipts_host_member_is_a_mapping_of_strings_beside_a_ci_of_nulls(self):
-        """A receipt names one kind of run. Its `host` member, where it has one, is a mapping whose values are
-        strings, and stands beside a `ci` whose every member is null; a GitHub receipt has no `host` member."""
-        nulls = {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}
-        hosted = {"job": "quint", "ci": nulls, "host": self.HOST}
-        self.assertIsNone(verify.receipt_shape_gap(hosted))
-        self.assertIsNone(verify.receipt_shape_gap({"job": "quint", "ci": {**nulls, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}}))
-        both = "the receipt names a host run beside a CI run, attempt or job"
-        rows = [({"host": None}, "the receipt's host is NoneType, not dict"), ({"host": []}, "the receipt's host is list, not dict"),
-                ({"host": "host-20261204T112307Z-9f2c61ab"}, "the receipt's host is str, not dict"),
-                ({"host": {"QUINT_HOST_RUN": 7}}, "the receipt's host holds a value that is no string"),
-                ({"host": {"QUINT_HOST_RUN": None}}, "the receipt's host holds a value that is no string"),
-                *(({"ci": {**nulls, key: "1"}}, both) for key in nulls),
-                ({"ci": {**nulls, "GITHUB_RUN_ID": "7"}, "host": {}}, both)]
-        for change, gap in rows:
-            with self.subTest(change=change):
-                self.assertEqual(verify.receipt_shape_gap({**hosted, **change}), gap)
-
     def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
         for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
             manifest = self.dir / "expected.json"
@@ -348,21 +330,6 @@ class VerifyReceipts(unittest.TestCase):
             with mock.patch.dict(verify.CHECKER_JOBS, {"quint": manifest}):
                 with self.assertRaisesRegex(verify.Crash, "undeclared case or empty gate"):
                     verify.quint_blocks(CATALOG)
-
-    def test_same_json_holds_only_for_one_value_of_one_type_at_every_level(self):
-        """A saved value is the derived one when the two are equal and of one JSON type at every level, whatever the
-        order of an object's members; `==` alone holds `false` equal to `0`, `1` to `true` and `1.0` to `1`."""
-        self.assertTrue(verify.same_json({"a": [1, {"b": None}], "c": "x", "d": 1.5, "e": True},
-                                         {"e": True, "d": 1.5, "c": "x", "a": [1, {"b": None}]}))
-        others = {"false for 0": (False, 0), "1 for true": (1, True), "1.0 for 1": (1.0, 1), "null for false": (None, False),
-                  "a nested false for 0": ({"a": [0]}, {"a": [False]}), "a member's 1 for true": ({"a": 1}, {"a": True}),
-                  "another value": ("a", "b"), "another member value": ({"a": 1}, {"a": 2}), "another item": ([1], [2]),
-                  "a member more": ({"a": 1, "b": 2}, {"a": 1}), "an item more": ([1, 2], [1]),
-                  "another order of items": ([1, 2], [2, 1]), "a list for an object": ([], {})}
-        for name, (left, right) in others.items():
-            with self.subTest(name):
-                self.assertFalse(verify.same_json(left, right))
-                self.assertFalse(verify.same_json(right, left))
 
     def test_blocked_summary_names_each_case_and_external_gate(self):
         self.assertEqual(verify.blocked_lines({"record": {"case": "AQ-15"}}), ["- record: case withheld at AQ-15; no credit"])
@@ -503,14 +470,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual({(r["code"], r["record"]) for r in census}, {("census", "storage/gate word")})
         self.assertIn("dangling-check", census[0]["reason"])
 
-    def test_module_spans_follow_source_content_and_keep_nested_functions_out(self):
-        source = "fn witness() {}\nmod nested {\nfn witness() {}\n}\n"
-        for _ in range(2):
-            self.assertEqual(list(verify.direct_items(source, "witness")), ["fn witness() {}"])
-        moved = "mod outer {\n" + source + "}\n"
-        self.assertEqual(list(verify.direct_items(moved, "witness")), [])
-        self.assertIsInstance(verify.module_spans(source), tuple)
-
     def test_indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count(self):
         """`fn_matches` yields what `re.finditer` yields for each fn header, and `fn_spans` ends each item where a
         depth count from its opening brace returns to zero, on stacked attributes, a name that prefixes another,
@@ -542,191 +501,6 @@ class VerifyReceipts(unittest.TestCase):
                                  [item for item in verify.direct_items(source, name)
                                   if re.search(r"^[ \t]*#\[test\]$", re.match(header, item, re.M).group(1), re.M)])
         self.assertEqual(len(list(verify.fn_spans(source, "foo"))), 2)
-
-    def test_a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files(self):
-        for test in [
-            "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",
-            "failover::report::status::tests::status_fields_and_fixtures",
-            "failover::zone_loop::tests::tick::each_tick_builds_its_part_from_its_own_survey_rows",
-        ]:
-            source, inline = verify.module_file(test, "kestrike")
-            self.assertIn(f"fn {test.rsplit('::', 1)[-1]}()", source, test)
-            self.assertEqual(inline, (), test)
-            self.assertTrue(verify.declares_test(test, "kestrike"), test)
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::actuate::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::report::status::tests::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::tick::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("tree::failover::report::status::tests::status_fields_and_fixtures", "kestrike"),
-                         "the crate root's `#[cfg(any())] mod tree;`, which no build compiles")
-
-    def test_a_witness_resolves_only_through_declarations_from_the_crate_root(self):
-        def test_fn(name="witness", body=""):
-            return "#[test]\nfn " + name + "() {" + body + "}\n"
-        layout = {
-            "lib.rs": (
-                "mod declared;\nmod sibling {\n    mod hidden;\n}\n"
-                "const TEXT: &str = r\"\nmod quoted;\n\";\n"
-                "/*\nmod commented;\n*/\n"
-                "mod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n"
-                "#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n"
-                "#[path = \"real.rs\"]\nmod mapped;\n"
-                "#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n"
-                "#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n" + test_fn() + "}\n"
-                "#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n" + test_fn() + "}\n"
-                "#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n"
-                "#[cfg(any())]\nmod skipped;\n"
-                "#[cfg( any ( ) )]\nmod unbuilt {\n" + test_fn() + "}\n"
-                "#[cfg(not(any()))]\nmod enabled {\n" + test_fn() + "}\n"
-                "#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n" + test_fn() + "}\n"
-                "mod control {\n    mod nested {\n" + test_fn("probe", " \"planted\"; ") + "    }\n"
-                + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod twin {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod twin {\n" + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\n"
-                "mod deep;\n"
-                "#[cfg(a)]\nmod rerouted {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n"
-                "#[cfg(a)]\nmod wrapped {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n"
-                "#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n"
-                "#[cfg(\n    any()\n)]\nmod never {\n" + test_fn() + "}\n"
-                "#[path =\n    \"real.rs\"]\nmod folded;\n"
-                "#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\n"
-                "pub(crate) mod linted;\n"
-                "#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n"
-                "/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n"
-                + test_fn("at_root")
-            ),
-            "declared.rs": "mod inner {\n" + test_fn() + "}\n",
-            "orphan/mod.rs": test_fn(),
-            "orphan.rs": test_fn(),
-            "hidden.rs": test_fn(),
-            "sibling/hidden.rs": test_fn("hidden_witness"),
-            "quoted.rs": test_fn(),
-            "commented.rs": test_fn(),
-            "moved.rs": test_fn("decoy"),
-            "outer/moved.rs": test_fn("moved_witness"),
-            "mapped.rs": test_fn("conventional"),
-            "conditional.rs": test_fn("conventional_twin"),
-            "skipped.rs": test_fn(),
-            "real.rs": test_fn("mapped_witness"),
-            "reached.rs": test_fn("probe", " \"kept\"; "),
-            "unseen.rs": test_fn("probe"),
-            # A module file, where no `include!` is expanded: one twin holds the fn and the other includes it.
-            "deep.rs": (
-                "#[cfg(a)]\nmod spliced {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod spliced {\n    include!(\"unseen.rs\");\n}\n"
-            ),
-            "lone.rs": test_fn("conventional_lone"),
-            "linted.rs": test_fn("probe", " \"linted\"; "),
-            "noted.rs": test_fn("live"),
-            "remarked.rs": test_fn("at_remarked_root"),
-        }
-        # A second crate whose root is `main.rs`; it declares `control::probe` as the first crate does.
-        binary = test_fn("at_main") + "mod control {\n" + test_fn("probe", " \"second\"; ") + "}\n"
-        # A package with a library and a binary: each root is a crate, and both declare `shared`.
-        both = {
-            "lib.rs": "mod shared;\n",
-            "main.rs": "mod shared;\nmod launcher {\n    mod tests {\n" + test_fn("in_binary") + "    }\n}\n",
-            "shared.rs": test_fn("probe", " \"shared\"; "),
-        }
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            for name, text in layout.items():
-                (source / name).parent.mkdir(parents=True, exist_ok=True)
-                (source / name).write_text(text, encoding="utf-8")
-            (Path(root) / "crates" / "binary" / "src").mkdir(parents=True)
-            (Path(root) / "crates" / "binary" / "src" / "main.rs").write_text(binary, encoding="utf-8")
-            (Path(root) / "crates" / "both" / "src").mkdir(parents=True)
-            for name, text in both.items():
-                (Path(root) / "crates" / "both" / "src" / name).write_text(text, encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                for declared in ("declared::inner::witness", "sibling::hidden::hidden_witness",
-                                 "outer::inner::moved_witness", "mapped::mapped_witness", "braced::witness",
-                                 "alternative::witness", "enabled::witness", "remarked::witness", "at_root",
-                                 "folded::mapped_witness", "linted::probe", "noted::live"):
-                    self.assertTrue(verify.declares_test(declared, "tree"), declared)
-                for orphan in ("orphan::witness", "hidden::witness", "quoted::witness", "commented::witness",
-                               "sibling::hidden::witness", "outer::inner::decoy", "mapped::conventional",
-                               "gone::witness", "absent::witness", "at_root_missing",
-                               "conditional::conventional_twin", "conditional::mapped_witness",
-                               "disabled::mapped_witness", "skipped::witness", "unbuilt::witness",
-                               "at_remarked_root", "lone::conventional_lone", "lone::mapped_witness",
-                               "never::witness", "noted::mapped_witness"):
-                    self.assertFalse(verify.declares_test(orphan, "tree"), orphan)
-                self.assertNotIn("planted", verify.control_text("control::probe", None, "tree"))
-                self.assertIn("fn probe()", verify.control_text("control::probe", None, "tree"))
-                self.assertEqual(verify.control_text("orphan::witness", None, "tree"), "")
-                self.assertTrue(verify.declares_test("at_main", "binary"), "a crate rooted at main.rs")
-                self.assertFalse(verify.declares_test("at_main", "tree"))
-                self.assertIn("second", verify.control_text("control::probe", None, "binary"))
-                self.assertEqual(verify.control_text("control::probe"), "", "a control two crates declare, no crate named")
-                self.assertEqual(verify.control_text("twin::probe", None, "tree"), "",
-                                 "two definitions that differ, under exclusive cfg predicates")
-                self.assertIn("kept", verify.control_text("reached::probe", None, "tree"),
-                              "one file that two declarations reach")
-                self.assertEqual(verify.control_text("deep::spliced::probe", None, "tree"), "",
-                                 "a reached scope with no direct fn, which includes its definition")
-                self.assertEqual(verify.control_text("rerouted::probe", None, "tree"), "",
-                                 "a declaration whose path override the reader cannot follow")
-                self.assertEqual(verify.control_text("wrapped::probe", None, "tree"), "",
-                                 "the same override wrapped across lines")
-                self.assertIn("linted", verify.control_text("linted::probe", None, "tree"),
-                              "a wrapped attribute that names no path override")
-                self.assertTrue(verify.declares_test("launcher::tests::in_binary", "both"),
-                                "the binary root of a package with a library")
-                self.assertTrue(verify.declares_test("shared::probe", "both"))
-                self.assertIn("shared", verify.control_text("shared::probe", None, "both"),
-                              "one file that both roots declare")
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
-
-    def test_a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read(self):
-        test = "#[test]\nfn witness() {}\n"
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            source.mkdir(parents=True)
-            (source / "lib.rs").write_text(
-                '#[cfg(feature = "made")]\ninclude!("made.rs");\ninclude!("bytes.rs");\ninclude!("held.rs");\n'
-                'include!("open.rs");\nmod kept {\n' + test + '}\ninclude!("parts.rs");\n', encoding="utf-8")
-            (source / "bytes.rs").write_bytes(b"mod cut {\n#[test]\nfn witness() {}\n}\n// \xff\n")
-            (source / "held.rs").mkdir()
-            (source / "open.rs").write_text("/* never closed\nmod lost {\n" + test + "}\n", encoding="utf-8")
-            (source / "parts.rs").write_text("mod part {\n" + test + "}\n", encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text, verify.crate_source,
-                      verify.bounded_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                # rustc refuses a build that compiles an `include!` of a file it cannot read, so a tree that
-                # builds holds such a call behind a condition. The root keeps the line of a file that the tree
-                # lacks, of one that is no UTF-8, of a name that is a directory and of a file whose block comment
-                # never closes, as the shared walk passes over such a call, and takes the text of the file behind
-                # them. The comment that never closes takes no item behind its call from the root.
-                (text, directory), = verify.crate_roots(source)
-                self.assertEqual(directory, source)
-                for kept in ("made.rs", "bytes.rs", "held.rs", "open.rs"):
-                    self.assertIn(f'include!("{kept}");\n', text)
-                self.assertNotIn("parts.rs", text)
-                self.assertTrue(verify.declares_test("kept::witness", "tree"))
-                self.assertTrue(verify.declares_test("part::witness", "tree"))
-                self.assertIn("fn witness()", verify.control_text("part::witness", None, "tree"))
-                # A test that only such a file could declare has no witness.
-                self.assertFalse(verify.declares_test("cut::witness", "tree"))
-                self.assertFalse(verify.declares_test("lost::witness", "tree"))
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
 
     def test_every_declared_litmus_test_is_named_by_an_rc11_record(self):
         named = {test for record in CATALOG["records"] if record["job"] == "rc11" for test in record["tests"]}
@@ -1506,7 +1280,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness judges its witnesses over the reports its record keeps, the first `REPORT_BOUND`, so
         the verifier counts the console's reports itself: with exactly the bound the receipt credits, and with
         one report past it the receipt is refused although the record's `reports_overflow` is `False`."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").REPORT_BOUND
+        bound = verify.REPORT_BOUND
         held = len(self.GUEST["reports"])
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         kept = {**self.GUEST, "reports": [*self.GUEST["reports"], *(f"padding {index}" for index in range(bound - held))]}
@@ -1524,7 +1298,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness logs at most `CONSOLE_BYTES` characters of the console, and the witness and report checks
         read that log. One character under the bound the receipt credits. At the bound the log can be cut, so
         the receipt is refused although its record states a qualified pass and no truncation."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").CONSOLE_BYTES
+        bound = verify.CONSOLE_BYTES
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         for name, length, refusals in (
             ("log-under-bound", bound - 1, []),
@@ -2351,14 +2125,6 @@ class VerifyReceipts(unittest.TestCase):
         template = copy.deepcopy(next(record for record in CATALOG["records"] if record["tests"]))
         template.pop("no_control", None)
         return {**template, "id": name, "controls": [], **changes}
-
-    def test_a_control_less_twin_needs_no_entry_on_the_list(self):
-        path = self.dir / "control-less.json"
-        path.write_text("[]\n")
-        with mock.patch.object(verify, "CONTROL_LESS", path):
-            twin = self.control_less_twin("a-fresh-record")
-        self.assertIsNone(verify.check_shape(twin))
-        self.assertEqual((twin["id"], twin["controls"], "no_control" in twin), ("a-fresh-record", [], False))
 
     def test_admit_admits_a_new_control_less_record_whose_no_control_states_a_reason(self):
         listed = json.loads(verify.CONTROL_LESS.read_text())
@@ -4989,12 +4755,7 @@ class Aggregate(unittest.TestCase):
             self.assertIn("no receipt", lanes["tag-compare-aarch64"]["reason"])
 
     def test_the_verifiers_domain_tables_match_the_harness_and_the_envelope_producer(self):
-        guest = load("guest_binder", ROOT / "scripts/guest-binder.py")
-        producer = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
-        self.assertEqual(verify.GUEST_REPORTS, guest.REPORTS)
-        self.assertEqual(verify.GUEST_PASS, guest.OUTCOMES[guest.PASSED])
-        self.assertEqual(verify.ENVELOPED["qemu"]["artifact"], producer.ARTIFACT_FIELDS)
-        self.assertEqual(set(verify.ENVELOPED), set(producer.DEADLINES))
+        self.assertEqual(set(verify.ENVELOPED), set(verify.DEADLINES))
 
     def test_an_advisory_receipt_on_a_pull_request_is_incomplete(self):
         self.fast()
