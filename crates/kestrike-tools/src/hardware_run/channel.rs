@@ -209,8 +209,9 @@ impl Channel {
         for left in relayed.left {
             lane.left(left);
         }
-        drop(self.ends);
-        for path in self.paths.iter().rev() {
+        let [requests, acks] = self.ends;
+        for (path, end) in self.paths.iter().rev().zip([acks, requests]) {
+            drop(end);
             if let Err(error) = fs::remove_file(path) {
                 lane.fail(text!(
                     "the containment channel's FIFO ",

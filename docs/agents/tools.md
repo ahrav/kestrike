@@ -1236,7 +1236,8 @@ The tool `fis-controller` and its cases name Python in these places:
 
 - The `--lane` default: `read` in `crates/kestrike-tools/src/fis_controller/command.rs` joins
   the running tools executable, the top and `hardware-lane`, so the lane starts with no build
-  child that would inherit the host's reservation, and the case
+  child that would inherit the host's reservation; where the executable's path cannot be read
+  it joins `bash`, the top's `scripts/tool.sh` and `hardware-lane`. The case
   `the_default_lane_command_survives_a_space_in_the_interpreter_s_path` of
   `crates/kestrike-tools/tests/fis_controller/entry.rs` checks those words. The lane starts no
   interpreter.
