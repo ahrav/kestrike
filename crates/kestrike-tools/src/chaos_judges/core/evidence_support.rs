@@ -40,19 +40,19 @@ pub(crate) fn scenario() -> Object {
 /// `merged` sets each member of `changes` in `base`, object into object at every depth; a `null` change
 /// removes its member.
 pub(crate) fn merged(base: &Object, changes: &Object) -> Object {
-    let mut merged = base.clone();
+    let mut result = base.clone();
     for (key, change) in changes.iter() {
         let name = key.to_str().expect("a case's member name is UTF-8");
-        match (merged.get(name), change) {
-            (_, Value::Null) => drop(merged.remove(name)),
+        match (result.get(name), change) {
+            (_, Value::Null) => drop(result.remove(name)),
             (Some(Value::Object(inner)), Value::Object(change)) => {
-                let inner = super::evidence_support::merged(inner, change);
-                merged.insert(name, Value::Object(inner));
+                let inner = merged(inner, change);
+                result.insert(name, Value::Object(inner));
             }
-            _ => merged.insert(name, change.clone()),
+            _ => result.insert(name, change.clone()),
         }
     }
-    merged
+    result
 }
 
 /// `sweep` is the evidence of a sound sweep of [`scenario`] with `record` and `status` merged into its

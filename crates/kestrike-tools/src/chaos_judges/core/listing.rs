@@ -1,22 +1,33 @@
 //! The worker's listing, which the run record holds for each swept profile, says whether the profile is
-//! a history that declares its failure and whether it is a cluster profile. A status entry agrees with
-//! the listing on both markers.
+//! a history that declares its failure and whether it is a cluster profile. A status entry that is an
+//! object agrees with the listing on its `failing_history` and `history` markers; the cluster flag
+//! is the listing's alone.
 
-use crate::json::{Object, Text, Value};
+use crate::json::{MAX_INTEGER_DIGITS, Object, Text, Value};
 use crate::text::text;
 
 use super::evidence::Evidence;
 use super::rows::is_decimal;
-use super::values::{cut, fault, held, member, object, string};
+use super::values::{cut, fault, held, member, object, shown, string};
 use super::{INVALID, Verdict};
 
+/// What a listing line holds at `fails`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fails<'a> {
+    /// The line holds no `fails` member.
+    Absent,
+    /// The member is `null`: the profile declares no failure.
+    Null,
+    /// The fails line, which [`declaration`] parses.
+    Line(&'a Text),
+}
+
 /// The listing line of one swept profile.
+#[derive(Clone, Copy, Debug)]
 pub struct Line<'a> {
     pub class: &'a Text,
     pub cluster: bool,
-    pub fails: Option<&'a Text>,
-    /// Whether the line holds a `fails` member, `null` included.
-    pub stated: bool,
+    pub fails: Fails<'a>,
 }
 
 /// The failure a history's listing line declares.
@@ -28,29 +39,37 @@ pub enum Declared {
     Unsuccessful(Text),
 }
 
+/// What the listing says of one swept profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kinds {
+    /// Whether the profile is a history whose listing line declares a failure. It says nothing of
+    /// how a run of the profile ended.
     pub failing: bool,
+    /// The listing line's `cluster` flag.
     pub cluster: bool,
 }
 
 /// # Errors
 ///
 /// `listing_line` returns `INVALID` unless the run record's listing holds for `profile` an object with a
-/// string `class`, a boolean `cluster` and a `fails` that is `null` or a string.
+/// string `class`, a boolean `cluster` and a `fails` that is absent, `null` or a string.
 pub fn listing_line<'a>(evidence: &'a Evidence, profile: &str) -> Result<Line<'a>, Verdict> {
     let line = member(held(evidence.run(), "listing"), profile);
-    let fails = member(line, "fails");
-    match (string(member(line, "class")), member(line, "cluster")) {
-        (Some(class), Value::Bool(cluster)) if *fails == Value::Null || string(fails).is_some() => {
-            let stated = object(line).is_some_and(|line| line.get("fails").is_some());
-            Ok(Line {
-                class,
-                cluster: *cluster,
-                fails: string(fails),
-                stated,
-            })
-        }
+    let fails = match object(line).and_then(|line| line.get("fails")) {
+        None => Some(Fails::Absent),
+        Some(Value::Null) => Some(Fails::Null),
+        Some(fails) => string(fails).map(Fails::Line),
+    };
+    match (
+        string(member(line, "class")),
+        member(line, "cluster"),
+        fails,
+    ) {
+        (Some(class), Value::Bool(cluster), Some(fails)) => Ok(Line {
+            class,
+            cluster: *cluster,
+            fails,
+        }),
         _ => {
             let rule = "run.json records no listing line for the swept profile ";
             Err(Verdict::new(INVALID, text!(rule, profile)))
@@ -59,19 +78,21 @@ pub fn listing_line<'a>(evidence: &'a Evidence, profile: &str) -> Result<Line<'a
 }
 
 /// `declaration` parses the profile's `fails` line: `violation <code> <rule>` with a code of 1 through
-/// 255 in decimal digits that begin with 1 to 9, or `unsuccessful <witness>`.
+/// 255 in decimal digits that begin with 1 to 9, or `unsuccessful <witness>`. A line whose `fails` is
+/// `null` declares none.
 ///
 /// # Errors
 ///
-/// `declaration` returns `INVALID` for a `fails` line on a profile whose class is not `history`, for a
-/// line in neither form, and as a judge fault for a listing line without a `fails` member.
+/// `declaration` returns the verdict of [`listing_line`], and `INVALID` for a `fails` line on a profile
+/// whose class is not `history` and for a line in neither form. Two inputs give the `INVALID` verdict of
+/// a judge fault: a listing line without a `fails` member, and a history's `violation` whose code is
+/// decimal digits past [`MAX_INTEGER_DIGITS`], whatever follows the code.
 pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared>, Verdict> {
     let line = listing_line(evidence, profile)?;
-    if !line.stated {
-        return Err(fault("a listing line holds no fails member"));
-    }
-    let Some(fails) = line.fails else {
-        return Ok(None);
+    let fails = match line.fails {
+        Fails::Absent => return Err(fault("a listing line holds no fails member")),
+        Fails::Null => return Ok(None),
+        Fails::Line(fails) => fails,
     };
     let (word, rest) = fails.partition(b' ');
     let (code, rule) = rest.partition(b' ');
@@ -82,6 +103,11 @@ pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared
         return Err(Verdict::new(INVALID, detail));
     }
     let code = code.to_str().filter(|code| is_decimal(code));
+    if word == "violation" && code.is_some_and(|code| code.len() > MAX_INTEGER_DIGITS) {
+        return Err(fault(
+            "a violation code of more digits than an integer holds",
+        ));
+    }
     let code = code
         .and_then(|code| code.parse::<u8>().ok())
         .filter(|&code| code > 0);
@@ -91,13 +117,13 @@ pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared
         }
         _ if word == "unsuccessful" && !rest.is_empty() => Ok(Some(Declared::Unsuccessful(rest))),
         _ => {
-            let shown = cut(fails, 200).repr();
+            let quoted = cut(fails, 200).repr();
             let forms = ", which is neither `violation <code> <rule>` nor `unsuccessful <witness>`";
             let detail = text!(
                 "the listing declares ",
                 profile,
                 "'s failure as ",
-                shown,
+                quoted,
                 forms
             );
             Err(Verdict::new(INVALID, detail))
@@ -105,23 +131,28 @@ pub fn declaration(evidence: &Evidence, profile: &str) -> Result<Option<Declared
     }
 }
 
-/// A status entry that leaves `failing_history` out marks it false, and one that leaves `history` out
-/// takes the listing's class.
+/// `kinds` gives the listing's two markers for `profile`. Where the status holds an object for the
+/// profile, its markers agree with the listing: an entry that leaves `failing_history` out marks it
+/// false, and one that leaves `history` out takes the listing's class. A status that holds no entry for
+/// the profile, or one that is no object, is compared with nothing.
 ///
 /// # Errors
 ///
-/// `kinds` returns the verdict of [`listing_line`] or [`declaration`], and `INVALID` for a status entry
-/// whose `failing_history` or `history` marker is not a boolean or contradicts the listing.
+/// `kinds` returns the verdict of [`listing_line`] or [`declaration`], then the `INVALID` verdict of a
+/// judge fault for a status whose `profiles` is no object, then `INVALID` for an object entry whose
+/// `failing_history` or `history` marker is not a boolean or contradicts the listing.
 pub fn kinds(evidence: &Evidence, status: &Object, profile: &str) -> Result<Kinds, Verdict> {
     let line = listing_line(evidence, profile)?;
     let failing = declaration(evidence, profile)?.is_some();
     let history = *line.class == "history";
-    if let Some(entry) = object(member(held(status, "profiles"), profile)) {
+    let entries = object(held(status, "profiles"))
+        .ok_or_else(|| fault("the status holds no profiles object"))?;
+    if let Some(entry) = object(held(entries, profile)) {
         let agrees = |key: &str, listed: bool, absent: bool| match entry.get(key) {
             None => absent == listed,
             Some(marker) => *marker == Value::Bool(listed),
         };
-        let marked = |key: &str| super::values::shown(held(entry, key));
+        let marked = |key: &str| shown(held(entry, key));
         if !agrees("failing_history", failing, false) {
             let declares = if failing { "declares" } else { "declares no" };
             let detail = text!(
