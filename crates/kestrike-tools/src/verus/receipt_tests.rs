@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::fs;
-#[cfg(target_os = "linux")]
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
@@ -863,4 +862,148 @@ fn committed_lists_the_declaration_the_inventory_and_the_scanned_sources() {
             .stderr
             .starts_with("judge-verus: unreadable {top}/verification/verus/expected.json: ")
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_evidence_file_under_a_write_lease_is_bound_once_its_holder_releases_it() {
+    use std::os::fd::AsRawFd;
+    let placed = placed(row("credit-complete-run"));
+    let earlier = placed.evidence().join("report.json");
+    fs::write(&earlier, "an earlier report\n").expect("written");
+    let held = fs::File::open(&earlier).expect("the report opens");
+    let fd = held.as_raw_fd();
+    // SAFETY: `held` keeps `fd` open through both `fcntl` calls.
+    unsafe {
+        assert_eq!(libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK), 0);
+        assert_eq!(libc::fcntl(fd, libc::F_SETOWN, 0), 0);
+    }
+    let Derived { report, receipt } = std::thread::scope(|scope| {
+        let deriving = scope.spawn(|| derived(&placed, &Environ::new()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // SAFETY: `held` keeps `fd` open through this `fcntl` call.
+        while unsafe { libc::fcntl(fd, libc::F_GETLEASE) } == libc::F_WRLCK {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // SAFETY: `held` keeps `fd` open through this `fcntl` call.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_UNLCK) },
+            0
+        );
+        deriving.join().expect("the derivation returns")
+    });
+    drop(held);
+    let inputs = members(at(members(&receipt), "inputs"));
+    assert_eq!(
+        utf8(at(inputs, "report.json")),
+        hexdigest(b"an earlier report\n")
+    );
+    assert_eq!(json::line(at(members(&report), "credited")), "true");
+}
+
+#[test]
+fn a_refused_run_with_a_looping_package_source_ends_with_the_loop_s_error() {
+    let revision = || Value::String(Text::from("r"));
+    let control = placed(row("exit-124"));
+    let derived = derive(
+        &control.top(),
+        &control.evidence(),
+        revision(),
+        &Environ::new(),
+    )
+    .expect("the refused run derives");
+    assert_eq!(
+        json::line(at(members(&derived.report), "credited")),
+        "false"
+    );
+    let looping = placed(row("exit-124"));
+    let link = looping.top().join("verification/verus/src/loop.rs");
+    std::os::unix::fs::symlink("loop.rs", &link).expect("the link is made");
+    let ended = derive(
+        &looping.top(),
+        &looping.evidence(),
+        revision(),
+        &Environ::new(),
+    );
+    assert!(matches!(ended, Err(Error::Runtime(_))), "{:?}", ended.err());
+}
+
+#[test]
+fn only_a_document_s_nesting_refusal_reads_as_malformed_evidence() {
+    let (top, evidence) = (Path::new("/t"), Path::new("/e"));
+    let sentence = format!(" nests deeper than {} levels", super::NESTING);
+    for document in [
+        "/t/verification/verus/expected.json",
+        "/t/verification/verus/inventory.json",
+        "/e/identity.json",
+    ] {
+        let judged = Err(Error::Runtime(format!("{document}{sentence}")));
+        let outcome = super::outcome(top, evidence, judged).expect("a report's outcome");
+        let reason = outcome.reason.expect("a reason");
+        assert!(reason.starts_with("malformed evidence: "), "{reason}");
+    }
+    for words in [
+        format!("a link loop at /t/src/x{sentence}"),
+        format!("{} at byte 7 of a loop", json::DEPTH_REASON),
+    ] {
+        let judged = Err(Error::Runtime(words.clone()));
+        let passed = super::outcome(top, evidence, judged);
+        assert!(matches!(passed, Err(Error::Runtime(_))), "{words}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+const MASKED_TOP: &str = "KESTRIKE_VERUS_MASKED_CASE_TOP";
+
+/// With `MASKED_TOP` set, the test process runs `judge` under the file creation mask 0o777 (0o077
+/// for the control) and exits with `command`'s return value plus 40.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_written_report_that_does_not_open_ends_judge_with_exit_2_and_no_receipt() {
+    if let Some(top) = std::env::var_os(MASKED_TOP) {
+        let mask = if std::env::var_os("KESTRIKE_VERUS_MASKED_CASE_CONTROL").is_some() {
+            0o077
+        } else {
+            0o777
+        };
+        // SAFETY: `umask` changes only the child process's mask. The child exits through
+        // `std::process::exit`.
+        unsafe { libc::umask(mask) };
+        let args = ["judge", "--evidence", ".", "--revision", "r"].map(OsString::from);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = command(Path::new(&top), &args, &Environ::new(), &mut out, &mut err);
+        std::process::exit(i32::from(exit) + 40);
+    }
+    let role = |placed: &Placed, control: bool| {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args([
+                "--exact",
+                "verus::receipt::tests::a_written_report_that_does_not_open_ends_judge_with_exit_2_and_no_receipt",
+                "--test-threads=1",
+            ])
+            .env(MASKED_TOP, placed.top())
+            .current_dir(placed.evidence())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if control {
+            command.env("KESTRIKE_VERUS_MASKED_CASE_CONTROL", "1");
+        }
+        command.status().expect("the role starts").code()
+    };
+    let control = placed(row("credit-complete-run"));
+    assert_eq!(role(&control, true), Some(40));
+    assert!(document(&control, "receipt.json").is_some());
+    let masked = placed(row("credit-complete-run"));
+    let code = role(&masked, false);
+    let report = masked.evidence().join("report.json");
+    if fs::File::open(&report).is_ok() {
+        assert_eq!(code, Some(40));
+        return;
+    }
+    assert_eq!(code, Some(42));
+    assert!(report.exists() && document(&masked, "receipt.json").is_none());
 }

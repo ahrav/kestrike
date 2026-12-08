@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use super::declaration::NESTING;
 use super::inventory::{
-    DECLARATION, Document, INVENTORY, encodable_sources, os, read_document, scanned_sources,
-    spelled_sources,
+    DECLARATION, Document, INVENTORY, encodable_sources, leased, os, read_document,
+    scanned_sources, spelled_sources,
 };
 use super::judgment::{Judged, judge_held};
 use crate::environ::{self, Environ};
@@ -167,13 +167,17 @@ fn relative(path: &Text, base: &Text) -> Option<Text> {
 /// `inputs` propagates evidence-file open and read errors and a failed resolution of `top`. When
 /// `credited` is true it also propagates read errors of the files of [`BOUND`] and the committed
 /// files, the errors of [`read_document`] and [`scanned_sources`], and returns [`Error::Value`] for a
-/// spelled path outside `top`.
+/// spelled path outside `top`. When `credited` is false it returns the [`Error::Runtime`] of [`os`] for
+/// a committed path's resolution.
 fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> {
     let mut digests = Object::new();
     for name in EVIDENCE {
         let path = under(evidence, name);
-        let opened = open_regular(&path).map_err(named)?;
-        if let Opened::File(mut file) = opened {
+        let opened = match open_regular(&path) {
+            Err(error) if error.error().raw_os_error() == Some(libc::EWOULDBLOCK) => leased(&path),
+            other => other,
+        };
+        if let Opened::File(mut file) = opened.map_err(named)? {
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes)
                 .map_err(|error| named(PathError::new(&path, error)))?;
@@ -204,11 +208,12 @@ fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> 
             }
             continue;
         };
-        if !credited
-            && !resolve_spelled_text(&spelled)
-                .is_ok_and(|resolved| relative(&resolved, &root).is_some())
-        {
-            continue;
+        if !credited {
+            match resolve_spelled_text(&spelled).map_err(os) {
+                Ok(resolved) if relative(&resolved, &root).is_some() => {}
+                Err(error @ Error::Runtime(_)) => return Err(error),
+                _ => continue,
+            }
         }
         match fs::read(&path) {
             Ok(bytes) => digests.insert(name, text(&hexdigest(&bytes))),
@@ -268,14 +273,31 @@ fn refused(code: u8, reason: String, completion: &'static str) -> Outcome {
 
 /// `outcome` turns the judgment's result into the report's outcome: a refusal by its code, reason
 /// and completion; an operating-system error or a missing key as a tool failure `unreadable evidence:
-/// <words>`; and a document nested past [`NESTING`] levels as a tool failure `malformed evidence:
-/// <words>`.
+/// <words>`; and, as a tool failure `malformed evidence: <words>`, an `Error::Runtime` whose words are
+/// the nesting refusal of the declaration, the inventory or `identity.json` past [`NESTING`] levels, or
+/// [`json::DEPTH_REASON`] followed by ` at byte ` and zero or more ASCII digits.
 ///
 /// # Errors
 ///
 /// `outcome` returns every other error of the judgment.
-fn outcome(judged: Result<Judged, Error>) -> Result<Outcome, Error> {
-    let nested = format!(" nests deeper than {NESTING} levels");
+fn outcome(top: &Path, evidence: &Path, judged: Result<Judged, Error>) -> Result<Outcome, Error> {
+    let documents = [
+        top.join(DECLARATION),
+        top.join(INVENTORY),
+        under(evidence, "identity.json"),
+    ];
+    let nested = |words: &str| {
+        documents.iter().any(|path| {
+            let path = Text::from_os(path.as_os_str());
+            words == format!("{path} nests deeper than {NESTING} levels")
+        })
+    };
+    let deep = |words: &str| {
+        words
+            .strip_prefix(json::DEPTH_REASON)
+            .and_then(|rest| rest.strip_prefix(" at byte "))
+            .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+    };
     Ok(match judged {
         Ok(judged) => Outcome {
             code: 0,
@@ -293,15 +315,11 @@ fn outcome(judged: Result<Judged, Error>) -> Result<Outcome, Error> {
             format!("unreadable evidence: {error}"),
             "tool failure",
         ),
-        Err(Error::Runtime(words))
-            if words.ends_with(&nested) || words.starts_with(json::DEPTH_REASON) =>
-        {
-            refused(
-                Code::ToolFailure.exit(),
-                format!("malformed evidence: {words}"),
-                "tool failure",
-            )
-        }
+        Err(Error::Runtime(words)) if nested(&words) || deep(&words) => refused(
+            Code::ToolFailure.exit(),
+            format!("malformed evidence: {words}"),
+            "tool failure",
+        ),
         Err(error) => return Err(error),
     })
 }
@@ -350,7 +368,7 @@ fn derived(
         }
         Err(error) => (None, Err(error)),
     };
-    let outcome = outcome(judged)?;
+    let outcome = outcome(top, &evidence, judged)?;
     let credited = outcome.code == 0;
     let reason = outcome.reason.as_deref().map_or(Value::Null, text);
     let items = outcome.judged.as_ref().map_or(&[][..], Judged::items);
@@ -463,8 +481,8 @@ fn write(path: &Path, text: &str) -> Result<(), Error> {
 ///
 /// # Errors
 ///
-/// `judged` returns the errors of [`revision_of`] and [`derive`] and a tool failure for a document the
-/// writer refuses.
+/// `judged` returns the errors of [`revision_of`] and [`derive`], a tool failure for a document the
+/// writer refuses, and [`Error::Os`] where the written `report.json` does not open for reading.
 #[cfg(target_os = "linux")]
 pub fn judged(
     top: &Path,
@@ -486,7 +504,9 @@ pub fn judged(
     let evidence = pure(evidence);
     let mut written = json::indented_by_nonfinite(&report, 2);
     written.push('\n');
-    write(&under(&evidence, "report.json"), &written)?;
+    let report_path = under(&evidence, "report.json");
+    write(&report_path, &written)?;
+    File::open(&report_path).map_err(|error| named(PathError::new(&report_path, error)))?;
     if let Value::Object(receipt) = &mut receipt
         && let Some(Value::Object(inputs)) = receipt.get_mut("inputs")
     {

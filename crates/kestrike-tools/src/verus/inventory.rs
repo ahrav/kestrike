@@ -609,7 +609,7 @@ fn spelled_os(source: &Source, error: &io::Error) -> Error {
 /// # Errors
 ///
 /// `leased` returns the first error of [`open_regular`] other than `EWOULDBLOCK`.
-fn leased(path: &Path) -> Result<Opened, crate::ownership::PathError> {
+pub(super) fn leased(path: &Path) -> Result<Opened, crate::ownership::PathError> {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(10));
         match open_regular(path) {
