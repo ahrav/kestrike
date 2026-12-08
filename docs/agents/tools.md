@@ -361,8 +361,9 @@ states its rule and the two kinds of change that get no run.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
-`scripts/reproduce-test.py` and its self-test stay unchanged until the change that cuts the script's
-command (issue #1869), and a new starter starts the tool `reproduce-test`.
+`scripts/reproduce-test.py` stays unchanged until the change that cuts the script's
+command (issue #1869), and a new starter starts the tool `reproduce-test`. Its self-test left `main`
+ahead of it, as the entry of 2026-12-08 on that self-test in `docs/DECISIONS.md` states.
 
 ## Rules held twice
 
