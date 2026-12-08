@@ -1,6 +1,7 @@
 //! A receipt names the judged row, the command, the digest of each evidence file the judge read, the
-//! judge's digest, the rows' digests and the verdict. It goes into a directory under `chaos/receipts/`
-//! of the judge's own tree, reached through no link.
+//! judge's digest, the rows' digests and the verdict. It goes into a directory under the resolved
+//! `chaos/receipts/` of the judge's own tree. The parent of the normalized receipt path must match its
+//! resolved path.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -131,11 +132,22 @@ pub struct Refused {
     pub words: Text,
 }
 
+/// `class_of` supplies the error class that a refusal line prints for a failed system call.
+pub(super) fn class_of(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::AlreadyExists => "FileExistsError",
+        io::ErrorKind::NotFound => "FileNotFoundError",
+        io::ErrorKind::PermissionDenied => "PermissionError",
+        io::ErrorKind::BrokenPipe => "BrokenPipeError",
+        _ => "OSError",
+    }
+}
+
 impl From<io::Error> for Refused {
     fn from(error: io::Error) -> Self {
         let words = Text::from(error.to_string());
         Self {
-            class: "OSError",
+            class: class_of(&error),
             words,
         }
     }
@@ -148,9 +160,9 @@ impl From<io::Error> for Refused {
 /// # Errors
 ///
 /// `receipt_directory` returns `ValueError` with its sentence for a path through a link or outside a
-/// directory under `chaos/receipts/`, and `OSError` for a failed open. A component below
-/// `chaos/receipts` opens through the entry of the directory above it under `/proc/thread-self/fd`,
-/// so the open fails with `ENOENT` if that entry is missing.
+/// directory under `chaos/receipts/`, and the class [`class_of`] gives a failed system call. A
+/// component below `chaos/receipts` opens through the entry of the directory above it under
+/// `/proc/thread-self/fd`, so the open fails with `ENOENT` if that entry is missing.
 pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Refused> {
     let linked = || Refused {
         class: "ValueError",
@@ -162,10 +174,7 @@ pub fn receipt_directory(top: &Path, path: &Text) -> Result<(File, OsString), Re
     let (parent, name) = split(&target);
     let base = top.join("chaos").join("receipts");
     let resolved = realpath(Path::new(&OsString::from_vec(parent.clone())))?;
-    let through_link = base
-        .symlink_metadata()
-        .is_ok_and(|status| status.is_symlink());
-    if name.is_empty() || resolved.as_os_str().as_bytes() != parent || through_link {
+    if name.is_empty() || resolved.as_os_str().as_bytes() != parent || base.is_symlink() {
         return Err(linked());
     }
     let root = realpath(&base)?;

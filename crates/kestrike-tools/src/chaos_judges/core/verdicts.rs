@@ -14,10 +14,11 @@ use super::rows::{distinct, minimum, minimum_under, scenario_profiles};
 use super::values::{count, cut, fault, held, member, named, object, string};
 use super::{INVALID, Verdict, identity};
 
-/// The totals keys that give a sweep its exit 1 in every judge family.
+/// The totals keys that [`trusted`] refuses whenever one is present. A sweep exits 1 for each of them
+/// and for `no_window`, which the ordering family checks itself.
 pub const SWEEP_FLAGS: [&str; 3] = ["alarm", "no_pass", "unreached"];
 
-fn invalid(detail: Text) -> Verdict {
+fn invalid(detail: impl Into<Text>) -> Verdict {
     Verdict::new(INVALID, detail)
 }
 
@@ -25,20 +26,22 @@ fn entries(status: &Object) -> Result<&Object, Verdict> {
     object(held(status, "profiles")).ok_or_else(|| fault("the status lost its profiles"))
 }
 
-/// The suspect keys of `entry` whose class is not `violation`, in code point order.
-fn ended(entry: &Value) -> Result<Vec<&Text>, Verdict> {
+/// The smallest suspect key of `entry`, in code point order, whose class is not `violation`.
+fn ended(entry: &Value) -> Result<Option<&Text>, Verdict> {
     let keys = object(member(entry, "suspect_keys"))
         .ok_or_else(|| fault("a status entry lost its suspect_keys"))?;
     let other = |key: &&Text| identity(key).0 != "violation";
-    let mut ended: Vec<&Text> = keys.iter().map(|(key, _)| key).filter(other).collect();
-    ended.sort();
-    Ok(ended)
+    Ok(keys.iter().map(|(key, _)| key).filter(other).min())
 }
 
 /// `trusted` gives the status of a run whose records a verdict can rest on: they agree
 /// ([`recorded`]), the totals carry none of [`SWEEP_FLAGS`] whatever its value, the sweep exited 0, a
 /// control run swept its defect with runs, a replay, no miss and suspects of class violation alone, and
 /// every entry counts zero missed runs.
+///
+/// The run record of `evidence` has passed [`Evidence::check`] for `scenario`, as
+/// [`super::judge::judge`] checks it ahead of a family's decision. A family that judges under another
+/// run record calls `check` on the original record first.
 ///
 /// # Errors
 ///
@@ -88,9 +91,9 @@ pub fn trusted(scenario: &Object, evidence: &mut Evidence) -> Result<Object, Ver
                 "the control {defect} has {runs} runs, {replays} replays and {missed} missed; a valid \
                  control run has runs, a replay and no miss"
             );
-            return Err(Verdict::new(INVALID, detail));
+            return Err(invalid(detail));
         }
-        if let Some(first) = ended(entry)?.first() {
+        if let Some(first) = ended(entry)? {
             let class = cut(&identity(first).0, 120).repr();
             let rule = ": a run or replay of it ended other than by its own exit, so it is no replay \
                         of the control";
@@ -152,14 +155,14 @@ pub fn witnessed(
             let detail = format!(
                 "minimum unmet: {profile} has {got} runs under {field}, and the row requires {need}"
             );
-            return Err(Verdict::new(INVALID, detail));
+            return Err(invalid(detail));
         }
         let replays = count(entry, "replays", &what)?;
         if replays == 0 {
             let rule = " has no replay, so no run of it was shown to replay in a fresh process";
             return Err(invalid(text!(profile, rule)));
         }
-        if let Some(first) = ended(entry)?.first() {
+        if let Some(first) = ended(entry)? {
             let head = " has a suspect of another class than violation: ";
             return Err(invalid(text!(profile, head, cut(first, 200))));
         }
@@ -213,7 +216,7 @@ pub fn reached(
     if clusters.is_empty() {
         let detail = "the row's reach names coverage events and no profile of the scenario is a \
                       cluster profile";
-        return Err(Verdict::new(INVALID, detail));
+        return Err(invalid(detail));
     }
     let entries = entries(status)?;
     for event in &events {
@@ -251,6 +254,8 @@ pub fn reached(
 /// [`witnessed`] and [`reached`], and where the root holds controls or its controls totals record runs,
 /// their runs and at least one caught run. The status counts control runs for the whole root.
 ///
+/// `status` is the status [`trusted`] returned for the same `evidence` and `scenario`.
+///
 /// # Errors
 ///
 /// `held_run` returns the verdict of [`witnessed`] or [`reached`], or `INVALID` for controls without runs
@@ -270,14 +275,14 @@ pub fn held_run(scenario: &Object, evidence: &Evidence, status: &Object) -> Resu
         if controls == 0 {
             let detail =
                 "the root holds controls of the scenario's profiles and controls.runs is 0";
-            return Err(Verdict::new(INVALID, detail));
+            return Err(invalid(detail));
         }
         if caught == 0 {
             let detail = format!(
                 "the root's {controls} control runs caught none, so no check of this build was shown to \
                  fail on a planted defect"
             );
-            return Err(Verdict::new(INVALID, detail));
+            return Err(invalid(detail));
         }
         parts.push(Text::from(format!(
             "{controls} control runs, {caught} caught"
@@ -306,10 +311,16 @@ pub fn held_run(scenario: &Object, evidence: &Evidence, status: &Object) -> Resu
     Ok(text!("valid: ", Text::join("; ", &parts)))
 }
 
+/// `validity` checks the run record of `evidence` against `scenario` ([`Evidence::check`]) ahead of
+/// [`trusted`] and [`held_run`], so a call outside a judge's run rests on a checked record too.
+///
 /// # Errors
 ///
-/// `validity` returns the verdict of [`trusted`] or of [`held_run`].
+/// `validity` returns `INCOMPLETE` when the first failing rule in [`Evidence::check`] finds that the
+/// run lacks a completion mark, was stopped, or has a sweep exit that `recorded_exit` classifies as
+/// incomplete. A run that fails another rule gets that rule's verdict.
 pub fn validity(scenario: &Object, evidence: &mut Evidence) -> Result<Text, Verdict> {
+    evidence.check(scenario)?;
     let status = trusted(scenario, evidence)?;
     held_run(scenario, evidence, &status)
 }

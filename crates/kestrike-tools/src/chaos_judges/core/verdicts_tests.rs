@@ -1,7 +1,7 @@
-use super::super::INVALID;
-use super::super::evidence_support::{CONTROL, merged, object, scenario, sweep, told};
-use super::{held_run, reached, trusted, validity, witnessed};
-use crate::json::Object;
+use super::super::evidence_support::{CONTROL, Run, merged, object, scenario, sweep, told};
+use super::super::{INCOMPLETE, INVALID};
+use super::{SWEEP_FLAGS, held_run, reached, trusted, validity, witnessed};
+use crate::json::{Object, Value};
 
 fn judged(record: &str, status: &str) -> Result<String, String> {
     let profiles = object(record).get("profiles").cloned();
@@ -63,6 +63,16 @@ fn the_totals_carry_no_verdict_flag_and_the_sweep_exited_0() {
         flagged,
         Err(r#"the totals carry {"alarm": "1 control runs were missed"}"#.to_owned())
     );
+    for flag in SWEEP_FLAGS {
+        let run = Run::new("r-one");
+        let mut status = run.status();
+        status.insert(flag, Value::Null);
+        run.fill(&status, &run.history("alpha", 8), "", r#"{"findings": []}"#);
+        let mut evidence = run.opened(&run.record());
+        let refused = validity(&scenario(), &mut evidence).expect_err("a null flag");
+        let carried = format!(r#"the totals carry {{"{flag}": null}}"#);
+        assert_eq!(told(&refused), (INVALID, carried));
+    }
 }
 
 #[test]
@@ -109,6 +119,25 @@ fn a_control_run_swept_its_defect_with_runs_a_replay_no_miss_and_violations_alon
     let sentence = "the control d-one has a suspect of class 'limit': a run or replay of it ended other than \
                     by its own exit, so it is no replay of the control";
     assert_eq!(ended, Err(sentence.to_owned()));
+    let class = format!("\u{e9}{}d", "c".repeat(119));
+    let long = control(
+        "{}",
+        &format!(
+            r#"{{"profiles": {{"d-one": {{"suspects": 1, "suspect_keys": {{"{class}: wall": 1}}}}}}}}"#
+        ),
+    );
+    let cut = format!(
+        "the control d-one has a suspect of class '\u{e9}{}': ",
+        "c".repeat(119)
+    );
+    assert!(long.expect_err("a long class").starts_with(&cut));
+    let violations = r#"{"suspects": 1, "suspect_keys": {"violation: z": 1}}"#;
+    let violated = control(
+        "{}",
+        &format!(r#"{{"profiles": {{"alpha": {violations}, "d-one": {violations}}}}}"#),
+    );
+    assert_eq!(violated, control("{}", "{}"));
+    assert!(violated.is_ok());
 }
 
 #[test]
@@ -164,16 +193,23 @@ fn each_profile_meets_the_minimum_of_its_kind_with_a_replay_and_violations_alone
         r#"{"profiles": {"alpha": {"covered": 8, "replays": 1, "suspect_keys": {"violation: z": 1, "limit: b": 1, "limit: a": 2}}}}"#,
     );
     let other = witnessed(&scenario(), &evidence, &status).expect_err("another class");
-    assert_eq!(
-        told(&other).1,
-        "alpha has a suspect of another class than violation: limit: a"
+    let sentence = "alpha has a suspect of another class than violation: limit: a";
+    assert_eq!(told(&other), (INVALID, sentence.to_owned()));
+    let key = format!("limit: \u{e9}{}z", "k".repeat(192));
+    let long = format!(
+        r#"{{"profiles": {{"alpha": {{"covered": 8, "replays": 1, "suspect_keys": {{"{key}": 1}}}}}}}}"#
     );
+    let other = witnessed(&scenario(), &evidence, &object(&long)).expect_err("a long key");
+    let cut = format!(
+        "{}limit: \u{e9}{}",
+        &sentence[..sentence.len() - 8],
+        "k".repeat(192)
+    );
+    assert_eq!(told(&other), (INVALID, cut));
     let absent =
         witnessed(&scenario(), &evidence, &object(r#"{"profiles": {}}"#)).expect_err("no entry");
-    assert_eq!(
-        told(&absent).1,
-        "the status holds no entry for the scenario's profile alpha"
-    );
+    let sentence = "the status holds no entry for the scenario's profile alpha";
+    assert_eq!(told(&absent), (INVALID, sentence.to_owned()));
 }
 
 fn reach_of(row: &str, status: &str) -> Result<Vec<String>, String> {
@@ -183,12 +219,26 @@ fn reach_of(row: &str, status: &str) -> Result<Vec<String>, String> {
     let parts = reached(&row, &evidence, &status);
     parts
         .map(|parts| parts.iter().map(ToString::to_string).collect())
-        .map_err(|verdict| told(&verdict).1)
+        .map_err(|verdict| {
+            let (code, detail) = told(&verdict);
+            assert_eq!(code, INVALID, "{detail}");
+            detail
+        })
 }
 
 #[test]
 fn a_faulted_row_names_a_reach_event_and_each_cluster_profile_meets_each_minimum() {
     assert_eq!(reach_of("{}", "{}"), Ok(Vec::new()));
+    assert_eq!(reach_of(r#"{"reach": null}"#, "{}"), Ok(Vec::new()));
+    let (_run, evidence) = sweep("{}", "{}", &[]);
+    let mut null = scenario();
+    null.insert("reach", Value::Null);
+    let refused = reached(&null, &evidence, &object(r#"{"profiles": {"alpha": {}}}"#));
+    let sentence = "s-one: reach is no object or fault names no kind";
+    assert_eq!(
+        refused.map_err(|verdict| told(&verdict)),
+        Err((INVALID, sentence.to_owned()))
+    );
     assert_eq!(
         reach_of(r#"{"reach": {"text": "words"}}"#, "{}"),
         Ok(Vec::new())
@@ -248,9 +298,11 @@ fn a_root_with_controls_has_control_runs_and_a_caught_one() {
         let (run, evidence) = sweep("{}", "{}", &[]);
         let status = merged(&run.status(), &object(status));
         let detail = held_run(&scenario(), &evidence, &status);
-        detail
-            .map(|detail| detail.to_string())
-            .map_err(|verdict| told(&verdict).1)
+        detail.map(|detail| detail.to_string()).map_err(|verdict| {
+            let (code, detail) = told(&verdict);
+            assert_eq!(code, INVALID, "{detail}");
+            detail
+        })
     };
     let entry = r#""profiles": {"gamma": {"control": true}}"#;
     let counted = held(r#"{"controls": {"runs": 5, "caught": 2}}"#);
@@ -275,4 +327,32 @@ fn trusted_returns_the_status_that_recorded_gave() {
         trusted(&scenario(), &mut evidence).map_err(|v| told(&v)),
         Ok(run.status())
     );
+    let (_run, mut stopped) = sweep(r#"{"complete": false}"#, "{}", &[]);
+    let unfinished = validity(&scenario(), &mut stopped).expect_err("an unfinished run");
+    assert_eq!(unfinished.code(), INCOMPLETE);
+    let build = format!(r#"{{"root_build": "{}"}}"#, "b".repeat(64));
+    let sentence = format!(
+        "the root names build '{}' and the archive's build is {}",
+        "b".repeat(64),
+        "a".repeat(64)
+    );
+    assert_eq!(judged(&build, "{}"), Err(sentence));
+    let fault = r#"{"fault": {"kind": "link-faults"}, "reach": {"faults": 2}}"#;
+    let row = merged(&scenario(), &object(fault));
+    let record = format!(
+        r#"{{"scenario_row": "{}"}}"#,
+        super::super::row_digest(&row)
+    );
+    let reach = |runs: u64| {
+        let status = format!(
+            r#"{{"profiles": {{"alpha": {{"reached": {{"faults": {{"runs": {runs}, "total": 2}}}}}}}}}}"#
+        );
+        let (_run, mut evidence) = sweep(&record, &status, &[]);
+        let valid = validity(&row, &mut evidence);
+        valid.map(|detail| detail.to_string()).map_err(|v| told(&v))
+    };
+    let met = "valid: alpha 8 covered of 1 required, 1 replays; reached faults";
+    assert_eq!(reach(2), Ok(met.to_owned()));
+    let unmet = "reach unmet: 1 covered passes of alpha reached faults, and the row requires 2";
+    assert_eq!(reach(1), Err((INVALID, unmet.to_owned())));
 }

@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use super::super::evidence_support::{Run, object, scenario, told};
-use super::super::{BROKEN, Code, Evidence, HELD, INCOMPLETE, INVALID, Verdict};
+use super::super::{BROKEN, Code, Evidence, HELD, INCOMPLETE, INVALID, Verdict, row_digest, stamp};
 use super::{Family, Section, Start, judge, rows_of};
 use crate::json::{Object, Text, Value};
 
@@ -27,7 +27,7 @@ impl Tree {
         let scenario = crate::json::line(&Value::Object(scenario()));
         let ledger = format!(
             r#"{{"fences": [{{"id": "f-one"}}], "invariants": [{{"id": "i-one", "kind": "k"}}, {{"id": "i-two"}}],
-                "scenarios": [{scenario}, {{"id": "s-two", "invariants": 7}}]}}"#
+                "scenarios": [{{"id": null}}, {scenario}, {{"id": "s-two", "invariants": 7}}]}}"#
         );
         let tree = Self::new(&ledger);
         tree.run.write_record(&tree.run.record());
@@ -55,14 +55,17 @@ impl Tree {
     }
 
     fn started(&self, family: &mut dyn Family, args: &[OsString]) -> (u8, String, String) {
-        let start = Start {
-            top: &self.top,
-            tool: "the-judge",
-        };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let exit = judge(&start, args, family, &mut out, &mut err);
+        let exit = judge(&self.start(), args, family, &mut out, &mut err);
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the judge writes UTF-8");
         (exit, text(out), text(err))
+    }
+
+    fn start(&self) -> Start<'_> {
+        Start {
+            top: &self.top,
+            tool: "the-judge",
+        }
     }
 }
 
@@ -118,7 +121,7 @@ fn the_ledger_gives_the_judged_row_and_the_scenario_rows() {
     let tree = Tree::sound();
     let found = rows_of(&tree.top, Section::Invariants, &Text::from("i-one")).expect("the row");
     assert_eq!(found.0, object(r#"{"id": "i-one", "kind": "k"}"#));
-    assert_eq!(found.1.len(), 2);
+    assert_eq!(found.1.len(), 3);
     let absent =
         rows_of(&tree.top, Section::Scenarios, &Text::from("i-one")).expect_err("another section");
     assert_eq!(
@@ -143,13 +146,26 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
             "KeyError: 'id'",
         ),
         (
-            r#"{"invariants": {}, "scenarios": []}"#,
+            r#"{"invariants": {"id": "i-one"}, "scenarios": []}"#,
             "TypeError: a section is no list of rows",
         ),
         (
-            r#"{"invariants": [7], "scenarios": []}"#,
+            r#"{"invariants": [], "scenarios": "s"}"#,
+            "TypeError: a section is no list of rows",
+        ),
+        (
+            r#"{"fences": null, "invariants": [], "scenarios": []}"#,
+            "TypeError: a section is no list of rows",
+        ),
+        (
+            r#"{"invariants": [7, {}], "scenarios": []}"#,
             "TypeError: a row is no object",
         ),
+        (
+            r#"{"invariants": [{}, 7], "scenarios": []}"#,
+            "KeyError: 'id'",
+        ),
+        (r#"{"fences": [{}], "invariants": [7]}"#, "KeyError: 'id'"),
         (
             r#"{"invariants": [{"id": [7]}], "scenarios": []}"#,
             "TypeError: a row's id is a list or an object",
@@ -174,10 +190,8 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
     );
     let refused =
         rows_of(&shared.top, Section::Invariants, &Text::from("b")).expect_err("a shared id");
-    assert_eq!(
-        told(&refused).1,
-        "chaos/ledger.json gives the id 'a' to more than one row"
-    );
+    let sentence = "chaos/ledger.json gives the id 'a' to more than one row";
+    assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
     let numbers = Tree::new(
         r#"{"fences": [{"id": [1]}, {"id": true}], "invariants": [{"id": 1.0}, {"id": "b"}],
             "scenarios": [{"id": null}]}"#,
@@ -185,40 +199,94 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
     let refused =
         rows_of(&numbers.top, Section::Invariants, &Text::from("b")).expect_err("a shared id");
     let sentence = "chaos/ledger.json gives the id '1.0' to more than one row";
-    assert_eq!(told(&refused).1, sentence);
+    assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
     let single = Tree::new(
         r#"{"fences": [{"id": [1]}], "invariants": [{"id": 1.0}, {"id": "b"}],
             "scenarios": [{"id": null}]}"#,
     );
     assert!(rows_of(&single.top, Section::Invariants, &Text::from("b")).is_ok());
+    for (ledger, section) in [
+        (
+            r#"{"invariants": {}, "scenarios": []}"#,
+            Section::Invariants,
+        ),
+        (r#"{"invariants": [], "scenarios": ""}"#, Section::Scenarios),
+    ] {
+        let empty = Tree::new(ledger);
+        let absent = rows_of(&empty.top, section, &Text::from("i-one")).expect_err("no row");
+        let place = format!(
+            "no row 'i-one' under {} in chaos/ledger.json",
+            section.name()
+        );
+        assert_eq!(told(&absent), (INVALID, place), "{ledger}");
+    }
+    let fenceless =
+        Tree::new(r#"{"fences": {}, "invariants": [{"id": "b"}, {"id": NaN}], "scenarios": ""}"#);
+    assert!(rows_of(&fenceless.top, Section::Invariants, &Text::from("b")).is_ok());
+    let nans = Tree::new(
+        r#"{"fences": [{"id": NaN}, {"id": NaN}], "invariants": [{"id": "b"}, {"id": "nan"}],
+            "scenarios": []}"#,
+    );
+    let refused = rows_of(&nans.top, Section::Invariants, &Text::from("b")).expect_err("two NaN");
+    let sentence = "chaos/ledger.json gives the id 'nan' to more than one row";
+    assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
     let missing = Tree::new("{}");
     fs::remove_file(missing.top.join("chaos/ledger.json")).expect("the ledger leaves");
     let refused =
         rows_of(&missing.top, Section::Invariants, &Text::from("b")).expect_err("no ledger");
-    assert!(told(&refused).1.starts_with(&format!("{head}OSError: ")));
+    let class = format!("{head}FileNotFoundError: ");
+    assert!(told(&refused).1.starts_with(&class), "{refused:?}");
+    fs::create_dir(missing.top.join("chaos/ledger.json")).expect("a directory");
+    let refused =
+        rows_of(&missing.top, Section::Invariants, &Text::from("b")).expect_err("a directory");
+    let class = format!("{head}OSError: ");
+    assert!(told(&refused).1.starts_with(&class), "{refused:?}");
 }
 
 #[test]
-fn a_start_that_is_no_judgement_exits_2_with_one_line_and_decides_nothing() {
+fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
     let tree = Tree::sound();
     let mut family = Fixed::new(Section::Invariants, HELD, "d");
     let usage = "start the judge as the-judge <row-id> --evidence DIR [--receipt FILE]\n";
-    let starts: [&[&str]; 6] = [
-        &[],
-        &["i-one"],
-        &["--evidence", "x"],
-        &["i-one", "--evidence", "x", "--help"],
-        &["i-one", "i-two", "--evidence", "x"],
-        &["i-one", "--evid", "x"],
+    let starts: [(&[&str], &str); 6] = [
+        (&[], "the following arguments are required: row, --evidence"),
+        (
+            &["i-one"],
+            "the following arguments are required: --evidence",
+        ),
+        (
+            &["--evidence", "x"],
+            "the following arguments are required: row",
+        ),
+        (
+            &["i-one", "--evidence"],
+            "argument --evidence: expected one argument",
+        ),
+        (
+            &["i-one", "i-two", "--evidence", "x"],
+            "unrecognized arguments: i-two",
+        ),
+        (
+            &["i-one", "--evid", "x"],
+            "the following arguments are required: --evidence",
+        ),
     ];
-    for words in starts {
+    for (words, error) in starts {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        let lines = format!("the-judge: error: {error}\n{usage}");
         assert_eq!(
             tree.started(&mut family, &args),
-            (2, String::new(), usage.to_owned()),
+            (2, String::new(), lines),
             "{words:?}"
         );
     }
+    let help: Vec<OsString> = ["i-one", "--evidence", "x", "--help"]
+        .map(Into::into)
+        .into();
+    assert_eq!(
+        tree.started(&mut family, &help),
+        (2, String::new(), usage.to_owned())
+    );
     let outside = tree.top.join("chaos/runs.json");
     let args: Vec<OsString> = vec![
         "i-one".into(),
@@ -235,6 +303,22 @@ fn a_start_that_is_no_judgement_exits_2_with_one_line_and_decides_nothing() {
     );
     assert_eq!((exit, out.as_str(), err), (2, "", line));
     assert_eq!(family.decided, 0);
+    let exit = judge(
+        &tree.start(),
+        &args,
+        &mut family,
+        &mut Vec::new(),
+        &mut Closed,
+    );
+    assert_eq!((exit, family.decided), (2, 0));
+    let exit = judge(
+        &tree.start(),
+        &[],
+        &mut family,
+        &mut Vec::new(),
+        &mut Closed,
+    );
+    assert_eq!((exit, family.decided), (2, 0));
 }
 
 fn read_receipt(tree: &Tree, name: &str) -> Object {
@@ -250,6 +334,7 @@ fn read_receipt(tree: &Tree, name: &str) -> Object {
 #[test]
 fn a_decided_row_exits_with_its_code_prints_its_line_and_writes_its_receipt() {
     let tree = Tree::sound();
+    tree.run.write("extra.json", b"{}");
     let mut family = Fixed::new(
         Section::Invariants,
         BROKEN,
@@ -266,18 +351,40 @@ fn a_decided_row_exits_with_its_code_prints_its_line_and_writes_its_receipt() {
         Value::String(Text::from("the detail \u{e9}\u{2028}\u{1f600}"))
     );
     assert_eq!(member("outcome"), Value::String(Text::from("broken")));
-    assert_eq!(
-        member("evidence"),
-        Value::Object(tree.run.open().expect("opens").digests().expect("reads"))
+    let record = fs::read(tree.run.directory().join("run.json")).expect("the record");
+    let digests = format!(
+        r#"{{"extra.json": "{}", "run.json": "{}"}}"#,
+        crate::python::hexdigest(b"{}"),
+        crate::python::hexdigest(&record)
     );
-    let rows = member("rows");
-    assert_eq!(
-        super::super::values::object(&rows).map(Object::len),
-        Some(2)
+    assert_eq!(member("evidence"), Value::Object(object(&digests)));
+    let rows = format!(
+        r#"{{"i-one": "{}", "s-one": "{}"}}"#,
+        row_digest(&object(r#"{"id": "i-one", "kind": "k"}"#)),
+        row_digest(&scenario())
     );
+    assert_eq!(member("rows"), Value::Object(object(&rows)));
+    let run = receipt.get("run").expect("a run");
+    let of_run = |name: &str| super::super::values::member(run, name).clone();
+    assert_eq!(of_run("run_id"), Value::String(Text::from("r-one")));
+    let started = Value::String(Text::from("2026-11-20T22:58:00Z"));
+    assert_eq!(of_run("started"), started);
+    assert!(stamp(&of_run("judged")), "{run:?}");
+    let tool = format!("the-judge {}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(of_run("interpreter"), Value::String(Text::from(tool)));
     assert_eq!(family.decided, 1);
     let unreceipted = tree.judge(&mut family, "i-one", None);
     assert_eq!(unreceipted, (1, line.to_owned(), String::new()));
+    let mut args: Vec<OsString> = vec![
+        "i-one".into(),
+        "--evidence".into(),
+        tree.run.directory().into(),
+    ];
+    args.extend(["--receipt".into(), OsString::new()]);
+    let unnamed = tree.started(&mut family, &args);
+    assert_eq!(unnamed, (1, line.to_owned(), String::new()));
+    let files = fs::read_dir(tree.top.join("chaos/receipts/r-one")).expect("the receipts");
+    assert_eq!(files.count(), 1);
 }
 
 #[test]
@@ -285,7 +392,7 @@ fn a_family_s_scope_ends_every_detail_and_its_key_joins_a_receipt_that_is_not_in
     let tree = Tree::sound();
     let mut family = Fixed::new(Section::Scenarios, INCOMPLETE, "short");
     family.scope = Some("The scope.");
-    family.key = object(r#"{"figure": [1], "detail": "replaced"}"#);
+    family.key = object(r#"{"figure": [1], "detail": "replaced", "outcome": "held", "row": 7}"#);
     let (exit, out, _) = tree.judge(&mut family, "s-one", Some("s-one.json"));
     assert_eq!(
         (exit, out.as_str()),
@@ -298,7 +405,10 @@ fn a_family_s_scope_ends_every_detail_and_its_key_joins_a_receipt_that_is_not_in
         member("figure"),
         super::super::evidence_support::value("[1]")
     );
-    assert_eq!(member("detail"), Value::String(Text::from("replaced")));
+    let text = |text: &str| Value::String(Text::from(text));
+    assert_eq!(member("detail"), text("short; The scope."));
+    assert_eq!(member("outcome"), text("incomplete"));
+    assert_eq!(member("row"), text("s-one"));
 
     family.verdict = Err(Verdict::new(INVALID, "no verdict"));
     let (exit, out, _) = tree.judge(&mut family, "s-one", Some("invalid.json"));
@@ -316,6 +426,18 @@ fn a_family_s_scope_ends_every_detail_and_its_key_joins_a_receipt_that_is_not_in
     let line =
         "s-nine: invalid: no row 's-nine' under scenarios in chaos/ledger.json; The scope.\n";
     assert_eq!((exit, out.as_str()), (2, line));
+
+    let stopped = Tree::sound();
+    fs::remove_file(stopped.run.directory().join("run.json")).expect("the record leaves");
+    stopped
+        .run
+        .write_record(&stopped.run.record_with(r#"{"complete": false}"#));
+    let decided = family.decided;
+    let (exit, _, _) = stopped.judge(&mut family, "s-one", Some("stopped.json"));
+    assert_eq!((exit, family.decided), (3, decided));
+    let receipt = read_receipt(&stopped, "stopped.json");
+    let key = receipt.get("key").expect("a key");
+    assert_eq!(super::super::values::member(key, "figure"), &Value::Null);
 }
 
 #[test]
@@ -376,6 +498,11 @@ fn the_stored_problem_and_the_record_s_check_come_ahead_of_the_decision() {
     let receipt = read_receipt(&tree, "i-one.json");
     let rows = super::super::values::member(receipt.get("key").expect("a key"), "rows");
     assert_eq!(super::super::values::object(rows).map(Object::len), Some(2));
+    fs::remove_file(tree.run.directory().join("run.json")).expect("the record leaves");
+    tree.run
+        .write_record(&tree.run.record_with(r#"{"scenario": "s-nine"}"#));
+    let (exit, out, _) = tree.judge(&mut family, "i-one", None);
+    assert_eq!((exit, out.as_str(), family.decided), (2, line, 0));
 
     let stopped = Tree::sound();
     fs::remove_file(stopped.run.directory().join("run.json")).expect("the record leaves");
@@ -410,16 +537,55 @@ fn an_evidence_file_that_cannot_be_read_for_its_digest_makes_the_verdict_incompl
             fs::create_dir(&self.0).expect("a directory takes its name");
             Ok((HELD, Text::from("held")))
         }
+        fn scope(&self) -> Option<&'static str> {
+            Some("The scope.")
+        }
     }
     late.run.write("extra.json", b"{}");
     let mut family = Replacing(late.run.directory().join("extra.json"));
     let (exit, out, _) = late.judge(&mut family, "i-one", Some("i-one.json"));
-    let line = "i-one: incomplete: an evidence file could not be read for the receipt's digest: extra.json \
-                is no regular file\n";
-    assert_eq!((exit, out.as_str()), (3, line));
+    let detail = "an evidence file could not be read for the receipt's digest: extra.json is no regular \
+                  file; The scope.";
+    assert_eq!((exit, out), (3, format!("i-one: incomplete: {detail}\n")));
     let receipt = read_receipt(&late, "i-one.json");
-    let read = super::super::values::member(receipt.get("key").expect("a key"), "evidence");
-    assert_eq!(super::super::values::object(read).map(Object::len), Some(1));
+    let key = receipt.get("key").expect("a key");
+    let member = |name: &str| super::super::values::member(key, name).clone();
+    assert_eq!(member("detail"), Value::String(Text::from(detail)));
+    assert_eq!(member("outcome"), Value::String(Text::from("incomplete")));
+    let record = fs::read(late.run.directory().join("run.json")).expect("the record");
+    let digests = format!(r#"{{"run.json": "{}"}}"#, crate::python::hexdigest(&record));
+    assert_eq!(member("evidence"), Value::Object(object(&digests)));
+}
+
+#[test]
+fn a_receipt_goes_into_the_directory_that_was_opened_for_it() {
+    let tree = Tree::sound();
+    /// A family that moves the receipt directory away and leaves a link to another directory under
+    /// its name while it decides.
+    struct Moving(PathBuf);
+    impl Family for Moving {
+        fn section(&self) -> Section {
+            Section::Invariants
+        }
+        fn decide(
+            &mut self,
+            _: &Object,
+            _: &Object,
+            _: &mut Evidence,
+        ) -> Result<(Code, Text), Verdict> {
+            fs::rename(self.0.join("r-one"), self.0.join("moved")).expect("the directory moves");
+            fs::create_dir(self.0.join("other")).expect("another directory");
+            std::os::unix::fs::symlink("other", self.0.join("r-one")).expect("a link");
+            Ok((HELD, Text::from("held")))
+        }
+    }
+    let receipts = tree.top.join("chaos/receipts");
+    let mut family = Moving(receipts.clone());
+    let (exit, _, err) = tree.judge(&mut family, "i-one", Some("i-one.json"));
+    assert_eq!((exit, err.as_str()), (0, ""));
+    assert!(receipts.join("moved/i-one.json").is_file());
+    let other = fs::read_dir(receipts.join("other")).expect("the other directory");
+    assert_eq!(other.count(), 0);
 }
 
 /// A writer that refuses every write.
@@ -432,6 +598,19 @@ impl Write for Closed {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// A writer that takes every write and refuses the flush.
+struct Unflushed;
+
+impl Write for Unflushed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::BrokenPipe.into())
     }
 }
 
@@ -448,10 +627,7 @@ fn a_verdict_that_cannot_be_reported_exits_2_and_leaves_no_receipt_of_its_own() 
         "kept"
     );
 
-    let start = Start {
-        top: &tree.top,
-        tool: "the-judge",
-    };
+    let start = tree.start();
     let args: Vec<OsString> = vec![
         "i-one".into(),
         "--evidence".into(),
@@ -459,14 +635,25 @@ fn a_verdict_that_cannot_be_reported_exits_2_and_leaves_no_receipt_of_its_own() 
         "--receipt".into(),
         tree.receipt("unprinted.json").into(),
     ];
+    let line = "i-one: cannot report the verdict: BrokenPipeError\n";
     let mut err = Vec::new();
     let exit = judge(&start, &args, &mut family, &mut Closed, &mut err);
-    let line = "i-one: cannot report the verdict: BrokenPipeError\n";
     assert_eq!(
         (exit, String::from_utf8(err).expect("UTF-8").as_str()),
         (2, line)
     );
     assert!(!tree.receipt("unprinted.json").exists());
+    let mut err = Vec::new();
+    let exit = judge(&start, &args, &mut family, &mut Unflushed, &mut err);
+    assert_eq!(
+        (exit, String::from_utf8(err).expect("UTF-8").as_str()),
+        (2, line)
+    );
+    assert!(!tree.receipt("unprinted.json").exists());
+    assert_eq!(
+        judge(&start, &args[..3], &mut family, &mut Unflushed, &mut Closed),
+        2
+    );
     let mut out = Vec::new();
     assert_eq!(judge(&start, &args, &mut family, &mut out, &mut Closed), 0);
     assert!(tree.receipt("unprinted.json").is_file());

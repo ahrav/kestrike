@@ -26,7 +26,7 @@ pub use invariant::{Invariant, Validity};
 pub use judge::{Family, Section, judge, rows_of};
 pub use listing::{Declared, Kinds, declaration, kinds};
 pub use read::{ReadError, read_regular};
-pub use receipt::{Start, receipt_directory, receipt_for};
+pub use receipt::{Judged, Refused, Start, receipt_directory, receipt_for};
 pub use record::recorded_exit;
 pub use recorded::recorded;
 pub use rows::{distinct, minimum, scenario_counts, scenario_profiles};
