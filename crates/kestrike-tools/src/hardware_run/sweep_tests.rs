@@ -671,18 +671,22 @@ fn a_start_that_fails_refuses_the_sweep_and_names_its_group() {
 /// The write of the owner's line fails while the client still runs. `client` is the client's
 /// plan, and the returned values are the exit, the lines and the markers.
 fn report_fails(client: &str) -> (u8, String, Vec<(String, String)>) {
+    let owner = r#"{"awaits": ["ena-pair/client"], "says": "owner\n"}"#;
+    reports_fail(owner, client, 1)
+}
+
+/// `reports_fail` sweeps the profile `ena-pair` with the plans `owner` and `client`, and the
+/// write call `fails_at`, counted from 0, returns `EPIPE`.
+fn reports_fail(owner: &str, client: &str, fails_at: usize) -> (u8, String, Vec<(String, String)>) {
     let place = Place::new();
-    let roles = format!(
-        r#"{{"ena-pair/owner": {{"awaits": ["ena-pair/client"], "says": "owner\n"}},
-            "ena-pair/client": {client}}}"#
-    );
+    let roles = format!(r#"{{"ena-pair/owner": {owner}, "ena-pair/client": {client}}}"#);
     let row = local(
         r#"{"KESTRIKE_HARDWARE_ROLES": "ena-pair/owner ena-pair/client", "KESTRIKE_EPISODE": "e1"}"#,
         r#"["ena-pair"]"#,
         &roles,
     );
     place.lay(&row);
-    let (code, text) = place.swept(&row, &place.run(), place.heard(Some(1)));
+    let (code, text) = place.swept(&row, &place.run(), place.heard(Some(fails_at)));
     let (markers, pids) = place.markers();
     assert_eq!(
         place.died(),
@@ -737,6 +741,26 @@ fn a_report_that_fails_beside_a_dead_supervisor_marks_it_and_names_it() {
         report_fails(r#"{"term": true, "dies": 9}"#),
         (4, lines, markers)
     );
+}
+
+#[test]
+fn a_report_that_fails_behind_a_reported_dead_supervisor_writes_its_marker_again() {
+    let custody = "unknown; its supervisor died by signal 9";
+    let lines = format!(
+        "{}- ena-pair/owner (episode e1): dying\n- ena-pair/owner: custody {custody} and its \
+         case's process group may still run\n- profile ena-pair {FAILED} {STOPPED}; custody stays \
+         with ['ena-pair/owner (custody {custody})']; contain the groups before releasing their \
+         memory\n",
+        bind()
+    );
+    let marker = format!(
+        "{{\"boot\": \"{{boot}}\", \"custody\": \"{custody}\", \"episode\": \"e1\", \"pgid\": null, \
+         \"profile\": \"ena-pair\", \"role\": \"owner\", \"supervisor\": {{pid}}}}\n"
+    );
+    let markers = vec![("supervisor-{pid}.json".to_owned(), marker)];
+    let owner = r#"{"awaits": ["ena-pair/client"], "says": "dying\n", "dies": 9}"#;
+    let client = r#"{"term": true, "exit": 5}"#;
+    assert_eq!(reports_fail(owner, client, 3), (4, lines, markers));
 }
 
 #[test]
