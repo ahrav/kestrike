@@ -4573,7 +4573,7 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
     let why = refused(spaced.clone());
     assert!(why.contains("no white space"), "{why}");
     std::fs::remove_dir(&spaced).unwrap();
-    for control in ['\u{8}', '\u{7f}'] {
+    for control in ['\u{8}', '\u{7f}', '\u{80}'] {
         let controlled = scratch.path().join(format!("a{control}state"));
         std::fs::create_dir(&controlled).unwrap();
         std::fs::set_permissions(&controlled, Permissions::from_mode(0o700)).unwrap();
@@ -4581,6 +4581,19 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         let named = "KESTRIKE_CELL_STATE: a path with no control character";
         assert_eq!(why, named, "{control:?}");
         std::fs::remove_dir(&controlled).unwrap();
+
+        let absent = scratch.path().join(format!("absent-control-{control}"));
+        assert_eq!(
+            refused(absent),
+            named,
+            "{control:?} precedes the directory read"
+        );
+        let spaced = scratch.path().join(format!("absent-spaced- {control}"));
+        assert_eq!(
+            refused(spaced),
+            "KESTRIKE_CELL_STATE: a path of UTF-8 text with no white space",
+            "white space takes precedence over {control:?}"
+        );
     }
     for spelled in ["state/", "link/", "state/.", "./state"] {
         let why = refused(scratch.path().join(spelled));

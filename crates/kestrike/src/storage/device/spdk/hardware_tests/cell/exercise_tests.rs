@@ -1275,7 +1275,9 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
 
 #[test]
 fn the_usage_text_says_stop_can_recover_state_paths_with_control_characters() {
-    assert!(USAGE.contains(
+    let (_, after_state) = USAGE.split_once("  KESTRIKE_CELL_STATE ").unwrap();
+    let (state, _) = after_state.split_once("  KESTRIKE_CELL_LIMIT_S ").unwrap();
+    assert!(state.contains(
         "stop accepts control characters in the state path for recovery; other commands refuse them."
     ));
 }
