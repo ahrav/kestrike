@@ -78,7 +78,7 @@ fn refused(name: &str, error: &ReadError, descriptor: usize) -> Verdict {
 }
 
 fn unparsed(name: &str, error: &ParseError) -> Verdict {
-    if let ParseError::Memory(_) = error {
+    if error.memory() {
         return fault("MemoryError: ");
     }
     unreadable(name, error.class(), &Text::from(error.to_string()))
@@ -295,10 +295,13 @@ impl Evidence {
         let frames = framed
             .split(|&byte| byte == b'\n')
             .filter(|frame| !blank(frame));
-        let records = frames
-            .map(|frame| parse_within(frame, LINE_LEVELS))
-            .collect::<Result<Vec<Value>, _>>()
-            .map_err(|error| unparsed(name, &error))?;
+        let mut records = Vec::new();
+        for frame in frames {
+            let record =
+                parse_within(frame, LINE_LEVELS).map_err(|error| unparsed(name, &error))?;
+            records.try_reserve(1).map_err(|_| fault("MemoryError: "))?;
+            records.push(record);
+        }
         let kept = Rc::new(records);
         self.lines.insert(name.to_owned(), Rc::clone(&kept));
         Ok(kept)

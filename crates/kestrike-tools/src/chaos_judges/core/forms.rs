@@ -5,6 +5,7 @@ use std::os::fd::AsFd as _;
 
 use crate::json::{self, Object, Text, UniqueError, Value};
 use crate::python::hexdigest;
+use crate::python_errors::unicode_decode_text;
 use crate::stream::Unbuffered;
 
 use super::decode::{self, Fault};
@@ -91,6 +92,33 @@ pub fn nesting(value: &Value) -> usize {
         deepest = deepest.max(depth);
     }
     deepest
+}
+
+/// `nesting_reserved` is [`nesting`] with each growth of its stack reserved first.
+///
+/// # Errors
+///
+/// `nesting_reserved` returns the first `try_reserve` error.
+fn nesting_reserved(value: &Value) -> Result<usize, std::collections::TryReserveError> {
+    let mut deepest = 0;
+    let mut open = Vec::new();
+    open.try_reserve(1)?;
+    open.push((value, 1));
+    while let Some((value, depth)) = open.pop() {
+        match value {
+            Value::Array(items) => {
+                open.try_reserve(items.len())?;
+                open.extend(items.iter().map(|item| (item, depth + 1)));
+            }
+            Value::Object(object) => {
+                open.try_reserve(object.len())?;
+                open.extend(object.iter().map(|(_, member)| (member, depth + 1)));
+            }
+            _ => continue,
+        }
+        deepest = deepest.max(depth);
+    }
+    Ok(deepest)
 }
 
 /// `row_digest` is the SHA-256, in hexadecimal, of `row` without its top-level `status`, written with
@@ -183,7 +211,16 @@ impl ParseError {
             Self::Raised(class, _) => class,
         }
     }
+
+    /// `memory` holds for a failed memory reservation: the reader's, or one of the nesting check or
+    /// of the scan for the interpreter's first error. Both the nesting check and the scan report
+    /// reservation failures as `Raised` with the class `MemoryError` and empty words.
+    pub fn memory(&self) -> bool {
+        self.class() == MEMORY
+    }
 }
+
+const MEMORY: &str = "MemoryError";
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -221,18 +258,21 @@ pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
 /// [`ParseError::Raised`] for a `JSONDecodeError` and for an integer of more than 4,300 digits,
 /// [`ParseError::Deep`] for nesting past `levels`, and [`ParseError::Repeated`] for a member named
 /// twice in an object that has closed.
-/// A failed memory reservation of the reader is [`ParseError::Memory`].
+/// A failed memory reservation is an error for which [`ParseError::memory`] holds.
 pub fn parse_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
-    let text = std::str::from_utf8(data).map_err(|error| {
-        ParseError::Raised("UnicodeDecodeError", decode::undecodable(data, error))
-    })?;
+    let Ok(text) = std::str::from_utf8(data) else {
+        let words = unicode_decode_text(data).unwrap_or_default();
+        return Err(ParseError::Raised("UnicodeDecodeError", words));
+    };
     let read = json::try_parse_unique(text).map_err(ParseError::Memory)?;
+    let unreserved = |_| ParseError::Raised(MEMORY, String::new());
     if let Ok(value) = &read
-        && nesting(value) < levels
+        && nesting_reserved(value).map_err(unreserved)? < levels
     {
         return read.map_err(|_| ParseError::Deep);
     }
     match decode::fault(text, levels) {
+        Some(Fault::Memory) => Err(ParseError::Raised(MEMORY, String::new())),
         Some(Fault::Deep) => Err(ParseError::Deep),
         Some(Fault::Repeated(name)) => Err(ParseError::Repeated(name)),
         Some(fault @ Fault::Decode(..)) => Err(ParseError::Raised(

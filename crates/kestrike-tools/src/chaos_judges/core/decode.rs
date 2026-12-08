@@ -37,24 +37,8 @@ pub(super) enum Fault {
     Digits(usize),
     /// The hook's `ValueError` for the member name that stands twice.
     Repeated(Text),
-}
-
-/// `undecodable` gives the words of the `UnicodeDecodeError` for the first invalid sequence of `data`.
-pub(super) fn undecodable(data: &[u8], error: std::str::Utf8Error) -> String {
-    let start = error.valid_up_to();
-    let byte = data[start];
-    let (end, reason) = match error.error_len() {
-        None => (data.len(), "unexpected end of data"),
-        Some(_) if !(0xc2..0xf5).contains(&byte) => (start + 1, "invalid start byte"),
-        Some(length) => (start + length, "invalid continuation byte"),
-    };
-    match end - start {
-        1 => format!("'utf-8' codec can't decode byte 0x{byte:02x} in position {start}: {reason}"),
-        _ => {
-            let last = end - 1;
-            format!("'utf-8' codec can't decode bytes in position {start}-{last}: {reason}")
-        }
-    }
+    /// A `MemoryError`: the scan failed to reserve memory for a member's name.
+    Memory,
 }
 
 /// `words` gives `str(error)` of `fault` raised on `text`: a `JSONDecodeError` names its line, its
@@ -83,6 +67,7 @@ pub(super) fn words(text: &str, fault: &Fault) -> String {
             let shown = python::repr_3_9(&crate::json::Value::String(shown));
             format!("the member {shown} stands twice in one object")
         }
+        Fault::Memory => String::new(),
     }
 }
 
@@ -207,6 +192,7 @@ impl Scan<'_> {
             }
             if let Some(out) = out.as_mut() {
                 let chunk = std::str::from_utf8(&s[end..next]).unwrap_or_default();
+                out.try_reserve(chunk.len()).map_err(|_| Fault::Memory)?;
                 out.extend(chunk.chars().map(u32::from));
             }
             if s[next] == b'"' {
@@ -248,6 +234,7 @@ impl Scan<'_> {
                 }
             };
             if let Some(out) = out.as_mut() {
+                out.try_reserve(1).map_err(|_| Fault::Memory)?;
                 out.push(code);
             }
         }
@@ -268,6 +255,7 @@ impl Scan<'_> {
                 if twice.is_none() && names.contains(&name) {
                     twice = Some(name);
                 } else {
+                    names.try_reserve(1).map_err(|_| Fault::Memory)?;
                     names.insert(name);
                 }
                 if s.get(at) != Some(&b':') {

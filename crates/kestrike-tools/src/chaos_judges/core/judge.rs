@@ -30,7 +30,7 @@ use super::evidence::Evidence;
 use super::read::{class_of, entry_of};
 use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
 use super::values::{cut, fault, held, named, object, quoted, shown, string};
-use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ParseError, Verdict, parse, read_regular};
+use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, Verdict, parse, read_regular};
 
 /// The ledger section a judge's row stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,7 +217,7 @@ fn rows_under(
         unreadable(class, &words)
     })?;
     let ledger = parse(&data).map_err(|error| match error {
-        ParseError::Memory(_) => fault("MemoryError: "),
+        error if error.memory() => fault("MemoryError: "),
         error => unreadable(error.class(), &Text::from(error.to_string())),
     })?;
     let type_error = |words: String| unreadable("TypeError", &Text::from(words));
