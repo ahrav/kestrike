@@ -720,9 +720,11 @@ situation in the situations line, and the count of the digest line, which
 lines too. A new situation takes its name in `fleet_situations` of
 `crates/kestrike-tools/src/selector/samples.json`, and a hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
-in the selector library (`crates/kestrike-tools/src/selector/`): `judge_fleet_scenarios` for the
-`fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
-`judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
+functions of the selector library: `judge_fleet_scenarios` of
+`crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
+`fleet-scenarios` row, and `judge_fleet_cycles` and `judge_fleet_cycle_set` of
+`crates/kestrike-tools/src/selector/rows.rs` for the `fleet-cycles` row and
+the rows that `FLEET_CYCLE_SETS` names.
 `judge_fleet_scenarios` credits a member line only when it names the
 verdicts the `judged` table holds for its scenario, in their order, each
 with the word `pass`, with
