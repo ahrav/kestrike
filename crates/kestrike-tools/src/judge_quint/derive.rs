@@ -63,11 +63,29 @@ const ASSUMPTIONS: [&str; 12] = [
 pub struct Runner<'a> {
     cases: &'a [Case],
     constants: &'a Value,
+    unloaded: Option<&'a Refusal>,
 }
+
+static NO_CONSTANTS: Value = Value::Null;
 
 impl<'a> Runner<'a> {
     pub fn new(cases: &'a [Case], constants: &'a Value) -> Self {
-        Self { cases, constants }
+        Self {
+            cases,
+            constants,
+            unloaded: None,
+        }
+    }
+
+    /// `unloaded` is the runner whose load or listing ended in `refusal`: both turns end in it
+    /// where the script's runner raised, the first before it judges a case and the second before
+    /// it takes the constants, which stay null.
+    pub fn unloaded(refusal: &'a Refusal) -> Self {
+        Self {
+            cases: &[],
+            constants: &NO_CONSTANTS,
+            unloaded: Some(refusal),
+        }
     }
 
     pub fn cases(&self) -> &'a [Case] {
@@ -188,6 +206,9 @@ fn first_turn(
             };
             let run = judged.run.insert(run);
             let models = bound.digests();
+            if let Some(refusal) = runner.unloaded {
+                return Err(Error::Refusal(refusal.clone()));
+            }
             judge_shards(
                 view,
                 (&registry.0, &registry.1),
@@ -206,6 +227,9 @@ fn first_turn(
             let (record, read) = read_json(evidence, below)?;
             reads.record(below, &read);
             let models = bound.digests();
+            if let Some(refusal) = runner.unloaded {
+                return Err(Error::Refusal(refusal.clone()));
+            }
             judge(
                 view,
                 (&registry.0, &registry.1),
@@ -339,6 +363,9 @@ fn second_turn(
                 taken.provenance = texts(Text::from(text).strip().splitlines());
             }
         }
+    }
+    if let Some(refusal) = runner.unloaded {
+        return Err(Error::Refusal(refusal.clone()));
     }
     taken.constants = runner.constants.clone();
     Ok(())

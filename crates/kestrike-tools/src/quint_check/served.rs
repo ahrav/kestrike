@@ -30,19 +30,28 @@ pub const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 /// The program the child runs: it loads the script named by its first argument, answers each
 /// request line with one JSON line containing either `returned` (the result) or `raised` (an
 /// object with `kind` and `sentence` fields), and ends at the end of its input. `kind` holds the
-/// name of the first matching class in `KINDS`, or `other` if none matches.
+/// name of the first matching class in `KINDS`, or `other` if none matches. An error the script's
+/// load raises reaches the reply as `Unloaded`, whose sentence names the script and the error's
+/// `repr`.
 const PROGRAM: &str = r#"
 import hashlib, importlib.util, json, pathlib, re, sys
 spec = importlib.util.spec_from_file_location("quint_check", sys.argv[1])
 runner = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runner
-KINDS = (OSError, KeyError, IndexError, ValueError, RuntimeError, TypeError, AttributeError)
+
+class Unloaded(Exception):
+    pass
+
+KINDS = (Unloaded, OSError, KeyError, IndexError, ValueError, RuntimeError, TypeError, AttributeError)
 cases = None
 
 def answer(request):
     global cases
     if cases is None:
-        spec.loader.exec_module(runner)
+        try:
+            spec.loader.exec_module(runner)
+        except Exception as error:
+            raise Unloaded(f"{sys.argv[1]} fails to load: {error!r}") from error
         listed = {}
         for case in runner.cases():
             listed.setdefault(case.name, case)
@@ -325,6 +334,7 @@ impl Served {
             };
             let sentence = text("sentence");
             match text("kind").as_str() {
+                "Unloaded" => failed(sentence),
                 "OSError" => Error::Os(io::Error::other(sentence)),
                 "KeyError" => Error::Key(sentence),
                 "IndexError" => Error::Index(sentence),

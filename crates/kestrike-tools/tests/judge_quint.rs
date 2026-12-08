@@ -401,11 +401,88 @@ fn a_runner_that_fails_to_load_is_a_refusal_of_exit_2_and_a_runner_that_loads_is
             assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""), "{text}");
         } else {
             assert_eq!((ended.code, ended.out.as_str()), (Some(2), ""), "{text}");
-            assert!(
-                ended.err.starts_with("judge-quint: the runner"),
-                "{}",
-                ended.err
+            let named = format!(
+                "judge-quint: {}/quint/check.py fails to load: ",
+                scratch.0.display()
             );
+            assert!(ended.err.starts_with(&named), "{}", ended.err);
+        }
+    }
+}
+
+#[test]
+fn a_runner_that_fails_to_load_is_judged_into_a_report_of_code_2_and_its_receipt() {
+    let scratch = Scratch::new();
+    for directory in ["quint", "verification/quint", "loads", "fails"] {
+        fs::create_dir_all(scratch.0.join(directory)).expect("the directory is made");
+    }
+    fs::write(scratch.0.join("quint/session.qnt"), "module session {}\n").expect("a model");
+    fs::copy(
+        tree().join("verification/quint/expected.json"),
+        scratch.0.join("verification/quint/expected.json"),
+    )
+    .expect("the registry is copied");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&scratch.0)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    let runner = scratch.0.join("quint/check.py");
+    let loads = "import dataclasses\n\n@dataclasses.dataclass\nclass Case:\n    name: str\n\n\
+                 CONSTANTS = {\"n\": 1}\nREPLAY_TRACES = 0\nREPLAY_ACTIONS = ()\nSAMPLES = \"1\"\n\
+                 WITNESSES = ()\n\ndef cases():\n    return []\n";
+    let unloaded = format!(
+        "{}/quint/check.py fails to load: ModuleNotFoundError(\"No module named \
+         'a_module_no_checkout_holds'\")",
+        scratch.0.display()
+    );
+    for (text, evidence) in [
+        ("import a_module_no_checkout_holds\n", "fails"),
+        (loads, "loads"),
+    ] {
+        fs::write(&runner, text).expect("the runner is written");
+        git(&["add", "-A"]);
+        let evidence = scratch.0.join(evidence);
+        let path = evidence.to_str().expect("a UTF-8 path");
+        let ended = ran_at(&scratch.0, &["judge", "--evidence", path], &[]);
+        let read = |name: &str| {
+            let text = fs::read_to_string(evidence.join(name)).expect("the file is written");
+            match json::parse_unique(&text) {
+                Ok(Value::Object(object)) => object,
+                _ => panic!("{name} is no JSON object"),
+            }
+        };
+        let (report, receipt) = (read("report.json"), read("receipt.json"));
+        let member = |object: &json::Object, key: &str| {
+            json::line(object.get(key).unwrap_or_else(|| panic!("no {key}")))
+        };
+        let reason = match report.get("reason") {
+            Some(Value::String(reason)) => reason.to_string(),
+            other => panic!("{other:?} is no reason"),
+        };
+        assert_eq!(ended.code, Some(2), "{text}");
+        assert_eq!(ended.err, format!("judge-quint: {reason}\n"), "{text}");
+        assert_eq!(member(&report, "verdict"), "\"tool failure\"");
+        assert_eq!(member(&receipt, "completion"), "\"tool failure\"");
+        assert_eq!(member(&receipt, "executions"), "0");
+        let Some(Value::Object(bounds)) = receipt.get("bounds") else {
+            panic!("the receipt holds no bounds");
+        };
+        if text == loads {
+            assert_ne!(reason, unloaded);
+            assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
+        } else {
+            assert_eq!(reason, unloaded);
+            assert_eq!(member(&report, "cases"), "{}");
+            assert_eq!(member(bounds, "constants"), "null");
         }
     }
 }

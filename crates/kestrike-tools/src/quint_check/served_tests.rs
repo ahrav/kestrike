@@ -142,7 +142,13 @@ fn a_top_without_the_script_answers_each_request_with_the_loaders_error() {
     let mut served =
         Served::start(Path::new("/nonexistent-top"), &environ()).expect("the child starts");
     for _ in 0..2 {
-        assert!(matches!(served.constants(), Err(Error::Os(_))));
+        let Err(Error::Refusal(refusal)) = served.constants() else {
+            panic!("the load is refused");
+        };
+        assert_eq!(
+            refusal.reason(),
+            "/nonexistent-top/quint/check.py fails to load: FileNotFoundError(2, 'No such file or directory')"
+        );
     }
 }
 

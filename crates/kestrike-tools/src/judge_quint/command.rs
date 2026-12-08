@@ -25,19 +25,20 @@ use super::installation::{REGISTRY, trees};
 use super::models::{bound_files, model_digests};
 use super::readers::{read_json, write_output};
 use super::registry::{Pinned, blocked_cases, declared_cases, shard_cases};
+use super::result::RunnerView;
 use super::roster::roster;
 use super::run::{CI_RUN, HOST_RUN, host_run_name, shard_name, shard_run};
 use super::shards::shard_manifest;
 use super::view::ServedView;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, unrecognized};
 use crate::environ::{self, Environ};
-use crate::genmc::refusal::{Error, tool_failure};
+use crate::genmc::refusal::{Code, Error, Refusal, tool_failure};
 use crate::git::git_spawned;
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::process::{Interrupt, captured_within};
 use crate::python::hexdigest;
-use crate::quint_check::Expected;
 use crate::quint_check::served::Served;
+use crate::quint_check::{Case, Expected};
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
@@ -409,13 +410,69 @@ fn directory() -> Result<PathBuf, Error> {
 }
 
 fn loaded<T>(top: &Path, made: Result<T, Error>) -> Result<T, Error> {
-    made.map_err(|error| match error {
-        Error::Refusal(_) => error,
-        other => tool_failure(format!(
-            "the runner {} gives no cases: {other}",
-            top.join("quint/check.py").display()
-        )),
-    })
+    made.map_err(|error| Error::Refusal(unloaded(top, error)))
+}
+
+fn unloaded(top: &Path, error: Error) -> Refusal {
+    match error {
+        Error::Refusal(refusal) => refusal,
+        other => Refusal::new(
+            Code::ToolFailure,
+            format!(
+                "the runner {} gives no cases: {other}",
+                top.join("quint/check.py").display()
+            ),
+        ),
+    }
+}
+
+/// `report_of` uses `Unloaded` where `ServedView::start` fails. [`Runner::unloaded`] ends each
+/// turn before the turn queries the view; the fallible methods return the stored refusal and the
+/// others zero or empty values.
+struct Unloaded<'a>(&'a Refusal);
+
+impl Unloaded<'_> {
+    fn refused<T>(&self) -> Result<T, Error> {
+        Err(Error::Refusal(self.0.clone()))
+    }
+}
+
+impl RunnerView for Unloaded<'_> {
+    fn command(&self, _: &Case, _: &Path, _: &Path, _: Option<u16>) -> Result<Vec<Text>, Error> {
+        self.refused()
+    }
+
+    fn inputs(&self, _: &Case) -> Result<Vec<(String, String)>, Error> {
+        self.refused()
+    }
+
+    fn judge(&self, _: &Case, _: &str, _: &Integer) -> Result<Object, Error> {
+        self.refused()
+    }
+
+    fn constants(&self, _: &Case) -> Result<Object, Error> {
+        self.refused()
+    }
+
+    fn replays(&self, _: &Case) -> Result<bool, Error> {
+        self.refused()
+    }
+
+    fn replay_traces(&self) -> u64 {
+        0
+    }
+
+    fn replay_actions(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn samples(&self) -> String {
+        String::new()
+    }
+
+    fn witnesses(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 fn pinned(
@@ -447,17 +504,16 @@ fn pinned(
     }
 }
 
-fn report_of(
+fn judged_by(
+    view: &impl RunnerView,
     top: &Path,
     evidence: &OsStr,
     revision: Option<&Text>,
+    runner: Runner<'_>,
     environ: &Environ,
-) -> Result<(Object, Object), Error> {
-    let view = loaded(top, ServedView::start(top, environ))?;
-    let cases = loaded(top, roster(top))?;
-    let runner = Runner::new(&cases, view.runner_constants());
-    let pair = derive(
-        &view,
+) -> Result<(Value, Value), Error> {
+    derive(
+        view,
         top,
         Path::new(evidence),
         revision,
@@ -466,7 +522,40 @@ fn report_of(
         runner,
         environ,
         &directory()?,
-    )?;
+    )
+}
+
+fn report_of(
+    top: &Path,
+    evidence: &OsStr,
+    revision: Option<&Text>,
+    environ: &Environ,
+) -> Result<(Object, Object), Error> {
+    let pair = match ServedView::start(top, environ) {
+        Ok(view) => match roster(top) {
+            Ok(cases) => {
+                let runner = Runner::new(&cases, view.runner_constants());
+                judged_by(&view, top, evidence, revision, runner, environ)?
+            }
+            Err(error) => {
+                let refusal = unloaded(top, error);
+                let runner = Runner::unloaded(&refusal);
+                judged_by(&view, top, evidence, revision, runner, environ)?
+            }
+        },
+        Err(error) => {
+            let refusal = unloaded(top, error);
+            let runner = Runner::unloaded(&refusal);
+            judged_by(
+                &Unloaded(&refusal),
+                top,
+                evidence,
+                revision,
+                runner,
+                environ,
+            )?
+        }
+    };
     match pair {
         (Value::Object(report), Value::Object(receipt)) => Ok((report, receipt)),
         _ => unreachable!("derive returns two objects"),
