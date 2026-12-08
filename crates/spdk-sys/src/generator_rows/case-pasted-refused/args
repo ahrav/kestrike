@@ -1,0 +1,11 @@
+macro_closure
+all.h
+pasted.h
+^(WANT_.*)$
+cc
+-E
+-P
+-w
+-x
+c
+-
