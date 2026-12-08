@@ -1,0 +1,37 @@
+//! The custody tests check rows recorded by the script and the lookup error when an invariant
+//! names no listed mutant.
+
+use super::super::recorded_tests::control;
+use super::*;
+
+const DOCUMENT: &str = include_str!("custody_recorded.json");
+
+#[test]
+fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
+ {
+    control(DOCUMENT, FAMILY_NAME, 40);
+}
+
+#[test]
+fn the_charged_mutant_takes_its_invariant_s_recipe_and_refuses_an_invariant_that_names_no_mutant() {
+    assert_eq!(
+        recipe_of(&MUTANTS, "FailedRestartReturnsEvery"),
+        Ok(&[
+            "send(2, 2, \"none\")",
+            "reclaim(true, true, true, false, true)"
+        ][..])
+    );
+    assert_eq!(
+        recipe_of(&MUTANTS[..2], "FailedRestartReturnsEvery")
+            .unwrap_err()
+            .to_string(),
+        "custody: no mutant is named FailedRestartReturnsEvery"
+    );
+    let generated = cases(None).unwrap();
+    let charged = generated.last().unwrap().fields();
+    assert_eq!(
+        charged.name,
+        "custody-mutant-FailedRestartReturnsEvery-charged"
+    );
+    assert_eq!(charged.recipe, MUTANTS[2].1);
+}

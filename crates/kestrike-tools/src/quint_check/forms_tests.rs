@@ -384,3 +384,61 @@ fn model_witnesses_lists_the_text_s_witnesses_and_refuses_no_text() {
         "f: the cases need the model's text"
     );
 }
+
+#[test]
+fn framed_imports_the_model_with_the_given_bindings_behind_the_mutations() {
+    let dir = Scratch::new("forms-framed");
+    fs::write(dir.0.join("f.qnt"), "val a = 1\r\n").unwrap();
+    let mut f = declared("f-run");
+    f.extra = "  val x = 1\n".into();
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.mutations = vec![("a = 1".into(), "a = 2".into())];
+    f.settings.insert("BOUND".into(), "3".into());
+    let case = Case::try_from(f).unwrap();
+    let bindings = "BOUND = 3, VOLUME = 315";
+    let extra = format!("  val x = 1\n{}", grouped(Some(&["a", "b", "a"])));
+    assert_eq!(
+        framed(&case, &dir.0, "f", bindings, grouped).unwrap(),
+        [
+            ("f.qnt".into(), "val a = 2\n".into()),
+            ("case.qnt".into(), module("fCase", "f", bindings, &extra)),
+        ]
+    );
+    assert_eq!(
+        instance(&case, &dir.0, "f", "9", grouped).unwrap(),
+        framed(&case, &dir.0, "f", "BOUND = 3", grouped).unwrap()
+    );
+}
+
+#[test]
+fn bindings_keep_the_constants_order_with_settings_in_place_and_unknown_settings_behind() {
+    let mut f = declared("f-run");
+    f.settings.insert("NEW".into(), "7".into());
+    f.settings.insert("LIMIT".into(), "1".into());
+    let case = Case::try_from(f).unwrap();
+    let constants = [("BOUND", "8"), ("LIMIT", "2"), ("LEASES", "3")];
+    assert_eq!(
+        bindings(&constants, &case),
+        "BOUND = 8, LIMIT = 1, LEASES = 3, NEW = 7"
+    );
+    assert_eq!(setting(&case, "LIMIT", "2"), "1");
+    assert_eq!(setting(&case, "BOUND", "8"), "8");
+    assert_eq!(bindings(&[], &safety("f").unwrap()), "");
+}
+
+#[test]
+fn settled_inserts_in_place_or_behind() {
+    let mutant = mutant("f", "f-mutant-I".into(), "I", &[&["a"]], ("x", "y"), None).unwrap();
+    let joined = settled(mutant, &[("VOLUME", "315"), ("BOUND", "4")]).unwrap();
+    assert_eq!(
+        joined.fields().settings.entries(),
+        [
+            ("BOUND".to_string(), "4".to_string()),
+            ("VOLUME".into(), "315".into())
+        ]
+    );
+    let mut f = declared("f-typecheck");
+    f.command = Command::Typecheck;
+    let typecheck = Case::try_from(f).unwrap();
+    assert_eq!(settled(typecheck.clone(), &[]).unwrap(), typecheck);
+}

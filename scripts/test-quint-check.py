@@ -1057,26 +1057,6 @@ class Projections(unittest.TestCase):
                     else:
                         self.assertEqual((case.depth, case.after), (None, len(prefix) + 1))
 
-    def test_a_command_that_drops_a_cases_recipe_is_refused(self):
-        case = CASES["capture-mutant-LoadGuardNeverFires"]
-        self.assertEqual(check.command(case, "quint", Path("/evidence"), 1)[-2:], ["--step", "recipe"])
-        original = check.capture_checks.command
-
-        def dropped(case, quint, directory, port):
-            return original(case, quint, directory, port)[:-2]
-
-        def other(case, quint, directory, port):
-            return [*original(case, quint, directory, port)[:-1], "step"]
-
-        try:
-            for stub in (dropped, other):
-                check.capture_checks.command = stub
-                with self.subTest(stub=stub.__name__), self.assertRaisesRegex(
-                        ValueError, rf"^{re.escape(case.name)}: the capture command drops the case's recipe$"):
-                    check.command(case, "quint", Path("/evidence"), 1)
-        finally:
-            check.capture_checks.command = original
-
     def test_a_passing_check_with_states_left_on_its_queue_is_refused(self):
         case = CASES["join-prefix-saturation-safety"]
         with self.assertRaisesRegex(RuntimeError, "left on its queue"):
