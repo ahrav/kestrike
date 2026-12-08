@@ -48,6 +48,28 @@ pub enum End {
     GlobDepth { entry: Text, limit: usize },
     /// An entry without object members ends iteration after any earlier refusals.
     WordEntry,
+    /// A scanned list names a file whose source is unavailable.
+    SiteSource(Text),
+    /// A name the scans match holds a surrogate.
+    NameEncoding,
+    /// A writer's `via` is a number, a boolean, a list or an object.
+    Via,
+    /// A declared-read lookup encounters `null`, a number or a boolean in a surface's `reads`.
+    Reads,
+    /// A writer's `path` is a list or an object.
+    WriterPath,
+    /// A surface's `foreign` is `null`, a number or a boolean, or one of its entries holds a list or an object.
+    Foreign,
+    /// A static's name contains a non-word character.
+    StaticName(Text),
+    /// A catalog record lacks `id`, `job`, `tests` or `controls`, or holds a list or an object as an id or a test.
+    Catalog,
+    /// A check or a witness test is a list or an object.
+    Unhashable,
+    /// A surface's `operations` or `writers` is a value Python cannot iterate.
+    Listed,
+    /// The witness reader failed with this message.
+    Witness(String),
 }
 
 /// Newline-normalized UTF-8 source and its byte-aligned production and scanned views.
@@ -71,6 +93,10 @@ pub struct Store {
     files: HashMap<Text, Result<Option<Source>, End>>,
     other: Vec<Value>,
     pub(super) globs: HashMap<Vec<Text>, Arc<[Text]>>,
+    pub(super) definitions: HashMap<(Text, Text), Option<String>>,
+    pub(super) accessors: HashMap<Text, Vec<(Text, String)>>,
+    #[cfg(test)]
+    pub(crate) overlay: HashMap<Text, Arc<(String, Analysis)>>,
 }
 
 /// Production text includes comments and literals; scanned text blanks their bytes.
@@ -148,11 +174,17 @@ pub(super) fn read_opened(mut file: File) -> Result<Option<Source>, End> {
         return Ok(None);
     }
     let original = newlines(String::from_utf8(bytes).map_err(|_| End::SourceEncoding)?);
-    Ok(Some(Source {
-        analysis: analyzed(&original),
-        original,
-        spans: OnceCell::new(),
-    }))
+    Ok(Some(Source::of(original)))
+}
+
+impl Source {
+    pub(crate) fn of(original: String) -> Self {
+        Source {
+            analysis: analyzed(&original),
+            original,
+            spans: OnceCell::new(),
+        }
+    }
 }
 
 impl Store {
@@ -162,6 +194,10 @@ impl Store {
             files: HashMap::new(),
             other: Vec::new(),
             globs: HashMap::new(),
+            definitions: HashMap::new(),
+            accessors: HashMap::new(),
+            #[cfg(test)]
+            overlay: HashMap::new(),
         }
     }
 
@@ -179,7 +215,17 @@ impl Store {
         match path {
             Value::String(name) => {
                 if !self.files.contains_key(name) {
-                    self.files.insert(name.clone(), read(&self.top, name));
+                    #[cfg(test)]
+                    let read = |top: &Path, name: &Text| match self.overlay.get(name) {
+                        Some(parts) => Ok(Some(Source {
+                            original: parts.0.clone(),
+                            analysis: parts.1.clone(),
+                            spans: OnceCell::new(),
+                        })),
+                        None => read(top, name),
+                    };
+                    let source = read(&self.top, name);
+                    self.files.insert(name.clone(), source);
                 }
                 self.files[name]
                     .as_ref()
@@ -222,6 +268,19 @@ impl Store {
             let s = flat(s);
             !s.is_empty() && flat(src).contains(&s)
         }))
+    }
+    #[cfg(test)]
+    pub(crate) fn sources(&self) -> Vec<(Text, Arc<(String, Analysis)>)> {
+        self.files
+            .iter()
+            .filter_map(|(name, source)| {
+                let source = source.as_ref().ok()?.as_ref()?;
+                Some((
+                    name.clone(),
+                    Arc::new((source.original.clone(), source.analysis.clone())),
+                ))
+            })
+            .collect()
     }
     #[cfg(test)]
     pub(crate) fn parsed(&self, name: &Text) -> bool {

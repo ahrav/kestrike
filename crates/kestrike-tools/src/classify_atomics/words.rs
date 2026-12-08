@@ -195,17 +195,31 @@ impl Store {
             }
             for (field, header) in declared {
                 let reachable = self.visible(path, &header)?;
+                let fresh = !positions.contains_key(&field);
                 let files = slot(&mut fields, &mut positions, field);
-                if files.is_empty() {
-                    *files = reachable;
-                } else if !Arc::ptr_eq(files, &reachable)
-                    && reachable.iter().any(|f| !files.contains(f))
-                {
-                    *files = files
-                        .iter()
-                        .chain(reachable.iter().filter(|f| !files.contains(f)))
-                        .cloned()
-                        .collect();
+                if fresh {
+                    *files = reachable.iter().cloned().collect();
+                    continue;
+                }
+                let mut grown = files.to_vec();
+                for file in reachable.iter() {
+                    if !grown.contains(file) {
+                        grown.push(file.clone());
+                    }
+                }
+                if grown.len() > files.len() {
+                    let old = Arc::clone(files);
+                    let grown: Arc<[Text]> = grown.into();
+                    for (_, held) in fields.iter_mut() {
+                        if Arc::ptr_eq(held, &old) {
+                            *held = Arc::clone(&grown);
+                        }
+                    }
+                    for held in self.globs.values_mut() {
+                        if Arc::ptr_eq(held, &old) {
+                            *held = Arc::clone(&grown);
+                        }
+                    }
                 }
             }
         }
