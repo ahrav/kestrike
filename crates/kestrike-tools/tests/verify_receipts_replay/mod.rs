@@ -1,0 +1,97 @@
+#![cfg(target_os = "linux")]
+//! The aggregate reads each artifact and judges each lane again in a child of its own image, so
+//! these rows run the built tools binary as the launcher starts it: the binary, the checkout's
+//! top, the tool's name and the row's arguments. `aggregate_children_recorded.json` holds the
+//! frozen script's result on each row, in the form of the recorded files beside the library's
+//! replay.
+//!
+//! The rows hold the script's rules as they stood when it was frozen. A change that departs from
+//! one of those rules by intent removes the rows that rule decides in the same change and names
+//! them with its reason.
+
+use std::any::Any;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use kestrike_tools::json;
+use kestrike_tools::temp_dir::make_temp_dir;
+
+use crate::pre_push_checks::push::{BINARY, Tool, finished};
+
+mod runner;
+use runner::{Seam, control, document, refusing, replayed};
+
+/// Removes its directory on drop.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The command line's seam: the built binary in a process of its own, with the checkout as its
+/// working directory and the row's variables as its whole environment.
+struct CommandLine;
+
+impl Seam for CommandLine {
+    fn scratch(&self) -> (PathBuf, Box<dyn Any>) {
+        let made = make_temp_dir(
+            "verify-receipts-replay-",
+            crate::scratch_support::scratch_root(),
+        )
+        .expect("the scratch directory is made");
+        (made.clone(), Box::new(Removed(made)))
+    }
+
+    fn run(
+        &self,
+        top: &Path,
+        args: &[OsString],
+        environ: &[(OsString, OsString)],
+    ) -> (u8, Vec<u8>, Vec<u8>) {
+        let child = Command::new(BINARY)
+            .arg(top)
+            .arg("verify-receipts")
+            .args(args)
+            .env_clear()
+            .envs(environ.iter().map(|(name, value)| (name, value)))
+            .current_dir(top)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the tool starts");
+        let run = finished(Tool::from(child));
+        let code = run.code.and_then(|code| u8::try_from(code).ok());
+        (
+            code.unwrap_or_else(|| {
+                panic!("the tool ended with no exit status of its own: {run:?}")
+            }),
+            run.stdout.into_bytes(),
+            run.stderr.into_bytes(),
+        )
+    }
+}
+
+const CHILDREN: &str = include_str!("aggregate_children_recorded.json");
+
+#[test]
+fn aggregate_rows_with_an_artifact_replay_through_the_command_line() {
+    assert_eq!(
+        replayed(&CommandLine, "aggregate", &document(CHILDREN)),
+        Ok(11)
+    );
+}
+
+#[test]
+fn an_altered_aggregate_verdict_fails_the_command_line_replay() {
+    control(&CommandLine, "aggregate", CHILDREN, "stale-evidence");
+}
+
+#[test]
+fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_starts_the_tool() {
+    refusing(&CommandLine, "aggregate", CHILDREN);
+}

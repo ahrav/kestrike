@@ -201,6 +201,8 @@ mod recorded_tests;
 mod register_tests;
 #[cfg(test)]
 mod regression_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod replay_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

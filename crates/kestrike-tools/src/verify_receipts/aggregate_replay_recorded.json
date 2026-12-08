@@ -1,0 +1,598 @@
+{
+ "checkout": {
+  ".github/workflows/agent-checks.yml": "name: replay\njobs:\n  workspace:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh workspace\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job workspace --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n  ledger:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh ledger\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job ledger --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n  asan:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh asan\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job asan --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n  qemu:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh qemu\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job qemu --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n  quint:\n    steps:\n      - name: Upload the shard runs\n        uses: actions/upload-artifact@v4\n        with:\n          name: evidence-quint-${{ github.run_id }}-${{ github.run_attempt }}\n          path: |\n            ${{ env.EVIDENCE }}/shards\n  rust-gate:\n    needs: [workspace, ledger, asan, qemu]\n    steps:\n      - name: Gate\n        run: bash scripts/tool.sh verify-receipts gate\n",
+  "crates/replay/src/lib.rs": "mod unit {\n    #[test]\n    fn one() {}\n\n    #[test]\n    fn two() {}\n\n    #[test]\n    #[should_panic(expected = \"the planted violation\")]\n    fn negative_control() {\n        panic!(\"the planted violation\");\n    }\n}\n",
+  "scripts/rust-lane.sh": "CONTRACT_CASE=unit::one\nLIBRARY_PEAK_MIB=64\nUNIT_TEST_PROCESSES=('replay-[0-9a-f]+')\nMOUNT_CASE=unit::two\n",
+  "scripts/test-inventory.json": "{\n  \"baseline\": \"1111111111111111111111111111111111111111\",\n  \"loom\": {\n    \"model\": {\n      \"target\": \"replay\",\n      \"tests\": [\n        \"model::holds\"\n      ]\n    }\n  },\n  \"miri\": {\n    \"crate\": \"replay\",\n    \"target\": \"replay\",\n    \"tests\": [\n      \"heap::reads\"\n    ],\n    \"controls\": [\n      {\n        \"test\": \"heap::negative_control_reads_freed\",\n        \"diagnostic\": \"Undefined Behavior\"\n      }\n    ]\n  },\n  \"miri_sweep\": {\n    \"seeds\": 2,\n    \"tests\": [\n      \"heap::sweeps\"\n    ]\n  },\n  \"ordinary\": {\n    \"replay\": {\n      \"targets\": [\n        \"replay\"\n      ],\n      \"required\": {\n        \"replay\": {\n          \"modules\": [\n            \"unit\"\n          ],\n          \"tests\": [\n            \"unit::one\",\n            \"unit::two\",\n            \"unit::negative_control\"\n          ]\n        }\n      }\n    }\n  },\n  \"qemu\": {\n    \"crate\": \"replay\",\n    \"target\": \"replay\",\n    \"tests\": [\n      \"guest::binds\"\n    ],\n    \"namespace_cases\": [\n      {\n        \"id\": \"guest::namespace_converges\",\n        \"deadline_seconds\": 30\n      }\n    ],\n    \"member_drain_seconds\": 1\n  },\n  \"qualified\": {\n    \"campaigns\": {\n      \"crate\": \"replay\",\n      \"target\": \"replay\",\n      \"ignored\": false,\n      \"tier\": \"pr\",\n      \"rows\": [\n        {\n          \"id\": \"campaign-row\",\n          \"kind\": \"campaign\",\n          \"tests\": [\n            \"camp::runs\"\n          ],\n          \"witnesses\": [\n            \"campaign witness\"\n          ]\n        }\n      ]\n    }\n  },\n  \"asan\": {\n    \"targets\": [\n      \"replay\"\n    ],\n    \"required\": {\n      \"replay\": {\n        \"modules\": [\n          \"unit\"\n        ],\n        \"tests\": []\n      }\n    }\n  }\n}\n",
+  "scripts/test-registry.json": "{\n  \"baseline\": \"1111111111111111111111111111111111111111\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"replay\",\n      \"id\": \"guest::binds\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"the case needs the guest's controller\"\n    }\n  ]\n}\n",
+  "scripts/tool.sh": "#!/usr/bin/env bash\nanswer=$(dirname -- \"${BASH_SOURCE[0]}\")/../verification/atomics/census.json\ncat -- \"$answer\"\ngrep -q '\"refusals\": \\[\\]' -- \"$answer\"\n",
+  "verification/atomics/census.json": "{\"refusals\": [], \"reported\": []}\n",
+  "verification/control-less.json": "[\n  \"ledger-one\",\n  \"unit-two\"\n]\n",
+  "verification/intake/": "",
+  "verification/obligations.json": "{\n  \"baseline\": \"1111111111111111111111111111111111111111\",\n  \"records\": [\n    {\n      \"id\": \"unit-one\",\n      \"property\": \"the property of unit-one\",\n      \"transition\": \"the transition of unit-one\",\n      \"invariant\": \"the invariant of unit-one\",\n      \"job\": \"workspace\",\n      \"tests\": [\n        \"unit::one\"\n      ],\n      \"controls\": [\n        {\n          \"test\": \"unit::negative_control\",\n          \"violation\": \"the planted violation\"\n        }\n      ],\n      \"reference\": \"the reference of unit-one\"\n    },\n    {\n      \"id\": \"unit-two\",\n      \"property\": \"the property of unit-two\",\n      \"transition\": \"the transition of unit-two\",\n      \"invariant\": \"the invariant of unit-two\",\n      \"job\": \"workspace\",\n      \"tests\": [\n        \"unit::two\"\n      ],\n      \"controls\": [],\n      \"reference\": \"the reference of unit-two\"\n    },\n    {\n      \"id\": \"ledger-one\",\n      \"property\": \"the property of ledger-one\",\n      \"transition\": \"the transition of ledger-one\",\n      \"invariant\": \"the invariant of ledger-one\",\n      \"job\": \"ledger\",\n      \"tests\": [\n        \"unit::one\"\n      ],\n      \"controls\": [],\n      \"reference\": \"the reference of ledger-one\"\n    },\n    {\n      \"id\": \"ledger-negative\",\n      \"property\": \"the property of ledger-negative\",\n      \"transition\": \"the transition of ledger-negative\",\n      \"invariant\": \"the invariant of ledger-negative\",\n      \"job\": \"ledger\",\n      \"tests\": [],\n      \"controls\": [\n        {\n          \"test\": \"unit::negative_control\",\n          \"violation\": \"the planted violation\"\n        }\n      ],\n      \"reference\": \"the reference of ledger-negative\"\n    }\n  ]\n}\n"
+ },
+ "recorded": {
+  "command": "aggregate",
+  "commit": "db18ff4326c17afd40a04306a15c3aaf24d5a175",
+  "invocation": "env -i PATH=/usr/bin:/bin [the row's env] python3 -I -B scripts/verify-receipts.py [the row's args], in the row's checkout",
+  "modules": {
+   "scripts/hardware-lane.py": "1e353d5d2597a7036225570dbe0c15c9662eb969",
+   "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65",
+   "scripts/judge-genmc.py": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "scripts/judge-kani.py": "646590eec03f521ef7f496dc1bf937ece955fc7b",
+   "scripts/judge-quint.py": "07981c88102312de164f6b859935a838e2c31e28",
+   "scripts/judge-rc11.py": "760007728e15658de02779c576dee08de4b85a9a",
+   "scripts/judge-tlc.py": "4a940ee07489e93260dc2eb86e57e3bb6dc0362b",
+   "scripts/judge-verus.py": "d6910c58708ad5207449b7c8a6c921ebf93de044",
+   "scripts/peak-rss.py": "2996a86f52d5a633f18d922d0fe9296f51184f4c",
+   "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a",
+   "scripts/run-receipt-selftests.py": "8b695a95fbaf3422e2d759fbce8b45e23871d7b0",
+   "scripts/scan-barriers.py": "6c6ed5860891f8249dce441bfd862da8540253dd",
+   "scripts/scan-tag-compare.py": "f0321215cd31768148d112e7dc3f3d1e4d63d231",
+   "scripts/select-tests.py": "84629a5c5fe63e1706d18a49f043febe83d628e3",
+   "scripts/verify-receipts.py": "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64"
+  },
+  "python": "3.9.25",
+  "rows": [
+   "empty-pull_request",
+   "empty-push",
+   "empty-schedule",
+   "empty-workflow_dispatch",
+   "missing-directory",
+   "files-alone",
+   "linked-collection",
+   "summary",
+   "summary-directory",
+   "no-rc11-declaration",
+   "no-inventory",
+   "other-event",
+   "no-lanes",
+   "no-run",
+   "empty-attempt",
+   "with-base"
+  ],
+  "script": "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64",
+  "stand_ins": {
+   "scripts/classify-atomics.py": "from pathlib import Path\n\nCENSUS = Path(__file__).resolve().parent.parent / \"verification/atomics/census.json\"\n\n\nclass Census:\n    def __init__(self, catalog, inventory, control_text):\n        pass\n\n    def judge(self, census):\n        return census[\"refusals\"], None, census[\"reported\"]\n"
+  },
+  "switch": {
+   ".github/workflows/agent-checks.yml": [
+    "bash scripts/tool.sh verify-receipts",
+    "python3 scripts/verify-receipts.py"
+   ]
+  }
+ },
+ "rows": [
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "pull_request",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "empty-pull_request",
+   "rule": "a run with no artifact leaves each lane the pull_request event selects incomplete",
+   "script": {
+    "code": 1,
+    "stderr": "### Rust gate evidence: incomplete (pull_request)\n- campaigns: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz-smoke: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- rc11: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- search: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- workspace: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- barriers: pending, no coverage credit, native AArch64 Linux runner is not provisioned\n- isa-aarch64: pending, no coverage credit, qualified native AArch64 Linux runner is not provisioned\n- tag-compare-x86-64: pending, no coverage credit, security and build owner confirmation is missing\n- tag-compare-aarch64: pending, no coverage credit, security and build owner confirmation is missing\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n",
+    "stdout": "{\"code\": 1, \"command\": \"aggregate\", \"credited\": false, \"event\": \"pull_request\", \"lanes\": [{\"complete\": false, \"lane\": \"campaigns\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz-smoke\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"rc11\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"search\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"workspace\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"barriers\", \"pending\": true, \"reason\": \"native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"isa-aarch64\", \"pending\": true, \"reason\": \"qualified native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"tag-compare-x86-64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}, {\"complete\": false, \"lane\": \"tag-compare-aarch64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}], \"other_attempts\": [], \"refusals\": [{\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"campaigns\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz-smoke\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"rc11\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"search\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"workspace\"}]}\n",
+    "written": {}
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "empty-push",
+   "rule": "a run with no artifact leaves each lane the push event selects incomplete",
+   "script": {
+    "code": 1,
+    "stderr": "### Rust gate evidence: incomplete (push)\n- campaigns: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz-smoke: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- rc11: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- search: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- workspace: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- barriers: pending, no coverage credit, native AArch64 Linux runner is not provisioned\n- isa-aarch64: pending, no coverage credit, qualified native AArch64 Linux runner is not provisioned\n- tag-compare-x86-64: pending, no coverage credit, security and build owner confirmation is missing\n- tag-compare-aarch64: pending, no coverage credit, security and build owner confirmation is missing\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n",
+    "stdout": "{\"code\": 1, \"command\": \"aggregate\", \"credited\": false, \"event\": \"push\", \"lanes\": [{\"complete\": false, \"lane\": \"campaigns\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz-smoke\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"rc11\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"search\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"workspace\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"barriers\", \"pending\": true, \"reason\": \"native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"isa-aarch64\", \"pending\": true, \"reason\": \"qualified native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"tag-compare-x86-64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}, {\"complete\": false, \"lane\": \"tag-compare-aarch64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}], \"other_attempts\": [], \"refusals\": [{\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"campaigns\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz-smoke\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"rc11\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"search\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"workspace\"}]}\n",
+    "written": {}
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "schedule",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/genmc/expected.json": "{\n  \"profiles\": {\n    \"pr\": [\n      \"sb\"\n    ],\n    \"scheduled\": [\n      \"sb\",\n      \"mp\"\n    ]\n  }\n}\n",
+    "verification/quint/expected.json": "{\n  \"tests\": [\n    \"q1\",\n    \"q2\"\n  ],\n  \"blocked\": {\n    \"q2\": \"gate 15\"\n  }\n}\n",
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "empty-schedule",
+   "rule": "a run with no artifact leaves each lane the schedule event selects incomplete",
+   "script": {
+    "code": 1,
+    "stderr": "### Rust gate evidence: incomplete (schedule)\n- asan: advisory, incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- campaigns: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz-smoke: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- genmc scheduled: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- kani scheduled: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- loom model: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- miri: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- qemu: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- quint: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- rc11: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- search: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- sweep: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- tlc scheduled: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- verus: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- workspace: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- barriers: pending, no coverage credit, native AArch64 Linux runner is not provisioned\n- isa-aarch64: pending, no coverage credit, qualified native AArch64 Linux runner is not provisioned\n- tag-compare-x86-64: pending, no coverage credit, security and build owner confirmation is missing\n- tag-compare-aarch64: pending, no coverage credit, security and build owner confirmation is missing\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n",
+    "stdout": "{\"code\": 1, \"command\": \"aggregate\", \"credited\": false, \"event\": \"schedule\", \"lanes\": [{\"advisory\": true, \"complete\": false, \"lane\": \"asan\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"campaigns\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz-smoke\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"genmc scheduled\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"kani scheduled\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"loom model\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"miri\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"qemu\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"blocked\": {}, \"complete\": false, \"lane\": \"quint\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"rc11\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"search\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"sweep\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"tlc scheduled\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"verus\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"workspace\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"barriers\", \"pending\": true, \"reason\": \"native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"isa-aarch64\", \"pending\": true, \"reason\": \"qualified native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"tag-compare-x86-64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}, {\"complete\": false, \"lane\": \"tag-compare-aarch64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}], \"other_attempts\": [], \"refusals\": [{\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"campaigns\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz-smoke\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"genmc scheduled\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"kani scheduled\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"loom model\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"miri\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"qemu\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"quint\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"rc11\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"search\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"sweep\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"tlc scheduled\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"verus\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"workspace\"}]}\n",
+    "written": {}
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "workflow_dispatch",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/genmc/expected.json": "{\n  \"profiles\": {\n    \"pr\": [\n      \"sb\"\n    ],\n    \"scheduled\": [\n      \"sb\",\n      \"mp\"\n    ]\n  }\n}\n",
+    "verification/quint/expected.json": "{\n  \"tests\": [\n    \"q1\",\n    \"q2\"\n  ],\n  \"blocked\": {\n    \"q2\": \"gate 15\"\n  }\n}\n",
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "empty-workflow_dispatch",
+   "rule": "a run with no artifact leaves each lane the workflow_dispatch event selects incomplete",
+   "script": {
+    "code": 1,
+    "stderr": "### Rust gate evidence: incomplete (workflow_dispatch)\n- asan: advisory, incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- campaigns: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz-smoke: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- genmc pr: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- kani pr: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- loom model: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- miri: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- qemu: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- quint: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- rc11: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- search: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- sweep: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- tlc pr: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- verus: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- workspace: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- barriers: pending, no coverage credit, native AArch64 Linux runner is not provisioned\n- isa-aarch64: pending, no coverage credit, qualified native AArch64 Linux runner is not provisioned\n- tag-compare-x86-64: pending, no coverage credit, security and build owner confirmation is missing\n- tag-compare-aarch64: pending, no coverage credit, security and build owner confirmation is missing\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n",
+    "stdout": "{\"code\": 1, \"command\": \"aggregate\", \"credited\": false, \"event\": \"workflow_dispatch\", \"lanes\": [{\"advisory\": true, \"complete\": false, \"lane\": \"asan\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"campaigns\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz-smoke\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"genmc pr\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"kani pr\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"loom model\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"miri\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"qemu\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"blocked\": {}, \"complete\": false, \"lane\": \"quint\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"rc11\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"search\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"sweep\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"tlc pr\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"verus\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"workspace\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"barriers\", \"pending\": true, \"reason\": \"native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"isa-aarch64\", \"pending\": true, \"reason\": \"qualified native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"tag-compare-x86-64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}, {\"complete\": false, \"lane\": \"tag-compare-aarch64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}], \"other_attempts\": [], \"refusals\": [{\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"campaigns\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz-smoke\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"genmc pr\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"kani pr\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"loom model\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"miri\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"qemu\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"quint\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"rc11\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"search\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"sweep\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"tlc pr\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"verus\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"workspace\"}]}\n",
+    "written": {}
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "missing-directory",
+   "rule": "an absent lane collection holds no artifact",
+   "script": {
+    "code": 1,
+    "stderr": "### Rust gate evidence: incomplete (push)\n- campaigns: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz-smoke: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- rc11: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- search: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- workspace: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- barriers: pending, no coverage credit, native AArch64 Linux runner is not provisioned\n- isa-aarch64: pending, no coverage credit, qualified native AArch64 Linux runner is not provisioned\n- tag-compare-x86-64: pending, no coverage credit, security and build owner confirmation is missing\n- tag-compare-aarch64: pending, no coverage credit, security and build owner confirmation is missing\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n",
+    "stdout": "{\"code\": 1, \"command\": \"aggregate\", \"credited\": false, \"event\": \"push\", \"lanes\": [{\"complete\": false, \"lane\": \"campaigns\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz-smoke\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"rc11\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"search\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"workspace\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"barriers\", \"pending\": true, \"reason\": \"native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"isa-aarch64\", \"pending\": true, \"reason\": \"qualified native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"tag-compare-x86-64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}, {\"complete\": false, \"lane\": \"tag-compare-aarch64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}], \"other_attempts\": [], \"refusals\": [{\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"campaigns\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz-smoke\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"rc11\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"search\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"workspace\"}]}\n",
+    "written": {}
+   },
+   "work": {}
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "files-alone",
+   "rule": "an entry of the lane collection that is no directory is no artifact",
+   "script": {
+    "code": 1,
+    "stderr": "### Rust gate evidence: incomplete (push)\n- campaigns: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz-smoke: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- rc11: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- search: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- workspace: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- barriers: pending, no coverage credit, native AArch64 Linux runner is not provisioned\n- isa-aarch64: pending, no coverage credit, qualified native AArch64 Linux runner is not provisioned\n- tag-compare-x86-64: pending, no coverage credit, security and build owner confirmation is missing\n- tag-compare-aarch64: pending, no coverage credit, security and build owner confirmation is missing\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n",
+    "stdout": "{\"code\": 1, \"command\": \"aggregate\", \"credited\": false, \"event\": \"push\", \"lanes\": [{\"complete\": false, \"lane\": \"campaigns\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz-smoke\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"rc11\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"search\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"workspace\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"barriers\", \"pending\": true, \"reason\": \"native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"isa-aarch64\", \"pending\": true, \"reason\": \"qualified native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"tag-compare-x86-64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}, {\"complete\": false, \"lane\": \"tag-compare-aarch64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}], \"other_attempts\": [], \"refusals\": [{\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"campaigns\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz-smoke\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"rc11\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"search\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"workspace\"}]}\n",
+    "written": {}
+   },
+   "work": {
+    "lanes/evidence-workspace-7-1": "a file\n",
+    "lanes/notes.txt": "a note\n"
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "linked-collection",
+   "rule": "a lane collection that is a symbolic link is a crash",
+   "script": {
+    "code": 2,
+    "stderr": "",
+    "stdout": "{\"command\": \"aggregate\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: the lane collection '{work}/lanes' is a symbolic link\"}\n",
+    "written": {}
+   },
+   "work": {
+    "lanes": {
+     "link": "real"
+    },
+    "real/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "pull_request",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "env": {
+    "GITHUB_STEP_SUMMARY": "{work}/summary.md"
+   },
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "summary",
+   "rule": "the lines go to the step summary behind what it holds",
+   "script": {
+    "code": 1,
+    "stderr": "### Rust gate evidence: incomplete (pull_request)\n- campaigns: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz-smoke: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- rc11: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- search: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- workspace: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- barriers: pending, no coverage credit, native AArch64 Linux runner is not provisioned\n- isa-aarch64: pending, no coverage credit, qualified native AArch64 Linux runner is not provisioned\n- tag-compare-x86-64: pending, no coverage credit, security and build owner confirmation is missing\n- tag-compare-aarch64: pending, no coverage credit, security and build owner confirmation is missing\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\nverify-receipts: incomplete: no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n",
+    "stdout": "{\"code\": 1, \"command\": \"aggregate\", \"credited\": false, \"event\": \"pull_request\", \"lanes\": [{\"complete\": false, \"lane\": \"campaigns\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"fuzz-smoke\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"rc11\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"search\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"workspace\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\"}, {\"complete\": false, \"lane\": \"barriers\", \"pending\": true, \"reason\": \"native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"isa-aarch64\", \"pending\": true, \"reason\": \"qualified native AArch64 Linux runner is not provisioned\"}, {\"complete\": false, \"lane\": \"tag-compare-x86-64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}, {\"complete\": false, \"lane\": \"tag-compare-aarch64\", \"pending\": true, \"reason\": \"security and build owner confirmation is missing\"}], \"other_attempts\": [], \"refusals\": [{\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"campaigns\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"fuzz-smoke\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"rc11\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"search\"}, {\"code\": \"incomplete\", \"reason\": \"no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\", \"record\": \"workspace\"}]}\n",
+    "written": {
+     "summary.md": "an earlier step\n### Rust gate evidence: incomplete (pull_request)\n- campaigns: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- fuzz-smoke: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- rc11: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- search: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- workspace: incomplete, no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)\n- barriers: pending, no coverage credit, native AArch64 Linux runner is not provisioned\n- isa-aarch64: pending, no coverage credit, qualified native AArch64 Linux runner is not provisioned\n- tag-compare-x86-64: pending, no coverage credit, security and build owner confirmation is missing\n- tag-compare-aarch64: pending, no coverage credit, security and build owner confirmation is missing\n"
+    }
+   },
+   "work": {
+    "lanes/": "",
+    "summary.md": "an earlier step\n"
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "pull_request",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "env": {
+    "GITHUB_STEP_SUMMARY": "{work}/summary"
+   },
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "summary-directory",
+   "rule": "a step summary that cannot be written is a crash with no report",
+   "script": {
+    "code": 2,
+    "stderr": "",
+    "stdout": "{\"command\": \"aggregate\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"IsADirectoryError: [Errno 21] Is a directory: '{work}/summary'\"}\n",
+    "written": {}
+   },
+   "work": {
+    "lanes/": "",
+    "summary/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {},
+   "name": "no-rc11-declaration",
+   "rule": "a checkout with no RC11 declaration cannot name the lane's domain",
+   "script": {
+    "code": 2,
+    "stderr": "",
+    "stdout": "{\"command\": \"aggregate\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: unreadable {top}/verification/rc11/expected.json: [Errno 2] No such file or directory: '{top}/verification/rc11/expected.json'\"}\n",
+    "written": {}
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "scripts/test-inventory.json": null,
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "no-inventory",
+   "rule": "a checkout with no inventory cannot be judged",
+   "script": {
+    "code": 1,
+    "stderr": "Traceback (most recent call last):\n  File \"{top}/scripts/verify-receipts.py\", line 440, in <module>\n    LANES = json.loads(COMMITTED[0].read_text())[\"qualified\"]\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1194, in read_text\n    with self.open(mode='r', encoding=encoding, errors=errors) as f:\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1180, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1038, in _opener\n    return self._accessor.open(self, flags, mode)\nFileNotFoundError: [Errno 2] No such file or directory: '{top}/scripts/test-inventory.json'\n",
+    "stdout": "",
+    "written": {}
+   },
+   "stated": {
+    "difference": "input read at the script's import",
+    "tool": {
+     "code": 2,
+     "stderr": "",
+     "stdout": "{\"command\": \"aggregate\", \"code\": 2, \"credited\": false, \"refusals\": [], \"crash\": \"Crash: unreadable {top}/scripts/test-inventory.json: [Errno 2] No such file or directory: '{top}/scripts/test-inventory.json'\"}\n",
+     "written": {}
+    }
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "merge_group",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "other-event",
+   "rule": "an event outside the four is an argument error",
+   "script": {
+    "code": 2,
+    "stderr": "usage: verify-receipts.py [-h] [--lanes LANES] [--event EVENT]\n                          [--action ACTION] [--run RUN]\n                          [--run-attempt RUN_ATTEMPT] [--job JOB]\n                          [--module MODULE] [--evidence EVIDENCE]\n                          [--revision REVISION] [--receipt RECEIPT]\n                          [--read-only] [--base BASE]\n                          {admit,receipt,credit,aggregate,gate}\nverify-receipts.py: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
+    "stdout": "",
+    "written": {}
+   },
+   "stated": {
+    "difference": "usage and program name",
+    "tool": {
+     "code": 2,
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
+     "stdout": "",
+     "written": {}
+    }
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "no-lanes",
+   "rule": "the aggregate needs --lanes",
+   "script": {
+    "code": 2,
+    "stderr": "usage: verify-receipts.py [-h] [--lanes LANES] [--event EVENT]\n                          [--action ACTION] [--run RUN]\n                          [--run-attempt RUN_ATTEMPT] [--job JOB]\n                          [--module MODULE] [--evidence EVIDENCE]\n                          [--revision REVISION] [--receipt RECEIPT]\n                          [--read-only] [--base BASE]\n                          {admit,receipt,credit,aggregate,gate}\nverify-receipts.py: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
+    "stdout": "",
+    "written": {}
+   },
+   "stated": {
+    "difference": "usage and program name",
+    "tool": {
+     "code": 2,
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']\n",
+     "stdout": "",
+     "written": {}
+    }
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run-attempt",
+    "1"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "no-run",
+   "rule": "the aggregate needs the expected run",
+   "script": {
+    "code": 2,
+    "stderr": "usage: verify-receipts.py [-h] [--lanes LANES] [--event EVENT]\n                          [--action ACTION] [--run RUN]\n                          [--run-attempt RUN_ATTEMPT] [--job JOB]\n                          [--module MODULE] [--evidence EVIDENCE]\n                          [--revision REVISION] [--receipt RECEIPT]\n                          [--read-only] [--base BASE]\n                          {admit,receipt,credit,aggregate,gate}\nverify-receipts.py: error: aggregate needs the expected --revision, --run and --run-attempt\n",
+    "stdout": "",
+    "written": {}
+   },
+   "stated": {
+    "difference": "usage and program name",
+    "tool": {
+     "code": 2,
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs the expected --revision, --run and --run-attempt\n",
+     "stdout": "",
+     "written": {}
+    }
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    ""
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "empty-attempt",
+   "rule": "an empty expected attempt is an argument error",
+   "script": {
+    "code": 2,
+    "stderr": "usage: verify-receipts.py [-h] [--lanes LANES] [--event EVENT]\n                          [--action ACTION] [--run RUN]\n                          [--run-attempt RUN_ATTEMPT] [--job JOB]\n                          [--module MODULE] [--evidence EVIDENCE]\n                          [--revision REVISION] [--receipt RECEIPT]\n                          [--read-only] [--base BASE]\n                          {admit,receipt,credit,aggregate,gate}\nverify-receipts.py: error: aggregate needs the expected --revision, --run and --run-attempt\n",
+    "stdout": "",
+    "written": {}
+   },
+   "stated": {
+    "difference": "usage and program name",
+    "tool": {
+     "code": 2,
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: aggregate needs the expected --revision, --run and --run-attempt\n",
+     "stdout": "",
+     "written": {}
+    }
+   },
+   "work": {
+    "lanes/": ""
+   }
+  },
+  {
+   "args": [
+    "aggregate",
+    "--lanes",
+    "{work}/lanes",
+    "--event",
+    "push",
+    "--revision",
+    "0123456789abcdef0123456789abcdef01234567",
+    "--run",
+    "7",
+    "--run-attempt",
+    "1",
+    "--base",
+    "origin/main"
+   ],
+   "files": {
+    "verification/rc11/expected.json": "{\n  \"tests\": [\n    \"sb\",\n    \"mp\"\n  ]\n}\n"
+   },
+   "name": "with-base",
+   "rule": "--base belongs to admit alone",
+   "script": {
+    "code": 2,
+    "stderr": "usage: verify-receipts.py [-h] [--lanes LANES] [--event EVENT]\n                          [--action ACTION] [--run RUN]\n                          [--run-attempt RUN_ATTEMPT] [--job JOB]\n                          [--module MODULE] [--evidence EVIDENCE]\n                          [--revision REVISION] [--receipt RECEIPT]\n                          [--read-only] [--base BASE]\n                          {admit,receipt,credit,aggregate,gate}\nverify-receipts.py: error: --base names the commit admit compares the catalog with\n",
+    "stdout": "",
+    "written": {}
+   },
+   "stated": {
+    "difference": "usage and program name",
+    "tool": {
+     "code": 2,
+     "stderr": "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\nverify-receipts: error: --base names the commit admit compares the catalog with\n",
+     "stdout": "",
+     "written": {}
+    }
+   },
+   "work": {
+    "lanes/": ""
+   }
+  }
+ ]
+}
