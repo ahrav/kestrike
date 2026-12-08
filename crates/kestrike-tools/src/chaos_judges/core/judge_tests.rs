@@ -754,3 +754,145 @@ fn a_verdict_that_cannot_be_reported_exits_2_and_leaves_no_receipt_of_its_own() 
     assert_eq!(judge(&start, &args, &mut family, &mut out, &mut Closed), 0);
     assert!(tree.receipt("unprinted.json").is_file());
 }
+
+/// Python 3.9.25 (`python3 -I -B`) runs `chaos/judges/core/validity.py` to produce the expected
+/// diagnostics. The string `"5"` misses the numeric `id` 5; the numeric, boolean, and null
+/// `scenario` values each match a ledger `id`.
+#[test]
+fn a_scenario_that_equals_a_row_id_of_another_type_finds_the_row_and_no_receipt_sorts_it() {
+    let ledger = r#"{"invariants": [{"id": "i-one"}],
+                    "scenarios": [{"id": 5}, {"id": true}, {"id": null}]}"#;
+    for named in ["5", "5.0", "1", "true", "null"] {
+        let tree = Tree::new(ledger);
+        let changed = format!(r#"{{"scenario": {named}}}"#);
+        tree.run.write_record(&tree.run.record_with(&changed));
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let (exit, out, err) = tree.judge(&mut family, "i-one", None);
+        let line = "i-one: invalid: run.json lacks its scenario\n";
+        assert_eq!((exit, out.as_str(), err.as_str()), (2, line, ""), "{named}");
+        let (exit, out, err) = tree.judge(&mut family, "i-one", Some("new.json"));
+        let line = "i-one: cannot report the verdict: TypeError\n";
+        assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line), "{named}");
+        assert!(!tree.receipt("new.json").exists(), "{named}");
+        assert_eq!(family.decided, 0);
+    }
+    let tree = Tree::new(ledger);
+    tree.run
+        .write_record(&tree.run.record_with(r#"{"scenario": "5"}"#));
+    let mut family = Fixed::new(Section::Invariants, HELD, "d");
+    let (exit, out, err) = tree.judge(&mut family, "i-one", Some("new.json"));
+    let line = "i-one: invalid: run.json names scenario '5', which the ledger lacks\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, line, ""));
+    assert!(tree.receipt("new.json").is_file());
+}
+
+/// `chaos/judges/core/validity.py` produces the expected usage blocks under each program name, with
+/// `COLUMNS` unset and with `COLUMNS=60`.
+#[test]
+fn the_usage_block_wraps_as_the_script_s_parser_wraps_it() {
+    let recorded = [
+        (
+            "chaos-judge-ordering-validity",
+            78,
+            "usage: chaos-judge-ordering-validity --evidence EVIDENCE [--receipt RECEIPT]\n\
+             \x20                                    row\n",
+        ),
+        (
+            "chaos-judge-ordering-validity",
+            58,
+            "usage: chaos-judge-ordering-validity --evidence EVIDENCE\n\
+             \x20                                    [--receipt RECEIPT]\n\
+             \x20                                    row\n",
+        ),
+        (
+            "chaos-judge-reach-validity",
+            78,
+            "usage: chaos-judge-reach-validity --evidence EVIDENCE [--receipt RECEIPT] row\n",
+        ),
+        (
+            "chaos-judge-reach-validity",
+            58,
+            "usage: chaos-judge-reach-validity --evidence EVIDENCE\n\
+             \x20                                 [--receipt RECEIPT]\n\
+             \x20                                 row\n",
+        ),
+        (
+            "a-judge-whose-name-runs-past-three-quarters-of-the-width",
+            78,
+            "usage: a-judge-whose-name-runs-past-three-quarters-of-the-width\n\
+             \x20      --evidence EVIDENCE [--receipt RECEIPT] row\n",
+        ),
+        (
+            "a-judge-whose-name-runs-past-three-quarters-of-the-width",
+            58,
+            "usage: a-judge-whose-name-runs-past-three-quarters-of-the-width\n\
+             \x20      --evidence EVIDENCE [--receipt RECEIPT] row\n",
+        ),
+    ];
+    for (tool, width, block) in recorded {
+        assert_eq!(super::usage(tool, width), block, "{tool} at {width}");
+    }
+}
+
+#[test]
+fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_decision() {
+    use std::cell::Cell;
+    let compiled = crate::judges::digest("chaos_judges").expect("the build's digest");
+    let judged = |digests: &[Result<&str, &'static str>], receipt: &str| {
+        let tree = Tree::sound();
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let calls = Cell::new(0);
+        let hashed = || {
+            let at = calls.replace(calls.get() + 1);
+            digests[at].map(str::to_owned)
+        };
+        let args: Vec<OsString> = vec![
+            "i-one".into(),
+            "--evidence".into(),
+            tree.run.directory().into(),
+            "--receipt".into(),
+            tree.receipt(receipt).into(),
+        ];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let start = tree.start();
+        let exit = super::judge_hashed(&start, &args, &mut family, &mut out, &mut err, &hashed);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+        let filed = fs::read_to_string(tree.receipt(receipt)).ok();
+        (exit, text(out), text(err), filed, calls.get())
+    };
+
+    let (exit, out, err, filed, calls) = judged(&[Err("FileNotFoundError")], "a.json");
+    assert_eq!(
+        (exit, out.as_str(), err.as_str()),
+        (0, "i-one: held: d\n", "")
+    );
+    assert!(filed.expect("a receipt").contains(compiled));
+    assert_eq!(calls, 1);
+
+    let (exit, out, err, filed, calls) = judged(&[Ok(compiled), Ok(compiled)], "b.json");
+    assert_eq!(
+        (exit, out.as_str(), err.as_str()),
+        (0, "i-one: held: d\n", "")
+    );
+    assert!(filed.expect("a receipt").contains(compiled));
+    assert_eq!(calls, 2);
+
+    let other = "0".repeat(64);
+    let (exit, out, err, filed, calls) = judged(&[Ok(&other)], "c.json");
+    let line = "i-one: cannot read the judge: ValueError: the judge was not built from the sources \
+                its tree holds\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line));
+    assert_eq!((filed, calls), (None, 1));
+
+    let (exit, out, err, filed, _) = judged(&[Ok(compiled), Ok(&other)], "d.json");
+    let line = "i-one: invalid: a judge file changed while the judge ran\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, line, ""));
+    let filed = filed.expect("a receipt");
+    assert!(filed.contains("a judge file changed while the judge ran"));
+    assert!(filed.contains(compiled));
+
+    let (exit, out, err, filed, _) = judged(&[Ok(compiled), Err("PermissionError")], "e.json");
+    let line = "i-one: cannot report the verdict: PermissionError\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line));
+    assert_eq!(filed, None);
+}

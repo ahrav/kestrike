@@ -79,7 +79,9 @@ pub trait Family {
     }
 }
 
-const OPTIONS: [Opt; 4] = [
+/// With `add_help=False`, the script's parser reports `-h` and `--help` as unrecognized arguments,
+/// and so does the reader of this table.
+const OPTIONS: [Opt; 3] = [
     Opt {
         names: &["row"],
         kind: Kind::Positional,
@@ -98,16 +100,7 @@ const OPTIONS: [Opt; 4] = [
             check: any,
         },
     },
-    Opt {
-        names: &[HELP],
-        kind: Kind::Help,
-    },
 ];
-
-/// The reader's table has one help row. The script's parser treats `-h` and `--help` as
-/// unrecognized arguments, so the row's name holds a NUL byte, which the arguments of a command
-/// line exclude.
-const HELP: &str = "--\0";
 
 /// `usage` gives the usage block that Python 3.9's `argparse` prints for the script's parser under
 /// the program name `tool`, wrapped at `width` columns.
