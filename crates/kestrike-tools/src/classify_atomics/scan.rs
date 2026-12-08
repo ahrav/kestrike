@@ -15,20 +15,6 @@ pub(super) fn unpaired(text: &Text) -> String {
         .collect()
 }
 
-/// The start of the `count` characters of `original` that end at `at`, where the scanned text holds each
-/// of them as spaces alone: a blanked character reads as one space, whatever its width in bytes.
-pub(super) fn spaces_back(scanned: &str, original: &str, at: usize, count: usize) -> Option<usize> {
-    let mut start = at;
-    for _ in 0..count {
-        let width = original[..start].chars().next_back()?.len_utf8();
-        if scanned.as_bytes()[start - width..start] != b" ".repeat(width)[..] {
-            return None;
-        }
-        start -= width;
-    }
-    Some(start)
-}
-
 pub(super) fn space(c: char) -> bool {
     is_space(u32::from(c))
 }

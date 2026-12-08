@@ -152,12 +152,6 @@ pub(super) fn witness(top: &Path, test: &Value, job: Option<&Value>) -> Result<W
     {
         return Ok(Witness::Unread);
     }
-    if let Some(job @ (Value::Array(_) | Value::Object(_))) = job {
-        return Err(End::Witness(format!(
-            "the job {} is a list or an object",
-            crate::python::repr(job)
-        )));
-    }
     let Value::String(test) = test else {
         return Err(End::Witness(format!(
             "the witness test {} is no text",

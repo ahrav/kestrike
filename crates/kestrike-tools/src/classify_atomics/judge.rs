@@ -605,18 +605,12 @@ fn names(site: &Object) -> Result<Vec<String>, End> {
         if let Value::Object(w) = writer
             && let Some(Value::String(f)) = w.get("fn")
         {
-            // The pieces are cut from the left, each `::` taken whole, so `x:::set` ends in `:set`.
             let bytes = f.as_bytes();
-            let (mut start, mut at) = (0, 0);
-            while at + 1 < bytes.len() {
-                if &bytes[at..at + 2] == b"::" {
-                    at += 2;
-                    start = at;
-                } else {
-                    at += 1;
-                }
-            }
-            if let Ok(last) = std::str::from_utf8(&bytes[start..]) {
+            let last = bytes
+                .windows(2)
+                .rposition(|pair| pair == b"::")
+                .map_or(bytes, |at| &bytes[at + 2..]);
+            if let Ok(last) = std::str::from_utf8(last) {
                 names.push(last.to_owned());
             }
         }

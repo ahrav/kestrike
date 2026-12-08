@@ -3,9 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::scan::{
-    boundary, first_bytes, search_at, skip_space, space, spaces_back, word_before, word_end,
-};
+use super::scan::{boundary, first_bytes, search_at, skip_space, space, word_before, word_end};
 use super::spans::{VIS, innermost};
 use super::{End, Span, Store};
 use crate::classes::{SPACE, compiled};
@@ -69,16 +67,8 @@ impl Store {
             let mut found = Vec::new();
             let mut at = 0;
             while let Some((start, end)) = search_at(text, at, starts, matcher) {
-                // A match that opens on spaces takes one character of the source for each of them, so
-                // it opens where that many characters ahead of its first other byte read as spaces.
-                let rest = text[start..].trim_start_matches(' ');
-                let lead = text.len() - start - rest.len();
-                let opened = spaces_back(text, &source.original, start + lead, lead)
-                    .filter(|&opened| opened == start || !word_before(text, opened));
-                if let Some(opened) = opened
-                    && !after_fn(text, &source.original, opened)
-                {
-                    found.push(opened);
+                if !after_fn(text, &source.original, start) {
+                    found.push(start);
                 }
                 if end > start {
                     at = end;

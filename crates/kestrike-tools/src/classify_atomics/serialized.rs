@@ -205,17 +205,9 @@ fn guard_name(text: &str) -> Option<String> {
     crate::classes::captures_bounded(&GUARD, text, 0).map(|found| found[1].to_owned())
 }
 
-/// A name's leading spaces each stand for one character of `original` that the scanned text holds as
-/// spaces, so a blanked character of several bytes reads as one space.
-fn struct_named(scanned: &str, original: &str, offset: usize, structs: &[String]) -> bool {
+fn struct_named(scanned: &str, offset: usize, structs: &[String]) -> bool {
     structs.iter().any(|name| {
-        let rest = name.trim_start_matches(' ');
-        let lead = name.len() - rest.len();
-        let at = ahead(original, offset, lead);
-        original[offset..at].chars().count() == lead
-            && scanned[offset..at].bytes().all(|byte| byte == b' ')
-            && scanned[at..].starts_with(rest)
-            && boundary(scanned, at + rest.len())
+        scanned[offset..].starts_with(name.as_str()) && boundary(scanned, offset + name.len())
     })
 }
 
@@ -464,19 +456,10 @@ impl Store {
             Some(Value::String(t)) => Some(t),
             _ => None,
         };
-        // Each byte of the folded text becomes one character, so the standard library's search finds the
-        // operation in time linear in both texts, and holds where the bytes of one stand in the other.
-        let wide = |t: &Text| -> String {
-            let flat = Text::join(" ", &t.split());
-            flat.as_bytes()
-                .iter()
-                .map(|&byte| char::from(byte))
-                .collect()
-        };
+        let flat = |t: &Text| Text::join(" ", &t.split());
         if let Some(t) = lock_text.filter(|t| t.to_str().is_none()) {
-            let held = wide(t);
             let apart =
-                !t.strip().is_empty() && !operations.iter().any(|op| held.contains(&wide(op)));
+                !t.strip().is_empty() && !operations.iter().any(|op| flat(t).contains(&flat(op)));
             if apart {
                 let fn_name = exclusion
                     .and_then(|e| e.get("fn"))
@@ -641,7 +624,7 @@ impl Store {
                 let key = Value::String(found.file.clone());
                 let source = self.load(&key)?.expect("a scanned site's source");
                 let (original, scanned) = (source.original.as_str(), source.analysis.scanned());
-                if struct_named(scanned, original, found.offset, &structs)
+                if struct_named(scanned, found.offset, &structs)
                     && type_position(&scanned[back(original, found.offset, 40)..found.offset])
                 {
                     continue;
