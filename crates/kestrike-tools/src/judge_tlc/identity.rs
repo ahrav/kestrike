@@ -33,7 +33,10 @@ pub const JAR_BOUND: u64 = 256 << 20;
 pub const JAVA_VERSION_SECONDS: u64 = 60;
 
 static VERSION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?m)^Implementation-Version: (.+?)\s*$").expect("the version pattern compiles")
+    crate::classes::compiled(&format!(
+        r"(?m)^Implementation-Version: (.+?){}*$",
+        crate::classes::SPACE
+    ))
 });
 
 fn os(error: &io::Error, path: &Path) -> Error {
@@ -204,23 +207,33 @@ pub fn identity(
             .unwrap_or_default(),
         _ => Text::new(),
     };
-    let mut lines = vec![
-        format!(
-            "- {reported} at {}; install sha256 {tree_sha}",
-            Text::from_os(java.as_os_str())
-        ),
-        format!(
-            "- tla2tools.jar {}; sha256 {sha}",
-            version.as_deref().unwrap_or("None")
-        ),
-    ];
+    let mut pins = text::text!(
+        "- ",
+        reported,
+        " at ",
+        java.as_os_str(),
+        "; install sha256 ",
+        tree_sha,
+        "\n- tla2tools.jar ",
+        version.as_deref().unwrap_or("None"),
+        "; sha256 ",
+        sha
+    );
     if let Value::Object(models) = &models {
         for (name, digest) in models.iter() {
-            lines.push(format!(
-                "- tla/{name} sha256 {}",
-                crate::python::str_of(digest)
-            ));
+            pins.push_str("\n- tla/");
+            pins.push_text(name);
+            pins.push_str(" sha256 ");
+            pins.push_text(&crate::python::str_of(digest));
         }
     }
-    written("pins.txt", &(lines.join("\n") + "\n"))
+    pins.push_str("\n");
+    let encoded = pins.to_str().ok_or_else(|| {
+        Error::Value("the pin lines hold a lone surrogate, which UTF-8 cannot encode".to_owned())
+    })?;
+    written("pins.txt", encoded)
 }
+
+#[cfg(test)]
+#[path = "identity_tests.rs"]
+mod tests;
