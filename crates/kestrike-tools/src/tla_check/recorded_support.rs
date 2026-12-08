@@ -315,7 +315,7 @@ fn flag(value: &Value) -> bool {
 }
 
 /// `case_of` reconstructs a `Case` from the object returned by [`fields`].
-pub(super) fn case_of(fields: &Object) -> Case {
+pub(crate) fn case_of(fields: &Object) -> Case {
     let settings = object_of(member(fields, "settings"))
         .iter()
         .map(|(name, value)| {
