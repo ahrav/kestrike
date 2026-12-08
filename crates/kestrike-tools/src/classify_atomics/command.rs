@@ -158,8 +158,11 @@ pub(super) fn witness(top: &Path, test: &Value, job: Option<&Value>) -> Result<W
             crate::python::repr(test)
         )));
     };
-    let test = super::scan::unpaired(test);
-    crate::control_text::control_text(top, &test, OsStr::new("*"))
+    // A name that holds a lone surrogate is the name of no item of a UTF-8 source.
+    let Some(test) = test.to_str() else {
+        return Ok(Witness::Text(String::new()));
+    };
+    crate::control_text::control_text(top, test, OsStr::new("*"))
         .map(Witness::Text)
         .map_err(|error| End::Witness(error.to_string()))
 }

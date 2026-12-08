@@ -1392,6 +1392,11 @@ the recovery packages' deleted script, and it stays under the same pin. Line 111
 names the measurement frame's script, names `scripts/hit-gate.py` as H's
 judge; that file stays, cut, and the text stays under the same pin.
 
+The last line of the `requalification` list of `verification/measurement/frame.json` names the census
+self-test that the change making `classify-atomics` startable deleted; the frame's pins hold that text, so it
+stays. Its checks are `bash scripts/tool.sh classify-atomics check` over the committed census and
+`cargo test -p kestrike-tools --lib -- classify_atomics::`, whose cases plant defects in the checkout's sources.
+
 ## The tool peak-rss
 
 ```sh
