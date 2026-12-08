@@ -905,7 +905,7 @@ fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_of_mar
     let job = jobs.get("lane-script");
     assert_eq!(job.matches("exec timeout ").count(), 1, "{job}");
     let step = matched(
-        r#"exec timeout --kill-after=(\d+)s (\d+)m\n +rustup toolchain install "\$STABLE" --profile minimal\n"#,
+        r#"(?m)exec timeout --kill-after=(\d+)s (\d+)m\n +rustup toolchain install "\$STABLE" --profile minimal$"#,
         job,
     );
     let (kill_after, minutes) = (number(&step[1]), number(&step[2]));

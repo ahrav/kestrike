@@ -767,6 +767,8 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         .expect("the workflow reads");
     let stable = first(r#"(?m)^  STABLE: "([^"\n]+)"$"#, &workflow)[1].to_owned();
     let jobs = workflow_jobs(&workflow);
+    // The skip below fires where the pinned stable is missing, so the `workspace` job must run
+    // `toolchains`, which installs `"$STABLE"`, before running `workspace`.
     first(
         r"(?s)\n +bash scripts/rust-lane\.sh toolchains\n.*\n +bash scripts/rust-lane\.sh workspace\n",
         jobs.get("workspace"),
