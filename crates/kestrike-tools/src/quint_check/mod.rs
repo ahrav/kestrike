@@ -29,6 +29,7 @@ mod grace;
 mod identity;
 mod join;
 mod judge;
+mod keyops;
 #[cfg(target_os = "linux")]
 pub mod listing;
 mod lookup;

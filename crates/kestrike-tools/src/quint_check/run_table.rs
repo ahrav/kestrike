@@ -8,6 +8,7 @@ pub const RUN_TABLE: &[&str] = &[
     "extent",
     "fill",
     "join",
+    "keyops",
     "mint",
     "overlap",
     "pool",
