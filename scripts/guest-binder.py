@@ -26,7 +26,7 @@ run the case, runs the case as root by exact ID among the ignored cases with
 `--test-threads=1 --nocapture`, prints `guest-binder: exit <code>` and
 powers the guest off. A well-formed `<code>` is an optional `-` and one to
 three ASCII digits. The case's registry rows have class `guest-privileged`:
-this harness runs the case, and `hardware-lane` schedules only
+this harness runs the case, and `hardware-lane.py` schedules only
 `hardware-privileged` rows.
 
 The guest must print its ready line within the handshake deadline and exit
