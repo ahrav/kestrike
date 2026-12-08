@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_.)$
+sh
+-c
+if grep -q DROP; then v=full; else v=kept; fi; for n in A B C D E F G H I J K L; do case $n in C|F|L) printf ' ';; esac; printf '"WANT_%s" %s\n' $n $v; done
