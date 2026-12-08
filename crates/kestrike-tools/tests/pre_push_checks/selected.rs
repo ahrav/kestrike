@@ -11,7 +11,7 @@ use super::push::{
 };
 use super::sent::tracks_an_unrelated_root;
 #[cfg(target_os = "linux")]
-use crate::links::support::declared_lifecycle;
+use crate::links::support::declared_models;
 
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 const EVERY: [&str; 2] = SELECTION;
@@ -254,15 +254,19 @@ const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 #[cfg(target_os = "linux")]
 fn links(fx: &Fixture) -> String {
-    let (model, registry) = declared_lifecycle("crates/cited.rs", "fn a(");
-    fx.commit(&[
-        (REGISTRY, &registry),
-        ("tla/Lifecycle.tla", &model),
+    let (models, registry) = declared_models("crates/cited.rs", "fn a(");
+    let mut files: Vec<_> = models
+        .iter()
+        .map(|(path, body)| (path.as_str(), body.as_str()))
+        .collect();
+    files.extend([
+        (REGISTRY, registry.as_str()),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
         ("tla/check.py", STUB),
         ("scripts/judge-rc11.py", STUB),
-    ])
+    ]);
+    fx.commit(&files)
 }
 
 /// A change to a file a registry row cites runs the links check. A registry the check refuses fails the
@@ -294,8 +298,9 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
     fx.clear();
     fx.git(&["checkout", "-q", "--detach", &head]);
-    let (model, _) = declared_lifecycle("crates/cited.rs", "fn a(");
-    let model = model.replace("Next == ", "Planted == TRUE\nNext == Planted \\/ ");
+    let (models, _) = declared_models("crates/cited.rs", "fn a(");
+    let model =
+        models["tla/Lifecycle.tla"].replace("Next == ", "Planted == TRUE\nNext == Planted \\/ ");
     let uncovered = fx.commit(&[("tla/Lifecycle.tla", &model)]);
     fx.git(&["checkout", "-q", "--detach", &head]);
     let run = fx.push(&[(&uncovered, &head)]);

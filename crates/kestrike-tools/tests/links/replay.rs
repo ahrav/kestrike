@@ -21,9 +21,7 @@ use kestrike_tools::json::{Integer, Object, Value};
 use kestrike_tools::rust_text::{self, Unreadable};
 use kestrike_tools::text::Text;
 
-use super::support::{
-    FILES, MODEL, REGISTRY, Tree, declared_lifecycle, list, member, object, os, string,
-};
+use super::support::{FILES, REGISTRY, Tree, declared_models, list, member, object, os, string};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -209,8 +207,10 @@ fn changed(before: &Listing, after: &Listing) -> Value {
 /// row's `cited` value.
 fn planted(row: &Value, name: &str) -> Result<Tree, String> {
     let mut tree = Tree::new("replay");
-    let (model, registry) = declared_lifecycle("crates/planted/item.rs", "fn braces(");
-    fs::write(tree.path(MODEL), model).expect("the model is written");
+    let (models, registry) = declared_models("crates/planted/item.rs", "fn braces(");
+    for (path, model) in models {
+        fs::write(tree.path(&path), model).expect("the model is written");
+    }
     fs::write(tree.path(REGISTRY), registry).expect("the registry is written");
     let cited = field(row, name, "cited")?.clone();
     let anchors = list(row, "anchors").iter().map(|anchor| {

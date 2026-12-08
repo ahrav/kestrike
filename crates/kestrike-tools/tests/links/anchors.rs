@@ -58,7 +58,6 @@ pub(super) fn add_anchor(tree: &Tree, path: &str, quote: &str, digest: Option<&s
 
 fn planted(label: &str, name: &str, quote: &str, digest: Option<&str>) -> (Tree, String) {
     let mut tree = Tree::new(label);
-    tree.models("runner", &ALL);
     tree.file(name);
     let at = add_anchor(&tree, PLANTED, quote, digest);
     (tree, at)
@@ -170,7 +169,6 @@ fn lone_carriage_return_stays_inside_a_line_comment() {
 #[test]
 fn rust_handling_follows_the_cited_path() {
     let mut tree = Tree::new("cited");
-    tree.models("runner", &ALL);
     tree.file("file-link");
     symlink("item.inc", tree.path("crates/planted/link.rs")).expect("the link is made");
     let at = add_anchor(&tree, "crates/planted/link.rs", "fn only_here()", None);
@@ -198,7 +196,7 @@ fn anchor_outside_the_tree() {
         "crates/absent.rs",
         "crates/loop.rs",
     ] {
-        let mut tree = Tree::new("outside");
+        let tree = Tree::new("outside");
         let outside = tree.scratch.0.join("outside");
         fs::create_dir(&outside).expect("the outside directory is made");
         fs::write(outside.join("item.rs"), "fn braces() {}\n")
@@ -208,7 +206,6 @@ fn anchor_outside_the_tree() {
         symlink("loop2.rs", tree.path("crates/loop.rs")).expect("the loop is made");
         symlink("loop.rs", tree.path("crates/loop2.rs")).expect("the loop is made");
         first_path(&tree, path);
-        tree.models("runner", &ALL);
         let refusal = format!("{MODEL} action CAbandon anchor 0: {path} is no file of the tree");
         assert_eq!(tree.check(), lines(&[&refusal]), "{path:?}");
     }
@@ -216,7 +213,6 @@ fn anchor_outside_the_tree() {
 
 fn shared(label: &str, record: &str) -> (Tree, String) {
     let mut tree = Tree::new(label);
-    tree.models("runner", &ALL);
     tree.file(record);
     let other = add_anchor(&tree, PLANTED, "fn braces(", None);
     let digest = sha256(BRACES);
@@ -270,12 +266,11 @@ fn anchor_path_spelling() {
         "crates/planted/item.rs/",
         "crates/planted/../planted/item.rs",
     ] {
-        let mut tree = Tree::new("spelling");
+        let tree = Tree::new("spelling");
         fs::create_dir_all(tree.path("crates/planted")).expect("the directory is made");
         fs::write(tree.path(PLANTED), "// fn only_here() {}\nfn other() {}\n")
             .expect("the file is written");
         let at = add_anchor(&tree, path, "fn only_here()", None);
-        tree.models("runner", &ALL);
         let refusal = format!(
             "{at}: {path} is no tree-relative path spelled without '.', '..' or empty parts"
         );
@@ -414,10 +409,9 @@ fn digest_needs_an_item_body() {
 
 #[test]
 fn digest_needs_a_rust_file() {
-    let mut tree = Tree::new("no-rust");
+    let tree = Tree::new("no-rust");
     fs::write(tree.path("tla/Planted.txt"), "Fresh == {1}\n").expect("the file is written");
     let at = add_anchor(&tree, "tla/Planted.txt", "Fresh ==", Some(&zeros()));
-    tree.models("runner", &ALL);
     holds(
         &tree,
         &[&format!(
@@ -488,14 +482,12 @@ fn a_probe_that_says_stop_ahead_of_a_rust_file_s_read_stops_the_check_before_it(
 /// the file's read.
 #[test]
 fn a_cited_file_that_is_no_rust_file_is_read_with_each_line_end_as_a_line_feed() {
-    let mut tree = Tree::new("text");
-    tree.models("runner", &ALL);
+    let tree = Tree::new("text");
     fs::write(tree.path("docs/lines.txt"), "one\r\ntwo\rthree\n").expect("the file is written");
     add_anchor(&tree, "docs/lines.txt", "one\ntwo", None);
     add_anchor(&tree, "docs/lines.txt", "two\nthree", None);
     reads(&tree, &[], 0);
     let mut control = Tree::new("text-control");
-    control.models("runner", &ALL);
     control.file("file-lines");
     add_anchor(&control, "docs/lines.rs", "one\ntwo", None);
     let at = add_anchor(&control, "docs/lines.rs", "two\nthree", None);
@@ -510,8 +502,7 @@ fn a_cited_file_that_is_no_rust_file_is_read_with_each_line_end_as_a_line_feed()
 
 #[test]
 fn a_cited_file_that_is_no_utf8_ends_the_check_at_its_read() {
-    let mut tree = Tree::new("no-utf8");
-    tree.models("runner", &ALL);
+    let tree = Tree::new("no-utf8");
     fs::write(tree.path("docs/bad.txt"), b"\xff").expect("the file is written");
     let at = add_anchor(&tree, "docs/bad.txt", "one", None);
     assert_eq!(
@@ -526,7 +517,7 @@ fn a_cited_file_that_is_no_utf8_ends_the_check_at_its_read() {
 #[test]
 fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
     for path in ["docs", "docs/dir.rs", "docs/pipe.rs", "docs/pipe.txt"] {
-        let mut tree = Tree::new("fifo");
+        let tree = Tree::new("fifo");
         fs::create_dir(tree.path("docs/dir.rs")).expect("the directory is made");
         for pipe in ["docs/pipe.txt", "docs/pipe.rs"] {
             let made = Command::new("/usr/bin/mkfifo")
@@ -538,7 +529,6 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
             assert!(made.status.success(), "{made:?}");
         }
         let at = add_anchor(&tree, path, "one", None);
-        tree.models("runner", &ALL);
         let refusal = format!("{at}: {path} is no file of the tree");
         let (outcome, released) = within(&tree.path(path), || tree.check());
         assert!(
@@ -548,12 +538,10 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
         assert_eq!(outcome, lines(&[&refusal]), "{path}");
     }
     let mut control = Tree::new("fifo-control");
-    control.models("runner", &ALL);
     control.file("file-pipe");
     add_anchor(&control, "docs/pipe.rs", "one", None);
     reads(&control, &[], 1);
-    let mut control = Tree::new("fifo-text-control");
-    control.models("runner", &ALL);
+    let control = Tree::new("fifo-text-control");
     fs::write(control.path("docs/pipe.txt"), "one\n").expect("the file is written");
     add_anchor(&control, "docs/pipe.txt", "one", None);
     holds(&control, &[]);
@@ -561,17 +549,15 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
 
 #[test]
 fn an_anchor_path_of_one_dot_passes_the_spelling_and_names_no_file() {
-    let mut tree = Tree::new("dot");
+    let tree = Tree::new("dot");
     let at = add_anchor(&tree, ".", "one", None);
-    tree.models("runner", &ALL);
     holds(&tree, &[&format!("{at}: . is no file of the tree")]);
 }
 
 #[test]
 fn an_unassigned_code_point_of_a_quote_stands_in_its_repr_as_itself() {
-    let mut tree = Tree::new("unassigned");
+    let tree = Tree::new("unassigned");
     let at = add_anchor(&tree, "docs/anchors.txt", "CBegin \u{378}", None);
-    tree.models("runner", &ALL);
     holds(
         &tree,
         &[&format!(
@@ -583,7 +569,7 @@ fn an_unassigned_code_point_of_a_quote_stands_in_its_repr_as_itself() {
 #[test]
 fn a_text_file_linked_from_outside_the_tree_is_no_file_of_the_tree() {
     for outside in [true, false] {
-        let mut tree = Tree::new("text-outside");
+        let tree = Tree::new("text-outside");
         let away = tree.scratch.0.join("outside");
         fs::create_dir(&away).expect("the outside directory is made");
         fs::write(away.join("item.txt"), "CBegin site\n").expect("the outside file is written");
@@ -594,7 +580,6 @@ fn a_text_file_linked_from_outside_the_tree_is_no_file_of_the_tree() {
         };
         symlink(target, tree.path("docs/link.txt")).expect("the link is made");
         let at = add_anchor(&tree, "docs/link.txt", "CBegin site", None);
-        tree.models("runner", &ALL);
         let refusal = format!("{at}: docs/link.txt is no file of the tree");
         let expected: &[&str] = if outside { &[&refusal] } else { &[] };
         holds(&tree, expected);
@@ -607,12 +592,11 @@ fn a_text_file_linked_from_outside_the_tree_is_no_file_of_the_tree() {
 fn a_regular_file_that_cannot_be_opened_ends_the_check_at_its_read() {
     use std::os::unix::fs::PermissionsExt;
     for mode in [0o000, 0o600] {
-        let mut tree = Tree::new("locked");
+        let tree = Tree::new("locked");
         let locked = tree.path("docs/locked.txt");
         fs::write(&locked, "one\n").expect("the file is written");
         fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).expect("the mode is set");
         let at = add_anchor(&tree, "docs/locked.txt", "one", None);
-        tree.models("runner", &ALL);
         let expected = if fs::File::open(&locked).is_ok() {
             lines(&[])
         } else {
@@ -662,22 +646,20 @@ fn cite(tree: &Tree, pieces: &[&str], code: u32, quote: &str) -> Text {
 
 #[test]
 fn a_cited_path_with_a_lone_high_surrogate_is_no_file_of_the_tree() {
-    let mut tree = Tree::new("high");
+    let tree = Tree::new("high");
     fs::create_dir(tree.path("crates")).expect("the crates directory is made");
     let lossy = std::ffi::OsStr::from_bytes(b"crates/\xed\xa0\x80.rs");
     fs::write(tree.root.join(lossy), "one\n").expect("the file of three bytes is written");
     let refusal = cite(&tree, &["crates/", ".rs"], 0xd800, "one");
-    tree.models("runner", &ALL);
     assert_eq!(tree.check(), Outcome::Refused(vec![refusal]));
 }
 
 #[test]
 fn a_missing_text_file_and_a_dangling_link_are_no_file_of_the_tree() {
     for path in ["docs/absent.txt", "docs/dangling.txt"] {
-        let mut tree = Tree::new("absent-text");
+        let tree = Tree::new("absent-text");
         symlink("absent.txt", tree.path("docs/dangling.txt")).expect("the link is made");
         let at = add_anchor(&tree, path, "one", None);
-        tree.models("runner", &ALL);
         holds(&tree, &[&format!("{at}: {path} is no file of the tree")]);
     }
 }
@@ -695,21 +677,19 @@ fn a_cited_name_whose_status_fails_is_no_file_of_the_tree() {
         (format!("docs/{long}.rs"), libc::ENAMETOOLONG),
     ];
     for (path, errno) in rows {
-        let mut tree = Tree::new("status");
+        let tree = Tree::new("status");
         let status = fs::metadata(tree.path(&path)).expect_err("the status fails");
         assert_eq!(status.raw_os_error(), Some(errno), "{path}");
         let at = add_anchor(&tree, &path, "one", None);
-        tree.models("runner", &ALL);
         holds(&tree, &[&format!("{at}: {path} is no file of the tree")]);
     }
 }
 
 #[test]
 fn an_absent_quote_on_a_text_file_with_a_digest_gives_the_count_line() {
-    let mut tree = Tree::new("count-first");
+    let tree = Tree::new("count-first");
     fs::write(tree.path("tla/Planted.txt"), "Fresh == {1}\n").expect("the file is written");
     let at = add_anchor(&tree, "tla/Planted.txt", "Stale ==", Some(&zeros()));
-    tree.models("runner", &ALL);
     holds(
         &tree,
         &[&format!(
@@ -720,7 +700,7 @@ fn an_absent_quote_on_a_text_file_with_a_digest_gives_the_count_line() {
 
 #[test]
 fn a_text_citation_of_a_rust_file_is_read_by_the_check() {
-    let mut tree = Tree::new("inc-link");
+    let tree = Tree::new("inc-link");
     fs::create_dir_all(tree.path("crates/planted")).expect("the directory is made");
     fs::write(tree.path(PLANTED), "// only here\n").expect("the file is written");
     symlink("item.rs", tree.path("crates/planted/link.inc")).expect("the link is made");
@@ -731,7 +711,6 @@ fn a_text_citation_of_a_rust_file_is_read_by_the_check() {
         "only here",
         Some(&zeros()),
     );
-    tree.models("runner", &ALL);
     reads(
         &tree,
         &[&format!(
@@ -747,7 +726,6 @@ fn a_text_citation_of_a_rust_file_is_read_by_the_check() {
 #[test]
 fn two_cited_paths_each_take_their_own_read() {
     let mut tree = Tree::new("own-answers");
-    tree.models("runner", &ALL);
     for record in ["file-item", "file-pipe", "file-same-name", "file-again"] {
         tree.file(record);
     }
@@ -779,7 +757,6 @@ fn two_cited_paths_each_take_their_own_read() {
 fn an_ending_anchor_drops_the_refusals_before_it_and_reads_nothing_behind_it() {
     for ends in [true, false] {
         let mut tree = Tree::new("ending");
-        tree.models("runner", &ALL);
         tree.file(if ends { "file-unclosed" } else { "file-item" });
         tree.file("file-pipe");
         let first = add_anchor(&tree, "docs/anchors.txt", "absent site", None);
@@ -804,7 +781,7 @@ fn an_ending_anchor_drops_the_refusals_before_it_and_reads_nothing_behind_it() {
 /// the registry. A check that reads an anchor on the Rust file asks the probe once more, and one
 /// that reads an anchor on `docs/bad.txt` ends there.
 fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
-    let mut tree = Tree::new(label);
+    let tree = Tree::new(label);
     fs::write(tree.path("docs/pipe.rs"), "one\n").expect("the file is written");
     fs::write(tree.path("docs/bad.txt"), b"\xff").expect("the file is written");
     tree.change_row("CBegin", |rows, at| {
@@ -812,7 +789,6 @@ fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
         change(object(&mut row));
         rows.push(row);
     });
-    tree.models("runner", &ALL);
     tree
 }
 
@@ -834,7 +810,7 @@ fn absent(row: &mut Object) {
 /// end the check at the text file.
 #[test]
 fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_none() {
-    let mut tree = Tree::new("row-rules");
+    let tree = Tree::new("row-rules");
     tree.change_row("CBegin", |rows, at| {
         object(&mut rows[at]).insert("abstraction", string("no code site"));
     });
@@ -843,7 +819,6 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         "CBegin",
         anchor_of("docs/anchors.txt", "absent site", None),
     );
-    tree.models("runner", &ALL);
     holds(
         &tree,
         &[
@@ -994,18 +969,16 @@ fn a_brace_of_a_const_generic_argument_ahead_of_the_body_closes_the_span() {
 #[test]
 fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
     for stands in [true, false] {
-        let mut tree = Tree::new("bytes-text");
+        let tree = Tree::new("bytes-text");
         if stands {
             let name = std::ffi::OsStr::from_bytes(b"docs/\xff.txt");
             fs::write(tree.root.join(name), "one\n").expect("the file is written");
         }
         let refusal = cite(&tree, &["docs/", ".txt"], 0xdcff, "one");
-        tree.models("runner", &ALL);
         let refusals = if stands { Vec::new() } else { vec![refusal] };
         assert_eq!(tree.check(), Outcome::Refused(refusals), "{stands}");
     }
     let mut tree = Tree::new("bytes-rust");
-    tree.models("runner", &ALL);
     tree.file("file-bytes-name");
     cite(&tree, &["crates/planted/", ".rs"], 0xdcff, "fn bytes(");
     reads(&tree, &[], 1);
@@ -1055,7 +1028,7 @@ fn a_link_behind_a_looping_link_is_no_file_of_the_tree() {
         ("", "docs/via.txt", true),
     ];
     for (via, cited, passes) in rows {
-        let mut tree = Tree::new("behind-loop");
+        let tree = Tree::new("behind-loop");
         let away = tree.scratch.0.join("outside");
         fs::create_dir(&away).expect("the outside directory is made");
         fs::write(away.join("item.txt"), "outside site\n").expect("the outside file is written");
@@ -1070,7 +1043,6 @@ fn a_link_behind_a_looping_link_is_no_file_of_the_tree() {
             symlink(&target, tree.path(link)).expect("the link is made");
         }
         let at = add_anchor(&tree, cited, "outside site", None);
-        tree.models("runner", &ALL);
         let refusal = format!("{at}: {cited} is no file of the tree");
         let expected: &[&str] = if passes { &[] } else { &[&refusal] };
         assert_eq!(tree.check(), lines(expected), "{via:?} {cited}");

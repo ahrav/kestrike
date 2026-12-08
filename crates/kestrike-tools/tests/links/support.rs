@@ -7,7 +7,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::links::{Outcome, check};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
-use kestrike_tools::tla_check::{Case, cases, completes, violation};
+use kestrike_tools::tla_check::{Case, cases, completes};
 
 pub(crate) const REGISTRY: &str = "verification/models/links.json";
 pub(super) const MODEL: &str = "tla/Lifecycle.tla";
@@ -174,14 +174,13 @@ pub(crate) struct Tree {
     pub(super) runner_cases: Vec<Case>,
 }
 
-pub(crate) fn declared_lifecycle(cited: &str, quote: &str) -> (String, String) {
+pub(crate) fn declared_models(
+    cited: &str,
+    quote: &str,
+) -> (std::collections::BTreeMap<String, String>, String) {
+    use std::collections::BTreeMap;
     use std::fmt::Write;
 
-    let actions: BTreeSet<_> = cases()
-        .into_iter()
-        .filter(|case| case.target == "Lifecycle.tla" && completes(case).expect("a declared exit"))
-        .flat_map(|case| case.coverage)
-        .collect();
     fn fields<const N: usize>(items: [(&str, Value); N]) -> Object {
         let mut object = Object::new();
         for (name, value) in items {
@@ -189,70 +188,92 @@ pub(crate) fn declared_lifecycle(cited: &str, quote: &str) -> (String, String) {
         }
         object
     }
-
-    let mut module = "---- MODULE Lifecycle ----\n".to_owned();
-    let mut rows = Vec::new();
-    for action in &actions {
-        writeln!(module, "{action} == TRUE").expect("a definition is written");
-        let mut row = fields([
-            ("model", string(MODEL)),
-            ("kind", string("action")),
-            ("name", string(action)),
-            ("note", string("fixture")),
-        ]);
-        if action == "CAbandon" {
-            let anchor = fields([("path", string(cited)), ("quote", string(quote))]);
-            row.insert("anchors", Value::Array(vec![Value::Object(anchor)]));
-        } else {
-            row.insert("abstraction", string("fixture"));
+    let mut coverage: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for case in cases() {
+        let counts = completes(&case).expect("a declared exit");
+        let target = coverage.entry(case.target).or_default();
+        if counts {
+            target.extend(case.coverage);
         }
-        rows.push(Value::Object(row));
     }
-    writeln!(
-        module,
-        "Next == {}\n====",
-        actions.into_iter().collect::<Vec<_>>().join(" \\/ ")
-    )
-    .expect("Next is written");
-    let models = json::parse_unique(r#"[{"path":"tla/Lifecycle.tla","kinds":["action"]}]"#)
-        .expect("one enrolled model");
-    let registry = fields([("models", models), ("rows", Value::Array(rows))]);
-    (module, json::line(&Value::Object(registry)))
+    let mut sources = BTreeMap::new();
+    let mut models = Vec::new();
+    let mut rows = Vec::new();
+    for (name, actions) in coverage {
+        let path = format!("tla/{name}");
+        let module_name = name.strip_suffix(".tla").expect("a declared model file");
+        let mut module = format!("---- MODULE {module_name} ----\n");
+        models.push(Value::Object(fields([
+            ("path", string(&path)),
+            ("kinds", Value::Array(vec![string("action")])),
+        ])));
+        for action in &actions {
+            writeln!(module, "{action} == TRUE").expect("a definition is written");
+            let mut row = fields([
+                ("model", string(&path)),
+                ("kind", string("action")),
+                ("name", string(action)),
+                ("note", string("fixture")),
+            ]);
+            if path == MODEL && action == "CAbandon" {
+                let anchor = fields([("path", string(cited)), ("quote", string(quote))]);
+                row.insert("anchors", Value::Array(vec![Value::Object(anchor)]));
+            } else {
+                row.insert("abstraction", string("fixture"));
+            }
+            rows.push(Value::Object(row));
+        }
+        writeln!(
+            module,
+            "Next == {}\n====",
+            actions.into_iter().collect::<Vec<_>>().join(" \\/ ")
+        )
+        .expect("Next is written");
+        sources.insert(path, module);
+    }
+    let registry = fields([
+        ("models", Value::Array(models)),
+        ("rows", Value::Array(rows)),
+    ]);
+    (sources, json::line(&Value::Object(registry)))
 }
 
 fn made_cases(runner: &str, target: &str) -> Vec<Case> {
-    let request = record(runner)[1..]
-        .iter()
-        .find(|entry| *member(member(entry, "request"), "name") == string(target))
-        .expect("the fixture names the model");
-    let Value::Array(rows) = member(member(request, "answer"), "ok") else {
-        panic!("the fixture holds case coverage");
+    let coverage: &[&[&str]] = match target {
+        "Lifecycle.tla" => &[
+            &[
+                "CBegin",
+                "CSend",
+                "CNicReturn",
+                "CExpire",
+                "CAbandon",
+                "CClose",
+            ],
+            &["DTerminal", "Done"],
+            &["RChunk", "RDone"],
+        ],
+        "Identity.tla" => &[&["Admit", "Tick", "Done"]],
+        "Recovery.tla" => &[&["Fill", "Land", "Crash"]],
+        _ => panic!("no made cases of {target}"),
     };
-    let mut cases = Vec::new();
-    for (n, row) in rows.iter().enumerate() {
-        if let Value::Array(coverage) = row {
-            let actions: Vec<_> = coverage
-                .iter()
-                .map(|value| match value {
-                    Value::String(text) => text.to_str().expect("a Unicode name"),
-                    _ => panic!("a coverage name"),
-                })
-                .collect();
-            cases.push(Case::new(
-                &format!("case-{n}"),
-                "Base.cfg",
-                "Base.tla",
-                target,
-                &actions,
-            ));
+    let mut made: Vec<_> = coverage
+        .iter()
+        .enumerate()
+        .map(|(n, names)| Case::new(&format!("made-{n}"), "Base.cfg", "Base.tla", target, names))
+        .collect();
+    if target == "Lifecycle.tla" {
+        match runner {
+            "runner" => (),
+            "runner-fresh" => made[1].coverage.push("Fresh".into()),
+            "runner-omits" => made[0].coverage.retain(|name| name != "CNicReturn"),
+            "runner-omits-two" => made[0]
+                .coverage
+                .retain(|name| !matches!(name.as_str(), "CExpire" | "CAbandon")),
+            "runner-ghost" => made[2].coverage.push("Ghost".into()),
+            _ => panic!("no case variation {runner}"),
         }
     }
-    if runner == "runner-violation" && target == "Lifecycle.tla" {
-        let mut case = Case::new("violates", "Base.cfg", "Base.tla", target, &["Ghost"]);
-        case.expected = violation("Planted");
-        cases.push(case);
-    }
-    cases
+    made
 }
 
 impl Tree {
@@ -272,8 +293,10 @@ impl Tree {
 
     pub(crate) fn declared(label: &str) -> Self {
         let mut tree = Self::new(label);
-        let (model, registry) = declared_lifecycle("crates/planted/item.rs", "fn braces(");
-        fs::write(tree.path(MODEL), model).expect("the model is written");
+        let (models, registry) = declared_models("crates/planted/item.rs", "fn braces(");
+        for (path, model) in models {
+            fs::write(tree.path(&path), model).expect("the model is written");
+        }
         fs::write(tree.path(REGISTRY), registry).expect("the registry is written");
         tree.file("file-item");
         tree
@@ -324,12 +347,6 @@ impl Tree {
     pub(super) fn cases(&mut self, runner: &str, name: &str) {
         self.runner_cases.retain(|case| case.target != name);
         self.runner_cases.extend(made_cases(runner, name));
-    }
-
-    pub(crate) fn models(&mut self, runner: &str, names: &[&str]) {
-        for name in names {
-            self.cases(runner, &format!("{name}.tla"));
-        }
     }
 
     /// `file` looks up `name` in [`FILES`] and uses the row's `planted` bytes at its `resolved` path
@@ -440,8 +457,7 @@ pub(super) fn ended(line: &str) -> Outcome {
 }
 
 pub(super) fn passing_control(label: &str) {
-    let mut control = Tree::new(label);
-    control.models("runner", &ALL);
+    let control = Tree::new(label);
     assert_eq!(control.check(), lines(&[]));
 }
 

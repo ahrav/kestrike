@@ -76,8 +76,10 @@ at a looping link counts as outside it. The tool reads
 the registry, a trusted input, at its fixed path under the root through any link. The tool's compiled
 runner parses the models and supplies the cases, and the tool's compiled readers of Rust source,
 `code_text` and `masked_literals` of `crates/kestrike-tools/src/rust_text.rs`, give the two texts of
-each cited Rust file: the registry, the models and the cited files are the checked tree's, and the
-rules they are read by are those of the tool that runs the check. The tool starts no other program.
+each cited Rust file. `--root` selects the registry, the models and the cited files. Coverage agrees
+with the parser and completing cases compiled into the binary, and the rules a cited Rust file is
+read by are those of the binary as well. The pre-push hook uses the pushing checkout's binary to
+check the pushed tip's tree. The tool starts no other program.
 The check's result depends on no network, evidence directory or clock. A cited file under another
 process's write lease is opened again until the lease breaks, with no bound of the tool's own.
 
