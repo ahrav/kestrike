@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::{
@@ -16,6 +17,31 @@ use crate::restart::executable;
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::lock::LOCK_REASON;
 use crate::rust_lane::{Lane, led_by};
+
+/// `BUILT_WITHIN` bounds the launcher's build of the binary under `target/tools`.
+const BUILT_WITHIN: Duration = Duration::from_secs(1800);
+
+/// `built` starts `bash scripts/tool.sh judge-rc11 options` once for the test process, under
+/// [`BUILT_WITHIN`], and panics in each case unless that start exited 0. The rc11 lane starts the
+/// same launcher for its judge, so the launcher's build of `target/tools` ends ahead of a lane and
+/// the lane's own limit times the lane alone.
+fn built(lane: &Lane) {
+    static BUILT: OnceLock<Result<(), String>> = OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        let launcher = checkout("scripts/tool.sh");
+        let step = lane.run_within(
+            lane.lane(top(), &launcher, &["judge-rc11", "options"]),
+            BUILT_WITHIN,
+        );
+        match step.code {
+            Some(0) => Ok(()),
+            code => Err(format!("the launcher ended with {code:?}: {}", step.stderr)),
+        }
+    });
+    if let Err(sentence) = built {
+        panic!("{sentence}");
+    }
+}
 
 /// `herd_library` makes the library directory a stand-in `herd7 -libdir` names.
 fn herd_library(lane: &Lane) -> PathBuf {
@@ -39,6 +65,7 @@ fn stems(directory: &Path, suffix: &str) -> Vec<String> {
 #[test]
 fn cancelled_rc11_step_leaves_no_process() {
     let lane = Lane::new();
+    built(&lane);
     let library = herd_library(&lane);
     executable(
         &lane.bin().join("herd7"),
@@ -66,6 +93,7 @@ fn cancelled_rc11_step_leaves_no_process() {
 #[test]
 fn each_recorded_rc11_command_is_the_command_herd7_received() {
     let lane = Lane::new();
+    built(&lane);
     let library = herd_library(&lane);
     let received = lane.path("received");
     made(&received);
@@ -111,6 +139,7 @@ fn each_recorded_rc11_command_is_the_command_herd7_received() {
 /// `checker_lane` runs the rc11 lane in a fixture tree with a stand-in `herd7` that runs `resolve`
 /// for each litmus test. The lane's judge is the tool `judge-rc11`.
 fn checker_lane(lane: &Lane, resolve: &str) -> (Run, PathBuf) {
+    built(lane);
     let library = herd_library(lane);
     let stubs = lane.path("lock-bin");
     made(&stubs);
