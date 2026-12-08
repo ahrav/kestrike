@@ -8,18 +8,15 @@
 //! share turns.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use super::dispatch::InputTexts;
+use super::dispatch::{InputTexts, read_model as read};
 use super::{Case, CaseFields, Command, Expected, Refusal, Settings, forms};
 use crate::fixtures::case::{grouped, module};
 use crate::fixtures::close;
 use crate::json::Integer;
 use crate::paths;
-use crate::text::newlines;
 
 #[cfg(test)]
 #[path = "suffix_tests.rs"]
@@ -294,32 +291,6 @@ fn run_cases(
     reached.trace = trace;
     reached.extra = format!("  val unreached = not(turn == {len} and ({outcome}))\n");
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
-}
-
-/// A packet-mode pipe discards the unread tail of a packet.
-/// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
-fn read(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 1 << 16];
-    let read = loop {
-        match file.read(&mut chunk) {
-            Ok(0) => break Ok(()),
-            Ok(n) if bytes.try_reserve(n).is_err() => break Err(io::ErrorKind::OutOfMemory.into()),
-            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => break Err(e),
-        }
-    };
-    close(file)?;
-    read?;
-    let undecodable = |_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "stream did not contain valid UTF-8",
-        )
-    };
-    String::from_utf8(bytes).map(newlines).map_err(undecodable)
 }
 
 /// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.

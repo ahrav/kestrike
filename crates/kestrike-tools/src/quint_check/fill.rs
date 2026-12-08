@@ -1,14 +1,11 @@
 //! The fill authority family checks `quint/fill.qnt`.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use super::dispatch::{Family, InputTexts, Module};
 use super::{Case, CaseFields, Command, Expected, Refusal, Traces, forms};
 use crate::fixtures::case;
-use crate::text::newlines;
 
 #[cfg(test)]
 #[path = "fill_put_tests.rs"]
@@ -121,27 +118,7 @@ pub(super) fn inputs(
     case: &Case,
     source: &Path,
 ) -> Result<InputTexts, Refusal> {
-    let f = case.fields();
-    let file = format!("{model}.qnt");
-    let path = source.join(&file);
-    let failed = |error| Refusal(format!("{}: {error}", path.display()));
-    let mut opened = File::open(&path).map_err(failed)?;
-    let mut text = String::new();
-    let read = opened.read_to_string(&mut text);
-    crate::fixtures::close(opened).map_err(failed)?;
-    read.map_err(failed)?;
-    let text = forms::mutate(case, newlines(text))?;
-    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let extra = f.extra.clone() + &case::grouped(Some(&recipe));
-    let bound = f
-        .settings
-        .entries()
-        .iter()
-        .find(|(key, _)| key == "BOUND")
-        .map_or(default, |(_, value)| value);
-    let main = format!("{model}Case");
-    let instance = case::module(&main, model, &format!("BOUND = {bound}"), &extra);
-    Ok(vec![(file, text), ("case.qnt".into(), instance)])
+    forms::instance(case, source, model, default, case::grouped)
 }
 
 /// Typechecking targets the model module; verification checks the named invariant in the generated case

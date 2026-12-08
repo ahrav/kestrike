@@ -9,6 +9,29 @@ use super::*;
 use crate::paths::tests::Scratch;
 use std::cell::Cell;
 
+#[test]
+fn a_model_past_the_read_bound_is_refused_and_still_closed() {
+    let root = Scratch::new("quint-model-bound");
+    let path = root.0.join("large.qnt");
+    let model = File::create_new(&path).unwrap();
+    model.set_len(MAX_MODEL_BYTES as u64).unwrap();
+    assert_eq!(
+        read_model(&path, crate::fixtures::close).unwrap().len(),
+        MAX_MODEL_BYTES
+    );
+    model.set_len((MAX_MODEL_BYTES + 1) as u64).unwrap();
+    drop(model);
+    let error = read_model(&path, crate::fixtures::close).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "model exceeds 64 MiB");
+    let error = read_model(&path, |file| {
+        crate::fixtures::close(file)?;
+        Err(io::Error::other("close failed"))
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "close failed");
+}
+
 const MADE: Family = Family {
     constants: &[("BOUND", "3"), ("SIZE", "1")],
     module: &Module {

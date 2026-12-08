@@ -2,19 +2,17 @@
 //! apply setting overrides in the constants' declaration order.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::dispatch::Module;
+use super::dispatch::{Module, read_model};
 use super::{
     Case, Command, DISPATCH, Family, InputTexts, Refusal, Traces, session_argv, session_cases,
 };
 use crate::json::{Object, Value};
-use crate::{classes, fixtures, python, text::newlines};
+use crate::{classes, fixtures, python};
 
 const CONSTANTS: &[(&str, &str)] = &[
     ("CLIENTS", r#"Set("c1", "c2")"#),
@@ -39,12 +37,7 @@ pub(super) const FAMILY: Family = Family {
 };
 
 fn read(path: &Path) -> Result<String, Refusal> {
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut file = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    fixtures::close(file).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
+    read_model(path, fixtures::close).map_err(|e| Refusal(format!("{}: {e}", path.display())))
 }
 
 fn instance(case: &Case) -> Result<String, Refusal> {

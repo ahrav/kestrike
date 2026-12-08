@@ -1,12 +1,13 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
+use super::dispatch::read_model;
 use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings};
 use crate::json::Integer;
-use crate::{classes, fixtures, paths, python, text::newlines};
+use crate::{classes, fixtures, paths, python};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Read;
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -238,14 +239,22 @@ pub(super) fn framed(
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
+    framed_closing(case, source, family, bindings, frame, fixtures::close)
+}
+
+/// Builds the framed inputs after the model read and close both succeed.
+pub(super) fn framed_closing(
+    case: &Case,
+    source: &Path,
+    family: &str,
+    bindings: &str,
+    frame: fn(Option<&[&str]>) -> String,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
     let path = source.join(&file);
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut model = File::open(&path).map_err(failed)?;
-    let mut text = String::new();
-    let read = model.read_to_string(&mut text);
-    fixtures::close(model).map_err(failed)?;
-    let text = mutate(case, read.map(|_| newlines(text)).map_err(failed)?)?;
+    let text = read_model(&path, close).map_err(|e| Refusal(format!("{}: {e}", path.display())))?;
+    let text = mutate(case, text)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
