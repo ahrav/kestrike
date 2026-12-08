@@ -10,9 +10,11 @@ mod controls;
 mod entry;
 mod evidence;
 mod fault;
+mod fuzz;
 mod gate;
 mod intake;
 mod items;
+mod lane;
 mod models;
 mod policy;
 mod ratchet;
@@ -29,6 +31,7 @@ mod views;
 mod workspace;
 mod world_tests;
 
+pub use completion::Completion;
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
     names_record,
@@ -36,8 +39,12 @@ pub use contract::{
 pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
+pub use fuzz::fuzz_completion;
 pub use intake::{Lookups, intake_judgment};
 pub use items::{Item, Items, Kind};
+pub use lane::{
+    Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
+};
 pub use models::model_gap;
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
@@ -68,9 +75,13 @@ mod entry_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
 mod intake_tests;
 #[cfg(test)]
 mod items_tests;
+#[cfg(test)]
+mod lane_tests;
 #[cfg(test)]
 mod models_tests;
 #[cfg(test)]
