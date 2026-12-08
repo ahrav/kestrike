@@ -9,6 +9,8 @@
 
 use std::cmp::Ordering;
 
+use crate::hit_gate::Refusal;
+use crate::natural::Natural;
 use crate::python::{format_g, repr_float};
 
 const LANCZOS_G: f64 = 6.024_680_040_776_73;
@@ -184,6 +186,74 @@ pub(super) fn written(value: f64, rounding: Rounding) -> f64 {
     let text = format!("{}e{quantum}", head + u64::from(up));
     text.parse()
         .expect("digits and a power of ten read as a float")
+}
+
+/// `natural` reads the decimal digits of an integer of at least 0.
+fn natural(digits: &str) -> Result<Natural, Refusal> {
+    let mut value = Natural::zero();
+    for chunk in digits.as_bytes().chunks(18) {
+        let part = chunk
+            .iter()
+            .fold(0_u64, |part, digit| part * 10 + u64::from(digit - b'0'));
+        let scale = 10_u64.pow(chunk.len() as u32);
+        value = value.product(scale)?.sum(&Natural::from_u64(part)?)?;
+    }
+    Ok(value)
+}
+
+/// `yardstick` returns the double nearest `1 / (n * k^max(depth - 1, 0))`, with a tie rounded to the
+/// even double, which is the quotient Python's `/` gives for two integers of any size. `n` and `k` are
+/// the decimal digits of integers of at least 1. A product of 2^1075 or more gives 0.
+///
+/// # Errors
+///
+/// `yardstick` returns the fault of [`Natural`] when the allocator refuses an integer's limbs.
+pub(super) fn yardstick(n: &str, k: &str, depth: u64) -> Result<f64, Refusal> {
+    let (mut orders, k) = (natural(n)?, natural(k)?);
+    for _ in 1..depth {
+        orders = orders.times(&k)?;
+    }
+    let one = Natural::from_u64(1)?;
+    // The reciprocal of 2^1075 is half the least positive double, a tie that rounds to 0, and the
+    // reciprocal of every greater product lies below it.
+    let (mut low, mut high) = (1_u64, 1075);
+    if one.shifted(high)? <= orders {
+        return Ok(0.0);
+    }
+    // `length` is the product's bit length: 2^(length - 1) <= orders < 2^length.
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if orders < one.shifted(middle)? {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    let length = low;
+    let top = one.shifted(length - 1)?;
+    let scale = |bits: u64| 1 - i64::try_from(length + bits).expect("at most 1128");
+    if top == orders {
+        return one.nearest(1, scale(0));
+    }
+    // The reciprocal is `t * 2^-length` with `1 < t < 2`. A double keeps 53 bits of `t`, and fewer
+    // below 2^-1022, where its least unit is 2^-1074.
+    let kept = (1075 - length).min(53);
+    let step = |rest: Natural| -> Result<(bool, Natural), Refusal> {
+        let doubled = rest.shifted(1)?;
+        match doubled >= orders {
+            true => Ok((true, doubled.difference(&orders)?)),
+            false => Ok((false, doubled)),
+        }
+    };
+    let (mut bits, mut rest) = (0_u64, top);
+    for _ in 0..kept {
+        let (bit, next) = step(rest)?;
+        bits = bits << 1 | u64::from(bit);
+        rest = next;
+    }
+    let (half, rest) = step(rest)?;
+    let up = half && (rest != Natural::zero() || bits & 1 == 1);
+    Natural::from_u64(bits + u64::from(up))?.nearest(1, scale(kept))
 }
 
 /// `fixed` writes `digits` with the first digit at the power of ten `first` in plain notation.

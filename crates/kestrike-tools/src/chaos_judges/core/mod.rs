@@ -1,6 +1,7 @@
 //! A read relative to an open directory, the evidence directory's listing and a receipt's creation use
 //! `read::entry_of`, the descriptor's entry under procfs, and fail if that entry is missing.
 
+mod decode;
 pub mod evidence;
 #[cfg(test)]
 pub(crate) mod evidence_support;
@@ -20,9 +21,9 @@ pub mod verdicts;
 
 pub use evidence::Evidence;
 pub use forms::{
-    BROKEN, Code, EVIDENCE_BYTES, HELD, INCOMPLETE, INVALID, LEDGER_BYTES, NESTING, OUTCOMES,
-    ParseError, SOURCE_BYTES, Verdict, WALL_CLOCK_KEYS, finite, identity, nesting, parse,
-    row_digest, rule_digest, same, stamp, warn, without_wall_clock,
+    BROKEN, Code, EVIDENCE_BYTES, HELD, INCOMPLETE, INVALID, LEDGER_BYTES, LEVELS, NESTING,
+    OUTCOMES, ParseError, SOURCE_BYTES, Verdict, WALL_CLOCK_KEYS, finite, identity, nesting, parse,
+    parse_within, row_digest, rule_digest, same, stamp, warn, without_wall_clock,
 };
 pub use invariant::{Invariant, Validity};
 pub use judge::{Family, Section, judge, rows_of};

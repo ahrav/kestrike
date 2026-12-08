@@ -18,13 +18,13 @@ fn objects(levels: usize) -> Vec<u8> {
 
 #[test]
 fn parse_reads_the_nesting_bound_and_refuses_one_level_past_it() {
-    let value = parse(&nested(256)).expect("256 levels read");
-    assert_eq!(nesting(&value), 256);
-    assert_eq!(parse(&nested(257)), Err(ParseError::Deep));
+    let value = parse(&nested(992)).expect("992 levels read");
+    assert_eq!(nesting(&value), 992);
+    assert_eq!(parse(&nested(993)), Err(ParseError::Deep));
     assert_eq!(parse(&nested(1001)), Err(ParseError::Deep));
-    let value = parse(&objects(256)).expect("256 levels of objects read");
-    assert_eq!(nesting(&value), 256);
-    let refused = parse(&objects(257)).expect_err("257 levels of objects");
+    let value = parse(&objects(991)).expect("991 levels of objects read");
+    assert_eq!(nesting(&value), 991);
+    let refused = parse(&objects(992)).expect_err("992 levels of objects");
     assert_eq!(refused, ParseError::Deep);
     assert_eq!(refused.class(), "ValueError");
     assert_eq!(
@@ -54,10 +54,17 @@ fn parse_refuses_a_member_named_twice_with_the_first_80_code_points_of_its_name(
 #[test]
 fn parse_refuses_bytes_that_are_no_utf8_a_byte_order_mark_and_an_integer_past_4300_digits() {
     let refused = parse(b"[1, \xff]").expect_err("no UTF-8");
-    assert_eq!(refused, ParseError::Unicode(4));
+    let words = "'utf-8' codec can't decode byte 0xff in position 4: invalid start byte";
+    assert_eq!(
+        refused,
+        ParseError::Raised("UnicodeDecodeError", words.to_owned())
+    );
     assert_eq!(refused.class(), "UnicodeDecodeError");
     let refused = parse("\u{feff}{}".as_bytes()).expect_err("a byte order mark");
-    assert!(matches!(refused, ParseError::Syntax(_)), "{refused:?}");
+    assert!(
+        matches!(refused, ParseError::Raised("JSONDecodeError", _)),
+        "{refused:?}"
+    );
     assert_eq!(refused.class(), "JSONDecodeError");
     assert!(parse(b"NaN").is_ok());
     assert!(matches!(
@@ -66,7 +73,10 @@ fn parse_refuses_bytes_that_are_no_utf8_a_byte_order_mark_and_an_integer_past_43
     ));
     for document in ["1".repeat(4301), format!("[-{}]", "1".repeat(4301))] {
         let refused = parse(document.as_bytes()).expect_err("4301 digits");
-        assert!(matches!(refused, ParseError::Digits(_)), "{refused:?}");
+        assert!(
+            matches!(refused, ParseError::Raised("ValueError", _)),
+            "{refused:?}"
+        );
         assert_eq!(refused.class(), "ValueError");
     }
 }
@@ -192,4 +202,22 @@ fn rule_digest_hashes_the_utf8_bytes_and_gives_none_for_a_lone_surrogate() {
     );
     let lone = Text::from_code_points([0x61, 0xd800]).expect("code points");
     assert_eq!(rule_digest(&lone), None);
+}
+
+#[test]
+fn a_refused_reservation_of_the_reader_or_of_the_nesting_check_is_a_memory_error_without_words() {
+    let text = format!("[{}]", vec!["0"; 1 << 16].join(","));
+    let refused = crate::heap::limited(1 << 16, || parse(text.as_bytes()).err());
+    let refused = refused.expect("the reader's reservation is refused");
+    assert!(matches!(refused, ParseError::Memory(_)), "{refused:?}");
+    assert!(refused.memory());
+    assert_eq!(
+        (refused.class(), refused.to_string().as_str()),
+        ("MemoryError", "")
+    );
+
+    let value = json::parse(&text).expect("JSON");
+    let walked = crate::heap::limited(1 << 16, || super::nesting_reserved(&value).is_err());
+    assert!(walked, "the walk's reservation is refused");
+    assert_eq!(super::nesting_reserved(&value).ok(), Some(1));
 }

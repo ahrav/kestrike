@@ -134,7 +134,8 @@ fn a_sum_of_counts_is_exact_through_4300_digits_and_above_every_count_past_them(
     );
     assert_eq!(mixed.printed().ok(), mixed.exact());
     let fault = over.printed().expect_err("a sum past the digits");
-    let sentence = "judge fault: a sum of counts holds more than 4300 digits";
+    let sentence = "judge fault: ValueError: Exceeds the limit (4300) for integer string conversion; \
+                    use sys.set_int_max_str_digits() to increase the limit";
     assert_eq!(told(&fault), (INVALID, sentence.to_owned()));
 }
 

@@ -492,3 +492,36 @@ fn the_history_holds_one_line_for_each_swept_profile() {
         assert_eq!(told(&refused), (INVALID, sentence.to_owned()), "{lines:?}");
     }
 }
+
+/// Under Python 3.9.25, the frozen judges accept `sweep-status.json` members with 496 array or
+/// object layers around an empty interior or 495 layers around a number. One additional layer makes
+/// the judges report `judge fault: ` followed by the depth-specific `RecursionError`. `validity.py`
+/// walks a top-level member at call depth 9 and `invariant.py` at depth 8.
+#[test]
+fn the_walk_of_the_status_ends_where_the_script_s_recursion_ends() {
+    let plain = "RecursionError: maximum recursion depth exceeded";
+    let called = "RecursionError: maximum recursion depth exceeded while calling a Python object";
+    let nested = |open: &str, inner: &str, close: &str, levels: usize| {
+        let text = format!("{}{inner}{}", open.repeat(levels), close.repeat(levels));
+        crate::json::parse(&text).expect("JSON")
+    };
+    for (open, inner, close, deepest) in [
+        ("[", "", "]", 496),
+        ("[", "1", "]", 495),
+        (r#"{"a":"#, "{}", "}", 495),
+        (r#"{"a":"#, "1", "}", 495),
+    ] {
+        for (depth, raised) in [(9, plain), (8, called)] {
+            let judged = nested(open, inner, close, deepest);
+            assert_eq!(super::walked(&judged, depth), None, "{open} {deepest}");
+            let deeper = nested(open, inner, close, deepest + 1);
+            assert_eq!(
+                super::walked(&deeper, depth),
+                Some(raised),
+                "{open} {deepest}"
+            );
+        }
+    }
+    let skipped = nested(r#"{"elapsed_s":"#, "1", "}", 600);
+    assert_eq!(super::walked(&skipped, 9), None);
+}

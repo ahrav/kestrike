@@ -6,12 +6,15 @@ use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
 use crate::json::Text;
+use crate::python_errors::{os_error_class, os_error_text};
 use crate::text::text;
 
 #[derive(Debug)]
 pub enum ReadError {
-    /// The opened entry is a FIFO, a device or a directory.
+    /// `read_regular` returns `Irregular` for an opened entry that is neither a regular file nor a
+    /// directory.
     Irregular(Text),
+    Directory(Text),
     /// The file holds more bytes than the bound, which the error carries.
     Large(Text, u64),
     /// An open, status call, or read failed. The open refuses a symbolic link in the final path
@@ -19,16 +22,53 @@ pub enum ReadError {
     System(io::Error),
 }
 
+/// `class_of` names the class Python 3.9 gives an `OSError` of the error's number. For an error
+/// without a number it names the class of the error's kind.
+pub(super) fn class_of(error: &io::Error) -> &'static str {
+    let code = error.raw_os_error().or(match error.kind() {
+        io::ErrorKind::AlreadyExists => Some(libc::EEXIST),
+        io::ErrorKind::NotFound => Some(libc::ENOENT),
+        io::ErrorKind::PermissionDenied => Some(libc::EACCES),
+        io::ErrorKind::BrokenPipe => Some(libc::EPIPE),
+        _ => None,
+    });
+    code.map_or("OSError", os_error_class)
+}
+
+/// Without a raw OS error code, `words_of` preserves the Rust error message. With a code,
+/// `words_of` formats a Python `OSError` message, appending `: ` and the file name's `repr` when
+/// `named` is `Some`.
+pub(super) fn words_of(error: &io::Error, named: Option<&Text>) -> Text {
+    match error.raw_os_error() {
+        Some(code) => Text::from(os_error_text(code, named)),
+        None => Text::from(error.to_string()),
+    }
+}
+
 impl ReadError {
-    /// For `Irregular` and `Large`, `sentence` preserves every path code point, including a lone
-    /// surrogate, which `Display` writes as `\udXXX`.
+    /// For `Irregular`, `Directory` and `Large`, `sentence` preserves every path code point,
+    /// including a lone surrogate, which `Display` writes as `\udXXX`.
     pub fn sentence(&self) -> Text {
         match self {
-            Self::Irregular(path) => text!(path, " is no regular file"),
+            Self::Irregular(path) | Self::Directory(path) => text!(path, " is no regular file"),
             Self::Large(path, bound) => {
                 text!(path, " holds more than ", bound.to_string(), " bytes")
             }
             Self::System(error) => Text::from(error.to_string()),
+        }
+    }
+
+    /// `raised` gives the class and the `str` of the exception the script's `read_regular` raises
+    /// for a read that named the file `named`. For a directory the script's exception names
+    /// `descriptor`, the number of the descriptor its interpreter opened.
+    pub fn raised(&self, named: &Text, descriptor: usize) -> (&'static str, Text) {
+        match self {
+            Self::Irregular(_) | Self::Large(..) => ("OSError", self.sentence()),
+            Self::Directory(_) => {
+                let words = format!("{}: {descriptor}", os_error_text(libc::EISDIR, None));
+                ("IsADirectoryError", Text::from(words))
+            }
+            Self::System(error) => (class_of(error), words_of(error, Some(named))),
         }
     }
 }
@@ -77,7 +117,8 @@ pub(super) fn opened_under(
 ///
 /// # Errors
 ///
-/// [`ReadError::Irregular`] for an opened entry that is no regular file, [`ReadError::Large`] for more
+/// [`ReadError::Directory`] for an opened directory, [`ReadError::Irregular`] for another opened entry
+/// that is no regular file, [`ReadError::Large`] for more
 /// bytes than `bound`, and [`ReadError::System`] for a failed open, status call or read. With
 /// `directory`, an empty `path` yields `ENOENT`. A nonempty relative `path` yields `ENOENT` if the
 /// descriptor's `/proc/thread-self/fd` entry is missing. A failed close of the opened descriptor is a
@@ -95,7 +136,11 @@ pub fn read_regular(
     let file = opened.map_err(ReadError::System)?;
     let named = || Text::from_os(path.as_os_str());
     let read = (|| {
-        if !file.metadata().map_err(ReadError::System)?.is_file() {
+        let kind = file.metadata().map_err(ReadError::System)?.file_type();
+        if kind.is_dir() {
+            return Err(ReadError::Directory(named()));
+        }
+        if !kind.is_file() {
             return Err(ReadError::Irregular(named()));
         }
         let mut data = Vec::new();

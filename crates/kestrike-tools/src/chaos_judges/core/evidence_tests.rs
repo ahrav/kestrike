@@ -79,15 +79,16 @@ fn an_absolute_path_opens_under_a_working_directory_that_left() {
         (absolute, Evidence::open(Path::new("r-one")).map(drop))
     });
     assert_eq!(absolute, Ok(object(r#"{"k": 1}"#)));
-    let (code, detail) = told(&relative.expect_err("no working directory"));
-    assert_eq!(code, INVALID);
-    let head = "judge fault: the working directory does not resolve: ";
-    assert!(detail.starts_with(head), "{detail}");
+    let fault = "judge fault: FileNotFoundError: [Errno 2] No such file or directory";
+    assert_eq!(
+        told(&relative.expect_err("no working directory")),
+        (INVALID, fault.to_owned())
+    );
 }
 
 #[test]
 fn the_run_s_name_reads_the_working_directory_for_a_relative_path_alone() {
-    let gone = || Err(io::Error::from(io::ErrorKind::NotFound));
+    let gone = || Err(io::Error::from_raw_os_error(libc::ENOENT));
     let here = || Ok(PathBuf::from("/roots/r-one"));
     let named = |path: &str, here: fn() -> io::Result<PathBuf>| {
         let name = super::run_name(&pure_os(path.as_bytes()), here);
@@ -103,10 +104,9 @@ fn the_run_s_name_reads_the_working_directory_for_a_relative_path_alone() {
     }
     for relative in ["", ".", "sub/..", "../r-one/", "./sub/../."] {
         assert_eq!(named(relative, here), Ok("r-one".to_owned()), "{relative}");
-        let (code, detail) = named(relative, gone).expect_err("no working directory");
-        assert_eq!(code, INVALID, "{relative}");
-        let head = "judge fault: the working directory does not resolve: ";
-        assert!(detail.starts_with(head), "{detail}");
+        let fault = "judge fault: FileNotFoundError: [Errno 2] No such file or directory";
+        let refused = named(relative, gone).expect_err("no working directory");
+        assert_eq!(refused, (INVALID, fault.to_owned()), "{relative}");
     }
     assert_eq!(named("deeper/r-three", here), Ok("r-three".to_owned()));
 }
@@ -390,6 +390,27 @@ fn lines_are_framed_by_line_feeds_and_blank_frames_are_left_out() {
         let head = format!("{name} is unreadable: JSONDecodeError: ");
         assert!(detail.starts_with(&head), "{detail}");
     }
+}
+
+#[test]
+fn a_refused_reservation_while_a_file_is_parsed_is_the_judge_fault_of_a_memory_error() {
+    let run = Run::new("r-one");
+    let wide = format!(r#"{{"a": [{}]}}"#, vec!["0"; 1 << 13].join(","));
+    run.write("wide.json", wide.as_bytes());
+    run.write("many.jsonl", "0\n".repeat(1 << 13).as_bytes());
+    let mut evidence = run.opened(&object("{}"));
+    let reason = Text::from("absent");
+    let (document, lines) = crate::heap::limited(1 << 16, || {
+        let document = evidence.json("wide.json", INVALID, &reason).map(drop);
+        (document, evidence.lines("many.jsonl").map(drop))
+    });
+    let fault = (INVALID, "judge fault: MemoryError: ".to_owned());
+    assert_eq!(
+        document.map_err(|verdict| told(&verdict)),
+        Err(fault.clone())
+    );
+    assert_eq!(lines.map_err(|verdict| told(&verdict)), Err(fault));
+    assert_eq!(evidence.lines("many.jsonl").expect("reads").len(), 1 << 13);
 }
 
 #[test]

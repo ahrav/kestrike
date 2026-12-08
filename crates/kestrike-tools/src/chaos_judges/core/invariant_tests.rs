@@ -110,8 +110,18 @@ fn the_row_carries_its_rule_text_and_an_obligation_code_of_1_to_255() {
         status: "{}",
         ..Planted::default()
     };
-    let fault = "judge fault: the rule text has no UTF-8 form";
+    let fault = "judge fault: UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' \
+                 in position 0: surrogates not allowed";
     assert_eq!(decided(&surrogate), (INVALID, fault.to_owned()));
+    let surrogates = Planted {
+        row: r#"{"control": {"expect": "ab\udc80\udc81c"}}"#,
+        record: "{}",
+        status: "{}",
+        ..Planted::default()
+    };
+    let fault = "judge fault: UnicodeEncodeError: 'utf-8' codec can't encode characters in \
+                 position 2-3: surrogates not allowed";
+    assert_eq!(decided(&surrogates), (INVALID, fault.to_owned()));
 }
 
 #[test]

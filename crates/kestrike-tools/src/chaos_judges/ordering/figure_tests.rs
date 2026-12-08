@@ -447,25 +447,6 @@ fn the_row_states_a_rule_a_floor_a_confidence_and_each_control_s_depth_n_and_k()
         none,
         "i-ord: threshold.order-1.k is 0: a minimum is an integer of at least 1"
     );
-    let wide = judged(r#"{"threshold": {"order-2.n": 9007199254740992}}"#);
-    assert_eq!(
-        wide,
-        "i-ord: threshold.order-2.n and k give more than 2^53 orders, past the yardstick's arithmetic"
-    );
-    let wide = judged(r#"{"threshold": {"order-1.n": 9007199254740993}}"#);
-    assert_eq!(
-        wide,
-        "i-ord: threshold.order-1.n and k give more than 2^53 orders, past the yardstick's arithmetic"
-    );
-    for wide in ["order-2.k", "order-1.n"] {
-        let detail = judged(&format!(r#"{{"threshold": {{"{wide}": {WIDE}}}}}"#));
-        let control = wide.split('.').next().expect("a control's name");
-        let sentence = format!(
-            "i-ord: threshold.{control}.n and k give more than 2^53 orders, past the yardstick's \
-             arithmetic"
-        );
-        assert_eq!(detail, sentence, "{wide}");
-    }
     let (_run, mut evidence) = most(MOST_RUNS + 1);
     let refused = Figure::default()
         .decide(&row(), &scenario(), &mut evidence)
@@ -513,7 +494,8 @@ fn the_figure_reads_counts_and_floors_of_2_to_the_64_as_the_script_does() {
             "controls": {{"other": 18446744073709551615}}}}"#
     );
     let (code, detail, key) = status(&past);
-    let fault = "judge fault: a sum of counts holds more than 4300 digits";
+    let fault = "judge fault: ValueError: Exceeds the limit (4300) for integer string conversion; use \
+                 sys.set_int_max_str_digits() to increase the limit";
     assert_eq!((code, detail.as_str()), (INVALID, fault));
     assert!(key.is_empty());
     let on_row = |threshold: &str, status: &str| {
@@ -544,6 +526,48 @@ fn the_figure_reads_counts_and_floors_of_2_to_the_64_as_the_script_does() {
     let head = format!("order-1 (depth 1, n 20, k {WIDE}): runs 10, ");
     assert!(detail.contains(&head), "{detail}");
     assert_eq!(*member(&lines(&key)[0], "k"), value(WIDE));
+}
+
+/// `measured` and `shown` of `chaos/judges/ordering/figure.py` under Python 3.9.25 gave each row's
+/// written yardstick and the clause's head and end for the planted `n` and `k`.
+#[test]
+fn a_row_whose_n_and_k_give_more_than_2_to_the_53_orders_is_measured_as_the_script_measures_it() {
+    let ten = |zeros: usize| format!("1{}", "0".repeat(zeros));
+    let nines = "9".repeat(4300);
+    let one = "runs 10, caught 4, no effect 5, missed 0, other 1; rate 0.4, 95% lower bound 0.1500";
+    let two =
+        "runs 8, caught 1, no effect 7, missed 0, other 0; rate 0.125, 95% lower bound 0.006391";
+    let rows: [(usize, &str, &str, f64, &str); 9] = [
+        (1, "9007199254740992", "12", 9.25185854e-18, "9.252e-18"),
+        (0, "9007199254740993", "12", 1.11022302e-16, "1.11e-16"),
+        (1, "9007199254740993", "3", 3.70074342e-17, "3.701e-17"),
+        (1, "20", WIDE, 2.71050543e-21, "2.711e-21"),
+        (0, WIDE, "12", 5.42101086e-20, "5.421e-20"),
+        (0, "1152921504606859321", "12", 8.67361738e-19, "8.674e-19"),
+        (1, "7", &ten(160), 1.42857143e-161, "1.429e-161"),
+        (0, &ten(400), "12", 0.0, "0"),
+        (1, &nines, &nines, 0.0, "0"),
+    ];
+    for (control, n, k, yardstick, shown) in rows {
+        let (name, depth, counts) = [("order-1", 1, one), ("order-2", 2, two)][control];
+        let row = format!(r#"{{"threshold": {{"{name}.n": {n}, "{name}.k": {k}}}}}"#);
+        let (code, detail, key) = decided(&Planted {
+            row: &row,
+            record: "{}",
+            status: "{}",
+            suspects: "",
+        });
+        assert_eq!(code, HELD, "{detail}");
+        let clause = format!(
+            "{name} (depth {depth}, n {n}, k {k}): {counts}; yardstick {shown}, a comparison not \
+             applicable"
+        );
+        assert!(detail.contains(&clause), "{detail}");
+        let line = &lines(&key)[control];
+        assert_eq!(*member(line, "yardstick"), Value::Float(yardstick));
+        assert_eq!(*member(line, "n"), value(n));
+        assert_eq!(*member(line, "k"), value(k));
+    }
 }
 
 #[test]
