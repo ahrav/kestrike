@@ -338,9 +338,9 @@ stays refused, a saved positive report that differs from the judgment is
 `unbound-input`, and so is a `receipt.json` other than the receipt derived
 from the evidence. `credit --job barriers` writes and judges that receipt the
 same way, and `credit --job barriers --receipt R` judges an imported one.
-A checker lane's credit is judged again in this process by its judge with
-host false, as an imported checker receipt's is: the RC11, GenMC, Kani and
-TLC judges then check the toolchain identity from the record alone and take
+A checker lane's credit is judged again by its judge, in this process with
+host false, or by the tool `judge-tlc`'s `derive` for TLC, as an imported
+checker receipt's is: the judges then check the toolchain identity from the record alone and take
 the lane's recorded command paths by their names. The lane's `report.json`
 must be the report that judgment produces and its receipt the derived one,
 or it is `unbound-input`, and the credit is `credit`'s over the derived
@@ -406,6 +406,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from functools import cache, partial
@@ -483,7 +484,7 @@ TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
-HOSTED = ("rc11", "genmc", "kani", "tlc")
+HOSTED = ("rc11", "genmc", "kani")
 
 
 def lane_evidence(job, module):
@@ -586,6 +587,39 @@ def load_script(name, path):
     return module
 
 
+def scan_tool_binary():
+    """Build the tools binary once, into a fresh directory of this process's own, and return its path; a failed build is
+    a `Crash` with the launcher's last line."""
+    built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
+    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare", "limits"],
+                          stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    binary = next(built.glob("*/debug/kestrike-tools"), None)
+    if done.returncode or binary is None:
+        raise Crash(f"the tools binary is not built: {(done.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
+    return binary
+
+
+# The bounds of one start, far above a judgment's measured cost: under a second and about 10 KB of output.
+SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(1 << 20))
+
+
+def scan_tool_document(tool, words, accepted=(0,)):
+    """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
+    process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`."""
+    done, last = None, ""
+    try:
+        with subprocess.Popen([str(scan_tool_binary()), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
+            out, err = done.stdout.read(), done.stderr.read()
+            done.wait()
+        last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+        if done.returncode in accepted and not err:
+            return done.returncode, json.loads(out.decode("utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        raise Crash(f"{tool} gave no JSON document: {error}; {last}") from error
+    raise Crash(f"{tool} exited {done.returncode}: {last}")
+
+
 def load_tlc_runner(fault=Crash):
     """Return `TLC_RUNNER` executed as the module `tlc_check`, which `sys.modules` holds ahead of the execution: the
     runner's dataclasses resolve their postponed annotations through that entry. A `.py` path always has a loader, so
@@ -614,11 +648,16 @@ def judge_call(job, call):
 
 
 def judge_tlc(*words):
-    """Return the standard output of `bash scripts/tool.sh judge-tlc` with `words`; any other end is a `Crash`."""
-    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "judge-tlc", *map(str, words)], capture_output=True, check=False)
-    if done.returncode or done.stderr:
-        raise Crash(f"judge-tlc {words[0]} exited {done.returncode}: {done.stderr.decode(errors='replace').strip()}")
-    return done.stdout.decode()
+    """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
+    return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
+
+
+def judge_tlc_names(*words):
+    """Return the strings of the JSON array `judge_tlc(*words)` prints; any other document is a `Crash`."""
+    names = judge_tlc(*words)
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise Crash(f"judge-tlc {words[0]} printed no array of strings")
+    return names
 
 
 def load_select_tests():
@@ -644,7 +683,7 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     environment names, a GitHub run and attempt or a host run.
     """
     if job == "tlc":
-        pair = strict_json(judge_tlc("derive", "--profile", module, "--evidence", evidence, *(["--revision", revision] if revision else [])))
+        pair = judge_tlc("derive", "--profile", module, f"--evidence={evidence}", f"--revision={revision}")
         report, derived = pair["report"], pair["receipt"]
     else:
         judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
@@ -667,7 +706,7 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in load_tlc_runner().PROFILES):
         return {module}
-    judged = (set(judge_tlc("profile-cases", "--profile", module).splitlines()) if job == "tlc" else
+    judged = (set(judge_tlc_names("profile-cases", "--profile", module)) if job == "tlc" else
               set(judge_call(job, lambda judge: judge.profile_cases(expected, module))))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
@@ -730,7 +769,7 @@ def checker_inputs(job):
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
-        return [CHECKER_JOBS[job], *(map(ROOT.joinpath, judge_tlc("model-files").splitlines()) if job == "tlc" else
+        return [CHECKER_JOBS[job], *(map(ROOT.joinpath, judge_tlc_names("model-files")) if job == "tlc" else
                                      judge_call(job, lambda judge: judge.model_files()))]
     if job in TAG_COMPARE:
         return [CHECKER_JOBS[job], CHECKER_JUDGES[job], ROOT / "scripts/scan-barriers.py"]
