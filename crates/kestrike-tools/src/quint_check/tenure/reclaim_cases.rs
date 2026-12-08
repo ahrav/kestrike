@@ -31,10 +31,6 @@ pub fn prefixed(prefix: &[String], step: Option<&str>) -> String {
     )
 }
 
-fn pair((old, new): (&str, &str)) -> (String, String) {
-    (old.into(), new.into())
-}
-
 fn declared(
     name: impl Into<String>,
     invariant: &str,
@@ -123,7 +119,7 @@ pub fn arm_root_cases(
 ) -> Result<Vec<Case>, Refusal> {
     let bound = bounded("tenure-takeover-afterArmReport1", root.len(), turns)?;
     let extra = prefixed(root, Some(TAKEOVER_STEP.step));
-    let constants: Vec<(String, String)> = constants.iter().copied().map(pair).collect();
+    let constants: Vec<(String, String)> = constants.iter().copied().map(edit).collect();
     let mut cases = Vec::new();
     for (name, invariant) in [
         ("afterArmReport1", "safety"),
@@ -147,14 +143,14 @@ pub fn arm_root_cases(
         let f = declared(
             name,
             invariant,
-            [constants.as_slice(), &[pair(mutation)]].concat(),
+            [constants.as_slice(), &[edit(mutation)]].concat(),
         );
         cases.push(beyond(searched(f, bound, extra.clone()), root.len())?);
     }
     Ok(cases)
 }
 
-fn bounded(case: &str, prefix: usize, turns: usize) -> Result<usize, Refusal> {
+pub(super) fn bounded(case: &str, prefix: usize, turns: usize) -> Result<usize, Refusal> {
     let bound = prefix.checked_add(turns);
     bound.ok_or_else(|| Refusal(format!("{case}: its bound overflows")))
 }
@@ -173,10 +169,6 @@ fn through<'r>(recipe: &'r [String], case: &str, action: &str) -> Result<&'r [St
     let at = recipe.iter().position(|a| a == action);
     let refusal = || Refusal(format!("{case}: its recipe holds no action {action}"));
     at.map(|at| &recipe[..=at]).ok_or_else(refusal)
-}
-
-fn but_last(recipe: &[String]) -> &[String] {
-    &recipe[..recipe.len().saturating_sub(1)]
 }
 
 pub fn reclaim_cases(
@@ -249,7 +241,7 @@ enum Ending {
 
 fn control(
     runs: &[ReclaimRun],
-    &(name, suffix, invariant, end, model, edit): &Control<'_>,
+    &(name, suffix, invariant, end, model, mutation): &Control<'_>,
 ) -> Result<Case, Refusal> {
     let at = format!("tenure-run-{name}-{suffix}");
     let (_, recipe, run_end, mutations) = run(runs, &at, name)?;
@@ -262,7 +254,7 @@ fn control(
         Ending::Of(end) => ending(invariant, recipe.len(), end),
         Ending::Bare => String::new(),
     };
-    let mutations = [kept, vec![pair(edit)]].concat();
+    let mutations = [kept, vec![edit(mutation)]].concat();
     violated(directed(at, invariant, recipe, mutations, &extra))
 }
 
@@ -274,7 +266,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         recipe.len(),
         "rc.endedPolls == Set() and kept.size() == 1",
     );
-    let rekeys = vec![pair((TENURE_KEY_REKEYS, ""))];
+    let rekeys = vec![edit((TENURE_KEY_REKEYS, ""))];
     let name = "tenure-mutant-reclaim-tenure-key-ignores-bump";
     cases.push(violated(directed(name, "pollEnd", recipe, rekeys, &end))?);
 
@@ -397,7 +389,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         "takeoverReport1(3)",
     )?;
     let len = recipe.len();
-    let refuses = vec![pair(*REFUSES_ENDED_HOLDER)];
+    let refuses = vec![edit(*REFUSES_ENDED_HOLDER)];
     let stops = ending(
         "stopsShort",
         len,
@@ -438,11 +430,11 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
             extra.clone(),
         );
         cases.push(beyond(f, prefix.len())?);
-        if let Some(edit) = no_end {
+        if let Some(mutation) = no_end {
             let f = declared(
                 "tenure-mutant-reclaim-no-end",
                 "unreached",
-                [FOUR.clone(), vec![pair(edit)]].concat(),
+                [FOUR.clone(), vec![edit(mutation)]].concat(),
             );
             cases.push(passing(searched(f, bound, extra), bound)?);
         }
