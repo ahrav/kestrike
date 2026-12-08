@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::registry::{Model, model_digests, read_evidence, read_json};
 use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, tool_failure};
@@ -205,11 +205,6 @@ fn encoded(path: &Text) -> Result<std::ffi::OsString, Error> {
     Ok(bytes)
 }
 
-fn resolved(path: &Text) -> Result<PathBuf, Error> {
-    let bytes = encoded(path)?;
-    paths::resolve(Path::new(&bytes)).map_err(Error::Os)
-}
-
 /// `spelled` resolves `path` to a text that keeps each component's spelling, so a jar named once with
 /// a character and once with the `\udcXX` escapes of its UTF-8 bytes resolves to two unequal texts.
 fn spelled(path: &Text) -> Result<Text, Error> {
@@ -338,7 +333,7 @@ fn operands(argv: &[Text], jar: &Value, output: &Text, host: bool) -> Result<boo
     if recorded != spelled(jar).map_err(unresolved)? {
         return Ok(false);
     }
-    Ok(resolved(&argv[OUTPUT]).map_err(unresolved)? == resolved(output).map_err(unresolved)?)
+    Ok(spelled(&argv[OUTPUT]).map_err(unresolved)? == spelled(output).map_err(unresolved)?)
 }
 
 fn exit_rule(exit: &crate::json::Integer) -> Result<(), Error> {
