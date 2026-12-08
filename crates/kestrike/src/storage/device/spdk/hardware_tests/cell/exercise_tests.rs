@@ -1290,6 +1290,11 @@ fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
 }
 
 #[test]
+fn the_usage_text_says_a_failed_open_write_exits_one() {
+    assert!(USAGE.contains("start exits 1 if writing or flushing its OPEN line fails."));
+}
+
+#[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
         USAGE.contains("The owner runs from the kestrike test build under a fixture authority")
@@ -1320,7 +1325,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it",
         "Where the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and writes the mark again each second, and ending it there is a killed owner",
         "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
-        "While a start of the state directory runs, stop ends the cycle's units and waits one limit for that start's end; where the start still runs then, stop exits 1 and releases nothing",
+        "While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
         "appends each acknowledged refill to the ledger and reads those keys again",
         "An owner whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a replace then exits 1.",
         "answers an accepted open under another session than its open record's",
@@ -1358,7 +1363,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "or standard output refuses RESULT or CLOCK",
         "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
-        "2 for a unit of the cycle still active or a start or stop of the state directory still running",
+        "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a standing identity record is a refused state directory, exit 2, and so is an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
