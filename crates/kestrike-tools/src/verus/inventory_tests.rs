@@ -17,7 +17,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::verus::command::command;
-use crate::verus::command::tests::script_blob;
+use crate::verus::command::tests::{at, count, items, members, script_blob, utf8};
 
 /// The commit whose scripts the recorder ran to write the rows.
 const RECORDED_AT: &str = "abdebca490414bdcab5b85ce606e2915a0f6ac1e";
@@ -40,40 +40,6 @@ static RECORDED: LazyLock<Object> = LazyLock::new(|| {
         other => panic!("the recorded document is an object, not {other:?}"),
     }
 });
-
-fn members(value: &Value) -> &Object {
-    match value {
-        Value::Object(members) => members,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-fn items(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("an array, not {other:?}"),
-    }
-}
-
-fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
-    object
-        .get(key)
-        .unwrap_or_else(|| panic!("the object holds {key}"))
-}
-
-fn utf8(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
-        other => panic!("a string, not {other:?}"),
-    }
-}
-
-fn count(value: &Value) -> usize {
-    match value {
-        Value::Integer(integer) => integer.to_string().parse().expect("a count fits a usize"),
-        other => panic!("an integer, not {other:?}"),
-    }
-}
 
 fn head() -> &'static Object {
     members(at(&RECORDED, "recorded"))
