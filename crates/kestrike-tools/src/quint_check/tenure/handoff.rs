@@ -20,7 +20,7 @@ pub(super) fn acts(actions: &[&str]) -> Vec<String> {
     actions.iter().map(|&action| action.into()).collect()
 }
 
-pub(super) fn edit((old, new): Replacement) -> (String, String) {
+pub(super) fn edit((old, new): (&str, &str)) -> (String, String) {
     (old.into(), new.into())
 }
 

@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use super::cases::{Run, RunEdits, cases, family_cases};
 use super::family::{argv, inputs};
 use super::*;
 use crate::json::{Object, Value};
@@ -24,7 +25,20 @@ const RECORDED: &str = include_str!("tenure_recorded.json");
 const MODEL: &str = "quint/tenure.qnt";
 const OWN_INIT: Option<&str> = Some("action caseInit");
 
+static FAMILY_BLOBS: LazyLock<()> = LazyLock::new(|| {
+    let recorded = blobs(RECORDED).unwrap();
+    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["quint/tenure_check.py", "quint/standbys_check.py", MODEL]
+    );
+    let tenure = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py"));
+    let standbys = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
+    assert_eq!((&recorded[0].1, &recorded[1].1), (&tenure, &standbys));
+});
+
 fn member(name: &str) -> Vec<Value> {
+    LazyLock::force(&FAMILY_BLOBS);
     let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
     rows(RECORDED, &blob, name).unwrap()
 }
@@ -41,18 +55,26 @@ static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
     let recorded = blobs(RECORDED).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
     if *recorded != tree {
-        eprintln!(
-            "{MODEL} is blob {tree}, recorded {recorded}: the rows that read it are passed over"
-        );
+        let notice = format!("{MODEL} is blob {tree}, recorded {recorded}");
+        writeln!(
+            std::io::stderr(),
+            "{notice}: the comparisons that read it are passed over"
+        )
+        .unwrap();
     }
     *recorded == tree
 });
 
-fn passed_over(case: &str, row: &Value) -> bool {
+fn passed_over(case: &str, what: &str, row: &Value) -> bool {
     if *RECORDED_MODEL {
         return false;
     }
-    eprintln!("{case}: passed over the row {}", crate::python::repr(row));
+    let row = crate::python::repr(row);
+    writeln!(
+        std::io::stderr(),
+        "{case}: passed over {what} of the row {row}"
+    )
+    .unwrap();
     true
 }
 
@@ -101,11 +123,6 @@ fn digests(texts: &InputTexts) -> Vec<(String, String)> {
         .collect()
 }
 
-fn named_pairs(value: &Value) -> Vec<(String, String)> {
-    let pair = |pair: &Value| (text(&array(pair)[0]).into(), text(&array(pair)[1]).into());
-    array(value).iter().map(pair).collect()
-}
-
 fn names(cases: &[Case]) -> Vec<&str> {
     cases
         .iter()
@@ -151,11 +168,11 @@ fn inputs_row(label: &str, row: &Value) {
             );
             return;
         }
-        if passed_over(label, row) {
+        if passed_over(label, "the whole comparison", row) {
             return;
         }
         let found = inputs(&case, &source()).map(|texts| digests(&texts));
-        return expect(row, found, named_pairs);
+        return expect(row, found, pairs);
     };
     let root = Scratch::new("tenure-model");
     let path = root.0.join("tenure.qnt");
@@ -189,15 +206,7 @@ fn mutates(row: &Value) -> bool {
 
 #[test]
 fn the_recording_names_the_tree_s_family_modules_and_model_by_their_blobs() {
-    let recorded = blobs(RECORDED).unwrap();
-    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(
-        paths,
-        ["quint/tenure_check.py", "quint/standbys_check.py", MODEL]
-    );
-    let tenure = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py"));
-    let standbys = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
-    assert_eq!((&recorded[0].1, &recorded[1].1), (&tenure, &standbys));
+    LazyLock::force(&FAMILY_BLOBS);
 }
 
 #[test]
@@ -244,8 +253,17 @@ fn the_tenure_cases_equal_their_rows() {
 #[test]
 fn every_tenure_case_gives_its_recorded_argv_and_texts() {
     let named = |name: &str| ALL.iter().find(|c| c.fields().name == name).unwrap();
+    let row_names = |rows: &[Value]| -> Vec<String> {
+        rows.iter()
+            .map(|row| text(&array(row)[0]).to_owned())
+            .collect()
+    };
     let rows = member("argv");
-    assert_eq!(rows.len(), 482);
+    assert_eq!(
+        row_names(&rows),
+        names(&ALL),
+        "one argv row for each case, in order"
+    );
     let (quint, evidence) = (OsStr::new("quint"), Path::new("evidence"));
     for row in &rows {
         let [name, recorded] = array(row) else {
@@ -255,18 +273,26 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         assert_eq!(os_texts(&found.unwrap()), texts(recorded), "{name:?}");
     }
     let rows = member("inputs");
-    assert_eq!(rows.len(), 481);
+    let read: Vec<&str> = names(&ALL)
+        .into_iter()
+        .filter(|name| *name != "tenure-replay")
+        .collect();
+    assert_eq!(
+        (row_names(&rows), read.len()),
+        (read.iter().map(|n| n.to_string()).collect(), 481)
+    );
     for row in &rows {
         let [name, recorded] = array(row) else {
             panic!("an inputs row holds a name and its texts: {row:?}")
         };
         let found = digests(&DISPATCH.inputs(named(text(name)), &source()).unwrap());
-        let recorded = named_pairs(recorded);
+        let recorded = pairs(recorded);
         let files =
             |pairs: &[(String, String)]| pairs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
         assert_eq!(files(&found), files(&recorded), "{name:?}");
         assert_eq!(found[1], recorded[1], "{name:?}");
-        if !passed_over("every_tenure_case_gives_its_recorded_argv_and_texts", row) {
+        let label = "every_tenure_case_gives_its_recorded_argv_and_texts";
+        if !passed_over(label, "the tenure.qnt digest", row) {
             assert_eq!(found[0], recorded[0], "{name:?}");
         }
     }
@@ -299,21 +325,23 @@ fn keep(row: &Value) -> BTreeSet<String> {
     texts(field(row, "keep")).into_iter().collect()
 }
 
-fn namespaces(row: &Value) -> Names {
+fn rules(row: &Value) -> (&'static str, Option<&'static str>, Names) {
     match text(field(row, "family")) {
-        "tenure" => Names::TypesApart,
-        _ => Names::Shared,
+        "tenure" => ("tenure", OWN_INIT, Names::TypesApart),
+        "standbys" => ("standbys", None, Names::Shared),
+        other => panic!("a row names the family tenure or standbys, not {other}"),
     }
 }
 
 #[test]
 fn prune_keeps_what_a_tenure_case_reaches() {
     let rows = refusals("prune");
-    assert_eq!(rows.len(), 17);
+    assert_eq!(rows.len(), 18);
     for row in &rows {
-        let names = namespaces(row);
+        let (.., names) = rules(row);
         let Value::String(model) = field(row, "model") else {
-            if passed_over("prune_keeps_what_a_tenure_case_reaches", row) {
+            let label = "prune_keeps_what_a_tenure_case_reaches";
+            if passed_over(label, "the whole comparison", row) {
                 continue;
             }
             let close = TREE.rfind("\n}").unwrap();
@@ -334,10 +362,9 @@ fn prune_keeps_what_a_tenure_case_reaches() {
 #[test]
 fn a_tenure_case_enters_by_its_own_names() {
     let rows = refusals("entries");
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 10);
     for row in &rows {
-        let family = text(field(row, "family"));
-        let own_init = if family == "tenure" { OWN_INIT } else { None };
+        let (family, own_init, _) = rules(row);
         let names: Vec<String> = entries(&stray(field(row, "fields"), family), own_init)
             .into_iter()
             .collect();
@@ -356,7 +383,8 @@ fn a_tenure_case_enters_by_its_own_names() {
 #[test]
 fn each_tenure_mutation_changes_the_instance() {
     let rows: Vec<Value> = refusals("inputs").into_iter().filter(mutates).collect();
-    assert_eq!(rows.len(), 11);
+    let made = |row: &&Value| matches!(field(row, "model"), Value::String(_));
+    assert_eq!((rows.len(), rows.iter().filter(made).count()), (20, 9));
     for row in &rows {
         inputs_row("each_tenure_mutation_changes_the_instance", row);
     }
@@ -425,4 +453,79 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
         "tenure-run-takeoverLosesToRestart-ignores-e: its recipe holds no action reply(3)"
     );
     assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 482);
+}
+
+#[test]
+fn tenure_s_prune_refuses_what_items_cannot_split() {
+    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
+    let standbys = include_str!("../standbys/standbys_recorded.json");
+    let split: Vec<Value> = rows(standbys, &blob, "refusals")
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            text(field(row, "op")) == "prune" && matches!(field(row, "model"), Value::String(_))
+        })
+        .filter(|row| {
+            let result = text(field(row, "result"));
+            result.starts_with("stray: the model holds ")
+                || result.contains(" ends in a doc comment")
+        })
+        .collect();
+    assert_eq!(split.len(), 30);
+    for row in &split {
+        let found = prune(
+            text(field(row, "model")),
+            &keep(row),
+            "stray",
+            Names::TypesApart,
+        );
+        assert_eq!(
+            found.unwrap_err().to_string(),
+            text(field(row, "result")),
+            "{row:?}"
+        );
+    }
+    let quoted =
+        "module stray {\n  val a = \"x\" // one\n  val b = \"y\"\n  val c = 1 /* open\nbad */\n}\n";
+    let refusal = prune(quoted, &BTreeSet::new(), "stray", Names::TypesApart).unwrap_err();
+    let reason =
+        "a string or a block comment that continues onto a line not indented past two spaces";
+    assert_eq!(
+        refusal.to_string(),
+        format!("stray: the model holds {reason}: 'bad */'")
+    );
+}
+
+#[test]
+fn the_dispatch_gives_the_family_s_constants_and_reads_the_model_by_its_pure_path() {
+    let named = |name: &str| ALL.iter().find(|c| c.fields().name == name).unwrap();
+    let bound = |name: &str| DISPATCH.constants(named(name)).unwrap().entries().to_vec();
+    assert_eq!(
+        bound("tenure-safety"),
+        [("BOUND".to_owned(), "9".to_owned())]
+    );
+    assert_eq!(
+        bound("tenure-RecordsBeforeDevice"),
+        [("BOUND".to_owned(), "15".to_owned())]
+    );
+    let long = format!("{}{}", source().display(), "/.".repeat(4096));
+    let texts = inputs(named("tenure-typecheck"), Path::new(&long)).unwrap();
+    assert_eq!(texts, inputs(named("tenure-typecheck"), &source()).unwrap());
+}
+
+#[test]
+fn the_standbys_family_keeps_init_beside_a_case_s_own_initial_action() {
+    let model = "module stray {\n  const N: int\n  action init = true\n  action other = true\n  \
+                 action step = true\n  val safety = true\n}\n";
+    let extra = Value::String("  action caseInit = other\n".into());
+    let mut fields = Object::new();
+    fields.insert("extra", extra);
+    let fields = Value::Object(fields);
+    let kept = |family: &str| {
+        let root = Scratch::new("tenure-own-init");
+        fs::write(root.0.join(format!("{family}.qnt")), model).unwrap();
+        let texts = DISPATCH.inputs(&stray(&fields, family), &root.0).unwrap();
+        texts[0].1.contains("  action init = true\n")
+    };
+    assert_eq!((kept("standbys"), kept("tenure")), (true, false));
 }

@@ -1,15 +1,12 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use super::cases::family_cases;
-use super::reduce::{Names, instance};
+use super::reduce::{Names, instance, model};
 use super::roots::{CONSTANT_BINDINGS, CONSTANTS};
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
 use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, forms};
-use crate::text::newlines;
 
 pub(super) const REPLAY_TEST: &str =
     "failover::reconcile_tests::standbys_replay::generated_standbys_traces_replay";
@@ -25,18 +22,9 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
     binds_traces: true,
 };
 
-pub(in crate::quint_check) fn model(path: &Path) -> Result<String, Refusal> {
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut file = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    crate::fixtures::close(file).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
-}
-
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
-    let original = model(&source.join("standbys.qnt"))?;
+    let original = model(source, "standbys.qnt")?;
     let text = instance(case, &original, None, Names::Shared)?;
     let mut settings = CONSTANTS.clone();
     for (name, value) in f.settings.entries() {

@@ -2,9 +2,9 @@ use super::*;
 use crate::quint_check::{Case, CaseFields, Command, Expected, Refusal, forms};
 
 /// A checked run: its name, its recipe and the end its last state must satisfy.
-pub type Run = (&'static str, Vec<String>, &'static str);
+pub(super) type Run = (&'static str, Vec<String>, &'static str);
 /// A run's name and the model edits its case applies in order.
-pub type RunEdits = (&'static str, &'static [Replacement]);
+pub(super) type RunEdits = (&'static str, &'static [Replacement]);
 
 fn edits(replacements: &[Replacement]) -> Vec<(String, String)> {
     replacements.iter().copied().map(edit).collect()
@@ -42,7 +42,7 @@ fn control(
     violated(directed(f, recipe), recipe.len() + 1)
 }
 
-pub fn cases(
+pub(super) fn cases(
     runs: &[Run],
     run_edits: &[RunEdits],
     mutants: &[ModelMutant],
@@ -66,15 +66,8 @@ pub fn cases(
         cases.push(Case::try_from(scheduled(f, Some(TAKEOVER_STEP)))?);
     }
     for witness in WITNESSES {
-        let unreached = format!("  val unreached = not({witness})\n");
-        let mut f = declared(
-            format!("tenure-reach-{witness}"),
-            "unreached",
-            Vec::new(),
-            unreached,
-        );
-        f.expected = Expected::Violation;
-        cases.push(Case::try_from(scheduled(f, schedule(witness)))?);
+        let reach = forms::reach("tenure", witness)?.fields().clone();
+        cases.push(Case::try_from(scheduled(reach, schedule(witness)))?);
     }
     for (name, recipe, end) in runs {
         let mutations = run_edits
@@ -134,10 +127,9 @@ pub fn cases(
         &*RECLAIM_RUNS,
         &*RECLAIM_MUTANTS,
     )?);
-    let roots = (&*HANDOFF_ROOTS, &HANDOFF_REACHES);
     cases.extend(handoff_cases(
-        roots.0,
-        roots.1,
+        &*HANDOFF_ROOTS,
+        &HANDOFF_REACHES,
         &*HANDOFF_RUNS,
         &*HANDOFF_MUTANTS,
         &*RECLAIM_MUTANTS,
@@ -152,7 +144,7 @@ pub fn cases(
     Ok(cases)
 }
 
-pub fn family_cases() -> Result<Vec<Case>, Refusal> {
+pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
     cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS)
 }
 
@@ -163,7 +155,7 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
         let case = format!("tenure-run-{case}");
         found(run_edits, |row| row.0, &case, "run mutations", name).map(|row| edits(row.1))
     };
-    let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+    let pair = |old: &str, new: &str| edit((old, new));
     let mut cases = Vec::new();
 
     let recipe = mid_tenure("reset", true);

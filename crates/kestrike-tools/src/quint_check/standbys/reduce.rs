@@ -1,13 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::classes;
+use crate::paths;
 use crate::python;
 use crate::quint_check::case::property_repr;
 use crate::quint_check::{Case, Command, Refusal};
-use crate::text::strip_str;
+use crate::text::{newlines, strip_str};
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
@@ -71,12 +77,13 @@ pub(in crate::quint_check) fn entries(case: &Case, own_init: Option<&str>) -> BT
 /// string or block comment, or for one whose nonblank continuation line lacks a three-space prefix.
 fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
     let mut out = String::with_capacity(text.len());
-    let mut end = 0;
+    let (mut end, mut counted, mut at) = (0, 0, 0);
     for m in QUOTED.find_iter(text) {
         let span = m.as_str();
         let open = span == "\"" || span == "/*";
         if open || span.contains('\n') {
-            let at = text[..m.start()].matches('\n').count();
+            at += text[counted..m.start()].matches('\n').count();
+            counted = m.start();
             if open {
                 let reason = "a string or a block comment that has no end";
                 return Err(refused(case, reason, lines[at]));
@@ -205,7 +212,6 @@ pub(in crate::quint_check) fn code<'t>(block: &[&'t str]) -> HashSet<&'t str> {
 pub(in crate::quint_check) enum Names {
     /// Every kind of item defines names in one namespace.
     Shared,
-    /// Types define names in a namespace of their own, so a type and a definition may share a name.
     TypesApart,
 }
 
@@ -279,6 +285,18 @@ pub(in crate::quint_check) fn mutated<'m>(
         text = text.replace(old.as_str(), new);
     }
     Ok(text)
+}
+
+/// `model` reports a close error in preference to a read error when both occur.
+pub(in crate::quint_check) fn model(source: &Path, file: &str) -> Result<String, Refusal> {
+    let whole = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
+    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&whole)));
+    let failed = |e| Refusal(format!("{}: {e}", path.display()));
+    let mut opened = File::open(&path).map_err(failed)?;
+    let mut text = String::new();
+    let read = opened.read_to_string(&mut text);
+    crate::fixtures::close(opened).map_err(failed)?;
+    read.map(|_| newlines(text)).map_err(failed)
 }
 
 /// `instance` returns the whole mutated text for `Command::Typecheck` and `Command::Replay`, and otherwise the

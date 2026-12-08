@@ -7,8 +7,7 @@ use super::cases::family_cases;
 use super::head::CONSTANTS;
 use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
-use crate::quint_check::standbys::family::model;
-use crate::quint_check::standbys::reduce::{Names, instance};
+use crate::quint_check::standbys::reduce::{Names, instance, model};
 use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, forms};
 
 pub(super) const REPLAY_TEST: &str =
@@ -28,14 +27,18 @@ pub(in crate::quint_check) const FAMILY: Family = Family {
 
 pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
-    let original = model(&source.join("tenure.qnt"))?;
+    let original = model(source, "tenure.qnt")?;
     let text = instance(case, &original, Some(OWN_INIT), Names::TypesApart)?;
-    let bound = f
+    let given = f
         .settings
         .entries()
         .iter()
-        .find(|(name, _)| name == "BOUND");
-    let bound = bound.map_or(CONSTANTS[0].1, |(_, value)| value.as_str());
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    let bound = given
+        .chain(CONSTANTS.iter().copied())
+        .find(|&(name, _)| name == "BOUND");
+    let refusal = || Refusal(format!("{}: the tenure constants hold no BOUND", f.name));
+    let (_, bound) = bound.ok_or_else(refusal)?;
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = format!("{}{}", f.extra, grouped(Some(&recipe)));
     let instance = module("coreCase", "tenure", &format!("BOUND = {bound}"), &extra);
