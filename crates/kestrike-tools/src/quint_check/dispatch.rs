@@ -92,6 +92,8 @@ pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 pub const DISPATCH: Dispatch = Dispatch(&[
     ("binder", &super::binder::FAMILY),
     ("detect", &super::detect_route::FAMILY),
+    ("fill", &super::fill::FAMILY),
+    ("put", &super::put::FAMILY),
     ("route", &super::detect_route::FAMILY),
     ("session", &super::session::FAMILY),
 ]);

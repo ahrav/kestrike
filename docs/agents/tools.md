@@ -454,6 +454,8 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/quint_check/binder.rs` | `quint/binder_check.py` | The binder family, lines 3 to 234: `CONSTANTS`, `FIXTURES`, `REPLAY_TEST`, `ACTIONS`, `OUTCOMES`, `BROKEN`, `ROLLBACK` and `UNLINK`; the recipe builders and `campaign`, a recipe of 225 actions; `fixture_recipes`, whose two recipes are the declaration's traces `campaign` and `lock_gap_prefix` on `binder.qnt` under the directory `FIXTURES` and the key `binder`, and the recipes the tool `binder_fixtures` writes; the 67 cases of `cases` in their order; `inputs`, the model's copy with each mutation applied to its one target and `case.qnt` with the constants overlaid by the settings and, for a recipe, the action `recipe = all { turn' = turn + 1, any { ... } }` with one branch for each distinct action; and `command`, whose replay argv is `cargo test -p kestrike --lib -- --ignored --exact bind::replay_tests::generated_traces_replay --nocapture`. The cases of `crates/kestrike-tools/src/quint_check/binder_tests.rs` hold the rules a self-test of `scripts/test-quint-check.py` holds beside them, and `crates/kestrike-tools/tests/fixture_writers.rs` holds the tool's traces to the committed ones byte for byte. No case compares the two copies of the cases. Stated differences: the model is read as strict UTF-8 with line endings made line feeds, and a read that fails names the model's path, where the Python file reads the locale's encoding; a check case with no invariant refuses with `<name>: a binder check names an invariant`, where the Python file passes `None` to the command line; and the tool copies the model's bytes unchanged beside each trace, where the Python file wrote the text it read with line endings made line feeds, writes Quint's trace to `../<name>.itf.json` from the trace's directory, removes an entry at that path before Quint runs, writes the rewrite to a new file it renames over the trace, ends a failure with one line `binder_fixtures: <message>` and exit 1 where the Python file ends with a traceback, exits 120 where it cannot write that line, and answers its command line with the usage and help of the fixture writers' parser. |
 | `crates/kestrike-tools/src/quint_check/detect_route.rs` | `quint/detect_route_check.py` | The cases, input texts and argv of the families `detect` and `route` and the declaration of their two replays' traces, in their order: `CONSTANTS` as `BOUND`; `WITNESS_REPLAY` and `WITNESS_REPLAY_TEST`; `WINDOW`, `SUSPECT`, `PROBED`, `NOMINATE`, `DECLARED`, `GRAY`, `GRAY_DECLARING` and `PREFIXES`; `GRAY_RULE`; `FRAME`, `receive` and `response`, which the Rust module writes as `Frame`, `F`, `frame`, `receive` and `response`; `FAULTS`; `recipes`, whose detect row `Gray` the Rust module holds as `HEALTHY` and whose route rows stand in `route_recipes`; `cases`, which the Rust module writes as `cases`, `temporal`, `mutants` and `after_prefixes`; `FREE`; `prefixed`; `inputs`; `command`; `fixture_recipes`; and `fixtures()`, which is the declaration `declaration` gives `detect-replay` and `route-replay` (lines 5 to 232). The directory and key of that declaration are `DETECT_ROUTE_FIXTURES` and the key `cores` of `replay_traces` in `quint/check.py` (lines 372, 635 and 636), `FIXTURES` and `cores` in the Rust module. The trace writer `generate` and the command line stay in the Python file. The cases of `crates/kestrike-tools/src/quint_check/detect_route_tests.rs` hold each replay's directory, key, ordered traces and step counts to the rows of `traces_recorded.json` that `quint/check.py` recorded, each replay's binding of the committed traces, whole model text and argv, the whole text of `prefixed`, and of every case the parts of its texts and argv they name: the mutation targets, the import of the model with its `BOUND`, the recipe's branches and the `--step` and property flags. No case compares the Python file's cases, texts or argv with the Rust module, so an edit of one is made in the other in the same change. A replay's binding reads its models first and refuses a missing one in the binding's own words. Stated differences: a model file that is missing or no UTF-8 is refused by the family's model read as `<path>: <error>` with the Rust standard library's words, where the Python file raises `FileNotFoundError` or `UnicodeDecodeError`; the argv of a case that names neither an invariant nor a temporal property is refused, where the Python file returns an argv that holds `None`; and the model is read as strict UTF-8, where the Python file reads it in the locale's encoding. |
 | `crates/kestrike-tools/src/quint_check/detect_route.rs` | `quint/detect_witness_fixtures.py` | The declaration of the witness replay's traces: `FIXTURES`, `EXHAUSTED`, `witness_recipes` and `fixtures()` (lines 23 to 37) as `WITNESS_FIXTURES`, `EXHAUSTED`, `witness_recipes` and the declaration `declaration` gives the case `detect-witness-replay`, under the key `cores` that `replay_traces` of `quint/check.py` names for that case (lines 633 and 634). The trace writer `generate` and the command line stay in the Python file. The cases of the row against `quint/detect_route_check.py` hold this declaration too. Stated differences: none. |
+| `crates/kestrike-tools/src/quint_check/fill.rs` | `quint/fill_check.py` | The family's cases, input texts and argv, in their order: `CONSTANTS` as `BOUND`, `WITNESSES`, `RUNS`, whose two recipes the Rust module holds as `REPLACEMENT` and `EXHAUSTED`, `MUTANTS`, `cases`, `inputs` and `command` (lines 3 to 63). `inputs`, `argv` and `mutant` of the Rust module also serve the put family. The cases of `crates/kestrike-tools/src/quint_check/fill_put_tests.rs` hold the pair over `crates/kestrike-tools/src/quint_check/fill_put_recorded.json`: every case's sixteen fields, the digests of its input texts, its `case.qnt` and its argv, and the texts and refusals of made inputs. Its head records the blob of the Python file under `blob` and the blobs of `quint/check.py`, `quint/put_check.py`, `quint/fill.qnt` and `quint/put.qnt` under `blobs`, so an edit of one of them fails those cases until the document is recorded again. An edit of `quint/check.py` fails them as it fails the cases of the runner's row, so a runner edit records this document again too, with the recorder that [the pull request that added the pair](https://github.com/ahrav/kestrike/pull/2100) gives whole, under Python 3.9.25 and `LC_ALL=C.UTF-8` in a clean worktree of the changed commit. Stated differences: a model file that is missing or no UTF-8 is refused as `<path>: <error>` with the Rust standard library's words, where the Python file raises `FileNotFoundError` or `UnicodeDecodeError`; and the argv of a case that names no invariant is refused, where the Python file returns an argv that holds `None`; and the model is read as UTF-8, where the Python file reads it in the interpreter's preferred encoding: the two agree under a UTF-8 locale, under the C and POSIX locales through the interpreter's locale coercion, and in UTF-8 mode. |
+| `crates/kestrike-tools/src/quint_check/put.rs` | `quint/put_check.py` | The family's cases, input texts and argv, in their order: `CONSTANTS` as `BOUND`, `WITNESSES`, `READY`, whose four actions the macro `ready!` of the Rust module holds and writes ahead of a recipe's other actions, `READY` being `ready![]` there, `RUNS`, whose last two recipes the Rust module holds as `SUCCESSOR` and `FAILED_HEADER`, `BESIDE`, `MUTANTS`, `cases`, `inputs` and `command` (lines 3 to 89). The Rust module takes `inputs`, `argv` and `mutant` from `crates/kestrike-tools/src/quint_check/fill.rs`, and the cases and the stated differences of that row hold this pair too. |
 | `crates/kestrike-tools/src/recovery_packages/judge.rs` | `scripts/test-hardware-lane.py` | The campaign id: `campaign_id` in the Rust module and `campaign_of` of the case `Lane.test_package_campaigns_judge_from_lane_receipts_and_stay_uncredited_on_the_committed_owner_inputs` in the Python file, `package-` and the first 16 lower-case hexadecimal digits of the SHA-256 of `<digest>/<package>/<revision>`; the case builds each campaign it hands the tool under the id `campaign_of` gives, and its assertion that the judged campaign's `reasons` is empty fails where the tool derives another id for that campaign. Stated differences: none. |
 | `crates/kestrike-tools/src/red_green/` | `scripts/reproduce-test.py` | The runner's output as a leg reads it, in `red_green/runner.rs`: the seven exit codes of `range(7)` under the same names, `RESULTS` and `reported`; the absent-test text `matched 0 listed` of `select` as `ABSENT`; the leg directory's name `RUN-ATTEMPT-LANE` of `Run.open` as `leg_directory`; and the `artifact: ` line of `Run.finish` as `ANNOUNCEMENT`. In `red_green/evidence.rs`: the suffix `.N` that `Run.open` adds to a taken directory name, read in `own` as a dot and one or more decimal digits; the file name `artifact.json` of `Run.save`; and the output names `attempt-N.stdout` and `attempt-N.stderr` of `attempt`, of which `evidence` reads attempt 1. In `red_green/record.rs`: the name `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` of `ENVIRONMENT`, which `Run.open` records in the `environment` of `artifact.json` and sets to `LIBRARY_TEST_UNITS` for a `--release` run, read as `UNITS` for a leg's `codegen_units`. |
 | `crates/kestrike-tools/src/rust_text.rs` | `scripts/classify-atomics.py` | `blank` and `code`, which blank a Rust source's comments and literal contents; the Python file takes both from `scripts/judge-rc11.py`, as `blank` and `masked`. |
@@ -493,10 +495,12 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tla_check/recovery.rs` | `tla/check.py` | The recovery model's cases: `RECOVERY_ACTIONS`, the builder `recovery` and the 43 cases of `recovery_cases` in their order, `cases` in the Rust module (lines 928 to 1015). The cases of `crates/kestrike-tools/src/tla_check/case_tests.rs` hold the pair over `crates/kestrike-tools/src/tla_check/case_recorded.json`, as the row of `case.rs` states, with its stated differences. |
 | `crates/kestrike-tools/src/tools/burst_fixtures.rs` | `quint/burst_check.py` | The two checked runs: the first two rows of `RECIPES` and `RUNS`. |
 | `crates/kestrike-tools/src/tools/escrow_fixtures.rs` | `quint/escrow_check.py` | The four checked runs, each with its volume: the first four rows of `RECIPES` and `RUNS`. |
+| `crates/kestrike-tools/src/tools/fill_fixtures.rs` | `quint/fill_check.py` | The traces' names, recipes, seeds and step counts, in the Rust module and in `fixtures()`: `RECIPES` as `FIXTURE_RECIPES`, whose first two rows are the family's `REPLACEMENT` and `EXHAUSTED` of `crates/kestrike-tools/src/quint_check/fill.rs`; the seed `0x1f10` of every directed trace; `SEEDS` as `FIXTURE_SEEDS`; and `STEPS`, 8. `crates/kestrike-tools/tests/fixture_writers.rs` compares each trace the tool writes with the committed one, and `scripts/test-judge-quint.py` binds the committed traces to `fixtures()`; no case compares the two tables. Stated differences, each one of the writer under `crates/kestrike-tools/src/fixtures/` that every `*_fixtures` tool shares: Quint starts through the standard library's `Command`, so each descriptor above 2 without close-on-exec reaches it, where Python's `subprocess` closes those descriptors; for a bare `--quint` name that the start finds through `posix_spawnp`, the search passes over a `PATH` candidate whose start fails with `EACCES`, `ENOENT`, `ESTALE`, `ENOTDIR`, `ENODEV` or `ETIMEDOUT` and stops at the first whose start fails with another error (`ENOEXEC` for a file with no interpreter line, `ELOOP` for a link loop), where Python's `subprocess` starts a later candidate; a SIGINT sent to the writer alone ends it by the signal's default action and leaves Quint running, where Python's `subprocess.run` kills its child; with SIGCHLD ignored or carrying `SA_NOCLDWAIT` the run exits 1 at its first trace with `<name>: waiting for Quint failed: <error>` once Quint has ended, and Quint's bytes stay at the trace's path, where the Python file reads the lost status as 0 and goes on; a model copy, a `case.qnt` or a rewritten trace longer than the soft `RLIMIT_FSIZE` is refused with `EFBIG` before a byte of it is written, where the Python file's write leaves a prefix; and a trace nested up to `json::MAX_DEPTH` levels is read and a deeper one refused with the reader's words, where the Python file raises `RecursionError` from about 992 levels on, a level that moves with the caller's depth. |
 | `crates/kestrike-tools/src/tools/gate_fixtures.rs` | `quint/gate_check.py` | The four checked runs: the first four rows of `RECIPES` and `RUNS`, with `SUBMIT` in both. The turns up to a submitted report are `REPORTED` in the Python file and the macro `reported!` in the Rust module, whose constant `REPORTED` holds the macro's turns and is read by no recipe. The second checked run writes those turns out after its first turn in the Rust module. |
 | `crates/kestrike-tools/src/tools/grace_fixtures.rs` | `quint/grace_check.py` | The four checked runs: the first four rows of `RECIPES` and `RUNS`. |
 | `crates/kestrike-tools/src/tools/lookup_fixtures.rs` | `quint/lookup_check.py` | The three checked runs: the first three rows of `RECIPES` and `RUNS`. |
 | `crates/kestrike-tools/src/tools/marklog_fixtures.rs` | `quint/marklog_check.py` | The three checked runs: the first three rows of `RECIPES` and `RUNS`. |
+| `crates/kestrike-tools/src/tools/put_fixtures.rs` | `quint/put_check.py` | The traces' names, recipes, seeds and step counts, in the Rust module and in `fixtures()`: `RECIPES` as `FIXTURE_RECIPES`, whose rows `successor` and `failed_header` are the family's `SUCCESSOR` and `FAILED_HEADER` of `crates/kestrike-tools/src/quint_check/put.rs` and whose other rows open with `ready!` where the Python file's open with `READY`; the seed `0x2a00` of every directed trace; and `SEEDS` as `FIXTURE_SEEDS`, each seed with the steps its trace declares, 5, 7 and 4. The bound 10 of a seeded run and of its `case.qnt` is `STEPS` of the Rust module alone; the Python file's comment on `FIXTURE_SEEDS` names the tool that holds it. `crates/kestrike-tools/tests/fixture_writers.rs` compares each trace the tool writes with the committed one, and `scripts/test-judge-quint.py` binds the committed traces to `fixtures()`; no case compares the two tables. The stated differences of the `fill_fixtures.rs` row hold this pair too. |
 | `crates/kestrike-tools/src/tools/reclaim_fixtures.rs` | `quint/reclaim_check.py` | The four checked runs: the first four rows of `RECIPES` and `RUNS`. |
 | `crates/kestrike-tools/src/tools/register_fixtures.rs` | `quint/register_check.py` | The three checked runs: the first three rows of `RECIPES` and `RUNS`. |
 | `crates/kestrike-tools/src/tools/settle_fixtures.rs` | `quint/settle_check.py` | The four checked runs that a replay trace records: the four rows of `RECIPES`, and the rows of `RUNS` other than `settle-run-rowless-settle`. |
@@ -515,12 +519,17 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/tests/rust_lane_workflows/` | `scripts/test-rust-lane.py` | The workflows' lists and two readers of their text, under the same names in both: `LANES`, the 27 lanes that a workflow step starts, in one order; `AARCH64`, the three jobs of a native AArch64 host with their runner selectors; `HOSTED`, the four jobs of a GitHub-hosted runner; `DEDICATED`, the three jobs of a dedicated host with their runner selectors; `CHECKER_LANES`, `rc11`; `RUNNERS`, the lane `quint` and its job `quint-shard`; `MARGIN_MINUTES`, 10; `workflow_jobs`, which cuts the text behind the first `\njobs:\n` into jobs at each line of two spaces, a name and a colon, each body keeping its indentation and running to the next such line; and `lane_commands`, which maps a lane of `LANES` to the value of the last `run:` line that names it first, a `>-` value read as its deeper lines stripped, blank lines dropped and joined by one space. No case compares the two copies of any of them, `MARGIN_MINUTES` among them. |
 | `crates/kestrike/src/bind/identity.rs` | `crates/kestrike-tools/src/fis_controller/mappings.rs` | The kinds and PCI pairs whose serial is the volume id: the rows of `IDENTITIES` whose serial rule is `VolumeId`, `ebs` and `hdd` on the EBS controller `1d0f:8061`, are the pairs of `VOLUME_ID_BINDINGS` in the reader's module, where the constant stays private. The two agree on the shared table `crates/kestrike/src/bind/volume_id_bindings.json`, which a test of each crate reads: `the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs` in `crates/kestrike/src/bind/kind_tests.rs` compares the rows, as the mappings file spells them, with the table, and `the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` compares the constant with it. |
 
-The checked runs of the ten `*_fixtures.rs` rows under `crates/kestrike-tools/src/tools/` are each compared with the
-committed replay traces: `scripts/test-quint-check.py` compares each run of `RUNS` with its trace's recipe,
+The checked runs of ten of the thirteen `*_fixtures.rs` rows under `crates/kestrike-tools/src/tools/` are each
+compared with the committed replay traces: `scripts/test-quint-check.py` compares each run of `RUNS` with its trace's recipe,
 and passes over `settle-run-rowless-settle` of `quint/settle_check.py`, the one checked run that no trace records,
 and `crates/kestrike-tools/tests/fixture_writers.rs` compares each trace a tool writes with the committed
 one. Neither compares which recipes are the checked runs, so the count in a row and in the comment on
-`RECIPES` is kept by hand. The eleventh writer under that directory, `binder_fixtures`, takes its recipes from
+`RECIPES` is kept by hand. The row of `fill_fixtures.rs` takes both checked runs of its family from
+`crates/kestrike-tools/src/quint_check/fill.rs`, and the row of `put_fixtures.rs` takes `successor` and
+`failed_header` from `crates/kestrike-tools/src/quint_check/put.rs`; the family's third checked run,
+`put-run-published`, is recorded by no trace, since the trace `published` takes one more `data(1)`.
+`crates/kestrike-tools/tests/fixture_writers.rs` compares each trace the two tools write with the
+committed one. The writer `binder_fixtures` under that directory takes its recipes from
 `fixture_recipes` of `crates/kestrike-tools/src/quint_check/binder.rs`, whose row holds them, and the binder
 case `binder-campaign` runs the recipe of the trace `campaign`.
 
@@ -577,6 +586,122 @@ trims from a watched path, so the watch line would name another file: the messag
 asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
+
+## The bounded start
+
+```sh
+bash scripts/tool.sh bounded-start --seconds <n> --bytes <n> -- <tool> [argument ...]
+```
+
+The tool starts `<tool>` of its own binary and ports no script, so its name follows no script's stem.
+Its program is the link `/proc/self/exe`, the image the supervisor runs, followed by the top level, the
+tool's name and its arguments, so a start judges with the supervisor's own build where the file at its
+path was replaced or removed. `--seconds` and `--bytes` are read as the crate's integer reads a number,
+as Python's `int` reads one; `--seconds` is a whole number of seconds. The child's standard input is the
+null device and its standard output and standard error are pipes to the supervisor. The child leads a
+session of its own, keeps the supervisor's environment, working directory and resource limits, the
+address-space limit among them, and holds descriptors 0, 1 and 2 alone: every descriptor above 2 is
+marked close-on-exec ahead of its `execve` through `close_range`, which needs Linux 5.11; a start
+that fails with `ENOSYS`, `EINVAL` or `EPERM` names that call in its reason.
+
+The ends:
+
+- `-h` or `--help`: the usage on standard output, exit 0, no start.
+- A usage fault (a missing `--seconds`, `--bytes` or tool name, a word ahead of `--`, a value the
+  integer reader refuses): the crate's usage refusal on standard error, exit 2, no start.
+- A clean end: the leader exited, both streams reached their end, standard output holds at most
+  `--bytes` bytes, standard error is empty or one line of at most 4,096 bytes with its line feed (a last
+  line without a line feed passes as it stands), and a reading of the leader's state saw that end
+  complete. The supervisor reads the leader's state at most 20 ms apart and once more when the
+  clock reads the limit, so an end that a reading sees complete is clean whatever the clock reads
+  then. The tool can run past the limit by the wait's own pauses, about 2 ms (the poll's timeout is
+  rounded up to whole milliseconds, so a remainder under a millisecond waits one, and a pause of up
+  to 1 ms between two readings can pass the limit), by the scheduler's delay, and by the time a
+  watch takes to read a large capture ahead of the clock's reading. The supervisor writes that
+  line to its standard error, then the tool's standard output whole to its own, and exits with the
+  tool's exit code, whatever it is.
+- Every other end behind a start writes nothing to standard output and one line
+  `bounded-start: <reason>` of at most 4,096 bytes to standard error, and exits 125: the limit passed;
+  standard output passed `--bytes`;
+  standard error held a byte behind its first line feed or a 4,097th byte; the leader exited while a
+  process it started holds a stream open; a read, a poll or the wait failed; the supervisor's standard
+  input polled readable, at its end or with a byte, at any poll up to the leader's exit, also behind
+  the end of both streams; the tool was ended by a signal; the supervisor took
+  SIGHUP, SIGINT or SIGTERM up to the stop's return; another waiter reaped the leader, behind which
+  the supervisor sends no signal and the reason says that the session may still run.
+- A write of a clean end that fails exits 125. Behind an empty standard error the supervisor writes
+  its one line. Behind the tool's own line it writes no further line, so standard error then holds
+  the tool's line, or a part of it, and standard output can hold a part of the tool's output: exit
+  125 without the prefix is this end or a tool's own 125.
+- Refusals ahead of any start, each one line and exit 125: an ignored SIGCHLD or one with
+  `SA_NOCLDWAIT`; a SIGXFSZ that cannot be caught; a `--seconds` that is
+  not above zero, or that the monotonic clock cannot add to its reading; a `--bytes` below zero, or of
+  `isize::MAX` or more, which no capture holds; a tool
+  named `bounded-start`; a capture buffer that cannot be reserved; a signal the supervisor took
+  ahead of the start (`took signal <n>`); a host that refuses `pidfd_open` on the supervisor's own
+  id, or that lets the open through and refuses through that descriptor the wait the group stop
+  makes first (`waitid` with `WEXITED | WNOWAIT | WNOHANG`, whose answer `ECHILD` shows the
+  host's support), where the group stop could signal nothing; a probe whose open fails refuses
+  with the open's error, whatever the error; a start that failed, as for a
+  program path that names no file; a standard input that polls readable ahead of the start, as the
+  null device, a
+  pipe at its end, a pipe that holds a byte and a closed descriptor 0, which the Rust runtime opens on
+  the null device, do. The look at standard input and at the signal record comes last, behind the
+  probe and the command's preparation and directly ahead of the spawn, and bounds the refusal
+  with no start: a close, a byte or a signal behind it stops the tool at the wait's first turn,
+  except where the spawn itself returns behind the limit: the wait then returns at the limit
+  before it looks at standard input, and the line names the limit, or a signal, which the end
+  reads from the signal record itself.
+
+Between two readings of the leader's state, at most 20 ms apart, the supervisor waits in `poll` on
+both pipes and its standard input, reads each pipe as its bytes arrive, up to 32 reads of a pipe
+between two looks at its standard input and its signal record, and returns to the leader at once
+when a pipe reaches its end or the clock reads the limit. Behind the leader's exit, a pipe whose
+read end does not report `POLLHUP` still has a writer, which ends the start as a held stream; a pipe
+that reports it is read to its end, and a read of it that returns `WouldBlock` while it is open and
+empty shows a writer that reopened it, which ends the start as a held stream too, unless the same
+watch records a cut (the requester's close or byte, or the other stream's bound), whose reason
+stands. The limit, the
+requester's end and a signal take effect once
+the spawn has returned: the time the kernel takes to start the program counts toward the limit and
+is watched by nothing.
+
+At every end behind a start, the clean one included, the supervisor stops the leader's process group
+through `stop_group` of `crates/kestrike-tools/src/process.rs` while it holds the leader unreaped as its
+only waiter: SIGTERM and SIGKILL to the group with no grace between them, then a reap within 10
+seconds. At a clean end the group holds no process but a descendant that stayed in it behind closed
+streams, and that descendant ends with the group where the supervisor may signal it. A descendant in a group or a session of its own is
+outside the stop, and so is a member of the group that the supervisor may not signal, as a
+set-user-ID program it started: the leader's reap shows the leader's end alone, so a requester
+starts through the supervisor only tools that keep its credentials. The supervisor signals nothing else, waits for no stream's end behind the kill, and
+sends nothing behind the reap. A stop that fails or a leader still unreaped behind the reap's 10
+seconds is named in the reason, which then says that the session may still run.
+
+The exit 125 is one that no constant of the crate and no launcher returns; a tool that passes a child's
+status on can, and the prefix `bounded-start: ` tells the two apart. A tool whose own one line opens
+with that prefix beside its own exit 125 reads as the supervisor's.
+
+Behind the stop the supervisor sets each of SIGHUP, SIGINT and SIGTERM whose handler it installed
+back to its default action and then writes its report; a signal ignored at its start stays
+ignored. A signal its handlers recorded up to that reset turns a clean end into the line
+`bounded-start: took signal <n>` with exit 125, and a reset that fails turns it into the line
+`bounded-start: the signal handlers cannot be reset: <error>` with exit 125. One of the three at its
+default action that arrives during the writes ends the supervisor by that signal, with what it had
+written, unless the supervisor is the first process of a PID namespace, whose kernel drops a signal
+at its default action; the stop of the tool's group has returned by then.
+
+The requester's contract. The requester holds the write end of the supervisor's standard input alone,
+makes it behind any fork of its own and closes it only behind its read, and writes nothing to it: a
+close of that end, the requester's death among them, or a byte through it ends the start. Python's
+`communicate` closes standard input first and so ends the start. The requester reads standard output to
+its end and then the line of standard error, which fits a pipe's buffer, and reads a refusal of the
+tool from exit 125 together with the prefix. A requester that holds a deadline counts the limit, the
+reap's 10 seconds, the supervisor's start and its writes, which run outside the limit; through
+`scripts/tool.sh` also the launcher's build and its wait on Cargo's lock, which stand ahead of the
+supervisor's count and have no bound. A supervisor ended by a signal it does not handle and whose
+default action ends a process, SIGKILL and SIGQUIT among them, leaves the tool's
+session to run until a write of the tool to its closed pipe fails, where the tool ends as it ends at
+a failed write.
 
 ## The research-artifact scan
 

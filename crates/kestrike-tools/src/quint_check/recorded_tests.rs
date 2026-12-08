@@ -56,7 +56,7 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
         .map(|(name, id)| {
             let path = name
                 .to_str()
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.trim().is_empty())
                 .ok_or("expected a nonempty blob path")?;
             if let Value::String(id) = id
                 && let Some(id) = id.to_str()
@@ -93,6 +93,7 @@ fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
     assert!(blobs(&doc("[]")).is_err());
     assert!(blobs(&doc(&map.replace(r#""b""#, r#""a""#))).is_err());
     assert!(blobs(&doc(&map.replace(r#""b""#, r#""""#))).is_err());
+    assert!(blobs(&doc(&map.replace(r#""b""#, r#"" ""#))).is_err());
     assert!(blobs(&doc(r#"{"a":true}"#)).is_err());
     for invalid in [
         "a".repeat(39),

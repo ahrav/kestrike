@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::fixtures::quint::{Failure, run};
-use crate::fixtures::{Model, Style, Trace, case, generate, keep, replace};
+use crate::fixtures::{Model, Style, Trace, case, generate, generate_closing, keep, replace};
 use crate::json::{Value, parse};
 use crate::paths::tests::Scratch;
 use crate::tools;
@@ -106,6 +106,8 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         ),
         (tools::watchdog_fixtures::MODEL, Style::Record, Some(60)),
         (tools::binder_fixtures::MODEL, Style::Recipe, None),
+        (tools::fill_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::put_fixtures::MODEL, Style::Record, Some(60)),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
@@ -395,6 +397,24 @@ fn a_trace_name_that_is_not_one_plain_component_is_refused() {
     }
 }
 
+/// `declared` accepts bounds at or above the trace's step count and panics on smaller bounds; a directed
+/// trace's count is its recipe's length whatever `steps` it was given.
+#[test]
+fn a_declared_bound_below_the_traces_steps_is_refused() {
+    let directed = || Trace::new("d".into(), 1, Some(&["a", "b"]), 0, case::gate, Vec::new());
+    for (made, bound, refused) in [
+        (seeded("s", 5), 4, true),
+        (seeded("s", 5), 5, false),
+        (seeded("s", 5), 10, false),
+        (seeded("s", 0), 0, false),
+        (directed(), 1, true),
+        (directed(), 2, false),
+    ] {
+        let result = std::panic::catch_unwind(|| made.declared(bound));
+        assert_eq!(result.is_err(), refused, "a bound of {bound}");
+    }
+}
+
 /// A model file that the first trace's Quint run replaces leaves both traces with a copy of the bytes read
 /// before the first trace, `\r\n` and a lone `\r` included, and those bytes' digest in `model_sha256`.
 #[test]
@@ -437,6 +457,102 @@ fn the_model_digest_and_every_copy_come_from_one_read() {
             );
         }
     }
+}
+
+/// `generate_closing` passes files to the close callback in order: the source model, the trace's model copy,
+/// `case.qnt`, then Quint's raw trace. A failed close ends the run at that file's path: the model's before the
+/// first trace directory and an input's before Quint starts. A raw-trace close failure stops
+/// `generate_closing` before it stages the rewrite, preserving Quint's bytes. When all closes succeed,
+/// `generate_closing` replaces the raw trace with the writer's record.
+#[test]
+fn a_failed_close_of_an_owned_file_ends_the_run_at_that_file() {
+    const OLD: &str = r##"{"#meta":{"format":"ITF"},"states":[{"earlier":true}]}"##;
+    let model = tools::put_fixtures::MODEL;
+    for failing in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let scratch = Scratch::new("close");
+        let quint = scratch.0.join("quint");
+        script(&quint, &writer("touch ../../started", ""));
+        let output = scratch.0.join("out");
+        fs::create_dir_all(&output).expect("the output directory is made");
+        fs::write(output.join("first.itf.json"), OLD).expect("the earlier trace is written");
+        let mut closed = 0;
+        let outcome = generate_closing(
+            &model,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[seeded("first", 0)],
+            keep,
+            |file| {
+                crate::fixtures::close(file)?;
+                closed += 1;
+                if failing == Some(closed - 1) {
+                    Err(std::io::Error::other("close failed"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        let paths = [
+            checkout().join("quint/put.qnt"),
+            output.join("first/put.qnt"),
+            output.join("first/case.qnt"),
+            output.join("first.itf.json"),
+        ];
+        let started = scratch.0.join("started").exists();
+        let trace = fs::read_to_string(output.join("first.itf.json")).ok();
+        let Some(at) = failing else {
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(closed, 4);
+            assert!(started);
+            record(&paths[3], model.name);
+            continue;
+        };
+        assert_eq!(
+            outcome,
+            Err(format!("{}: close failed", paths[at].display())),
+            "close {at}"
+        );
+        assert_eq!(closed, at + 1, "close {at}");
+        assert_eq!(started, at == 3, "close {at}: Quint started");
+        assert_eq!(output.join("first").exists(), at > 0, "close {at}");
+        assert_eq!(
+            trace.as_deref(),
+            Some(if at == 3 { ONE_STATE } else { OLD }),
+            "close {at}"
+        );
+        assert!(
+            !output.join("first/first.itf.json.new").exists(),
+            "close {at}"
+        );
+    }
+    let scratch = Scratch::new("close-order");
+    let top = scratch.0.join("top");
+    fs::create_dir_all(top.join("quint/put.qnt")).expect("a directory stands at the model's path");
+    let mut closed = 0;
+    let outcome = generate_closing(
+        &model,
+        &top,
+        OsStr::new("quint"),
+        &scratch.0.join("out"),
+        &[seeded("first", 0)],
+        keep,
+        |file| {
+            crate::fixtures::close(file)?;
+            closed += 1;
+            Err(std::io::Error::other("close failed"))
+        },
+    );
+    assert_eq!(closed, 1, "the model's close runs behind its failed read");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "{}: {}",
+            top.join("quint/put.qnt").display(),
+            std::io::Error::from_raw_os_error(libc::EISDIR)
+        )),
+        "the read's error comes ahead of the close's"
+    );
 }
 
 /// A model that is not UTF-8 fails at the first trace with one line naming the model: the first trace
