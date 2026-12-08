@@ -5,7 +5,8 @@
 //! accounts for processes under its delegated cgroup root through [`cgroup`] and reads the worker's
 //! listing through [`listing`]. [`stopper`] stops a campaign command at the run's deadline or at a
 //! stop signal, and [`sweep`] runs the campaign commands of one run in order and writes their
-//! evidence copies.
+//! evidence copies. [`judging`] starts each row's judge on the run's evidence and keeps the receipts
+//! it accepts, and [`run`] is one run's entry and its run record.
 
 pub mod cgroup;
 pub mod files;

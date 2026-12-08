@@ -268,6 +268,10 @@ fn unfinished() -> Object {
 /// record the harness could not finish or judge; 0 for a dry run the harness accepted; and for a
 /// run its result, 3 when a judge left no receipt the harness accepts, else 1 when an invariant's
 /// judge reports broken, else the largest judge code.
+///
+/// A process calls `run_scenario` once, from its only thread, with SIGXFSZ ignored
+/// (`process::ignore_file_size_signal`) and SIGCHLD at its default action. `run_scenario` records
+/// stop signals in `process::INTERRUPT`.
 pub fn run_scenario(
     start: &Start<'_>,
     args: &[OsString],
