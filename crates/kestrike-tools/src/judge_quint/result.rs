@@ -1,9 +1,10 @@
 //! For every Quint command, [`common_checks`] validates a case's result against the runner's view of
 //! the case and the raw files below the evidence directory. It returns the log's facts, the recorded
 //! seconds and the log's digest. A refusal of [`Code::Mismatch`] exits 1 and one of
-//! [`Code::ToolFailure`] exits 2; the caller turns every other error class into exit 2.
+//! [`Code::ToolFailure`] exits 2.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use super::readers::{finite, read_below};
@@ -26,7 +27,7 @@ pub trait RunnerView {
         port: Option<u16>,
     ) -> Result<Vec<Text>, Error>;
 
-    /// Returns each checked text with its file name, in the runner's order.
+    /// Returns each checked text with its file name, in the runner's order, each name once.
     fn inputs(&self, case: &Case) -> Result<Vec<(String, String)>, Error>;
 
     /// Returns the facts of the raw log `log` of a run that exited with `returncode`.
@@ -88,7 +89,8 @@ fn mismatch(reason: String) -> Error {
 }
 
 /// `common_checks` checks `result`, the results record's object for `case`, whose files stand in
-/// `evidence/below`; `quint` and `producer` are the Quint path and the case directory its command
+/// `evidence/below`, where `evidence` is the evidence's resolved `quint` directory and `below` the
+/// case's name; `quint` and `producer` are the Quint path and the case directory its command
 /// names, and `shard` marks a shard's evidence. It reads each retained input and `quint.log` once
 /// through [`read_below`], which rejects a link at any component of `below/<file>`, a non-regular
 /// file and a file above its size limit.
@@ -126,18 +128,22 @@ pub fn common_checks(
     let name = fields.name.as_str();
     let member = |key: &str| result.get(key).unwrap_or(ABSENT);
     let port = match (fields.command, member("port")) {
-        (Command::Tlc, Value::Integer(number)) => number.to_string().parse::<u16>().ok(),
+        (Command::Tlc, Value::Integer(number)) => number
+            .to_string()
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port > 0)
+            .map(Some),
         (Command::Tlc, _) => None,
-        (_, Value::Null) => Some(0),
+        (_, Value::Null) => Some(None),
         _ => None,
     };
-    let Some(port) = port.filter(|port| *port > 0 || fields.command != Command::Tlc) else {
+    let Some(port) = port else {
         return Err(mismatch(format!(
             "{name} names port {}; a TLC case requires its own integer port; other cases require none",
             repr(member("port"))
         )));
     };
-    let port = (fields.command == Command::Tlc).then_some(port);
     let declared = Text::from(words(fields.expected));
     let ran = || {
         mismatch(format!(
@@ -198,7 +204,7 @@ pub fn common_checks(
     }
     for (file, text) in &texts {
         let read = read_below(evidence, &below.join(file)).map_err(|error| match error {
-            Error::Value(text) => Error::Value(text),
+            error @ Error::Value(_) => error,
             other => tool_failure(format!("{name} retains no {file}: {other}")),
         })?;
         if read.bytes() != text.as_bytes() {
@@ -210,7 +216,7 @@ pub fn common_checks(
     let refused = |error: &Error| mismatch(format!("{name}: raw evidence refused: {error}"));
     let read = match read_below(evidence, &below.join("quint.log")) {
         Ok(read) => read,
-        Err(Error::Value(text)) => return Err(Error::Value(text)),
+        Err(error @ Error::Value(_)) => return Err(error),
         Err(error) => return Err(refused(&error)),
     };
     let log =
@@ -244,8 +250,9 @@ pub fn common_checks(
     })
 }
 
-/// `linked` returns `Ok(true)` when `path` names a symbolic link. The lookup errors `ENOENT`,
-/// `ENOTDIR`, `EBADF` and `ELOOP` yield `Ok(false)`, and every other lookup error yields
+/// `linked` returns `Ok(true)` when `path` names a symbolic link. It returns `Ok(false)` for the
+/// lookup errors `ENOENT`, `ENOTDIR`, `EBADF` and `ELOOP` and for an `InvalidInput` error with no
+/// raw OS error code, which a path holding a NUL gives; all remaining lookup errors yield
 /// [`Error::Os`].
 fn linked(path: &Path) -> Result<bool, Error> {
     match fs::symlink_metadata(path) {
@@ -254,7 +261,8 @@ fn linked(path: &Path) -> Result<bool, Error> {
             if matches!(
                 error.raw_os_error(),
                 Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
-            ) =>
+            ) || (error.kind() == io::ErrorKind::InvalidInput
+                && error.raw_os_error().is_none()) =>
         {
             Ok(false)
         }

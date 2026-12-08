@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -137,7 +137,11 @@ fn made(scratch: &Path, files: &Value) {
             }
             "link" => symlink(filled(string(get(entry, "target")), scratch), &path)
                 .expect("the link is made"),
-            "socket" => drop(UnixListener::bind(&path).expect("the socket is bound")),
+            "socket" => {
+                let short = scratch.join("s");
+                drop(UnixListener::bind(&short).expect("the socket is bound"));
+                fs::rename(&short, &path).expect("the socket is moved into place");
+            }
             "sparse" => {
                 let size = integer(get(entry, "size")).to_string();
                 let size = size.parse().expect("a size");
@@ -146,6 +150,21 @@ fn made(scratch: &Path, files: &Value) {
             other => panic!("no entry kind {other}"),
         }
     }
+    for (path, mode) in modes(scratch, files) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    }
+}
+
+fn modes(scratch: &Path, files: &Value) -> Vec<(PathBuf, u32)> {
+    array(files)
+        .iter()
+        .map(object)
+        .filter_map(|entry| {
+            let mode = entry.get("mode")?;
+            let mode = integer(mode).to_string().parse().expect("a mode");
+            Some((scratch.join(string(get(entry, "path"))), mode))
+        })
+        .collect()
 }
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -400,6 +419,7 @@ fn common(row: &Object) -> bool {
 fn labelled(row: &Object) -> Result<(), String> {
     let step = step(row);
     let on_reads = matches!(step.as_str(), "6" | "7");
+    let on_lookups = matches!(step.as_str(), "5" | "6" | "7");
     match (difference(row), library(row)) {
         (None, None) => Ok(()),
         (Some("read"), Some(library)) if on_reads => match row.get("raised") {
@@ -408,7 +428,7 @@ fn labelled(row: &Object) -> Result<(), String> {
             }
             _ => Ok(()),
         },
-        (Some("words"), None) if on_reads && common(row) => {
+        (Some("words"), None) if on_lookups && common(row) => {
             let sentence = string(get(object(get(row, "raised")), "sentence"));
             if sentence.contains("[Errno ") {
                 Ok(())
@@ -468,8 +488,16 @@ fn replay(row: &Object) {
         *get(row, "shard") == Value::Bool(true),
     );
     let made = view.made.get();
+    for (path, _) in modes(&scratch.0, get(row, "files")) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the mode is restored");
+    }
     if let Some(library) = library(row) {
-        assert!(made <= calls.len(), "{label}: {made} calls");
+        let wanted = integer(get(row, "library_calls")).to_string();
+        assert_eq!(
+            made.to_string(),
+            wanted,
+            "{label}: the calls the library makes"
+        );
         match found {
             Err(error) => assert_eq!(raised(&error), *library, "{label}"),
             Ok(found) => panic!("{label}: {found:?} for the library's refusal"),
@@ -487,15 +515,21 @@ fn replay(row: &Object) {
             let script = script_raised(row, &scratch.0);
             match difference(row) {
                 Some("words") => {
-                    for key in ["class", "code", "completion"] {
-                        let found = get(object(&found), key);
-                        assert_eq!(found, get(object(&script), key), "{label}: {key}");
+                    for (key, wanted) in object(&script).iter() {
+                        if key.to_str() != Some("sentence") {
+                            let found = object(&found).get_text(key);
+                            assert_eq!(found, Some(wanted), "{label}: {key}");
+                        }
                     }
                     let recorded = string(get(object(&script), "sentence"));
                     let lead = &recorded[..recorded.find("[Errno ").expect("a failed read")];
                     let sentence = string(get(object(&found), "sentence"));
                     let cause = sentence.strip_prefix(lead).unwrap_or_default();
-                    assert!(!cause.trim().is_empty(), "{label}: {sentence} for {lead}");
+                    let below = format!("{name}/");
+                    assert!(
+                        cause.contains("(os error ") || cause.starts_with(&below),
+                        "{label}: {sentence} for {lead}"
+                    );
                 }
                 Some(_) => assert_eq!(
                     get(object(&found), "class"),
@@ -586,4 +620,11 @@ fn the_rows_hold_exactly_the_listed_steps_and_one_case_of_each_kind() {
     let mut listed: Vec<&str> = cases.iter().map(String::as_str).collect();
     listed.sort_unstable();
     assert_eq!(named, listed);
+    let mut commands: Vec<&str> = object(get(&DOCUMENT, "cases"))
+        .iter()
+        .map(|(_, case)| string(get(object(case), "command")))
+        .collect();
+    commands.sort_unstable();
+    commands.dedup();
+    assert_eq!(commands, ["replay", "simulate", "tlc", "typecheck"]);
 }
