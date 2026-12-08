@@ -8,6 +8,7 @@ mod burst;
 mod case;
 mod coverage;
 mod dispatch;
+pub mod endbind;
 pub mod forms;
 mod gate;
 mod grace;
