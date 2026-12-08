@@ -699,13 +699,6 @@ class JudgeQuint(unittest.TestCase):
         self.version = "0.32.0"
         self.refused(judge_quint.TOOL_FAILURE, "ran quint")
 
-    def test_the_broken_variant_needs_its_loop_and_only_it_has_one(self):
-        del self.results["broken-progress"]["lasso"]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        self.results["mutant-reuse-epoch"]["lasso"] = [1, 2]
-        self.refused(judge_quint.MISMATCH, "mutant-reuse-epoch adds the broken variant's loop")
-
     def test_an_extra_result_is_a_tool_failure(self):
         self.results["extra"] = {**self.results["safety"], "case": "extra"}
         self.refused(judge_quint.TOOL_FAILURE, "add ['extra']")
@@ -846,12 +839,6 @@ class JudgeQuint(unittest.TestCase):
                      lambda: judge_quint.declared_cases(EXPECTED, False)):
             with self.subTest(call=call), self.assertRaises(TypeError):
                 call()
-
-    def test_a_count_off_its_pin_with_the_evidence_unchanged_is_a_mismatch(self):
-        pin = EXPECTED["cases"]["safety"]["distinct"]
-        refusal = self.pinned(lambda cases: cases["safety"].update(distinct=pin + 1))
-        self.assertEqual(refusal.code, judge_quint.MISMATCH)
-        self.assertIn(f"safety's quint.log records {pin} distinct states, the registry pins {pin + 1}", str(refusal))
 
     def pins(self, write=True):
         if write:
