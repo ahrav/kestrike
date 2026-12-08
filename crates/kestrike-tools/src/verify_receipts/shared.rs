@@ -185,29 +185,36 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
 ///
 /// `read_json` returns the crash `unreadable <path>: <reason>` when the open, the read or the close
 /// fails, the file holds more than [`READ_LIMIT`] bytes, the UTF-8 decoding or the JSON parse fails,
-/// or the text nests deeper than [`READ_DEPTH`] levels. A read buffer or a parse that finds no room
-/// in memory is the same crash, with the reason `<n> more bytes do not fit in memory`. The reason
+/// or the text nests deeper than [`READ_DEPTH`] levels. A reservation of the read buffer or of the
+/// parse that the allocator refuses is the same crash, with the reason `<n> more bytes do not fit
+/// in memory`, when the crash's own sentence still finds room. The reason
 /// ends in `: <repr of the opened path>` when [`File::open`] fails or the read returns `EISDIR`.
 /// A failed close replaces a failed read other than `EISDIR`. The sentence's head writes `path`
 /// as given, and the opened path is its form by `paths::pure_bytes`.
 pub fn read_json(path: &Path) -> Result<Value, Crash> {
+    read_json_within(path, READ_LIMIT, NUMBER_BYTES)
+}
+
+/// `read_json_within` uses [`read_json`]'s rules with two byte limits: `limit` caps the file size,
+/// and `number` caps the longest run of `0`-`9`, `+`, `-`, `.`, `e` or `E` outside strings.
+pub(super) fn read_json_within(path: &Path, limit: u64, number: usize) -> Result<Value, Crash> {
     let shown = Text::from_os(path.as_os_str());
     let crash = |reason: &str| Crash(text!("unreadable ", shown, ": ", *reason));
     let opened = spelled(path);
     let name = python::repr_3_9(&Value::String(Text::from_os(opened.as_os_str())));
     let named = |error: &io::Error| crash(&system(error, Some(&name)));
     let file = File::open(&opened).map_err(|error| named(&error))?;
-    let read = read_at_most(&file, READ_LIMIT);
+    let read = read_at_most(&file, limit);
     let bytes = match settled(read, close(file)) {
         Err(Unclosed::Directory(error)) => return Err(named(&error)),
         Err(Unclosed::Failed(error)) => return Err(crash(&system(&error, None))),
         Ok(bytes) => bytes,
     };
-    let bytes = bytes.ok_or_else(|| crash(&format!("it holds more than {READ_LIMIT} bytes")))?;
+    let bytes = bytes.ok_or_else(|| crash(&format!("it holds more than {limit} bytes")))?;
     let text = str::from_utf8(&bytes).map_err(|error| crash(&error.to_string()))?;
-    if longest_number(text) > NUMBER_BYTES {
+    if longest_number(text) > number {
         return Err(crash(&format!(
-            "it holds a number of more than {NUMBER_BYTES} bytes"
+            "it holds a number of more than {number} bytes"
         )));
     }
     let value = json::try_parse(text)

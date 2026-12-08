@@ -408,3 +408,21 @@ fn the_longest_number_is_counted_outside_strings() {
     }
     assert_eq!(NUMBER_BYTES, 999_999_000);
 }
+
+#[test]
+fn a_file_with_a_number_over_the_bound_is_a_crash() {
+    use super::shared::{NUMBER_BYTES, read_json_within};
+    let scratch = Scratch::new("read-number");
+    let path = scratch.0.join("number.json");
+    fs::write(&path, "[0.12345, \"0.123456789\"]").unwrap();
+    let prefix = format!("unreadable {}: ", path.display());
+    let within = read_json_within(&path, READ_LIMIT, 7).unwrap();
+    assert_eq!(json::line(&within), "[0.12345, \"0.123456789\"]");
+    let over = sentence(read_json_within(&path, READ_LIMIT, 6));
+    assert_eq!(
+        over,
+        format!("{prefix}it holds a number of more than 6 bytes")
+    );
+    let long = sentence(read_json_within(&path, 5, NUMBER_BYTES));
+    assert_eq!(long, format!("{prefix}it holds more than 5 bytes"));
+}
