@@ -200,14 +200,14 @@ fn kill_group(group: &File) -> io::Result<()> {
 }
 
 /// `walked` returns the groups it opened under `base` for `names`, each descendant before its
-/// ancestor, with the traversal errors. It holds one spare descriptor through the walk, where one
-/// can be opened, and releases it at its end, so a walk that uses up the descriptor table leaves
-/// one for each later open of a group's file.
+/// ancestor, with the traversal errors. `walked` holds a duplicate of `base` through the walk, where
+/// `try_clone` returns one, and drops it at the walk's end, which leaves a descriptor for each later
+/// open of a group's file.
 fn walked(base: &Rc<File>, names: &[Text]) -> Result<(Vec<Group>, Vec<Text>), RunError> {
     let unwalked =
         |error: io::Error| RunError::new(text!("cannot walk the groups: ", error.to_string()));
     let device = base.metadata().map_err(unwalked)?.dev();
-    let spare = File::open("/dev/null").ok();
+    let spare = base.try_clone().ok();
     let (mut groups, mut errors) = (Vec::new(), Vec::new());
     for name in names {
         groups_under(base, name, device, 0, &mut groups, &mut errors);
