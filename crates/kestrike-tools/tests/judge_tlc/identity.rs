@@ -218,7 +218,12 @@ fn expected(lane: &Lane, java: &Path, reported: &str, version: Option<&str>) -> 
         panic!("the models are an object");
     };
     for (name, digest) in models.iter() {
-        lines.push(format!("- tla/{name} sha256 {}", python::str_of(digest)));
+        let path = if *name == "tla_check" {
+            "crates/kestrike-tools/src/tla_check".to_owned()
+        } else {
+            format!("tla/{name}")
+        };
+        lines.push(format!("- {path} sha256 {}", python::str_of(digest)));
     }
     [document, lines.join("\n") + "\n"]
 }

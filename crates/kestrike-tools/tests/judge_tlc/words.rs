@@ -345,18 +345,22 @@ fn profile_cases_prints_the_names_of_the_profile_s_tiers() {
     assert_eq!(scheduled, both);
 }
 
-/// `model-files` prints, as one JSON array in name order, each path under `tla/` relative to the top
-/// whose name ends in `.tla` or `.cfg`, plus the runner `tla/check.py`.
 #[test]
 fn model_files_prints_the_committed_model_files_relative_to_the_top() {
     let fixture = Fixture::new();
     let listed = printed_lines(&fixture, &["model-files"]);
     let mut names: Vec<String> = listing(&checkout().top.join("tla"))
         .into_iter()
-        .filter(|name| name.ends_with(".tla") || name.ends_with(".cfg") || name == "check.py")
+        .filter(|name| name.ends_with(".tla") || name.ends_with(".cfg"))
         .map(|name| format!("tla/{name}"))
         .collect();
     names.sort();
+    names.extend(
+        kestrike_tools::judges::files("tla_check")
+            .unwrap()
+            .iter()
+            .map(|path| format!("crates/kestrike-tools/{path}")),
+    );
     assert_eq!(listed, names);
     for model in checkout().committed.keys() {
         assert!(listed.contains(&format!("tla/{model}")), "{model}");

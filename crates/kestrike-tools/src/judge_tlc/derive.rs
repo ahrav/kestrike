@@ -199,6 +199,10 @@ fn inputs(
     for model in &models {
         found.insert(format!("tla/{}", model.name), text(&model.digest));
     }
+    for path in super::registry::runner_sources() {
+        let bytes = read_evidence(top, &path)?;
+        found.insert(Text::from_os(path.as_os_str()), digest(&bytes));
+    }
     Ok(())
 }
 

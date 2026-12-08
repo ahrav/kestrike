@@ -330,12 +330,84 @@ fn a_start_credits_only_at_exit_0_with_an_empty_standard_error_and_one_document(
         ("clean", format!("exec {binary} \"$@\""), None),
     ];
     for (label, tool, expected) in rows {
+        let tool = format!("if [ \"$8\" = tla-check ]; then exec {binary} \"$@\"; fi\n{tool}");
         let bin = builder(&fixture, label, Some(&tool), "exit 0");
         let ran = credit(&fixture, label, Some(&bin));
         match expected {
             None => assert_eq!(ran.code, Some(0), "{label}: {ran}"),
             Some(expected) => assert_eq!(crash(&ran), expected, "{label}"),
         }
+    }
+}
+
+#[test]
+fn credit_refuses_a_runner_document_that_is_not_one_clean_typed_line() {
+    let fixture = judged_scheduled();
+    let binary = quoted(Path::new(BINARY));
+    for (label, planted, expected) in [
+        ("failure", "exit 125", "exited 125"),
+        (
+            "stderr",
+            "printf '[]\\n'; printf noise >&2",
+            "exited 0: noise",
+        ),
+        ("truncated", "printf '{}'", "exited 0:"),
+        ("extra-line", "printf '{}\\n{}\\n'", "exited 0:"),
+        (
+            "dupe",
+            "printf '%s\\n' '{\"put\":\"first\",\"put\":\"second\"}'",
+            "repeats the member 'put'",
+        ),
+        ("type", "printf '%s\\n' '{\"put\":true}'", "wrong shape"),
+    ] {
+        let tool = format!(
+            "if [ \"$8\" = tla-check ] && [ \"$9\" = cases ]; then {planted}; else exec {binary} \"$@\"; fi"
+        );
+        let bin = builder(&fixture, label, Some(&tool), "exit 0");
+        let failure = crash(&credit(&fixture, label, Some(&bin)));
+        assert!(
+            failure.contains(expected) && failure.contains("tla-check"),
+            "{label}: {failure}"
+        );
+    }
+}
+
+#[test]
+fn credit_refuses_a_missing_or_changed_runner_source_digest() {
+    let fixture = judged_scheduled();
+    let path = fixture.evidence.join("receipt.json");
+    let pristine = fs::read(&path).expect("the receipt reads");
+    let bin = builder(
+        &fixture,
+        "source-builder",
+        Some(&format!("exec {} \"$@\"", quoted(Path::new(BINARY)))),
+        "exit 0",
+    );
+    let control = credit(&fixture, "source-control", Some(&bin));
+    assert_eq!(control.code, Some(0), "{control}");
+    let name = "crates/kestrike-tools/src/tla_check/command.rs";
+    for (label, reason) in [
+        ("missing", format!("the receipt binds no digest for {name}")),
+        (
+            "changed",
+            format!("{name} changed since the receipt or is missing"),
+        ),
+    ] {
+        let mut receipt = parsed(&pristine);
+        let Value::Object(outer) = &mut receipt else {
+            panic!("a receipt object")
+        };
+        let Some(Value::Object(inputs)) = outer.get_mut("inputs") else {
+            panic!("receipt inputs")
+        };
+        assert!(inputs.remove(name).is_some());
+        if label == "changed" {
+            inputs.insert(name, text(&"0".repeat(64)));
+        }
+        fs::write(&path, json::line(&receipt)).expect("the altered receipt is written");
+        let run = credit(&fixture, label, Some(&bin));
+        assert_eq!(run.code, Some(1), "{run}");
+        assert!(run.out().contains(&reason), "{run}");
     }
 }
 

@@ -47,8 +47,14 @@ pub const REGISTRY: &str = "verification/tlc/expected.json";
 
 const MODELS: &str = "tla";
 
-/// [`model_files`] lists `tla/check.py` even where the file is missing.
-const RUNNER: &str = "check.py";
+pub(crate) const RUNNER_DIR: &str = "crates/kestrike-tools/src/tla_check";
+
+pub(crate) fn runner_sources() -> impl Iterator<Item = PathBuf> {
+    crate::judges::files("tla_check")
+        .expect("the build enrolls the runner library")
+        .iter()
+        .map(|path| Path::new("crates/kestrike-tools").join(path))
+}
 
 /// The JSON type a registry section holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,11 +332,6 @@ pub fn registry(top: &Path) -> Result<(Object, String), Error> {
     }
 }
 
-/// `model_files` returns the paths `<top>/tla/<name>` of the entries of `<top>/tla` whose names end in
-/// `.tla` or `.cfg`, regardless of entry type. The result always includes `<top>/tla/check.py` and is
-/// sorted by name. A `tla` that is absent, is no directory, or whose listing is denied gives `check.py`
-/// alone.
-///
 /// # Errors
 ///
 /// `model_files` returns [`Error::Os`] when the metadata lookup for `tla` fails with an error other than
@@ -345,9 +346,10 @@ pub fn model_files(top: &Path) -> Result<Vec<PathBuf>, Error> {
         Err(error) => Err(error),
     }
     .map_err(|error| os_error(&error, &shown(top, Path::new(MODELS))))?;
-    Ok(with_runner(names)
+    Ok(sorted_paths(names)
         .into_iter()
         .map(|name| folder.join(name))
+        .chain(runner_sources().map(|path| top.join(path)))
         .collect())
 }
 
@@ -368,8 +370,7 @@ fn missing(error: &io::Error) -> bool {
     )
 }
 
-fn with_runner(mut names: Vec<OsString>) -> Vec<OsString> {
-    names.push(OsStr::new(RUNNER).to_owned());
+fn sorted_paths(mut names: Vec<OsString>) -> Vec<OsString> {
     names.sort_by_cached_key(|name| Text::from_os(name));
     names
 }
@@ -397,24 +398,6 @@ fn listed(folder: &Path) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
-/// `model_digests` reads each file [`model_files`] lists, in that order, once, and returns a [`Model`]
-/// for each file with its name, SHA-256 digest and bytes. When `tla` opens as a directory,
-/// `model_digests` keeps its descriptor for the listing and the file reads, so the names and the bytes
-/// come from one folder. The listing reads `/proc/thread-self/fd/<fd>`, where `<fd>` is that descriptor;
-/// on a host without `/proc` the status of that path fails, and `model_digests` reports `a committed
-/// model is unreadable: [Errno 2] No such file or directory: '/proc/thread-self/fd/<fd>'`.
-///
-/// # Errors
-///
-/// `model_digests` reports `a committed model is unreadable: <words>`. `<words>` is `tla is a symbolic
-/// link` for a link at `tla`, the same reason as [`read_json`] for a failed read, a link, an entry that
-/// is no regular file or a file past [`READ_BOUND`]. Where the lookup of `tla` fails with `ENOENT`,
-/// `ENOTDIR`, `EBADF` or `ELOOP`, or finds no directory, the words are that error, or `ENOTDIR`,
-/// written for `<top>/tla/check.py`, the one file the listing then holds. A listing its permissions deny
-/// leaves `tla/check.py` alone to read; another error of the lookup or the listing names `<top>/tla`.
-/// Each file opens on the descriptor of `tla`, so where `<top>` is within the system's limit of 4,095
-/// bytes and `<top>/tla/<name>` passes it, `model_digests` reads the file, or reports `[Errno 2]` for a
-/// missing `tla`.
 pub fn model_digests(top: &Path) -> Result<Vec<Model>, Error> {
     digests(top, READ_BOUND)
 }
@@ -428,7 +411,6 @@ fn digests(top: &Path, bound: u64) -> Result<Vec<Model>, Error> {
         retried(|| opened_at(above.as_fd(), c"tla", libc::O_PATH | libc::O_NOFOLLOW))
     });
     let models = match opened {
-        Err(error) if missing(&error) => return Err(runner_alone(top, error.raw_os_error())),
         Err(error) => return Err(system(&error)),
         Ok(opened) => {
             let models = File::from(opened);
@@ -440,7 +422,7 @@ fn digests(top: &Path, bound: u64) -> Result<Vec<Model>, Error> {
                 return Err(unreadable(linked(Path::new(MODELS))));
             }
             if !kind.is_dir() {
-                return Err(runner_alone(top, Some(libc::ENOTDIR)));
+                return Err(system(&io::Error::from_raw_os_error(libc::ENOTDIR)));
             }
             models
         }
@@ -448,21 +430,6 @@ fn digests(top: &Path, bound: u64) -> Result<Vec<Model>, Error> {
     held_models(top, &models, bound)
 }
 
-/// `runner_alone` reports a read error for `tla/check.py`, the sole entry [`model_files`] lists when
-/// `tla` is missing or is not a directory. A missing lookup supplies its errno (`ENOENT` by default); a
-/// successful lookup of a non-directory supplies `ENOTDIR`. The error names `<top>/tla/check.py`.
-fn runner_alone(top: &Path, errno: Option<i32>) -> Error {
-    let path = shown(top, &Path::new(MODELS).join(RUNNER));
-    let error = io::Error::from_raw_os_error(errno.unwrap_or(libc::ENOENT));
-    tool_failure(format!(
-        "a committed model is unreadable: {}",
-        SystemError::of(&error, &[&path])
-    ))
-}
-
-/// `held_models` lists the folder `models` holds and reads each model through that descriptor. The
-/// listing opens `/proc/thread-self/fd/<fd>`. If the metadata lookup of that path fails, `held_models`
-/// returns an error that names it; a listing its permissions deny gives `tla/check.py` alone.
 fn held_models(top: &Path, models: &File, bound: u64) -> Result<Vec<Model>, Error> {
     let unreadable =
         |words: String| tool_failure(format!("a committed model is unreadable: {words}"));
@@ -472,7 +439,7 @@ fn held_models(top: &Path, models: &File, bound: u64) -> Result<Vec<Model>, Erro
     let names = listed(&listing).map_err(|error| {
         unreadable(SystemError::of(&error, &[&shown(top, Path::new(MODELS))]).to_string())
     })?;
-    with_runner(names)
+    sorted_paths(names)
         .iter()
         .map(|name| {
             let below = Path::new(MODELS).join(name);

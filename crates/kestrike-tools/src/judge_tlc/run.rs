@@ -19,9 +19,9 @@ use crate::python;
 use crate::text::{self, Text};
 
 /// `JAR` indexes the jar path in a recorded `tlc.argv`.
-pub const JAR: usize = 3;
+pub const JAR: usize = 4;
 /// `OUTPUT` indexes the output directory in a recorded `tlc.argv`.
-pub const OUTPUT: usize = 9;
+pub const OUTPUT: usize = 10;
 
 /// The results of a run by the text of each result's `case`, with the SHA-256 of each of the four files
 /// [`command_rules`] read.
@@ -159,6 +159,12 @@ pub fn digests(models: &[Model]) -> Value {
         let digest = Value::String(Text::from(model.digest.as_str()));
         found.insert(model.name.clone(), digest);
     }
+    found.insert(
+        "tla_check",
+        Value::String(Text::from(
+            crate::judges::digest("tla_check").expect("the build enrolls the runner library"),
+        )),
+    );
     Value::Object(found)
 }
 
@@ -245,8 +251,9 @@ pub fn command_rules(
     let workers = python::str_of(index(registry, "workers", "the registry")?);
     let word = |text: &str| Value::String(Text::from(text));
     let want = [
-        word("python3"),
-        word("tla/check.py"),
+        word("bash"),
+        word("scripts/tool.sh"),
+        word("tla-check"),
         word("--jar"),
         jar.clone(),
         word("--workers"),
@@ -258,9 +265,8 @@ pub fn command_rules(
     ];
     let operands = argv.len() == want.len() && operands(&argv, jar, &output, host)?;
     let fixed = (1..want.len()).filter(|&at| at != JAR && at != OUTPUT);
-    let python3 = || last_name(&argv[0]).starts_with(&Text::from("python3"));
     let differs = |at: usize| !python::equal(&Value::String(argv[at].clone()), &want[at]);
-    if !operands || !python3() || fixed.clone().any(differs) {
+    if !operands || last_name(&argv[0]) != "bash" || fixed.clone().any(differs) {
         let words: Vec<String> = want
             .iter()
             .map(|item| match item {

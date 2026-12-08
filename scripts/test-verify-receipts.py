@@ -665,35 +665,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
         self.assertIn("check.py fails to load: KeyError('no such mutant')", report["crash"])
 
-    def test_a_tlc_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A TLC control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
-        tlc = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "tlc" and r["controls"]]}
-        verify.admit(tlc, INVENTORY, JOBS)
-        self.assertIsNone(verify.PASS_CASES)
-        cited = {control["test"] for record in CATALOG["records"] for control in record["controls"]}
-        record = next(i for i, r in enumerate(CATALOG["records"]) if r["job"] == "tlc")
-        profile = read_json(verify.CHECKER_JOBS["tlc"])["profiles"][CATALOG["records"][record]["module"]]
-        uncited = next(name for name in profile if name not in cited)
-        catalog = copy.deepcopy(CATALOG)
-        catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
-        models = self.dir / "tla"
-        models.mkdir()
-
-        with mock.patch.object(verify, "TLC_RUNNER", models / "check.py"), mock.patch.object(verify, "load_script", lambda name, path, load=verify.load_script: self.fail("a read of the runner loads the TLC judge") if name == "judge_tlc" else load(name, path)), \
-                mock.patch.dict(sys.modules):
-            for error in ("NameError('no such name')", "ImportError('no such module')", "RuntimeError('no runner')"):
-                (models / "check.py").write_text(f"raise {error}\n")
-                with self.subTest(error=error): self.assertRaisesRegex(verify.Crash, sentence := rf"^{re.escape(str(models))}/check\.py fails to load: {re.escape(error)}\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(verify.Crash, sentence, verify.credited_modules, "tlc", "scheduled")
-            (models / "check.py").unlink(); self.assertRaisesRegex(verify.Crash, sentence := rf"^{re.escape(str(models))}/check\.py fails to load: {re.escape(repr(FileNotFoundError(2, os.strerror(2))))}\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(verify.Crash, sentence, verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("raise SystemExit('stopped')\n"); self.assertRaisesRegex(SystemExit, r"^stopped\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(SystemExit, r"^stopped\Z", verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("def cases():\n    raise LookupError('no cases')\n"); self.assertRaisesRegex(LookupError, r"^no cases\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(AttributeError, r"^module 'tlc_check' has no attribute 'PROFILES'\Z", verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("raise RuntimeError('no runner')\n")
-            with mock.patch.object(verify, "TLC_RUNNER", verify.ROOT / "tla/check.py"): self.assertIn(uncited, verify.runner_cases("tlc")); self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"}); self.assertTrue(verify.model_runner.__wrapped__("tla").cases())
-            code, report = self.main_with_catalog(catalog, "admit")
-        self.assertIsNone(verify.PASS_CASES)
-        self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
-        self.assertIn("check.py fails to load: RuntimeError('no runner')", report["crash"])
-
     def test_a_judge_refusal_of_cases_or_inputs_is_a_crash(self):
         """`credit` reads each profiled judge's cases and each checker judge's inputs, and `aggregate` reads the GenMC
         profile's cases for its lane domains. A judge that refuses them, as a TLC registry the runner's cases contradict,
@@ -5135,18 +5106,6 @@ class Intake(unittest.TestCase):
         except OSError as error:
             self.skipTest(f"this host lists no descriptors: {error}")
 
-    def test_a_tlc_configuration_that_is_a_link_out_of_the_models_is_unreadable(self):
-        outside = self.scratch({"Lifecycle.cfg": (verify.ROOT / "tla/Lifecycle.cfg").read_text()})
-        root = self.scratch({"tla/Lifecycle.tla": (verify.ROOT / "tla/Lifecycle.tla").read_text()})
-        bases = {case.base for case in verify.model_runner("tla").cases() if case.target == "Lifecycle.tla"}
-        self.assertIn("Lifecycle.cfg", bases)
-        for base in bases:
-            (root / "tla" / base).symlink_to(outside / "Lifecycle.cfg")
-        self.cleared(verify.model_properties, verify.bounded_text)
-        with mock.patch.object(verify, "ROOT", root):
-            gap = verify.model_gap("tla/Lifecycle.tla", "TypeOK")
-        self.assertRegex(gap, r"^model 'tla/Lifecycle.tla' cannot be read: .*\.cfg cannot be read: it resolves outside")
-
     def test_a_file_that_is_no_object_or_has_another_id_or_kind_is_refused(self):
         deep = json.dumps(self.ROWS["open"])[:-1] + ', "note": ' + "[" * 100_000 + "]" * 100_000 + "}"
         for value, fragment in (("{", "is no JSON object"), ("[]", "is no JSON object"), ("", "is no JSON object"),
@@ -5683,38 +5642,21 @@ class Intake(unittest.TestCase):
 
     def test_each_filter_of_the_model_lookup_refuses_alone(self):
         self.cleared(verify.model_properties)
-        quint, tla = ("quint/suffix.qnt", "Retained"), ("tla/Lifecycle.tla", "TypeOK")
+        quint = ("quint/suffix.qnt", "Retained")
         self.assertAdmitted(self.judged_model(*quint))
-        self.assertAdmitted(self.judged_model(*tla))
         violated = lambda case: dataclasses.replace(case, expected="violation", depth=None) if case.family == "suffix" else case
         for root, model, edit in (
             ("quint", quint, violated),
             ("quint", quint, lambda case: dataclasses.replace(case, family="other") if case.family == "suffix" else case),
             ("quint", quint, lambda case: dataclasses.replace(case, mutations=[("x", "y")]) if case.family == "suffix" else case),
-            ("tla", tla, lambda case: dataclasses.replace(case, expected="Error: Invariant TypeOK is violated.")),
-            ("tla", tla, lambda case: dataclasses.replace(case, target="Other.tla", module="Other")),
-            ("tla", tla, lambda case: dataclasses.replace(case, mutation=("TypeOK", "TypeOK"))),
-            ("tla", tla, lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANT TypeOK <- Other\n")),
-            ("tla", tla, lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANTS TypeOK <- Other\n")),
-            ("tla", ("tla/Identity.tla", "PutCaps"),
-             lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANT PutCaps <- Other\n")),
         ):
             with self.subTest(root=root, edit=edit), self.stubbed_runner(root, edit):
                 self.assertRefused(self.judged_model(*model), "change", f"{model[1]!r} is no invariant of the model")
-        self.cleared(verify.model_properties)
-        self.assertAdmitted(self.judged_model("tla/Identity.tla", "PutCaps"))
         def simulated(case):
             return case if case.family != "session" or case.command == "simulate" else None
         with self.stubbed_runner("quint", simulated):
             self.assertEqual([case.command for case in verify.model_runner("quint").cases() if case.family == "session"], ["simulate"])
             self.assertAdmitted(self.judged_model("quint/session.qnt", "safety"))
-        with self.stubbed_runner("tla", lambda case: case):
-            runner = verify.model_runner("tla")
-            checked = runner.checked
-            runner.checked = lambda config: {kind: [name for name in names if name != "Safety"]
-                                             for kind, names in checked(config).items()}
-            self.assertRefused(self.judged_model("tla/Identity.tla", "PutCaps"), "change", "'PutCaps' is no invariant of the model")
-
     def test_a_runner_that_cannot_load_or_list_its_cases_is_a_crash(self):
         def failing():
             raise ValueError("no cases")
@@ -5722,12 +5664,6 @@ class Intake(unittest.TestCase):
             verify.model_runner("quint").cases = failing
             with self.assertRaisesRegex(verify.Crash, "quint/check.py cannot list the properties of suffix.qnt: no cases"):
                 self.judged_model("quint/suffix.qnt", "Retained")
-        self.cleared(verify.model_runner, verify.model_properties)
-        with mock.patch.object(verify, "load_script", side_effect=SyntaxError("broken")):
-            with mock.patch.dict(sys.modules), mock.patch.object(verify, "TLC_RUNNER", runner := self.scratch({"tla/check.py": "raise SyntaxError('broken')\n"}) / "tla/check.py"), self.assertRaisesRegex(verify.Crash, rf"^tla/check\.py cannot be loaded: {re.escape(str(runner))} fails to load: SyntaxError\('broken'\)\Z"):
-                self.judged_model("tla/Lifecycle.tla", "TypeOK")
-            with mock.patch.dict(sys.modules), mock.patch.object(verify, "TLC_RUNNER", self.scratch({"tla/check.py": "raise SystemExit('stopped')\n"}) / "tla/check.py"), self.assertRaisesRegex(verify.Crash, r"^tla/check\.py cannot be loaded: stopped\Z"): self.judged_model("tla/Lifecycle.tla", "TypeOK")
-
     def test_a_model_that_is_nested_or_no_utf8_text_is_refused(self):
         root = self.scratch({"quint/bad.qnt": b"\xff\xfe", "quint/nested/suffix.qnt": (verify.ROOT / "quint/suffix.qnt").read_text(),
                              "quint/suffix.qnt": b"", "tla/Lifecycle.tla": b""})

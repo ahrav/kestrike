@@ -187,6 +187,11 @@ fn a_complete_pr_run_is_credited_with_every_case_s_bounds() {
         let bytes = fs::read(fixture.evidence.join(name)).expect("the evidence file reads");
         assert_eq!(member(inputs, name), &text(&hexdigest(&bytes)), "{name}");
     }
+    for name in kestrike_tools::judges::files("tla_check").expect("runner is enrolled") {
+        let path = format!("crates/kestrike-tools/{name}");
+        let bytes = fs::read(checkout().top.join(&path)).expect("the runner source reads");
+        assert_eq!(member(inputs, &path), &text(&hexdigest(&bytes)), "{path}");
+    }
     assert_eq!(
         member(member(receipt, "tool"), "provenance"),
         &texts(&["- tla2tools.jar"])
@@ -249,11 +254,11 @@ fn evidence_moved_off_the_lane_is_judged_alike_only_away_from_its_host() {
         .lines()
         .map(str::to_owned)
         .collect();
-    let output = std::path::Path::new(&argv[9]);
+    let output = std::path::Path::new(&argv[10]);
     for (position, value) in [
-        (3, "/gone/link/tla2tools.jar".to_owned()),
-        (3, "/opt/tlc/other.jar".to_owned()),
-        (9, output.with_file_name("out").display().to_string()),
+        (4, "/gone/link/tla2tools.jar".to_owned()),
+        (4, "/opt/tlc/other.jar".to_owned()),
+        (10, output.with_file_name("out").display().to_string()),
     ] {
         let mut changed = argv.clone();
         changed[position] = value;
@@ -261,12 +266,15 @@ fn evidence_moved_off_the_lane_is_judged_alike_only_away_from_its_host() {
         let report = member(&derived(&fixture), "report").clone();
         let reason = kestrike_tools::python::str_of(member(&report, "reason")).to_string();
         assert_eq!(member(&report, "code"), &int(2), "{reason}");
-        assert!(reason.contains("not python3"), "{reason}");
+        assert!(
+            reason.contains("not bash scripts/tool.sh tla-check"),
+            "{reason}"
+        );
     }
     fs::write(moved.join("tlc.argv"), argv.join("\n") + "\n").expect("tlc.argv writes");
     let printed = fs::read_to_string(moved.join("tlc.txt")).expect("tlc.txt reads");
     let elsewhere = printed.replacen(
-        &format!("Evidence: {}", argv[9]),
+        &format!("Evidence: {}", argv[10]),
         "Evidence: /elsewhere/tlc",
         1,
     );
@@ -368,11 +376,11 @@ fn the_host_credits_recorded_paths_that_resolve_to_the_judged_ones() {
             .expect("the fixture records a command");
         argv[at] = path.to_str().expect("UTF-8").to_owned();
     };
-    named(&mut fixture, 3, &linked);
-    named(&mut fixture, 9, &alias.join("tlc"));
+    named(&mut fixture, 4, &linked);
+    named(&mut fixture, 10, &alias.join("tlc"));
     credited(&fixture.judge());
     let other = fixture.scratch("other.jar");
     symlink("/opt/tlc/other.jar", &other).expect("the other jar's link is made");
-    named(&mut fixture, 3, &other);
+    named(&mut fixture, 4, &other);
     fixture.refused(2, "the lane ran");
 }

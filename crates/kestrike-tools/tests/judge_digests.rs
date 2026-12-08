@@ -252,6 +252,15 @@ impl<'a> Walk<'a> {
         }
     }
 
+    fn cfg_linux(&self, brackets: usize) -> bool {
+        matches!(self.inside(brackets), [cfg, predicate]
+            if self.named(*cfg, "cfg")
+                && self.bracket(*predicate) == Some(Bracket::Parenthesis)
+                && matches!(self.inside(*predicate), [key, equals, value]
+                    if self.named(*key, "target_os") && self.is(*equals, "=")
+                        && self.string(*value) == Some("linux")))
+    }
+
     fn outer(&self, group: &[usize], at: usize) -> bool {
         group.get(at + 1).is_some_and(|&brackets| {
             self.is(group[at], "#") && self.bracket(brackets) == Some(Bracket::Square)
@@ -554,7 +563,7 @@ impl<'a> Walk<'a> {
             }
             match self.attribute(brackets) {
                 Some("path") => path = Some(self.path(brackets).ok_or((line, Form::Argument))?),
-                Some("cfg") => return Err((line, Form::Cfg)),
+                Some("cfg") if !self.cfg_linux(brackets) => return Err((line, Form::Cfg)),
                 Some("cfg_attr") => return Err((line, Form::CfgAttr)),
                 _ => {}
             }
@@ -957,7 +966,7 @@ fn each_digest_is_derived_again_from_the_checkout() {
 }
 
 #[test]
-fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
+fn the_table_names_the_nine_judges_with_ordered_paths_under_each() {
     assert_eq!(
         NAMES,
         [
@@ -969,6 +978,7 @@ fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
             "recovery_packages",
             "selector",
             "sizing_worksheet",
+            "tla_check",
         ]
     );
     for judge in NAMES {
@@ -1286,6 +1296,18 @@ const ROWS: &[Row] = &[
         files: &[("mod.rs", b"#[cfg(test)]\nmod a;\n"), ("a.rs", b"")],
         outcome: Ok(&["mod.rs"]),
         control: None,
+    },
+    Row {
+        name: "a Linux module belongs to the production set",
+        files: &[("mod.rs", b"#[cfg(target_os = \"linux\")]\npub mod a;\n"), ("a.rs", b"")],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a module under a different target_os",
+        files: &[("mod.rs", b"#[cfg(target_os = \"macos\")]\npub mod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Cfg)),
+        control: Some("a Linux module belongs to the production set"),
     },
     Row {
         name: "a module under another cfg",
