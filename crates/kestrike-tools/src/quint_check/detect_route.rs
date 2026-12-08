@@ -6,8 +6,6 @@
 //! named prefix constants, so an edit of a `recipes` row leaves them unchanged.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use super::dispatch::{DETECT_WITNESS_REPLAY as WITNESS_REPLAY, Family, InputTexts, Module};
@@ -15,7 +13,6 @@ use super::traces::{Declaration, Trace, Traces};
 use super::{Case, CaseFields, Command, Expected, Refusal, forms};
 use crate::fixtures;
 use crate::json::{Integer, Object, Value};
-use crate::text::newlines;
 
 #[cfg(test)]
 #[path = "detect_route_tests.rs"]
@@ -518,30 +515,16 @@ fn prefixed(prefix: &[&str]) -> Result<String, Refusal> {
     ))
 }
 
-fn read(path: &Path) -> Result<String, Refusal> {
-    let failed = |e| Refusal(format!("{}: {e}", path.display()));
-    let mut file = File::open(path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
-    fixtures::close(file).map_err(failed)?;
-    read.map(|_| newlines(text)).map_err(failed)
-}
-
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let f = case.fields();
-    let file = format!("{}.qnt", f.family);
-    let text = forms::mutate(case, read(&source.join(&file))?)?;
-    let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let extra = format!("{}{}", f.extra, fixtures::case::grouped(Some(&recipe)));
-    let bound = f
-        .settings
-        .entries()
-        .iter()
-        .find(|(key, _)| key == "BOUND")
-        .map_or(BOUND, |(_, value)| value.as_str());
-    let bindings = format!("BOUND = {bound}");
-    let instance = fixtures::case::module("coreCase", &f.family, &bindings, &extra);
-    Ok(vec![(file, text), ("case.qnt".into(), instance)])
+    let family = &case.fields().family;
+    forms::instance_as(
+        case,
+        source,
+        family,
+        "coreCase",
+        BOUND,
+        fixtures::case::grouped,
+    )
 }
 
 fn command(

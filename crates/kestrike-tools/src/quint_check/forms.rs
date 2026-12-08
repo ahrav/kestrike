@@ -205,7 +205,17 @@ pub(super) fn mutant(
     Case::try_from(f)
 }
 
-/// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `<family>Case`.
+pub(super) fn instance(
+    case: &Case,
+    source: &Path,
+    family: &str,
+    bound: &str,
+    frame: fn(Option<&[&str]>) -> String,
+) -> Result<InputTexts, Refusal> {
+    instance_as(case, source, family, &format!("{family}Case"), bound, frame)
+}
+
+/// Returns `<family>.qnt` after the case's mutations, then `case.qnt` for module `main`.
 /// `BOUND` takes the case's setting when present and `bound` otherwise. The model's CRLF and lone CR
 /// read as LF before the mutations apply, and `frame` receives the case's recipe, an empty slice for
 /// a case without one.
@@ -214,10 +224,11 @@ pub(super) fn mutant(
 ///
 /// `Refusal` names the model's path when opening, reading, closing or UTF-8 decoding fails, and
 /// carries the [`mutate`] refusal for a mutation target that does not occur exactly once.
-pub(super) fn instance(
+pub(super) fn instance_as(
     case: &Case,
     source: &Path,
     family: &str,
+    main: &str,
     bound: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
@@ -238,9 +249,8 @@ pub(super) fn instance(
         .map_or(bound, |(_, value)| value.as_str());
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
-    let main = format!("{family}Case");
     let bindings = format!("BOUND = {bound}");
-    let instance = fixtures::case::module(&main, family, &bindings, &extra);
+    let instance = fixtures::case::module(main, family, &bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
 }
 
