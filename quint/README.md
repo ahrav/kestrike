@@ -158,8 +158,7 @@ integer; a registry without a `cases` map is drift as well. A name the runner
 declares twice, or the `tests` list names twice, is drift. A name repeated in
 one JSON object of the registry, `identity.json` or `results.json`, the JSON
 files the judge parses, and a JSON root other than an object are a tool
-failure. The judge's self-tests keep the entries in name order, one
-line each, as `pins` prints them, and hold the JSON readers' refusals. The
+failure. `pins` prints the entries in name order, one line each. The
 cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
 checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
@@ -333,8 +332,8 @@ relates the models to the implementation. A count measures reachable states:
 a change that removes transitions between states that stay reachable keeps the
 count, and a model whose `safety` conjunction loses a conjunct keeps its
 outcome text and its count. A change that edits a model and the registry
-together passes, and the registry diff shows it to the reviewer. Pull requests
-run the self-tests. The lane runs on the daily schedule and on a manual
+together passes, and the registry diff shows it to the reviewer. The lane
+runs on the daily schedule and on a manual
 dispatch, so the next scheduled run, or a lane the author dispatches on the
 branch, finds a changed count. The registry gains one line per case, and a
 change that adds a case edits the `cases` map beside the `tests` list, so two
@@ -3018,10 +3017,10 @@ single-model cases stay authoritative for their own models. Each join's
 `safety` keeps both source models' `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of a registered mutant
-([test-quint-check.py](../scripts/test-quint-check.py) checks the mutation
-lists, and checks the prefix-saturation floor rule against the prefix
-model's text).
+mutation list of a registered mutant. No case compares the mutation lists,
+and none holds the prefix-saturation floor rule to the prefix model's text:
+an editor of a join mutant reads the registered mutants' lists, and an editor
+of the floor rule or of the prefix model's shrink condition reads the other.
 
 A projection module imports two source models as instances (`import
 capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
@@ -6756,10 +6755,7 @@ and a `states` value one longer than its steps. Its expected results are rows
 recorded from `quint/check.py` into
 `crates/kestrike-tools/src/quint_check/traces_recorded.json`, recorded again
 as the row `crates/kestrike-tools/src/quint_check/` of the table Rules held
-twice in `docs/agents/tools.md` says. `scripts/test-judge-quint.py` compares
-the steps that `creation-replay` and `detect-witness-replay` count with the
-tables of `creation_fixtures.py` and `detect_witness_fixtures.py`, as it does
-for the other replays it names. The `creation-replay` and
+twice in `docs/agents/tools.md` says. The `creation-replay` and
 `detect-witness-replay` cases of `quint/check.py` bind their directories in
 the same way, regenerate each declared trace with Quint and require its
 states to equal
