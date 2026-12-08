@@ -646,7 +646,7 @@ def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, s
     options = []
     if shard is None:
         quint = str(resolved(record["quint"]["path"]))
-        ran = [*argv[:-1], str(resolved(argv[-1]))] if len(argv) == 8 else argv
+        ran = [*argv[:-1], str(resolved(argv[-1]))] if len(argv) == 9 else argv
     else:
         marker = record.get("shard")
         if not isinstance(marker, dict) or type(marker.get("index")) is not int or marker["index"] != shard \
@@ -663,9 +663,9 @@ def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, s
         quint = str(executable)
         options = [arg for name in cases for arg in ("--case", name)]
         ran = argv
-    want = ["quint/check.py", "--quint", record["quint"]["path"], "--workers", str(expected["workers"]),
-            "--output", str(output), *options]
-    if not argv or not Path(argv[0]).name.startswith("python3") or ran[1:] != want:
+    want = ["scripts/tool.sh", "quint-check", "--quint", record["quint"]["path"], "--workers",
+            str(expected["workers"]), "--output", str(output), *options]
+    if not argv or Path(argv[0]).name != "bash" or ran[1:] != want:
         raise Refusal(TOOL_FAILURE, "the lane's runner command differs from its declared Quint argv")
     if exit_code in INTERRUPTED:
         raise Refusal(INCOMPLETE, f"the run was interrupted (exit {exit_code})", "timeout")
