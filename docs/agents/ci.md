@@ -589,7 +589,7 @@ when the step's test selection or the nightly pin changes.
   shard a volume record names, at weight 1, the profile held 48 harnesses,
   and the three new ones sorted into the first batch. No budget kept four
   batches there: from 42 to 50 one batch held three proofs of weight 14,
-  one more than the measured `pr` runs hold, and at 40 and 41 the fourth
+  and at 40 and 41 the fourth
   of five batches held the ownership round-trip proof beside the
   inverted-role control. The budget of 39 cut five batches
   of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
@@ -598,7 +598,11 @@ when the step's test selection or the nightly pin changes.
   measured `pr` runs first. The rule of two
   such proofs in a batch at most came with the single-reach generation
   proof, and the rule for the ownership proof's batch with the 48-harness
-  cut. Under the runner's limits (one scope with a four-CPU quota, the 11
+  cut. Both rules, two proofs of weight 14 in a `pr` batch at most and the
+  ownership round-trip proof alone of that weight in the last `pr` batch,
+  rest on the review of a change to the `pr` profile's harnesses, to
+  `weights` or to `batch_budget`.
+  Under the runner's limits (one scope with a four-CPU quota, the 11
   GiB memory-high threshold, the 12 GiB maximum and no swap, at two workers
   under the workflow's `CARGO_BUILD_JOBS` of 4), alone on a 32-processor
   aarch64 host, three runs of the 48-harness cut verified the five batches
