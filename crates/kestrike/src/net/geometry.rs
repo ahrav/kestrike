@@ -197,7 +197,7 @@ mod verification {
 
     /// One proof per band: `$name` checks the constructor over chunk lengths
     /// of `$lo..$hi` units of 4096 bytes. The bands tile `1..2^20`, and the
-    /// tools crate's case `kani::facts_tests` checks that tiling.
+    /// tools crate's cases under `kani::facts` check that tiling.
     macro_rules! bands {
         ($check:ident: $($name:ident => ($lo:literal, $hi:literal)),* $(,)?) => {
             $(
