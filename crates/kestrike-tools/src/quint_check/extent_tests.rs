@@ -1,5 +1,5 @@
-//! Each family's cases, texts and commands equal the rows recorded from its Python module, and every
-//! recorded blob ID must match the corresponding working-tree file.
+//! Each family's cases, texts and commands equal the rows recorded from its Python module, and the
+//! recorded blob IDs of that module and of the family's model must match the working-tree files.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::super::case_tests::{array, fields as recorded_fields, object, text, texts};
 use super::super::recorded_tests;
 use super::super::{Case, DISPATCH, InputTexts, forms};
-use crate::json::{Object, Value};
+use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 
@@ -26,12 +26,19 @@ fn member(family: &str, document: &str, name: &str) -> Vec<Value> {
     let read = |path: &str| fs::read(top().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
     let pairs = recorded_tests::blobs(document).unwrap();
     let paths: Vec<&str> = pairs.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(paths, ["quint/check.py", &format!("quint/{family}.qnt")]);
-    for (path, id) in &pairs {
-        assert_eq!(&blob_id::<sha1::Sha1>(&read(path)), id, "{path}");
+    let model = format!("quint/{family}.qnt");
+    assert_eq!(paths, ["quint/check.py", &model]);
+    let parsed = json::parse_unique(document).unwrap();
+    let head = object(get(object(&parsed), "recorded"));
+    let module = format!("quint/{family}_check.py");
+    let held = [
+        (&module, text(get(head, "blob"))),
+        (&model, pairs[1].1.as_str()),
+    ];
+    for (path, id) in held {
+        assert_eq!(blob_id::<sha1::Sha1>(&read(path)), id, "{path}");
     }
-    let module = blob_id::<sha1::Sha1>(&read(&format!("quint/{family}_check.py")));
-    recorded_tests::rows(document, &module, name).unwrap()
+    recorded_tests::rows(document, name).unwrap()
 }
 
 fn words(argv: Vec<std::ffi::OsString>) -> Vec<String> {
