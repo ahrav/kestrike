@@ -212,10 +212,10 @@ impl Recorded<'_> {
         record.insert("profiles", texts(&swept.profiles));
         record.insert("listing", Value::Object(listing));
         record.insert("counts", Value::Object(settings.counts.clone()));
-        record.insert("workers", number(settings.workers));
-        record.insert("batch_s", number(settings.batch_s));
-        record.insert("for_s", number(settings.for_s));
-        record.insert("deadline_s", number(settings.deadline_s));
+        record.insert("workers", Value::Integer(settings.workers.clone()));
+        record.insert("batch_s", Value::Integer(settings.batch_s.clone()));
+        record.insert("for_s", Value::Integer(settings.for_s.clone()));
+        record.insert("deadline_s", Value::Integer(settings.deadline_s.clone()));
         record.insert("archive", shown(&plan.archive));
         record.insert("system_build", string(&plan.system_build));
         record.insert("root_build", optional(&swept.root_build));
@@ -488,7 +488,7 @@ impl Run<'_> {
             ..Swept::default()
         };
         let clock = Instant::now();
-        let mut stopper = Stopper::new(&INTERRUPT, plan.settings.deadline_s);
+        let mut stopper = Stopper::new(&INTERRUPT, &plan.settings.deadline_s);
         let record = plan.out.join("run.json");
         let first = recorded.text(plan, &swept, &unfinished());
         replace_file(&record, &first).map_err(|error| {
