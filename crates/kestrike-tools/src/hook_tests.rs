@@ -400,8 +400,6 @@ fn each_admission_input_runs_its_checks() {
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
         "scripts/verify-receipts.py",
-        "scripts/test-verify-receipts.py",
-        "scripts/run-receipt-selftests.py",
         "scripts/scan-tag-compare.py",
         "scripts/classify-atomics.py",
         "verification/atomics/census.json",

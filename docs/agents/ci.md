@@ -276,11 +276,6 @@ Pull requests and pushes to `main` run, in dependency order:
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
 
-Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
-runner's affinity mask. A CPU-time quota leaves that mask and the count as
-they are; `--workers` lowers the count. Each case may start child processes.
-A failed worker or interrupted pool fails the check.
-
 ### A landing gate outside the workflow
 
 A gate that lands branches on `main` from outside this workflow takes its

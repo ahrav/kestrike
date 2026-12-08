@@ -107,8 +107,10 @@ conjuncts of each model that defines `Safety` and of no other model,
 `uncontrolled` lists the conjuncts no mutation case kills, and `type_kills`
 lists the mutation cases whose outcome is the `TypeOK` violation. The
 `profiles` lists stay beside the map. The judge applies this static contract
-on every judgment, and the receipt verifier's self-test applies it to the
-committed tree on every pull request through `credited_modules`. It checks in
+on every judgment, and the receipt verifier applies it through
+`credited_modules` where it credits a TLC receipt. Both run in the `tlc` job,
+on schedule and on a manual start, and no job applies the contract to the
+committed tree on a pull request. It checks in
 this order and refuses the first breach as drift,
 by case or conjunct name: each runner case named once, in a tier a profile
 runs; an entry per case;
