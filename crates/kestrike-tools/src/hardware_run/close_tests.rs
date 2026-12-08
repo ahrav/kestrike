@@ -1029,7 +1029,12 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     }
     assert_eq!(entry.get("stop"), stop.as_ref());
     assert_eq!(entry.get("custody"), None);
-    assert!(lane.held().is_empty());
+    let silenced = matches!(name, "timeout" | "delivered").then(|| silenced(&entry, &place));
+    let left: Vec<(u32, Text)> = silenced
+        .iter()
+        .map(|(_, custody)| (0, custody.clone()))
+        .collect();
+    assert_eq!(lane.held(), left);
     let mut expected = local_error_text(&json::line(row).replace("456789", &pid.to_string()));
     if name == "delivered" {
         expected = expected.replace("within 0.1 s", "within 5.0 s");
@@ -1037,6 +1042,15 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     let Value::Object(mut expected) = json::parse(&expected).unwrap() else {
         unreachable!()
     };
+    if let Some((read, _)) = &silenced {
+        let Some(Value::Object(c)) = expected.get_mut("containment") else {
+            unreachable!()
+        };
+        let Some(Value::String(silent)) = c.get("answer").cloned() else {
+            unreachable!()
+        };
+        c.insert("answer", Value::String(text!(silent, "; ", read)));
+    }
     if name == "brief-member" {
         expected.remove("custody");
     }
@@ -1110,6 +1124,41 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     }
 }
 
+/// `silenced` reads the answer of a row whose controller gave none within its window. It
+/// returns the expected timeout suffix built from the answer's process group and the custody
+/// line of the controller's marker. `silenced` checks the custody line against the saved
+/// marker's `custody` field.
+fn silenced(entry: &Object, place: &Place) -> (String, Text) {
+    let Some(Value::Object(containment)) = entry.get("containment") else {
+        panic!("{entry:?}");
+    };
+    let Some(Value::String(answer)) = containment.get("answer") else {
+        panic!("{containment:?}");
+    };
+    let answer = answer.to_str().unwrap();
+    let (_, rest) = answer.split_once("process group ").unwrap();
+    let group: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let read = format!(
+        "within 10.0 s of the SIGKILL of its process group {group} the controller had ended with \
+         status -9 and its pipes had closed: the lane read no process of it, and one that left \
+         its session and released the pipes may still be at work"
+    );
+    let custody = Text::from(format!("unknown: {read}; the host is left for an operator"));
+    let name = format!("controller-e1-{group}.json");
+    let record = fs::read_to_string(place.custody.join(&name)).unwrap();
+    let Value::Object(marker) = json::parse(&record).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(marker.get("pgid"), Some(&Value::Null));
+    assert_eq!(marker.get("custody"), Some(&Value::String(custody.clone())));
+    assert_eq!(
+        marker.get("case"),
+        Some(&Value::String(Text::from("the::case")))
+    );
+    let said = format!("{read}; the marker {name} holds the host for an operator");
+    (said, custody)
+}
+
 fn check_end(
     name: &str,
     lane: &mut Lane<'_, Clock<'_>>,
@@ -1119,6 +1168,7 @@ fn check_end(
     place: &Place,
     cleanup: &Cleanup,
 ) {
+    let left = lane.held().to_vec();
     let pid = handle.pid();
     assert!(!crate::process::tests::released(&cleanup.record));
     let held_row = expected.get("custody");
@@ -1144,7 +1194,10 @@ fn check_end(
     );
     match held_row {
         Some(Value::String(custody)) => {
-            assert_eq!(lane.held(), &[(pid, custody.clone())]);
+            assert_eq!(
+                lane.held(),
+                [left.as_slice(), &[(pid, custody.clone())]].concat()
+            );
             assert_eq!(marker.get("custody"), held_row);
             assert!(!crate::process::tests::released(&cleanup.record));
             if !matches!(name, "survivor" | "late-member") {
@@ -1152,7 +1205,7 @@ fn check_end(
             }
         }
         None => {
-            assert!(lane.held().is_empty());
+            assert_eq!(lane.held(), left);
             assert!(crate::process::tests::released(&cleanup.record));
             assert_eq!(
                 marker.get("custody"),

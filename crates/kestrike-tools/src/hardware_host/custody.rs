@@ -383,7 +383,7 @@ fn still_held(
 }
 
 /// Whether an entry name of the process table is one or more digits of Unicode 13.0.
-pub(super) fn is_pid_name(name: &Text) -> bool {
+pub(crate) fn is_pid_name(name: &Text) -> bool {
     isdigit(name.code_points()) && !name.code_points().any(python::is_later_digit)
 }
 
@@ -484,7 +484,7 @@ pub(super) fn member(
     Ok((fields.len() >= least.max(3) && number(&fields[2])? == *pgid).then_some((text, fields)))
 }
 
-pub(super) fn pid(name: &Text) -> Result<Integer, CustodyError> {
+pub(crate) fn pid(name: &Text) -> Result<Integer, CustodyError> {
     name.to_str()
         .and_then(|digits| python::decimal(digits).ok())
         .ok_or_else(|| CustodyError::Number(name.clone()))
@@ -507,7 +507,7 @@ pub(super) fn process_root(proc: &Path) -> Result<PathBuf, CustodyError> {
 /// # Errors
 ///
 /// Invalid UTF-8 in the bytes after the last `)`, or in the whole record when it has no `)`.
-pub(super) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
+pub(crate) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
     let Ok(bytes) = read_closed(path) else {
         return Ok(None);
     };
