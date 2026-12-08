@@ -14,7 +14,7 @@ use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::quint_check::case_tests::{array, fields, object, text};
 use crate::quint_check::dispatch::{Dispatch, Family, Module};
-use crate::quint_check::{DISPATCH, names_tests, recorded_tests};
+use crate::quint_check::{DISPATCH, Traces, names_tests, recorded_tests};
 use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
@@ -378,7 +378,7 @@ static ROW: Family = Family {
     module: &MODULE,
     inputs,
     argv: command,
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 static MADE: Dispatch = Dispatch(&[("suffix", &ROW)]);
 
