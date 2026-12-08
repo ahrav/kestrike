@@ -517,7 +517,7 @@ fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
 
 /// `outcome` stores a successful value under `returned` and an error class under `raised`. For
 /// `Error::Refusal` it also stores the exit code, the completion and the reason under `code`,
-/// `completion` and `sentence`; it maps `Error::Runtime` to `Runtime` and `Error::Os` to `OSError`, each
+/// `completion` and `sentence`; it maps `Error::Runtime` and `Error::Loop` to `Runtime` and `Error::Os` to `OSError`, each
 /// with its text as the sentence.
 fn outcome(result: Result<Value, Error>) -> Object {
     let mut found = Object::new();
@@ -541,6 +541,7 @@ fn outcome(result: Result<Value, Error>) -> Object {
         Err(Error::Value(words)) => ("ValueError", words),
         Err(Error::Type(words)) => ("TypeError", words),
         Err(Error::Runtime(words)) => ("Runtime", words),
+        Err(Error::Loop(words)) => ("Runtime", words),
         Err(Error::Index(words)) => ("IndexError", words),
     };
     found.insert("raised", text(class));
