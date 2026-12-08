@@ -28,7 +28,6 @@ mod source;
 mod values;
 mod views;
 mod workspace;
-#[cfg(test)]
 mod world_tests;
 
 pub use completion::Completion;
