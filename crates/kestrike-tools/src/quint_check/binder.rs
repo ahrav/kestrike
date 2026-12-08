@@ -1,3 +1,13 @@
+//! The Quint family `binder`: the cases of `quint/binder.qnt`, their input texts and argv, and the two
+//! replay traces the family declares.
+//!
+//! Each case's `binder.qnt` is the model with each mutation applied to its one target. Its `case.qnt` imports
+//! the model with the case's settings applied in [`CONSTANTS`] declaration order and adds the case's
+//! definitions. A case with a recipe gains the action `recipe`, which advances `turn` and takes, at each turn,
+//! the one branch whose turn set holds that turn; its verify command steps under `recipe`. Dispatch requires a
+//! nonempty invariant name for `Command::Tlc`. The replay binds the committed traces under
+//! `crates/kestrike/src/bind/replay_fixtures` to the recipes of [`fixture_recipes`].
+
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::File;
@@ -91,6 +101,8 @@ type Edit = (&'static str, &'static str);
 
 type Setting = (&'static str, &'static str);
 
+/// A mutant case: its name after `binder-mutant-`, the invariant it must violate, the constant settings
+/// it overlays and the model edits it applies, in that order.
 type Broken = (
     &'static str,
     &'static str,
@@ -173,6 +185,8 @@ const UNLINK: &str = concat!(
 const CONTROLLER: u32 = 0;
 const ENI: u32 = 1;
 
+/// A case of a property stated beside the model: its name after `binder-`, the property it checks, its
+/// expected outcome, the definitions it adds to `case.qnt` and the model edits it applies, in that order.
 type Stated = (
     &'static str,
     &'static str,
@@ -338,6 +352,8 @@ fn publish(a: u32, devices: &[u32]) -> Vec<String> {
     steps
 }
 
+/// `moved` returns the first `through` of the four accepted steps that move binder `a`'s device `d` from its
+/// kernel driver to `vfio-pci`.
 fn moved(a: u32, d: u32, through: usize) -> Vec<String> {
     ["secondCapture", "setOverride", "unbind", "vfioBind"][..through]
         .iter()
@@ -365,6 +381,8 @@ fn read(a: u32, devices: &[u32]) -> Vec<String> {
     steps
 }
 
+/// `restore` returns the steps that reattach binder `a`'s device `d` to its kernel driver, starting at index
+/// `from` of four. `kind` is `restore` for a release and `rollback` for a rollback.
 fn restore(a: u32, d: u32, kind: &str, from: usize) -> Vec<String> {
     ["Unbind", "Override", "Bind", "OriginalOverride"][from..]
         .iter()
@@ -384,6 +402,8 @@ fn refused(step: &str, a: u32, d: u32) -> Vec<String> {
     vec![format!("{step}({a}, {d}, false)")]
 }
 
+/// `campaign` returns the 225 actions of the campaign trace, in order, over binders 0 and 1. The recipe takes
+/// every action of [`ACTIONS`].
 fn campaign() -> Vec<String> {
     let (a, b, both) = (0, 1, [CONTROLLER, ENI]);
     let release_unmoved = [
@@ -475,6 +495,8 @@ fn campaign() -> Vec<String> {
     .concat()
 }
 
+/// The recipes of the two traces the replay binds, by trace name, in the order the writer runs them: the
+/// campaign, then the lock-gap prefix of seven actions, which ends with binder 1's lock of the controller.
 pub(crate) fn fixture_recipes() -> [(&'static str, Vec<String>); 2] {
     let prefix = [
         start(0, &[CONTROLLER]),
@@ -609,6 +631,7 @@ fn case_module(constants: &Settings, extra: &str) -> String {
     module("binderCase", "binder", &bindings, extra)
 }
 
+/// The text of `case.qnt` for a trace that follows `recipe` at the model's declared constants.
 pub(crate) fn trace_case(recipe: &[&str]) -> String {
     let mut constants = Settings::default();
     for &(k, v) in CONSTANTS {
@@ -636,10 +659,17 @@ fn argv(
     Ok(match f.command {
         Command::Replay => forms::replay_argv(REPLAY_TEST),
         Command::Typecheck => forms::typecheck_argv(quint, MODEL),
-        Command::Tlc | Command::Simulate => {
+        Command::Simulate => {
+            return Err(Refusal(format!(
+                "{}: a binder case runs no simulation",
+                f.name
+            )));
+        }
+        Command::Tlc => {
             let invariant = f
                 .invariant
                 .as_deref()
+                .filter(|invariant| !invariant.is_empty())
                 .ok_or_else(|| Refusal(format!("{}: a binder check names an invariant", f.name)))?;
             let step = (!f.recipe.is_empty()).then_some("recipe");
             forms::verify_argv(quint, directory, port, "binderCase", invariant, step)
