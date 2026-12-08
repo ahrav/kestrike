@@ -1,6 +1,7 @@
 //! The checker compares the ledger with its freeze: the rows with a frozen ledger, and for a freeze
 //! commit, the frozen paths' files and the receipts' judge and harness files with that commit's blobs.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -46,41 +47,55 @@ fn listed(record: &Text) -> Result<(Text, Text, Text), Refusal> {
     }
 }
 
-/// `walked` appends relative paths to `found` for non-directory entries and directory symlinks. It
-/// recurses only into non-symlink directories. Directories that `read_dir` cannot open contribute
-/// nothing.
-fn walked(directory: &Path, relative: &[u8], found: &mut Vec<Vec<u8>>) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
+fn walked(directory: &Path, relative: &[u8], found: &mut BTreeSet<Text>) -> Result<(), Refusal> {
+    let Ok(listing) = std::fs::read_dir(directory) else {
+        return Ok(());
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
+    let Ok(entries) = listing.collect::<Result<Vec<_>, _>>() else {
+        return Ok(());
+    };
+    let prefix = if relative == b"." {
+        Vec::new()
+    } else {
+        [relative, b"/"].concat()
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
         let path = entry.path();
-        let mut inner = if relative == b"." {
-            Vec::new()
+        let inner = [prefix.as_slice(), entry.file_name().as_bytes()].concat();
+        let folder = entry.file_type().is_ok_and(|kind| {
+            kind.is_dir()
+                || (kind.is_symlink()
+                    && std::fs::metadata(&path).is_ok_and(|status| status.is_dir()))
+        });
+        if folder && !ownership::is_link(&path).map_err(system)? {
+            folders.push((path, inner));
         } else {
-            [relative, b"/"].concat()
-        };
-        inner.extend_from_slice(name.as_bytes());
-        let is_dir = std::fs::metadata(&path).is_ok_and(|status| status.is_dir());
-        let is_link = std::fs::symlink_metadata(&path).is_ok_and(|status| status.is_symlink());
-        if !is_dir || is_link {
-            found.push(inner.clone());
-        }
-        if is_dir && !is_link {
-            walked(&path, &inner, found);
+            found.insert(Text::from_os(OsStr::from_bytes(&inner)));
         }
     }
+    for (path, inner) in folders {
+        walked(&path, &inner, found)?;
+    }
+    Ok(())
+}
+
+/// `Listed` holds the mode and the object id of one path of the freeze commit's tree listing.
+struct Listed {
+    mode: Text,
+    id: Text,
 }
 
 impl Checker {
-    /// `freeze` reads the baseline from the file named by `frozen` when the argument is nonempty, or
-    /// otherwise from the ledger at the freeze commit after [`Checker::frozen_paths`], and compares the
-    /// ledger's rows and exclusions with it.
+    /// `freeze` reads the baseline from the file `frozen` names when the argument is nonempty.
+    /// Otherwise it reads and parses the ledger at the freeze commit and then compares the frozen
+    /// paths with that commit, so a refusal of the ledger's read comes before every frozen-path
+    /// finding. It then compares the ledger's rows and exclusions with the baseline.
     ///
     /// # Errors
     ///
-    /// `freeze` propagates refusals from baseline reads, Git, and [`Checker::relative`].
+    /// `freeze` propagates refusals from baseline reads, Git, [`Checker::relative`], and the status
+    /// calls and reads of the frozen paths' comparison.
     pub fn freeze(&mut self, environ: &Environ) -> Result<(), Refusal> {
         let baseline = match self.args.frozen.clone().filter(|frozen| !frozen.is_empty()) {
             Some(frozen) => load(&frozen)?.0,
@@ -153,7 +168,10 @@ impl Checker {
     }
 
     fn commit(&self) -> Text {
-        self.args.freeze_commit.clone().unwrap_or_default()
+        self.args
+            .freeze_commit
+            .clone()
+            .unwrap_or_else(|| Text::from("None"))
     }
 
     fn git_root(&self) -> Result<PathBuf, Refusal> {
@@ -173,8 +191,13 @@ impl Checker {
         if !self.args.root.as_ref().is_some_and(|root| !root.is_empty()) {
             return Err(Refusal::fatal(Text::from("--freeze-commit needs --root")));
         }
-        let ledger = self.relative(&self.args.ledger.clone().unwrap_or_default())?;
-        let project = self.relative(&self.args.project.clone().unwrap_or_default())?;
+        let absent = || {
+            Refusal::failed(Text::from(
+                "TypeError: expected str, bytes or os.PathLike object, not NoneType",
+            ))
+        };
+        let ledger = self.relative(self.args.ledger.as_ref().ok_or_else(absent)?)?;
+        let project = self.relative(self.args.project.as_ref().ok_or_else(absent)?)?;
         if ledger.is_empty() || project.is_empty() {
             return Err(Refusal::fatal(Text::from(
                 "--freeze-commit needs the ledger and the project file inside --root",
@@ -227,15 +250,20 @@ impl Checker {
     }
 
     /// `frozen_paths` compares the files on disk under the freeze commit's frozen paths with the
-    /// commit's blobs and modes, and each judge and harness file a usable run's receipt names with the
-    /// SHA-256 of the commit's blob at its path.
+    /// commit's blobs and modes, passing over the ledger and each entry reached through a symbolic
+    /// link, and compares each judge and harness digest a usable run's receipt records with the
+    /// SHA-256 of the commit's blob at its path. It returns after the `no-frozen-paths` finding where
+    /// every path of the commit's project file lies outside the repository. [`Checker::baseline`]
+    /// calls it with `ledger` and `project` relative to `root` after it checks the commit's id.
     ///
     /// # Errors
     ///
-    /// `frozen_paths` propagates refusals from Git, a status call and the reads of [`Files`].
+    /// `frozen_paths` refuses a project file Git cannot show, a tab-containing listing record of
+    /// fewer than three words and a path no file name encodes, and propagates refusals from Git, a
+    /// status call and the reads of [`Files`].
     ///
     /// [`Files`]: crate::chaos_contract::Files
-    pub fn frozen_paths(
+    fn frozen_paths(
         &mut self,
         environ: &Environ,
         root: &Path,
@@ -286,23 +314,19 @@ impl Checker {
         ];
         words.extend(entries.iter().map(OsString::as_os_str));
         let listing = git(environ, root, &words)?.unwrap_or_default();
-        let mut blobs: Vec<(Text, Text, Text)> = Vec::new();
+        let mut blobs: BTreeMap<Text, Listed> = BTreeMap::new();
         for record in listing.split(|&byte| byte == 0) {
             let record = Text::from_os(OsStr::from_bytes(record));
             if !record.contains(&Text::from("\t")) {
                 continue;
             }
             let (path, mode, id) = listed(&record)?;
-            match blobs.iter_mut().find(|(name, _, _)| *name == path) {
-                Some(slot) => *slot = (path, mode, id),
-                None => blobs.push((path, mode, id)),
-            }
+            blobs.insert(path, Listed { mode, id });
         }
-        let listed_at = |path: &Text| blobs.iter().find(|(name, _, _)| name == path);
         for entry in &paths {
             if !blobs
-                .iter()
-                .any(|(path, _, _)| under(path, std::slice::from_ref(entry)))
+                .keys()
+                .any(|path| under(path, std::slice::from_ref(entry)))
             {
                 let detail = text!(
                     "the entry matches no file at ",
@@ -312,10 +336,10 @@ impl Checker {
                 self.add(Some(entry), "frozen-path-empty", detail);
             }
         }
-        let mut present: Vec<Text> = Vec::new();
+        let mut every: BTreeSet<Text> = blobs.keys().cloned().collect();
         let mut unread: Vec<Text> = Vec::new();
-        for entry in &paths {
-            let pure = pure_os(os(entry)?.as_bytes());
+        for (entry, encoded) in paths.iter().zip(&entries) {
+            let pure = pure_os(encoded.as_bytes());
             let parts: Vec<&[u8]> = if pure == b"." {
                 Vec::new()
             } else {
@@ -338,15 +362,19 @@ impl Checker {
                 unread.push(entry.clone());
                 continue;
             }
-            let target = root.join(OsStr::from_bytes(&pure));
-            let bytes = entry.as_bytes();
+            let target = if pure == b"." {
+                root.to_path_buf()
+            } else {
+                root.join(OsStr::from_bytes(&pure))
+            };
+            let bytes = encoded.as_bytes();
             let kept = &bytes[..bytes
                 .iter()
                 .rposition(|&byte| byte != b'/')
                 .map_or(0, |at| at + 1)];
             let stripped = Text::from_os(OsStr::from_bytes(kept));
             let link = ownership::is_link(&target).map_err(system)?;
-            if link && listed_at(&stripped).is_none() {
+            if link && !blobs.contains_key(&stripped) {
                 let detail = text!(
                     "the frozen directory is now a symbolic link, so it differs from ",
                     commit
@@ -356,65 +384,52 @@ impl Checker {
                 continue;
             }
             if link || ownership::is_file(&target).map_err(system)? {
-                present.push(stripped);
+                every.insert(stripped);
                 continue;
             }
-            let mut found = Vec::new();
-            walked(&target, &pure, &mut found);
-            present.extend(
-                found
-                    .iter()
-                    .map(|path| Text::from_os(OsStr::from_bytes(path))),
-            );
+            walked(&target, &pure, &mut every)?;
         }
-        let mut every: Vec<Text> = blobs
-            .iter()
-            .map(|(path, _, _)| path.clone())
-            .chain(present)
-            .collect();
-        every.sort();
-        every.dedup();
         for path in every {
             if path == *ledger || under(&path, &unread) {
                 continue;
             }
             let file = root.join(os(&path)?);
-            let (like, mode) = listed_at(&path).map_or((Text::new(), None), |(_, mode, id)| {
-                (id.clone(), Some(mode.clone()))
-            });
-            let wanted = listed_at(&path).map_or_else(
+            let frozen = blobs.get(&path);
+            let like = frozen.map_or_else(Text::new, |frozen| frozen.id.clone());
+            let wanted = frozen.map_or_else(
                 || Text::from("absent at the freeze"),
-                |(_, _, id)| id.clone(),
+                |frozen| frozen.id.clone(),
             );
             let differs = Text::from(self.files.blob_id(&file, &like)?) != wanted
-                || Some(Text::from(self.files.tree_mode(&file)?)) != mode;
+                || Some(Text::from(self.files.tree_mode(&file)?))
+                    != frozen.map(|frozen| frozen.mode.clone());
             if differs {
                 let detail = text!("the file differs from ", commit);
                 self.add(Some(&path), "frozen-path-changed", detail);
             }
         }
-        let mut digests: Vec<(Text, Value)> = Vec::new();
-        let mut unfrozen: Vec<(Text, &str)> = Vec::new();
+        let mut digests: BTreeMap<Text, Value> = BTreeMap::new();
+        let mut unfrozen: BTreeSet<(Text, &str)> = BTreeSet::new();
         let mut stale: Vec<(Text, Text)> = Vec::new();
         for run in self.runs.iter().filter(|run| run.usable) {
             for (stem, receipt) in run.receipts.iter() {
                 for kind in ["judge", "harness"] {
                     for (path, digest) in as_dict(get(receipt, kind)).iter() {
-                        let Some((_, _, id)) = listed_at(path) else {
-                            unfrozen.push((path.clone(), kind));
+                        let Some(frozen) = blobs.get(path) else {
+                            unfrozen.insert((path.clone(), kind));
                             continue;
                         };
-                        let known = match digests.iter().find(|(name, _)| name == path) {
-                            Some((_, known)) => known.clone(),
+                        let known = match digests.get(path) {
+                            Some(known) => known.clone(),
                             None => {
-                                let id = os(id)?;
+                                let id = os(&frozen.id)?;
                                 let words =
                                     [OsStr::new("cat-file"), OsStr::new("blob"), id.as_os_str()];
                                 let known = match git(environ, root, &words)? {
                                     Ok(data) => Value::String(Text::from(hexdigest(&data))),
                                     Err(_) => Value::Null,
                                 };
-                                digests.push((path.clone(), known.clone()));
+                                digests.insert(path.clone(), known.clone());
                                 known
                             }
                         };
@@ -436,8 +451,6 @@ impl Checker {
         for (id, detail) in stale {
             self.add(Some(&id), "stale-receipt", detail);
         }
-        unfrozen.sort();
-        unfrozen.dedup();
         for (path, kind) in unfrozen {
             let detail = text!(
                 "a receipt names this file as its ",
