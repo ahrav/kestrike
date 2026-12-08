@@ -2855,7 +2855,7 @@ def qualified_evidence(evidence, lane, ran=None, drop=None):
                                         *(f"--ran={name}" for name in ran)], cwd=ROOT, capture_output=True, text=True,
                                        check=True).stdout)
     header, filtered = sample["header"], len(sample["listed"]) - len(ran)
-    run = f"{header}\n\nrunning {len(ran)} tests\n" + sample["outcomes"] + f"\n{summary(len(ran), 0, 0, filtered)}\n"
+    run = f"{header}\n\nrunning {len(ran)} tests\n" + (sample["outcomes"] if ran else "".join(f"{line}\n" for row in INVENTORY["qualified"][lane]["rows"] for line in SAMPLES[row["id"]])) + f"\n{summary(len(ran), 0, 0, filtered)}\n"
     (evidence / "list.txt").write_text(listing(sample["listed"], header))
     (evidence / "ignored.txt").write_text(listing(sample["ignored"], header))
     (evidence / "run.txt").write_text(run)
