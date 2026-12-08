@@ -2853,8 +2853,9 @@ require:
   under `crates/kestrike-tools/src/`, the tools crate's library sources, which
   hold the check's own code and the crate modules it calls. The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
-  tip's worktree as the checkout, so the tool checks that worktree with the
-  tip's registry, models, cited code, `tla/check.py` and judges. At a tip cut
+  tip's worktree as the checkout. The registry, models, cited code and judge
+  come from the tip; the TLC case catalog and parser come from the pushing
+  checkout's binary. At a tip cut
   before the tool, the row's command names a tool that tree lacks, and a person
   runs it again as that checkout's
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that

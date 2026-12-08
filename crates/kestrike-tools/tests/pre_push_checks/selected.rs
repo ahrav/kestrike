@@ -4,11 +4,13 @@
 use std::fs;
 
 #[cfg(target_os = "linux")]
+use super::push::LINKS_ANSWERS;
+#[cfg(target_os = "linux")]
 use super::push::STUB;
 use super::push::{Fixture, ZERO};
-#[cfg(target_os = "linux")]
-use super::push::{LINKS_ANSWERS, LINKS_REGISTRY};
 use super::sent::tracks_an_unrelated_root;
+#[cfg(target_os = "linux")]
+use crate::links::support::declared_lifecycle;
 
 const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
 const RECONCILE: &str = "judge-verus.py reconcile";
@@ -237,15 +239,13 @@ const LINKS_MODULE: &str = "crates/kestrike-tools/src/links/mod.rs";
 #[cfg(target_os = "linux")]
 const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
-/// `links` writes the stand-in child's answers, then commits [`LINKS_REGISTRY`], its model, its cited
-/// file, the control model `tla/Other.tla`, and the runner and the second judge as stubs, and returns the
-/// commit.
 #[cfg(target_os = "linux")]
 fn links(fx: &Fixture) -> String {
+    let (model, registry) = declared_lifecycle("crates/cited.rs", "fn a(");
     fs::write(fx.logged(".answers"), LINKS_ANSWERS).expect("the answers are written");
     fx.commit(&[
-        (REGISTRY, LINKS_REGISTRY),
-        ("tla/Lifecycle.tla", "Next == A\n"),
+        (REGISTRY, &registry),
+        ("tla/Lifecycle.tla", &model),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
         ("tla/check.py", STUB),
@@ -254,9 +254,8 @@ fn links(fx: &Fixture) -> String {
 }
 
 /// A change to a file a registry row cites runs the links check. A registry the check refuses fails the
-/// push before the check starts its child, and the links check also blocks the push when the child's
-/// answers leave action `A` out of every completing case. The test keeps the passing tip checked out to
-/// show that the links check reads each pushed tip's tree.
+/// push before the check starts its child. A model action outside the compiled coverage also
+/// blocks the push.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
@@ -282,19 +281,17 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     );
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
     fx.clear();
-    fs::write(
-        fx.logged(".answers"),
-        LINKS_ANSWERS.replace("\"n\": 3, \"ok\": [[\"A\"]]", "\"n\": 3, \"ok\": [[]]"),
-    )
-    .expect("the answers are written");
-    let uncovered = fx.commit(&[("crates/cited.rs", "fn a() { 2; }\n")]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let (model, _) = declared_lifecycle("crates/cited.rs", "fn a(");
+    let model = model.replace("Next == ", "Planted == TRUE\nNext == Planted \\/ ");
+    let uncovered = fx.commit(&[("tla/Lifecycle.tla", &model)]);
     fx.git(&["checkout", "-q", "--detach", &head]);
     let run = fx.push(&[(&uncovered, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(fx.ran(), LINKS);
     assert!(
         run.stderr.contains(
-            "\nmodel-links: tla/Lifecycle.tla: action A of Next is in no completing case's \
+            "\nmodel-links: tla/Lifecycle.tla: action Planted of Next is in no completing case's \
              coverage in tla/check.py\n"
         ),
         "{}",
