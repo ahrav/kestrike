@@ -803,3 +803,23 @@ fn a_failed_removal_joins_the_sentence() {
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     assert_eq!(fs::read(&path).expect("reads"), b"earlier\n");
 }
+
+/// `SCRIPT` identifies the `scripts/hit-gate.py` blob that supplied the expected behavior of the read
+/// and write rows.
+const SCRIPT: &str = "073e238128145665bdb8525794311a68aa962d65";
+
+/// The checkout's `scripts/hit-gate.py` reads and its blob ID equals [`SCRIPT`]; a read that finds no
+/// file passes.
+#[test]
+fn the_checkouts_script_is_the_blob_the_rows_were_recorded_against() {
+    let path = crate::hit_gate::test_support::top().join("scripts/hit-gate.py");
+    let script = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    assert_eq!(
+        crate::red_green::tree::blob_id::<sha1::Sha1>(&script),
+        SCRIPT
+    );
+}
