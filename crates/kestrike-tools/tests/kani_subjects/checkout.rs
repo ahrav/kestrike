@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use kestrike_tools::json::Value;
 use kestrike_tools::text::Text;
-use sha2::{Digest, Sha256};
 
 use super::rule::{self, PROOF, Reading, SUBJECTS, UNLISTED};
 
@@ -102,7 +101,7 @@ fn regular_bytes(path: &Path, name: &[u8], read: &mut Reader<'_>) -> Result<Vec<
         return Err(Refusal::NotRegular(name.to_vec()));
     }
     let mut bytes = Vec::new();
-    let mut chunk = vec![0_u8; 1 << 20];
+    let mut chunk = vec![0_u8; 1 << 16];
     loop {
         match read(&mut file, &mut chunk) {
             Ok(0) => return Ok(bytes),
@@ -302,7 +301,8 @@ fn promptly<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
 /// Each case gets a repository containing the committed files `a.txt`, the empty `e.txt`, and
 /// `d/x.txt`. The fixture filters inherited `GIT_` variables and sets `HOME` and
 /// `XDG_CONFIG_HOME` under the scratch directory. It sets `GIT_CONFIG_GLOBAL=/dev/null`,
-/// `GIT_CONFIG_NOSYSTEM=1`, and `GIT_TEMPLATE_DIR` to the empty string.
+/// `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1` and `GIT_TEMPLATE_DIR` to the empty string, and
+/// [`Repository::run`] adds `commit.gpgsign=false` and `core.hooksPath=/dev/null`.
 struct Repository {
     _scratch: Scratch,
     top: PathBuf,
@@ -320,17 +320,17 @@ impl Repository {
         let mut environment: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(name, _)| !name.as_bytes().starts_with(b"GIT_"))
             .collect();
-        for (name, value) in [
-            ("GIT_CONFIG_GLOBAL", OsString::from("/dev/null")),
-            ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
-            ("GIT_TEMPLATE_DIR", OsString::new()),
-            ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
-            ("HOME", home.clone().into_os_string()),
-            ("XDG_CONFIG_HOME", home.join(".config").into_os_string()),
-        ] {
-            environment.retain(|(held, _)| held != name);
-            environment.push((OsString::from(name), value));
-        }
+        set(
+            &mut environment,
+            [
+                ("GIT_CONFIG_GLOBAL", OsString::from("/dev/null")),
+                ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+                ("GIT_TEMPLATE_DIR", OsString::new()),
+                ("GIT_ATTR_NOSYSTEM", OsString::from("1")),
+                ("HOME", home.clone().into_os_string()),
+                ("XDG_CONFIG_HOME", home.join(".config").into_os_string()),
+            ],
+        );
         let repository = Self {
             _scratch: scratch,
             top,
@@ -470,8 +470,8 @@ fn the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks
     fs::remove_file(&path).expect("the list is removed");
     fifo(&path);
     let (top, environment) = (repository.top.clone(), repository.environment.clone());
+    let listed = listing(&top, &environment).unwrap_or_else(|refusal| panic!("{refusal}"));
     let read = promptly(move || {
-        let listed = listing(&top, &environment).map_err(|refusal| refusal.to_string())?;
         inputs(&top, &listed, &mut plain)
             .map(|_| ())
             .map_err(|refusal| refusal.to_string())
@@ -511,6 +511,12 @@ fn the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks
     fs::rename(&path, repository.path(b"list.json")).expect("the list is moved");
     std::os::unix::fs::symlink("../../list.json", &path).expect("the link is made");
     repository.git(&["add", "."]);
+    let linked = repository.run(&["ls-files", "-s", "--debug", "-z", SUBJECTS]);
+    let linked = rule::entries(&linked.stdout).expect("the listing reads");
+    assert!(
+        matches!(&linked[..], [entry] if entry.mode == b"120000" && entry.stage == b'0' && !entry.intent_to_add),
+        "{linked:?}"
+    );
     assert_eq!(refused(repository.inputs()), UNLISTED);
     let mut record = b"100644 0a 0\t".to_vec();
     record.extend_from_slice(list);
@@ -530,7 +536,9 @@ fn the_subject_inputs_keep_the_list_bytes_and_a_tracked_file_the_work_tree_lacks
 /// points to an ignore file containing `*` and `Cargo.lock`, and `GIT_CONFIG_PARAMETERS` sets
 /// `core.autocrlf=true`. `listing` preserves the second repository's configuration, index,
 /// `HEAD`, and refs. With the same environment, `git ls-files -z` lists `kept.txt` from the
-/// second repository.
+/// second repository. `GIT_CONFIG_COUNT=2` without a second key makes that Git fail and leaves
+/// `listing` able to return the listing from `top`. A `git config` write under the planted
+/// variables changes the state the case compares.
 #[test]
 fn the_listing_stands_apart_from_a_repository_the_environment_names() {
     let other = Repository::new();
@@ -566,26 +574,26 @@ fn the_listing_stands_apart_from_a_repository_the_environment_names() {
     );
     tree.git(&["add", "."]);
     let mut planted = tree.environment.clone();
-    for (name, value) in [
-        ("GIT_DIR", dot.clone().into_os_string()),
-        ("GIT_INDEX_FILE", dot.join("index").into_os_string()),
-        ("GIT_CONFIG", dot.join("config").into_os_string()),
-        ("GIT_CONFIG_COUNT", OsString::from("1")),
-        ("GIT_CONFIG_KEY_0", OsString::from("core.excludesFile")),
-        (
-            "GIT_CONFIG_VALUE_0",
-            ignoring.0.join("git/ignore").into_os_string(),
-        ),
-        (
-            "GIT_CONFIG_PARAMETERS",
-            OsString::from("'core.autocrlf=true'"),
-        ),
-        ("XDG_CONFIG_HOME", ignoring.0.clone().into_os_string()),
-        ("HOME", ignoring.0.clone().into_os_string()),
-    ] {
-        planted.retain(|(held, _)| held != name);
-        planted.push((OsString::from(name), value));
-    }
+    set(
+        &mut planted,
+        [
+            ("GIT_DIR", dot.clone().into_os_string()),
+            ("GIT_INDEX_FILE", dot.join("index").into_os_string()),
+            ("GIT_CONFIG", dot.join("config").into_os_string()),
+            ("GIT_CONFIG_COUNT", OsString::from("1")),
+            ("GIT_CONFIG_KEY_0", OsString::from("core.excludesFile")),
+            (
+                "GIT_CONFIG_VALUE_0",
+                ignoring.0.join("git/ignore").into_os_string(),
+            ),
+            (
+                "GIT_CONFIG_PARAMETERS",
+                OsString::from("'core.autocrlf=true'"),
+            ),
+            ("XDG_CONFIG_HOME", ignoring.0.clone().into_os_string()),
+            ("HOME", ignoring.0.clone().into_os_string()),
+        ],
+    );
     let listed = listing(&tree.top, &planted).unwrap_or_else(|refusal| panic!("{refusal}"));
     let read = inputs(&tree.top, &listed, &mut plain).unwrap_or_else(|refusal| panic!("{refusal}"));
     let tracked: BTreeSet<Text> = ["a.txt", "e.txt", "d/x.txt", SUBJECTS]
@@ -595,22 +603,60 @@ fn the_listing_stands_apart_from_a_repository_the_environment_names() {
     assert_eq!(read.tracked, tracked);
     assert_eq!(read.faults(), Vec::<Text>::new());
     assert_eq!(state(), before);
-    let mut kept = Command::new("git");
-    kept.args(["ls-files", "-z"])
-        .current_dir(&tree.top)
-        .env_clear()
-        .envs(planted.iter().cloned());
-    let kept = crate::restart::bounded(kept, LIMIT);
+    let kept = |args: &[&str], environment: &[(OsString, OsString)]| {
+        let mut kept = Command::new("git");
+        kept.args(args)
+            .current_dir(&tree.top)
+            .env_clear()
+            .envs(environment.iter().cloned());
+        crate::restart::bounded(kept, LIMIT)
+    };
+    let listed = kept(&["ls-files", "-z"], &planted);
     assert!(
-        kept.status.success(),
+        listed.status.success(),
         "{}",
-        String::from_utf8_lossy(&kept.stderr)
+        String::from_utf8_lossy(&listed.stderr)
     );
     assert!(
-        kept.stdout
+        listed
+            .stdout
             .split(|&byte| byte == 0)
             .any(|name| name == b"kept.txt")
     );
+    let mut unkeyed = planted.clone();
+    set(&mut unkeyed, [("GIT_CONFIG_COUNT", OsString::from("2"))]);
+    assert!(listing(&tree.top, &unkeyed).is_ok());
+    assert!(!kept(&["ls-files", "-z"], &unkeyed).status.success());
+    let written = kept(&["config", "kani.planted", "yes"], &planted);
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    assert_ne!(state(), before);
+}
+
+fn set<const N: usize>(environment: &mut Vec<(OsString, OsString)>, pairs: [(&str, OsString); N]) {
+    for (name, value) in pairs {
+        environment.retain(|(held, _)| held != name);
+        environment.push((OsString::from(name), value));
+    }
+}
+
+#[test]
+fn a_failed_listing_is_refused_with_git_s_words() {
+    let scratch = Scratch::new();
+    scratch.write(b".git", b"gitdir: /nonexistent/kani-subjects\n");
+    let environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    match listing(&scratch.0, &environment) {
+        Err(refusal @ Refusal::Listing(_)) => {
+            assert!(
+                refusal.to_string().starts_with("git ls-files: "),
+                "{refusal}"
+            );
+        }
+        other => panic!("the listing reads: {other:?}"),
+    }
 }
 
 fn proof_text(line: &str) -> String {
@@ -627,9 +673,13 @@ fn census_refusal(top: &Path, name: &[u8], read: &mut Reader<'_>) -> Refusal {
 /// `census` selects six files, including matches inside a string and a comment; two files contain
 /// the same attribute line. `census` returns `Refusal::Unread` for a negated or compound
 /// `cfg_attr` condition, a match after `kani::unwind(8)`, an imported `proof`, or a prose mention
-/// of `PROOF`. `census` rejects directories and FIFOs with `.rs` names and opens the FIFO in
-/// nonblocking mode. `census` reads the entire file across eight-byte reads. `census` reports
-/// `WouldBlock` whether the first read fails or an earlier read returned bytes.
+/// of `PROOF`, and for a tab after `cfg_attr(kani,` or on either side of `::` in the attribute's
+/// path. A line break between `kani` and `::proof` makes `census` treat the line-broken attribute
+/// as `Reading::Plain`. `census` returns `Refusal::NotOpened` for a symlink loop, rejects
+/// directories and FIFOs with `.rs` names and opens the FIFO in nonblocking mode. `census` reads
+/// the entire file across eight-byte reads and retries reads that return
+/// `ErrorKind::Interrupted`. `census` reports `WouldBlock` whether the first read fails or an
+/// earlier read returned bytes.
 #[test]
 fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribute() {
     let scratch = Scratch::new();
@@ -682,6 +732,8 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
             "use kani {} proof;\n#[proof]\nfn f() {}\n".replacen("{}", "::", 1),
         ),
         ("named.rs", proof_text("// A harness carries {}.\n")),
+        ("tabbed.rs", proof_text("#[cfg_attr(kani,\t{})]\n")),
+        ("blanks.rs", "// kani\t{}\tproof\n".replacen("{}", "::", 1)),
     ] {
         scratch.write(name.as_bytes(), text.as_bytes());
         let refusal = census_refusal(&scratch.0, name.as_bytes(), &mut plain);
@@ -692,6 +744,18 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
         let said = format!("the tracked name '{name}' names {PROOF} on no line that spells it");
         assert!(refusal.to_string().starts_with(&said), "{refusal}");
     }
+    let broken = format!("kani\n{}proof\n", "::");
+    scratch.write(b"broken.rs", broken.as_bytes());
+    let found = census(&scratch.0, &[b"broken.rs".to_vec()], &mut plain);
+    assert_eq!(found.ok(), Some(BTreeSet::new()));
+    std::os::unix::fs::symlink("loop.rs", scratch.0.join("loop.rs")).expect("the link is made");
+    let refusal = census_refusal(&scratch.0, b"loop.rs", &mut plain);
+    assert!(
+        matches!(&refusal, Refusal::NotOpened(_, error) if error.raw_os_error() == Some(libc::ELOOP)),
+        "{refusal}"
+    );
+    let said = "the tracked name 'loop.rs' is not opened: ";
+    assert!(refusal.to_string().starts_with(said), "{refusal}");
     fs::create_dir(scratch.0.join("dir.rs")).expect("the directory is made");
     let refusal = census_refusal(&scratch.0, b"dir.rs", &mut plain);
     assert_eq!(
@@ -712,19 +776,28 @@ fn the_harness_census_takes_each_tracked_rust_file_whose_text_holds_the_attribut
     let found = census(&scratch.0, &[b"late.rs".to_vec()], &mut short);
     assert_eq!(found.ok(), Some(BTreeSet::from([Text::from("late.rs")])));
     assert!(reads > 3, "{reads}");
-    let given = std::cell::Cell::new(0);
-    let mut blocking = |file: &mut File, buffer: &mut [u8]| {
-        given.set(given.get() + 1);
-        if given.get() == 2 {
-            return file.read(buffer);
+    let mut interrupted = false;
+    let mut once = |file: &mut File, buffer: &mut [u8]| {
+        if !interrupted {
+            interrupted = true;
+            return Err(io::Error::from(ErrorKind::Interrupted));
         }
-        Err(io::Error::new(
-            ErrorKind::WouldBlock,
-            "the read would block",
-        ))
+        file.read(buffer)
     };
-    for first in [true, false] {
-        given.set(usize::from(!first));
+    let found = census(&scratch.0, &[b"late.rs".to_vec()], &mut once);
+    assert_eq!(found.ok(), Some(BTreeSet::from([Text::from("late.rs")])));
+    for blocks_at in [1, 2] {
+        let mut calls = 0;
+        let mut blocking = |file: &mut File, buffer: &mut [u8]| {
+            calls += 1;
+            if calls == blocks_at {
+                return Err(io::Error::new(
+                    ErrorKind::WouldBlock,
+                    "the read would block",
+                ));
+            }
+            file.read(buffer)
+        };
         let refusal = census_refusal(&scratch.0, b"a.rs", &mut blocking);
         let said = "the tracked name 'a.rs' is not read whole: ";
         assert!(refusal.to_string().starts_with(said), "{refusal}");
@@ -810,6 +883,41 @@ fn depth(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }
 
+fn held_digest(texts: &[&str]) -> String {
+    let bytes: Vec<u8> = texts
+        .iter()
+        .flat_map(|text| text.bytes().chain(*b"\n"))
+        .collect();
+    kestrike_tools::python::hexdigest(&bytes)
+}
+
+/// `held_standing` is `Ok` where no held head starts a line of `script`, and where every held head
+/// does and the digest of the texts cut there equals `recorded`.
+///
+/// # Errors
+///
+/// `held_standing` returns `Err` if only some held heads match or if all match and the extracted
+/// texts give another digest.
+fn held_standing(script: &str, held: &[(String, String)], recorded: &str) -> Result<(), String> {
+    let standing: Vec<Option<String>> = held
+        .iter()
+        .map(|(head, _)| held_block(script, head))
+        .collect();
+    if standing.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let Some(texts) = standing.into_iter().collect::<Option<Vec<String>>>() else {
+        return Err("the script holds some held texts and lacks others".to_owned());
+    };
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    match held_digest(&texts) {
+        digest if digest == recorded => Ok(()),
+        digest => Err(format!(
+            "the held texts give {digest}, where {recorded} is recorded"
+        )),
+    }
+}
+
 #[test]
 fn each_held_text_of_the_self_test_stands_as_recorded_or_has_left_it() {
     let held: Vec<(String, String)> = match rule::member(rule::head(), "held") {
@@ -823,40 +931,28 @@ fn each_held_text_of_the_self_test_stands_as_recorded_or_has_left_it() {
         other => panic!("held is a list, not {other:?}"),
     };
     assert!(held.iter().any(|(head, _)| head == "def subject_faults("));
-    let digest = |texts: &[&str]| {
-        let mut sha = Sha256::new();
-        for text in texts {
-            sha.update(text.as_bytes());
-            sha.update(b"\n");
-        }
-        hex(&sha.finalize())
-    };
     let texts: Vec<&str> = held.iter().map(|(_, text)| text.as_str()).collect();
     let recorded = rule::utf8(rule::string(rule::head(), "held_sha256"));
-    assert_eq!(digest(&texts), recorded);
+    assert_eq!(held_digest(&texts), recorded);
     for (head, text) in &held {
         assert_eq!(held_block(text, head).as_ref(), Some(text), "{head:?}");
-        let changed = format!("{text}\n{}pass", " ".repeat(depth(head) + 4));
-        assert_ne!(held_block(&changed, head).as_ref(), Some(text), "{head:?}");
     }
-    let script = match fs::read_to_string(top().join("scripts/test-judge-kani.py")) {
-        Ok(script) => script,
-        Err(error) if error.kind() == ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/test-judge-kani.py: {error}"),
-    };
-    let standing: Vec<Option<String>> = held
+    let whole = texts.join("\n\n\n");
+    assert_eq!(held_standing(&whole, &held, recorded), Ok(()));
+    assert_eq!(held_standing("", &held, recorded), Ok(()));
+    let changed = whole.replacen("is no harness file", "is not a harness file", 1);
+    assert_ne!(changed, whole);
+    assert!(held_standing(&changed, &held, recorded).is_err());
+    let short: Vec<&str> = texts
         .iter()
-        .map(|(head, _)| held_block(&script, head))
+        .copied()
+        .filter(|text| !text.starts_with("def subject_text("))
         .collect();
-    if standing.iter().any(Option::is_some) {
-        let standing: Vec<&str> = standing
-            .iter()
-            .map(|text| text.as_deref().unwrap_or_default())
-            .collect();
-        assert_eq!(digest(&standing), recorded);
+    assert_eq!(short.len() + 1, texts.len());
+    assert!(held_standing(&short.join("\n\n\n"), &held, recorded).is_err());
+    match fs::read_to_string(top().join("scripts/test-judge-kani.py")) {
+        Ok(script) => assert_eq!(held_standing(&script, &held, recorded), Ok(())),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => panic!("scripts/test-judge-kani.py: {error}"),
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

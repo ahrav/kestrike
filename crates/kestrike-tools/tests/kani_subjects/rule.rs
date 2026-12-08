@@ -5,8 +5,9 @@
 //! reports harness files missing as keys. It then visits members and keys in document order and,
 //! for each key, reports a non-harness key, then each untracked row path, then a row containing
 //! its own key. Finally, it reports when the input text differs from [`written`] applied to the
-//! parsed value. [`faults`] compares harness and tracked file names containing no `/` as
-//! `./<name>`.
+//! parsed value in its form: keys in [`order_key`] order, each row's paths once in code point
+//! order, and `by_hand` only where it holds a row. [`faults`] compares harness and tracked file
+//! names containing no `/` as `./<name>`.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -42,7 +43,6 @@ static ENTRY: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
     ))
 });
 
-#[derive(Clone, Copy)]
 enum Piece<'a> {
     Words(&'a str),
     Name(&'a Text),
@@ -136,6 +136,7 @@ pub fn written(value: &Value) -> String {
 /// `faults` returns `[NO_JSON]` for invalid JSON, `[SHAPE]` for an invalid list shape, and
 /// otherwise a vector of all detected faults, empty when the list passes.
 pub fn faults(text: &str, harness_files: &BTreeSet<Text>, tracked: &BTreeSet<Text>) -> Vec<Text> {
+    use Piece::{Name, Words};
     let Ok(value) = json::parse(text) else {
         return vec![Text::from(NO_JSON)];
     };
@@ -154,7 +155,6 @@ pub fn faults(text: &str, harness_files: &BTreeSet<Text>, tracked: &BTreeSet<Tex
         .iter()
         .filter(|name| !keys.contains(name))
         .map(|name| {
-            use Piece::{Name, Words};
             sentence(&[
                 Words("the harness file "),
                 Name(name),
@@ -163,13 +163,15 @@ pub fn faults(text: &str, harness_files: &BTreeSet<Text>, tracked: &BTreeSet<Tex
         })
         .collect();
     for (member, rows) in &members {
-        use Piece::{Name, Words};
         for (key, paths) in rows {
             if !names.contains(*key) {
-                let words = [Words("the "), Name(member), Words(" key "), Name(key)];
-                found.push(sentence(
-                    &[&words[..], &[Words(" is no harness file")]].concat(),
-                ));
+                found.push(sentence(&[
+                    Words("the "),
+                    Name(member),
+                    Words(" key "),
+                    Name(key),
+                    Words(" is no harness file"),
+                ]));
             }
             for path in paths.iter().filter(|path| !files.contains(**path)) {
                 found.push(sentence(&[
@@ -183,10 +185,13 @@ pub fn faults(text: &str, harness_files: &BTreeSet<Text>, tracked: &BTreeSet<Tex
                 ]));
             }
             if paths.contains(key) {
-                let words = [Words("the "), Name(member), Words(" row of "), Name(key)];
-                found.push(sentence(
-                    &[&words[..], &[Words(" holds its own key")]].concat(),
-                ));
+                found.push(sentence(&[
+                    Words("the "),
+                    Name(member),
+                    Words(" row of "),
+                    Name(key),
+                    Words(" holds its own key"),
+                ]));
             }
         }
     }
@@ -243,7 +248,7 @@ pub fn entries(listing: &[u8]) -> Result<Vec<Entry>, &'static str> {
             mode: mode.to_vec(),
             stage: stage[0],
             name: name.to_vec(),
-            intent_to_add: nibble.is_some_and(|digit| hex(digit) & 0b10 != 0),
+            intent_to_add: nibble.is_some_and(|digit| nibble_value(digit) & 0b10 != 0),
         });
     }
     if covered == listing.len() {
@@ -253,7 +258,7 @@ pub fn entries(listing: &[u8]) -> Result<Vec<Entry>, &'static str> {
     }
 }
 
-fn hex(digit: u8) -> u8 {
+fn nibble_value(digit: u8) -> u8 {
     match digit {
         b'0'..=b'9' => digit - b'0',
         _ => digit - b'a' + 10,
@@ -322,6 +327,13 @@ const BAND: &str = "nesting at the band's lower edge";
 #[test]
 fn each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault() {
     let base = string(&rows()[0], "text");
+    assert_eq!(rows().len(), 60);
+    let edge = match member(head(), "nesting_edge") {
+        Some(Value::Integer(edge)) => edge.to_string(),
+        other => panic!("nesting_edge is an integer, not {other:?}"),
+    };
+    let edge: usize = edge.parse().expect("a depth");
+    assert!(edge <= json::MAX_DEPTH, "{edge}");
     let mut planted = 0;
     for row in rows().iter().filter(|row| member(row, "bytes").is_none()) {
         let name = string(row, "name");
@@ -332,13 +344,10 @@ fn each_departure_of_the_subject_list_from_its_form_or_the_tree_is_a_fault() {
         if *name == BAND {
             assert_eq!(expected, [NO_JSON], "{name:?}");
             expected = vec![Text::from(SHAPE)];
-            let edge = match member(head(), "nesting_edge") {
-                Some(Value::Integer(edge)) => edge.to_string(),
-                other => panic!("nesting_edge is an integer, not {other:?}"),
-            };
-            let edge: usize = edge.parse().expect("a depth");
-            assert!(edge <= json::MAX_DEPTH, "{edge}");
             assert_eq!(text, nested(edge), "{name:?}");
+        }
+        if *name == "nesting one level below the band" {
+            assert_eq!(text, nested(edge - 1), "{name:?}");
         }
         assert_eq!(faults(text, &harness, &tracked), expected, "{name:?}");
         let words = name.to_str().expect("a row's name is UTF-8");
