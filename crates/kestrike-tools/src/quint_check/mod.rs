@@ -12,6 +12,7 @@ mod case;
 mod claims;
 mod custody;
 mod dispatch;
+pub mod endbind;
 mod escrow;
 pub mod forms;
 mod gate;
@@ -29,6 +30,8 @@ mod session_cases;
 mod settings;
 mod settle;
 pub mod standbys;
+#[cfg_attr(not(test), expect(dead_code))]
+mod suffix;
 pub mod tenure;
 mod traces;
 mod watchdog;
