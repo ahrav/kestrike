@@ -320,7 +320,7 @@ impl Job<'_> {
             PoolStyle::Tenure => (Some("coreCase"), Some("caseInit")),
         };
         let raw = Path::new("quint.itf.json");
-        let argv = write::arguments(model, trace, raw, main, init);
+        let argv = write::arguments_with_frame(model, trace, raw, main, init);
         super::quint::run_with_limit(
             self.quint.as_os_str(),
             &argv,
