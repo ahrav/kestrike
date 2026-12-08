@@ -6,23 +6,29 @@
 mod arguments;
 mod entry;
 mod gate;
+mod items;
 mod policy;
 mod report;
 mod results;
 mod shapes;
 mod shared;
+mod views;
 
 pub use entry::run;
+pub use items::{Item, Items, Kind};
 pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
     same_json,
 };
+pub use views::{Views, rust_views};
 
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(test)]
+mod items_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
@@ -35,3 +41,5 @@ mod shared_tests;
 mod table_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod views_tests;
