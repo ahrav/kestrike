@@ -353,7 +353,7 @@ the file's row file as it is; the row files are lowered to the tip's counts by a
 `scripts/hit-gate.py` and `scripts/judge-genmc.py` and their
 self-tests stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of their removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
-The tool `judge-genmc` states its five commands with their options, exits and written files under
+The tool `judge-genmc` states its commands with their options, exits and written files under
 [the scheduled and manual tier](ci.md#scheduled-and-manual-tier) of the CI guide.
 
 ## Rules held twice

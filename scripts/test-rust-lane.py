@@ -2957,7 +2957,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("- herd7 7.58, Rev: stub; sha256 ", (self.dir / "evidence" / "pins.txt").read_text())
 
     def genmc_toolchain(self, key=None):
-        """Cache a provisioned-looking GenMC toolchain under this test's HOME and return its declaration and binary."""
+        """Cache a provisioned-looking GenMC toolchain under this test's scratch HOME, name the caller's rustup and Cargo homes beside it, build the tool once ahead of the lane runs, and return its declaration and binary."""
         import hashlib
 
         def digest(path):
@@ -2995,8 +2995,8 @@ class LaneCancellation(unittest.TestCase):
             "libllvm": {"path": str(library), "sha256": digest(library)},
         }))
         self.env.update(HOME=str(home), GENMC_PROFILE="pr", STUB_LDD_LIBLLVM=str(library),
-                        RUSTUP_HOME=os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")), CARGO_HOME=os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")))
-        subprocess.run(["bash", "scripts/tool.sh", "judge-genmc", "options"], cwd=ROOT, env=self.env, capture_output=True, check=True)
+                        RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"), CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
+        subprocess.run(["bash", "scripts/tool.sh", "judge-genmc", "options"], cwd=ROOT, env=self.env, stdout=subprocess.DEVNULL, check=True)
         self.rustc = rustc
         return expected, binary, digest
 

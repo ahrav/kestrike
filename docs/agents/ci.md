@@ -724,16 +724,27 @@ when the step's test selection or the nightly pin changes.
   `receipt.json` there, prints the report as one line, writes
   `judge-genmc: <reason>` on standard error where the report holds a reason,
   and exits with the report's code: 0 credited, 1 outcome mismatch, 2 tool
-  failure, 3 incomplete. Without `--revision` the receipt names the
-  revision Git gives for `HEAD`. A usage fault exits 2 behind the usage
-  text. An error a command returns in the place of its result (for `judge`,
-  one that comes back before a report: a failed revision lookup, a failed
-  listing of `DIR`, a refused write) exits 2 with one line
-  `judge-genmc: <words>` where it is a refusal, an operating-system error or
-  a missing key, and 1 with one such line otherwise; a SIGXFSZ the tool cannot
-  catch exits 2 with one line; a
-  failed write of a standard stream exits 120; and the launcher's own
-  failures exit 127. `identity` and `judge` are served on Linux alone.
+  failure, 3 incomplete. Where `--revision` is absent, empty or `--`, the
+  receipt names the revision Git gives for `HEAD`; another value stands in
+  the receipt as given. A usage fault exits 2 behind the usage
+  text. An error a command returns in the place of its result exits 2 with
+  one line `judge-genmc: <words>` where it is a refusal, an operating-system
+  error or a missing key, and 1 with one such line otherwise. For `judge`
+  that line stands in the place of the printed report: an error ahead of the
+  write of `report.json` (a failed revision lookup, a failed listing of
+  `DIR`, a refusal of the receipt's inputs, a refused write of `report.json`)
+  leaves `DIR` as it stood, and one behind it (a refused write of
+  `receipt.json`, a sum of executions past 4,300 digits) leaves the new
+  `report.json` beside the `receipt.json` that stood before it, where one
+  stood. On Linux the tool catches
+  SIGXFSZ ahead of every command; where installing that handler fails, it
+  writes one line and exits 2, or 120 where that write returns an error, and
+  that line's write past the soft file size limit can end the process by the
+  signal. A write of a standard stream that returns an error exits 120; off
+  Linux SIGXFSZ keeps the action the process started with, so a write past
+  the soft file size limit ends the process by the signal where that action
+  is the default one.
+  The launcher's own failures exit 127. `identity` and `judge` are served on Linux alone.
   `scripts/judge-genmc.py` holds no command: `scripts/verify-receipts.py` and
   `scripts/judge-kani.py` load it for the functions they call.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for

@@ -107,6 +107,8 @@ impl Scratch {
         Self::under(&parent, label)
     }
 
+    /// `under` makes the directory in `parent` by [`private_dir`] and trusts `parent`: the caller
+    /// passes a directory in which only this user and root rename entries.
     pub(crate) fn under(parent: &Path, label: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
@@ -115,12 +117,8 @@ impl Scratch {
                 "kestrike-tools-{label}-{}-{at}",
                 std::process::id()
             ));
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => {
-                    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
-                        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-                    return Self(path);
-                }
+            match private_dir(&path) {
+                Ok(()) => return Self(path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("{}: {error}", path.display()),
             }
@@ -131,6 +129,29 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `private_dir` creates the directory `path` and then sets its mode to 0700 by `fchmodat` with
+/// `AT_SYMLINK_NOFOLLOW`, so `fchmodat` rejects a symlink at `path`. The second step restores owner
+/// bits that the umask cleared from the mode `mkdir` took.
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(path)?;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    // SAFETY: `name` keeps the NUL-terminated pathname valid until `fchmodat` returns.
+    let changed = unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            0o700,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if changed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
