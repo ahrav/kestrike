@@ -189,6 +189,10 @@ fn the_run_ranges_the_runs_and_the_history_agree_with_the_run_record() {
     assert_eq!(judged(r#"{"root_build": "b"}"#, "{}"), refused(&sentence));
     let repeated = format!(r#"{{"root_build": "b", {weighted}}}"#);
     assert_eq!(judged(&repeated, "{}"), refused(&sentence));
+    let ordered = r#"{"profiles": ["order-2", "order-1", "order-2"],
+        "runs": {"order-1": {"next": 9}, "order-2": {"next": 7}}}"#;
+    let sentence = "scope: the evidence shows run range of order-2 {'first': 0, 'next': 8} and run.json records {'first': 0, 'next': 7}";
+    assert_eq!(judged(ordered, "{}"), refused(sentence));
     let range = judged(r#"{"runs": {"order-1": {"first": 0, "next": 9}}}"#, "{}");
     let sentence = "scope: the evidence shows run range of order-1 {'first': 0, 'next': 10} and run.json records {'first': 0, 'next': 9}";
     assert_eq!(range, refused(sentence));
