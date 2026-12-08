@@ -363,6 +363,10 @@ self-test stay, cut to the items that standing scripts load, until those scripts
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
 `scripts/reproduce-test.py` and its self-test stay unchanged until the change that cuts the script's
 command (issue #1869), and a new starter starts the tool `reproduce-test`.
+`scripts/hardware-lane.py` stays unchanged, with no self-test, until the change that makes the tool
+`hardware-lane` startable deletes it: `scripts/test-hardware-lane.py` left `main` whole ahead of it, in a
+change that added no Rust case, as the entry of 2026-12-08 on a self-test that leaves ahead of its script
+in `docs/DECISIONS.md` states.
 
 ## Rules held twice
 
