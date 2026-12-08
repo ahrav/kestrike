@@ -601,9 +601,9 @@ def scan_tool_binary():
                 done.wait()
             log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
             tail = log.read()
+        binary = next(built.glob("*/debug/kestrike-tools"), None)
     except OSError as error:
         return Crash(f"the tools binary is not built: {error}")
-    binary = next(built.glob("*/debug/kestrike-tools"), None)
     if done.returncode or binary is None:
         return Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
@@ -4084,15 +4084,24 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    if any(job in ("barriers", *TAG_COMPARE) for job, _ in domains) and lanes.is_dir() and any(path.is_dir() and not path.is_symlink() for path in lanes.iterdir()):
+    tools = TAG_COMPARE
+
+    def built(ends):
+        """Build the tools binary once in this process, cached, within the seconds left before `ends`, ahead of the
+        fork that judges a lane of `tools` again; return True."""
         scan_tool_binary.seconds = min(900, ends - time.monotonic())
-        scan_tool_binary()
-    for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
+        return scan_tool_binary() is not None
+
+    def scanned(path):
+        return ("barriers", None) in domains and path.name.startswith("evidence-barriers-")
+    for evidence in sorted((path for path in lanes.iterdir() if path.is_dir()), key=lambda path: (scanned(path), path)) if lanes.is_dir() else []:
         left = ends - time.monotonic()
         if left <= 0:
             refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
             continue
         try:
+            if scanned(evidence) and not evidence.is_symlink() and (evidence / "report.json").is_file():
+                built(ends)
             read = contained(lambda evidence=evidence: ingest(evidence, expected, ("barriers", None) in domains), f"reading {evidence.name}",
                              min(REJUDGE_SECONDS, left))
         except Crash as error:
@@ -4118,7 +4127,7 @@ def aggregate(lanes, event, expected, inventory):
         found.setdefault(key, []).append((evidence, receipt, refusals))
     lanes_out, complete = [], True
     barred = [] if ("barriers", None) in domains else [name for name in refused if name in marked or name.startswith("evidence-barriers-")]
-    for key in sorted(set(domains) | set(found) | {("barriers", None) for _ in barred[:1]}, key=lambda key: (key[0] or "", key[1] or "")):
+    for key in sorted(set(domains) | set(found) | {("barriers", None) for _ in barred[:1]}, key=lambda key: (key[0] in tools, key[0] or "", key[1] or "")):
         job, module = key
         name = f"{job} {module}" if module else job
         entries = found.get(key, [])
@@ -4144,7 +4153,7 @@ def aggregate(lanes, event, expected, inventory):
             elif receipt.get("completion") != COMPLETED:
                 reason = f"completion {receipt.get('completion')}"
             elif (refusals := rejudged(select, catalog, inventory, receipt, evidence, expected, ends - time.monotonic())
-                  if refusals is None else refusals):
+                  if refusals is None and (job not in tools or built(ends)) else refusals):
                 reason = f"credit refused: {sorted({refusal['code'] for refusal in refusals})}"
             elif not receipt.get("executions"):
                 reason = "zero executions"
@@ -4163,7 +4172,9 @@ def aggregate(lanes, event, expected, inventory):
         if advisory:
             entry["advisory"] = True
         complete &= reason is None or advisory
-        lanes_out.append(entry)
+        lanes_out.append((key, entry))
+    lanes_out = [entry for key, entry in sorted(lanes_out, key=lambda pair: (pair[0][0] or "", pair[0][1] or ""))]
+    other.sort(key=lambda entry: entry["lane"])
     for job, reason in PENDING_JOBS.items():
         if not any(key[0] == job for key in found) and not (job == "barriers" and barred):
             lanes_out.append({"lane": job, "complete": False, "pending": True, "reason": reason})
