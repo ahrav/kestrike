@@ -292,7 +292,10 @@ fn evidence_moved_off_the_lane_is_judged_alike_only_away_from_its_host() {
         (Some(2), &int(2)),
         "{reason}"
     );
-    assert!(reason.contains("not python3"), "{reason}");
+    assert!(
+        reason.contains("not bash scripts/tool.sh tla-check"),
+        "{reason}"
+    );
     fixture.write();
     let own = fs::read_to_string(fixture.evidence.join("tlc.txt")).expect("tlc.txt reads");
     let named = own.replacen("Evidence: ", "Evidence: /elsewhere", 1);

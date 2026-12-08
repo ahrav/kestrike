@@ -312,12 +312,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         let last = run.stderr.lines().last().unwrap_or_default();
-        assert!(last.starts_with(&failed), "{}", run.stderr);
-        assert!(
-            last.ends_with("the Rust module owes the same change in this pull request"),
-            "{}",
-            run.stderr
-        );
+        assert_eq!(last, failed, "{}", run.stderr);
         assert_eq!(
             run.stderr.contains("no comparison base"),
             remote == ZERO,
