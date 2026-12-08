@@ -591,19 +591,20 @@ def load_script(name, path):
 
 @cache
 def scan_tool_binary():
-    """Build the tools binary once, into a fresh directory of this process's own that `atexit` removes, and return its
-    path; a failed build is a `Crash` with the launcher's last line."""
     built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
     atexit.register(shutil.rmtree, built, ignore_errors=True)
-    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "judge-tlc", "-h"],
-                          stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    left = None if TOOL_DEADLINE is None else max(0, TOOL_DEADLINE - time.monotonic())
+    try:
+        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "judge-tlc", "-h"],
+                              stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=left)
+    except subprocess.TimeoutExpired as error:
+        raise Crash("the TLC verifier build exceeded the aggregate deadline") from error
     binary = next(built.glob("*/debug/kestrike-tools"), None)
     if done.returncode or binary is None:
         raise Crash(f"the tools binary is not built: {(done.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
 
 
-# The bounds of one start, far above a judgment's measured cost: under a second and about 10 KB of output.
 SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(1 << 20))
 
 
@@ -614,17 +615,19 @@ def scan_tool_document(tool, words, accepted=(0,), limits=SCAN_TOOL_LIMITS, shar
         start = ["bash", str(ROOT / "scripts/tool.sh")] if shared else [str(scan_tool_binary()), str(ROOT)]
         portable = tool == "tla-check" and sys.platform != "linux"
         command = [*start, *([] if portable else ["bounded-start", *limits, "--"]), tool, *words]
-        with tempfile.TemporaryFile() as errors, subprocess.Popen(command, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=errors) as done:
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, subprocess.Popen(
+                command, stdin=subprocess.PIPE, stdout=output, stderr=errors) as done:
             try:
-                out = done.communicate(timeout=int(limits[1]))[0] if portable else done.stdout.read()
-                done.wait()
+                done.wait(timeout=int(limits[1]) if portable else None)
             except subprocess.TimeoutExpired as error:
                 done.kill()
                 raise Crash(f"{label} exited 125: the document deadline elapsed") from error
+            output.seek(0)
             errors.seek(0)
-            err = errors.read()
-        if portable and len(out) + len(err) > int(limits[-1]):
+            bound = int(limits[-1]) + 1
+            out = output.read(bound)
+            err = errors.read(bound - len(out) if portable else -1)
+        if portable and len(out) + len(err) == bound:
             raise Crash(f"{label} exited {done.returncode}: the document exceeded the byte limit")
         last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
         if done.returncode in accepted and not err and (tool != "tla-check" or out.endswith(b"\n") and b"\n" not in out[:-1]):
@@ -662,12 +665,10 @@ def judge_call(job, call):
 
 
 def judge_tlc(*words):
-    """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
     return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
 
 
 def judge_tlc_names(*words):
-    """Return the strings of the JSON array `judge_tlc(*words)` prints; any other document is a `Crash`."""
     names = judge_tlc(*words)
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         raise Crash(f"judge-tlc {words[0]} printed no array of strings")
@@ -1202,7 +1203,6 @@ PASS_CASES = None
 
 
 def runner_cases(job):
-    """Return the cases by name, cached for one admission pass."""
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
     cases = (tla_document("cases") if job == "tlc" else
@@ -2022,7 +2022,6 @@ def history_names():
 
 @cache
 def model_runner(root):
-    """Return the Quint runner once; a runner that cannot load is a crash."""
     job = MODEL_JOBS[root]
     try:
         return load_script(f"judge_{job}", CHECKER_JUDGES[job]).runner()
@@ -2130,8 +2129,6 @@ def quint_properties(file, text):
 
 @cache
 def model_properties(model):
-    """Return properties of the committed model checked by passing cases, or None for a name outside the model set.
-    Unreadable model bytes raise Unreadable; an invalid runner response is a crash."""
     parts = Path(model).parts if repo_relative(model) else ()
     if len(parts) != 2 or parts[0] not in MODEL_SUFFIXES or Path(parts[1]).suffix != MODEL_SUFFIXES[parts[0]]:
         return None
@@ -4026,15 +4023,18 @@ def ingest(evidence, expected):
 
 
 def rejudged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
-    """`recredit`'s refusals for one lane, run under `contained`'s bounds for at most `seconds`; a judgment that
-    returns none, or no time left to judge, is the lane's own `unbound-input`."""
+    global TOOL_DEADLINE
     if seconds is not None and seconds <= 0:
         return [{"code": "unbound-input", "record": None, "reason": f"the aggregate's {AGGREGATE_SECONDS} s ran out before the lane was judged"}]
     try:
         if receipt.get("job") == "tlc":
-            began = time.monotonic()
-            scan_tool_binary()
-            if seconds is not None and (seconds := seconds - (time.monotonic() - began)) <= 0:
+            previous, TOOL_DEADLINE = TOOL_DEADLINE, time.monotonic() + (REJUDGE_SECONDS if seconds is None else seconds)
+            try:
+                scan_tool_binary()
+                seconds = TOOL_DEADLINE - time.monotonic()
+            finally:
+                TOOL_DEADLINE = previous
+            if seconds <= 0:
                 raise Crash("the aggregate deadline ran out while building the TLC verifier tool")
         return contained(lambda: recredit(select, catalog, inventory, receipt, evidence, expected), f"judging {evidence.name}",
                          None if seconds is None else min(REJUDGE_SECONDS, seconds))

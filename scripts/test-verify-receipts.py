@@ -633,10 +633,6 @@ class VerifyReceipts(unittest.TestCase):
                 self.assertIn("mutant-reuse-epoch", refusals[0]["reason"])
 
     def test_a_quint_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A Quint control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
         quint = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "quint" and r["controls"]]}
         verify.admit(quint, INVENTORY, JOBS)
         self.assertIsNone(verify.PASS_CASES)
@@ -648,10 +644,7 @@ class VerifyReceipts(unittest.TestCase):
         catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
         models = self.dir / "quint"
         models.mkdir()
-
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_quint" else load_script(name, path)
-
+        load_script = lambda name, path, load=verify.load_script: judge if name == "judge_quint" else load(name, path)
         with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
                 mock.patch.dict(sys.modules):
             for error in ("FileNotFoundError('no family module')", "ValueError('no such action')",
@@ -666,12 +659,20 @@ class VerifyReceipts(unittest.TestCase):
         self.assertIn("check.py fails to load: KeyError('no such mutant')", report["crash"])
 
     def test_tlc_document_start_selects_the_platform_boundary(self):
-        child = mock.MagicMock(returncode=0)
-        child.configure_mock(**{"__enter__.return_value": child, "stdout.read.return_value": b'["pr"]\n', "communicate.return_value": (b'["pr"]\n', None)})
+        child = mock.MagicMock(**{"__enter__.return_value.returncode": 0})
         for platform, middle in (("linux", ["bounded-start", *verify.SCAN_TOOL_LIMITS, "--"]), ("darwin", [])):
-            with mock.patch.object(verify.sys, "platform", platform), mock.patch.object(verify.subprocess, "Popen", return_value=child) as start:
+            with mock.patch.object(verify.sys, "platform", platform), mock.patch.object(verify.subprocess, "Popen", return_value=child) as start, mock.patch.object(verify.tempfile, "TemporaryFile", side_effect=[io.BytesIO(b'["pr"]\n'), io.BytesIO()]):
                 self.assertEqual(verify.scan_tool_document("tla-check", ["profiles"], shared=True), (0, ["pr"]))
             self.assertEqual(start.call_args.args[0], ["bash", str(verify.ROOT / "scripts/tool.sh"), *middle, "tla-check", "profiles"])
+
+    def test_a_tlc_rejudgment_build_spends_only_its_remaining_budget(self):
+        verify.scan_tool_binary.cache_clear()
+        with mock.patch.object(verify.subprocess, "run", side_effect=subprocess.TimeoutExpired("launcher", 1)) as build, mock.patch.object(verify, "contained") as judge:
+            refusals = verify.rejudged(None, None, None, {"job": "tlc"}, self.dir, {}, 1)
+        self.assertEqual([row["code"] for row in refusals], ["unbound-input"])
+        self.assertIn("build exceeded the aggregate deadline", refusals[0]["reason"])
+        self.assertTrue(0 < build.call_args.kwargs["timeout"] <= 1)
+        judge.assert_not_called()
 
     def test_a_judge_refusal_of_cases_or_inputs_is_a_crash(self):
         for job, name, read in (("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
@@ -683,8 +684,7 @@ class VerifyReceipts(unittest.TestCase):
                                 ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
             refusal = judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
-            load = verify.load_script
-            load_script = lambda module, path: judge if module == f"judge_{job}" else load(module, path)
+            load_script = lambda module, path, load=verify.load_script: judge if module == f"judge_{job}" else load(module, path)
             with self.subTest(job=job, name=name), mock.patch.object(judge, name, side_effect=refusal), \
                     mock.patch.object(verify, "load_script", load_script), mock.patch.dict(sys.modules), \
                     self.assertRaisesRegex(verify.Crash, "the judge refuses its inputs"):
