@@ -1635,3 +1635,25 @@ fn collected_reads_both_streams_past_a_pipe_s_capacity_and_reaps_the_child() {
         (Some(3), 200_000, 200_000)
     );
 }
+
+#[test]
+fn a_failed_pipe_read_kills_the_child_and_returns_the_read_s_error() {
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let directory = std::fs::File::open("/").unwrap();
+    let started = std::time::Instant::now();
+    let read = crate::git::drained_pipes([directory.try_clone().unwrap(), directory]);
+    assert_eq!(
+        read.unwrap_err().raw_os_error(),
+        Some(libc::EISDIR),
+        "a directory's read fails with EISDIR"
+    );
+    child.kill().unwrap();
+    assert!(std::os::unix::process::ExitStatusExt::signal(&child.wait().unwrap()).is_some());
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
