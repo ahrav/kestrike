@@ -1,6 +1,7 @@
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -10,7 +11,9 @@ use regex::Regex;
 use super::*;
 use crate::fixtures::tests::script;
 use crate::json::parse_unique;
+use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
+use crate::process::Held;
 use crate::quint_check::case_tests::{array, object, text, texts};
 use crate::quint_check::dispatch::Module;
 use crate::quint_check::{CaseFields, Family, InputTexts, Refusal, Traces, recorded_tests};
@@ -19,6 +22,26 @@ use crate::red_green::tree::blob_id;
 const DOCUMENT: &str = include_str!("command_recorded.json");
 const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 const MODEL: &str = "made.qnt";
+const USAGE: &str =
+    "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--case SELECTED] [--output OUTPUT]";
+const HELP_TEXT: &str = concat!(
+    "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--case SELECTED] [--output OUTPUT]\n\n",
+    "Run the Quint runner's cases and record their results in results.json.\n\n",
+    "optional arguments:\n",
+    "  -h, --help         show this help message and exit\n",
+    "  --quint QUINT      the pinned quint executable\n",
+    "  --workers WORKERS\n",
+    "  --case SELECTED\n",
+    "  --output OUTPUT    A new directory for inputs, logs, and results\n",
+);
+/// Every row run uses `READING` as `now`: seconds since `UNIX_EPOCH` and subsecond nanoseconds, in
+/// that order. `READ_DATE` holds the expected `date` string.
+const READING: (u64, u32) = (1_796_000_000, 120_999);
+const READ_DATE: &str = "2026-11-30T00:53:20.000120+00:00";
+
+fn reading() -> SystemTime {
+    UNIX_EPOCH + Duration::new(READING.0, READING.1)
+}
 
 static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(SCRIPT), "rows").unwrap()
@@ -93,6 +116,7 @@ struct Ran {
     exit: u8,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    calls: Vec<String>,
     scratch: Scratch,
     top: Scratch,
 }
@@ -104,10 +128,12 @@ fn scratch_text(scratch: &Scratch) -> &str {
 fn made_run<'r>(
     ends: &'r Object,
     model: &'r str,
+    calls: &'r RefCell<Vec<String>>,
 ) -> impl FnMut(&LoadedCases<'_>, &Case, &Path, &Path, &OsStr, &Integer) -> End + 'r {
     move |loaded, case, source, output, quint, workers| {
         assert_eq!(loaded.model("burst"), Some(model));
         let name = case.fields().name.as_str();
+        calls.borrow_mut().push(name.to_owned());
         let end = array(ends.get(name).expect("the row names the case's end"));
         match text(&end[0]) {
             kind @ ("passed" | "blocked") => {
@@ -145,7 +171,7 @@ fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
     let top = Scratch::new("quint-command-top");
     private_dir(&scratch.0.join("bin"));
     for (path, standin) in object(member(row, "standins")).iter() {
-        let standin = text(standin).replace("{scratch}", scratch_text(&scratch));
+        let standin = text(standin).replace("{scratch}", &shell_word(&scratch.0));
         script(&scratch.0.join(path.to_str().unwrap()), &standin);
     }
     for (path, entry) in object(member(row, "entries")).iter() {
@@ -177,7 +203,7 @@ fn environ_of(row: &Value, scratch: &Scratch) -> Environ {
         (OsString::from("LC_ALL"), OsString::from("en_US.UTF-8")),
     ];
     for (name, value) in object(member(row, "environment")).iter() {
-        environ.push((name.to_os().unwrap(), at(text(value))));
+        environ::set(&mut environ, name.to_str().unwrap(), at(text(value)));
     }
     environ
 }
@@ -187,7 +213,7 @@ fn ran_with(
     bound: Duration,
     out: &mut dyn Write,
     err: &mut dyn Write,
-) -> (u8, Scratch, Scratch) {
+) -> (u8, Scratch, Scratch, Vec<String>) {
     let (scratch, top, model) = laid_out(row);
     let args: Vec<OsString> = texts(member(row, "args"))
         .iter()
@@ -198,20 +224,23 @@ fn ran_with(
         dispatch: &MADE_DISPATCH,
         environ: &environ,
         bound,
+        now: reading,
     };
     let ends = object(member(row, "ends"));
-    let mut run = made_run(ends, &model);
+    let calls = RefCell::new(Vec::new());
+    let mut run = made_run(ends, &model, &calls);
     let exit = command(&setting, &top.0, &args, &mut run, out, err);
-    (exit, scratch, top)
+    (exit, scratch, top, calls.take())
 }
 
 fn ran_within(row: &Value, bound: Duration) -> Ran {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let (exit, scratch, top) = ran_with(row, bound, &mut stdout, &mut stderr);
+    let (exit, scratch, top, calls) = ran_with(row, bound, &mut stdout, &mut stderr);
     Ran {
         exit,
         stdout,
         stderr,
+        calls,
         scratch,
         top,
     }
@@ -246,10 +275,6 @@ fn tree(ran: &Ran) -> Vec<String> {
     }
     listed.sort();
     listed
-}
-
-fn usage() -> &'static str {
-    HELP.split_once("\n\n").unwrap().0
 }
 
 fn line(name: &str) -> &'static str {
@@ -290,16 +315,14 @@ fn holds(name: &str) -> Ran {
     let row = row(name);
     let differs = texts(member(row, "differs"));
     let differs = |kind: &str| differs.iter().any(|named| named == kind);
-    let before = isoformat(SystemTime::now()).ok().unwrap();
     let ran = ran_within(row, START_BOUND);
-    let after = isoformat(SystemTime::now()).ok().unwrap();
     let Value::Integer(exit) = member(row, "exit") else {
         panic!("{name}: the row records an exit")
     };
     assert_eq!(ran.exit.to_string(), exit.to_string(), "{name}: the exit");
     let stdout = masked(&ran, &ran.stdout);
     if differs("help") {
-        assert_eq!(stdout, HELP, "{name}: the help");
+        assert_eq!(stdout, HELP_TEXT, "{name}: the help");
     } else {
         assert_eq!(
             stdout,
@@ -311,13 +334,13 @@ fn holds(name: &str) -> Ran {
     let stderr = masked(&ran, &ran.stderr);
     if differs("usage") {
         let (_, words) = recorded.rsplit_once("check.py: error: ").unwrap();
-        let expected = format!("{}\n{TOOL}: error: {words}", usage());
+        let expected = format!("{USAGE}\nquint-check: error: {words}");
         assert_eq!(stderr, expected, "{name}: the usage fault");
     } else if differs("traceback") {
         let at = recorded
             .find("Traceback (most recent call last):\n")
             .unwrap();
-        let expected = format!("{}{TOOL}: {}\n", &recorded[..at], line(name));
+        let expected = format!("{}quint-check: {}\n", &recorded[..at], line(name));
         assert_eq!(
             stderr, expected,
             "{name}: the line in place of the traceback"
@@ -330,6 +353,12 @@ fn holds(name: &str) -> Ran {
         texts(member(row, "tree")),
         "{name}: the scratch listing"
     );
+    for (path, entry) in object(member(row, "entries")).iter() {
+        if let Value::String(kept) = entry {
+            let held = fs::read(ran.scratch.0.join(path.to_str().unwrap())).unwrap();
+            assert_eq!(held, kept.to_str().unwrap().as_bytes(), "{name}: {path}");
+        }
+    }
     let output = stdout
         .lines()
         .find_map(|line| line.strip_prefix("Evidence: "))
@@ -343,14 +372,23 @@ fn holds(name: &str) -> Ran {
         line.strip_prefix(b"Evidence: ")
             .map(|path| PathBuf::from(OsStr::from_bytes(path)))
     });
-    if let Value::String(mode) = member(row, "mode") {
-        let made = made.as_ref().unwrap();
-        let found = fs::metadata(made).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(
-            format!("{found:#o}"),
-            mode.to_str().unwrap(),
-            "{name}: the mode"
-        );
+    match member(row, "mode") {
+        Value::String(mode) => {
+            let made = made.as_ref().unwrap();
+            let found = fs::metadata(made).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(
+                format!("{found:#o}"),
+                mode.to_str().unwrap(),
+                "{name}: the mode"
+            );
+        }
+        Value::Null => assert!(
+            !recorded_output
+                .as_deref()
+                .is_some_and(|output| output.contains("kestrike-quint-{random}")),
+            "{name}: a made scratch directory records its mode"
+        ),
+        other => panic!("{name}: the mode {other:?} is a string or null"),
     }
     let results = made
         .map(|made| made.join("results.json"))
@@ -359,10 +397,9 @@ fn holds(name: &str) -> Ran {
     let results = results.map(|bytes| {
         let written = String::from_utf8(bytes).unwrap();
         let captures = DATE.captures(&written).expect("the record holds a date");
-        let date = &captures[1];
-        assert!(
-            before[..19] <= date[..19] && date[..19] <= after[..19],
-            "{name}: the date {date} is a reading between {before} and {after}"
+        assert_eq!(
+            &captures[1], READ_DATE,
+            "{name}: the date is the clock's one reading"
         );
         let undated = DATE.replace(&written, r#""date": "{date}""#).into_owned();
         masked(&ran, undated.as_bytes())
@@ -394,16 +431,19 @@ fn hold_each(names: &[&str]) {
 #[test]
 fn the_head_names_the_runner_and_each_file_it_loads() {
     let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
-    assert!(
-        blobs
-            .iter()
-            .any(|(path, _)| path == "quint/tenure_check.py")
-    );
+    for loaded in ["quint/tenure_check.py", "quint/session.qnt"] {
+        assert!(blobs.iter().any(|(path, _)| path == loaded), "{loaded}");
+    }
+    assert_eq!(blobs.len(), 58);
     assert!(blobs.iter().all(|(path, _)| path != "quint/check.py"));
+    assert!(!DOCUMENT.contains("/home/") && !DOCUMENT.contains("/data/"));
     let Value::Object(document) = parse_unique(DOCUMENT).unwrap() else {
         panic!("the document is an object")
     };
     let head = object(document.get("recorded").unwrap());
+    let members: Vec<String> = head.iter().map(|(key, _)| key.to_string()).collect();
+    let expected = ["commit", "blob", "python", "locale", "blobs", "command"];
+    assert_eq!(members, expected);
     assert_eq!(text(head.get("python").unwrap()), "3.9.25");
     assert_eq!(text(head.get("locale").unwrap()), "en_US.UTF-8");
 }
@@ -456,6 +496,17 @@ const REFUSALS: &[&str] = &[
 #[test]
 fn the_workers_refusal_stands_ahead_of_the_cases_and_the_unknown_cases_behind_them() {
     hold_each(REFUSALS);
+    let mut unreadable = row("zero-workers").clone();
+    let Value::Object(fields) = &mut unreadable else {
+        panic!("a row is an object")
+    };
+    fields.insert("cases", Value::Null);
+    let ran = ran_within(&unreadable, START_BOUND);
+    assert_eq!(ran.exit, 2);
+    let refusal = format!("{USAGE}\nquint-check: error: --workers must be positive\n");
+    assert_eq!(masked(&ran, &ran.stderr), refusal);
+    assert!(ran.stdout.is_empty());
+    assert!(!ran.scratch.0.join("out").exists());
 }
 
 const SELECTION: &[&str] = &[
@@ -466,7 +517,43 @@ const SELECTION: &[&str] = &[
 
 #[test]
 fn the_selection_keeps_the_cases_order_and_runs_a_name_once() {
-    hold_each(SELECTION);
+    let calls: [&[&str]; 3] = [&["a", "c"], &["a", "b", "c"], &[]];
+    for (name, calls) in SELECTION.iter().zip(calls) {
+        assert_eq!(holds(name).calls, calls, "{name}: the cases run");
+    }
+    let mut unsorted = row("the-selection-keeps-the-cases-order").clone();
+    let Value::Object(fields) = &mut unsorted else {
+        panic!("a row is an object")
+    };
+    let names = |names: &[&str]| {
+        Value::Array(
+            names
+                .iter()
+                .map(|name| Value::String(Text::from(*name)))
+                .collect(),
+        )
+    };
+    fields.insert("cases", names(&["c", "b", "a"]));
+    let args = [
+        "--quint",
+        "{scratch}/quint",
+        "--case",
+        "a",
+        "--case",
+        "c",
+        "--case",
+        "a",
+        "--output",
+        "{scratch}/out",
+    ];
+    fields.insert("args", names(&args));
+    let mut ends = Object::new();
+    for name in ["a", "b", "c"] {
+        ends.insert(name, names(&["passed"]));
+    }
+    fields.insert("ends", Value::Object(ends));
+    let ran = ran_within(&unsorted, START_BOUND);
+    assert_eq!((ran.exit, ran.calls), (0, vec!["c".into(), "a".into()]));
 }
 
 const EXISTING_OUTPUT: &[&str] = &[
@@ -500,6 +587,26 @@ const FAILED_STARTS: &[&str] = &[
 #[test]
 fn a_failed_start_ends_with_exit_1_and_no_record() {
     hold_each(FAILED_STARTS);
+    let noted = with_standin("quint", "#!/bin/sh\necho 'a note' >&2\nexit 3\n");
+    let git = "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0; /bin/rm \"$0\" ;;\nesac\n";
+    let status = "git -C {source} status --porcelain --untracked-files=no did not start: No such \
+                  file or directory (os error 2)";
+    for (row, stderr) in [
+        (
+            noted,
+            "a note\nquint-check: {scratch}/quint --version returned exit status 3\n".to_owned(),
+        ),
+        (
+            with_standin("bin/git", git),
+            format!("quint-check: {status}\n"),
+        ),
+    ] {
+        let ran = ran_within(&row, START_BOUND);
+        assert_eq!(ran.exit, 1);
+        assert_eq!(masked(&ran, &ran.stderr), stderr);
+        let output = ran.scratch.0.join("out");
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0, "no results.json");
+    }
 }
 
 const STREAMS: &[&str] = &[
@@ -538,7 +645,10 @@ const ENDS: &[&str] = &[
 
 #[test]
 fn each_end_of_a_case_gives_its_exit_and_its_record() {
-    hold_each(ENDS);
+    let calls: [&[&str]; 4] = [&["a", "b"], &["a", "b"], &["a", "b"], &["a"]];
+    for (name, calls) in ENDS.iter().zip(calls) {
+        assert_eq!(holds(name).calls, calls, "{name}: the cases run");
+    }
 }
 
 const STOPPED: &[&str] = &["a-stopped-run-records-the-case-it-was-running"];
@@ -651,10 +761,31 @@ fn the_date_is_the_clock_s_utc_reading_with_its_microseconds_floored() {
             UNIX_EPOCH - Duration::from_millis(1500),
             "1969-12-31T23:59:58.500000+00:00",
         ),
+        (
+            UNIX_EPOCH - Duration::from_nanos(1),
+            "1969-12-31T23:59:59.999999+00:00",
+        ),
     ];
     for (time, stamp) in stamps {
         assert_eq!(isoformat(time).ok().unwrap(), stamp);
     }
+    let mut leap = libc::tm {
+        tm_sec: 60,
+        tm_min: 59,
+        tm_hour: 23,
+        tm_mday: 31,
+        tm_mon: 11,
+        tm_year: 116,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    assert_eq!(stamp(&leap, 5), "2016-12-31T23:59:59.000005+00:00");
+    leap.tm_sec = 58;
+    assert_eq!(stamp(&leap, 0), "2016-12-31T23:59:58+00:00");
+    assert_eq!(START_BOUND, Duration::from_secs(60));
 }
 
 fn with_standin(path: &str, standin: &str) -> Value {
@@ -696,12 +827,13 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
     ] {
         let began = Instant::now();
         let ran = ran_within(&sleeper(start, 30), bound);
+        let waited = began.elapsed();
         assert!(
-            began.elapsed() < Duration::from_secs(20),
+            bound <= waited && waited < Duration::from_secs(20),
             "{start}: the bound ends the wait"
         );
         assert_eq!(ran.exit, 1, "{start}");
-        let line = format!("{TOOL}: {program} did not end within 1 seconds\n");
+        let line = format!("quint-check: {program} did not end within 1 seconds\n");
         assert_eq!(masked(&ran, &ran.stderr), line, "{start}");
         let output = ran.scratch.0.join("out");
         assert_eq!(
@@ -710,12 +842,13 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
             "{start}: no results.json"
         );
         let pid = fs::read_to_string(ran.scratch.0.join("started")).unwrap();
-        let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        let pid: u32 = pid.trim().parse().expect("the stand-in writes its id");
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat"));
         assert!(
             stat.is_err_and(|error| error.kind() == io::ErrorKind::NotFound),
             "{start}: the killed child is reaped"
         );
-        let control = ran_within(&sleeper(start, 0), bound);
+        let control = ran_within(&sleeper(start, 0), START_BOUND);
         assert_eq!(control.exit, 0, "{start}: the control arm");
         assert!(
             control.scratch.0.join("out/results.json").is_file(),
@@ -727,6 +860,7 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
 struct Watched<'p> {
     marker: &'p Path,
     saw: Vec<bool>,
+    flushed: Vec<bool>,
     bytes: Vec<u8>,
 }
 
@@ -738,6 +872,7 @@ impl Write for Watched<'_> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.flushed.push(self.marker.exists());
         Ok(())
     }
 }
@@ -746,28 +881,41 @@ impl Write for Watched<'_> {
 enum Fault {
     Error,
     Short,
+    Flush,
 }
 
 struct Refusing {
     from: &'static [u8],
     fault: Fault,
-    bytes: Vec<u8>,
+    seen: bool,
 }
 
 impl Write for Refusing {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if !bytes.starts_with(self.from) {
-            self.bytes.extend_from_slice(bytes);
             return Ok(bytes.len());
         }
+        self.seen = true;
         match self.fault {
             Fault::Error => Err(io::Error::other("the stream is closed")),
             Fault::Short => Ok(0),
+            Fault::Flush => Ok(bytes.len()),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        if self.seen && matches!(self.fault, Fault::Flush) {
+            return Err(io::Error::other("the stream is closed"));
+        }
         Ok(())
+    }
+}
+
+fn refusing(from: &'static [u8], fault: Fault) -> Refusing {
+    Refusing {
+        from,
+        fault,
+        seen: false,
     }
 }
 
@@ -775,7 +923,7 @@ fn marking(marks: &Scratch) -> (Value, PathBuf) {
     let marker = marks.0.join("started");
     let standin = format!(
         "#!/bin/sh\necho started > {}\necho 0.33.0\n",
-        marker.display()
+        shell_word(&marker)
     );
     (with_standin("quint", &standin), marker)
 }
@@ -787,9 +935,10 @@ fn the_evidence_line_stands_first_and_is_written_ahead_of_every_start() {
     let mut out = Watched {
         marker: &marker,
         saw: Vec::new(),
+        flushed: Vec::new(),
         bytes: Vec::new(),
     };
-    let (exit, scratch, _top) = ran_with(&marked, START_BOUND, &mut out, &mut Vec::new());
+    let (exit, scratch, _top, _) = ran_with(&marked, START_BOUND, &mut out, &mut Vec::new());
     assert_eq!(exit, 0);
     let line = format!("Evidence: {}/out\n", scratch_text(&scratch));
     assert!(out.bytes.starts_with(line.as_bytes()));
@@ -798,62 +947,205 @@ fn the_evidence_line_stands_first_and_is_written_ahead_of_every_start() {
         Some(&false),
         "no start ran ahead of the line"
     );
+    assert_eq!(
+        out.flushed.first(),
+        Some(&false),
+        "the line is flushed ahead of every start"
+    );
     assert!(marker.exists(), "the stand-in marks its start");
 }
 
 #[test]
 fn a_failed_or_short_write_of_a_stream_ends_with_120() {
-    for fault in [Fault::Error, Fault::Short] {
+    for (fault, error) in [
+        (Fault::Error, "the stream is closed"),
+        (Fault::Short, "failed to write whole buffer"),
+        (Fault::Flush, "the stream is closed"),
+    ] {
+        let unwritten = format!("quint-check: standard output: {error}\n");
         let marks = Scratch::new("quint-command-marks");
         let (marked, marker) = marking(&marks);
-        let mut out = Refusing {
-            from: b"Evidence: ",
-            fault,
-            bytes: Vec::new(),
-        };
+        let mut out = refusing(b"Evidence: ", fault);
         let mut err = Vec::new();
-        let (exit, _scratch, _top) = ran_with(&marked, START_BOUND, &mut out, &mut err);
-        assert_eq!((exit, err.len()), (STREAM_FAILED, 0));
+        let (exit, _scratch, _top, _) = ran_with(&marked, START_BOUND, &mut out, &mut err);
+        assert_eq!((exit, err), (120, unwritten.clone().into_bytes()));
         assert!(!marker.exists(), "a failed evidence line starts nothing");
-        let (exit, _scratch, _top) = ran_with(&marked, START_BOUND, &mut Vec::new(), &mut err);
+        let mut err = Vec::new();
+        let (exit, _scratch, _top, _) = ran_with(&marked, START_BOUND, &mut Vec::new(), &mut err);
         assert_eq!(exit, 0, "the control arm");
         assert!(
             marker.exists(),
             "the control arm's stand-in marks its start"
         );
 
-        let mut out = Refusing {
-            from: b"All ",
-            fault,
-            bytes: Vec::new(),
-        };
-        let (exit, scratch, _top) = ran_with(&marked, START_BOUND, &mut out, &mut Vec::new());
-        assert_eq!(exit, STREAM_FAILED);
+        let mut out = refusing(b"All ", fault);
+        let mut err = Vec::new();
+        let (exit, scratch, _top, _) = ran_with(&marked, START_BOUND, &mut out, &mut err);
+        assert_eq!((exit, err), (120, unwritten.clone().into_bytes()));
         assert!(scratch.0.join("out/results.json").is_file());
 
-        let mut out = Refusing {
-            from: b"usage: ",
-            fault,
-            bytes: Vec::new(),
-        };
+        let mut out = refusing(b"usage: ", fault);
+        let mut err = Vec::new();
         let help = row("help");
-        let (exit, _scratch, _top) = ran_with(help, START_BOUND, &mut out, &mut Vec::new());
-        assert_eq!(exit, STREAM_FAILED);
-        let mut err = Refusing {
-            from: b"usage: ",
-            fault,
-            bytes: Vec::new(),
-        };
-        let fault_row = row("the-quint-option-is-required");
-        let (exit, _scratch, _top) = ran_with(fault_row, START_BOUND, &mut Vec::new(), &mut err);
-        assert_eq!(exit, STREAM_FAILED);
-        let mut err = Refusing {
-            from: b"quint-check: ",
-            fault,
-            bytes: Vec::new(),
-        };
-        let failed = row("java-exits-1");
-        let (exit, _scratch, _top) = ran_with(failed, START_BOUND, &mut Vec::new(), &mut err);
-        assert_eq!(exit, STREAM_FAILED);
+        let (exit, _scratch, _top, _) = ran_with(help, START_BOUND, &mut out, &mut err);
+        assert_eq!((exit, err), (120, unwritten.into_bytes()));
+        for (from, name) in [
+            (&b"usage: "[..], "the-quint-option-is-required"),
+            (b"usage: ", "zero-workers"),
+            (b"quint-check: ", "java-exits-1"),
+            (b"a note", "quint-version-writes-standard-error"),
+        ] {
+            let mut err = refusing(from, fault);
+            let (exit, _scratch, _top, _) =
+                ran_with(row(name), START_BOUND, &mut Vec::new(), &mut err);
+            assert_eq!(exit, 120, "{name}");
+            let (exit, _scratch, _top, _) =
+                ran_with(row(name), START_BOUND, &mut Vec::new(), &mut Vec::new());
+            assert_ne!(exit, 120, "{name}: the control arm");
+        }
     }
+}
+
+#[test]
+fn the_four_starts_run_in_order_and_a_failed_start_ends_them() {
+    let order = "{scratch}/order";
+    let traced = |quint: &str| {
+        let mut row = with_standin("quint", quint);
+        let Value::Object(fields) = &mut row else {
+            panic!("a row is an object")
+        };
+        let Some(Value::Object(standins)) = fields.get_mut("standins") else {
+            panic!("a row holds its stand-ins")
+        };
+        let java = format!("#!/bin/sh\necho java >> {order}\necho v >&2\n");
+        let git = format!("#!/bin/sh\necho \"$3\" >> {order}\necho 0\n");
+        standins.insert("bin/java", Value::String(Text::from(java.as_str())));
+        standins.insert("bin/git", Value::String(Text::from(git.as_str())));
+        row
+    };
+    for (quint, exit, trace) in [
+        ("echo 0.33.0", 0, "quint\njava\nrev-parse\nstatus\n"),
+        ("exit 3", 1, "quint\n"),
+    ] {
+        let row = traced(&format!("#!/bin/sh\necho quint >> {order}\n{quint}\n"));
+        let ran = ran_within(&row, START_BOUND);
+        assert_eq!(ran.exit, exit, "{quint}");
+        let held = fs::read_to_string(ran.scratch.0.join("order")).unwrap();
+        assert_eq!(held, trace, "{quint}");
+    }
+}
+
+#[test]
+fn the_source_the_output_and_the_quint_path_are_resolved() {
+    let row = row("the-record-names-no-run");
+    let (scratch, top, model) = laid_out(row);
+    symlink(".", scratch.0.join("alias")).unwrap();
+    symlink(&top.0, scratch.0.join("top")).unwrap();
+    let alias = scratch.0.join("alias");
+    let args = [
+        OsString::from("--quint"),
+        alias.join("quint").into_os_string(),
+        OsString::from("--output"),
+        alias.join("out").into_os_string(),
+    ];
+    let environ = environ_of(row, &scratch);
+    let setting = Setting {
+        dispatch: &MADE_DISPATCH,
+        environ: &environ,
+        bound: START_BOUND,
+        now: reading,
+    };
+    let calls = RefCell::new(Vec::new());
+    let mut run = made_run(object(member(row, "ends")), &model, &calls);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let linked_top = scratch.0.join("top");
+    let exit = command(&setting, &linked_top, &args, &mut run, &mut out, &mut err);
+    assert_eq!((exit, err), (0, Vec::new()));
+    let physical = fs::canonicalize(&scratch.0).unwrap();
+    let output = physical.join("out");
+    let evidence = format!("Evidence: {}\n", output.display());
+    assert!(out.starts_with(evidence.as_bytes()));
+    let Value::Object(record) =
+        parse_unique(&fs::read_to_string(output.join("results.json")).unwrap()).unwrap()
+    else {
+        panic!("results.json holds an object")
+    };
+    let results = array(record.get("results").unwrap());
+    let passed = object(&results[0]);
+    let source = fs::canonicalize(&top.0).unwrap().join("quint");
+    for (key, path) in [
+        ("source", source),
+        ("output", output),
+        ("quint", physical.join("quint")),
+    ] {
+        let held = text(passed.get(key).unwrap());
+        assert_eq!(held, path.to_str().unwrap(), "{key}");
+    }
+}
+
+fn root_taken(roots: &[(&str, &str)], made: &[&str]) -> PathBuf {
+    let scratch = Scratch::new("quint-command-roots");
+    for name in made {
+        private_dir(&scratch.0.join(name));
+    }
+    let at = |name: &str| OsString::from(format!("{}/{name}", scratch_text(&scratch)));
+    let environ: Environ = roots
+        .iter()
+        .map(|(variable, name)| (OsString::from(variable), at(name)))
+        .collect();
+    let Ok(taken) = super::scratch(&environ) else {
+        panic!("a named root admits the directory")
+    };
+    let parent = taken.parent().unwrap();
+    parent
+        .strip_prefix(&scratch.0)
+        .expect("the directory stands under a named root")
+        .to_owned()
+}
+
+#[test]
+fn the_named_roots_are_tried_in_their_order_with_dot_dot_read_by_its_text() {
+    let all = [("TMPDIR", "a"), ("TEMP", "b"), ("TMP", "c")];
+    assert_eq!(root_taken(&all, &["a", "b", "c"]), Path::new("a"));
+    assert_eq!(root_taken(&all[1..], &["b", "c"]), Path::new("b"));
+    assert_eq!(root_taken(&all[1..], &["c"]), Path::new("c"));
+    let behind_absent = [("TMPDIR", "missing/../a"), ("TEMP", "b")];
+    assert_eq!(root_taken(&behind_absent, &["a", "b"]), Path::new("a"));
+}
+
+fn sleeping() -> Child {
+    let environ: Environ = Vec::new();
+    process::spawned(OsStr::new("/bin/sleep"), &environ, &mut |command| {
+        command
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Ok(())
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_failed_capture_ends_the_child_only_while_it_is_held() {
+    let described = Text::from("/bin/sleep 30");
+    let mut lost = sleeping();
+    let reaped = io::Error::from_raw_os_error(libc::ECHILD);
+    let line = abandoned(&mut lost, &described, &reaped);
+    assert_eq!(
+        line.to_os().unwrap(),
+        "the capture of /bin/sleep 30 failed: No child processes (os error 10)"
+    );
+    assert!(matches!(process::held(lost.id()), Ok(Held::Running)));
+    lost.kill().unwrap();
+    lost.wait().unwrap();
+
+    let mut held = sleeping();
+    let pid = held.id();
+    let line = abandoned(&mut held, &described, &io::Error::other("lost"));
+    assert_eq!(
+        line.to_os().unwrap(),
+        "the capture of /bin/sleep 30 failed: lost"
+    );
+    assert!(matches!(process::held(pid), Ok(Held::Gone)));
 }

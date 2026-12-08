@@ -19,6 +19,7 @@ use super::{Case, DISPATCH, Dispatch, LoadedCases};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
+use crate::judge_quint::{CI_RUN, HOST_RUN};
 use crate::paths;
 use crate::process::{self, Interrupt, Interrupted};
 use crate::python;
@@ -36,8 +37,6 @@ const INCOMPLETE: u8 = 124;
 /// The limit [`main`] gives each of the four starts, on the monotonic clock.
 pub const START_BOUND: Duration = Duration::from_secs(60);
 const PREFIX: &str = "kestrike-quint-";
-const RUN_VARIABLES: [&str; 2] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"];
-const HOST_VARIABLE: &str = "QUINT_HOST_RUN";
 
 const HELP: &str = concat!(
     "usage: quint-check [-h] --quint QUINT [--workers WORKERS] [--case SELECTED] [--output OUTPUT]\n\n",
@@ -82,6 +81,10 @@ const OPTIONS: [Opt; 5] = [
     },
 ];
 
+/// The end of one case. [`command`] appends a `Passed` record to `results` and runs the next case;
+/// every other end stops the loop, leaves `complete` false and sets `failure` to the case's name and
+/// a reason. The reason of `Incomplete` and `Failed` is the sentence as given, so the run of the case
+/// puts the case's name in it; `Stopped` gets `<name>: the runner stopped on a signal (exit <code>)`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
     /// The case's result record, appended to `results`.
@@ -100,27 +103,31 @@ pub type RunCase<'r> =
     dyn FnMut(&LoadedCases<'_>, &Case, &Path, &Path, &OsStr, &Integer) -> End + 'r;
 
 /// The dispatch whose `load_cases` gives [`command`] its cases, the environment its starts and its
-/// record read, and the limit of each start.
+/// record read, the limit of each start, and the real-time clock the record's `date` reads once.
 pub struct Setting<'a> {
     pub dispatch: &'a Dispatch,
     pub environ: &'a Environ,
     pub bound: Duration,
+    pub now: fn() -> SystemTime,
 }
 
 enum Stop {
     Refused(u8, String),
     Failed(Text),
+    Output(io::Error),
     Stream,
 }
 
-/// `main` runs [`command`] with this process's environment and standard streams, [`DISPATCH`] and
-/// [`START_BOUND`], and returns its exit.
+/// `main` runs [`command`] with this process's environment and standard streams, [`DISPATCH`],
+/// [`START_BOUND`] and [`SystemTime::now`], and returns its exit. The caller keeps the conditions
+/// [`command`] names for SIGXFSZ and for the children it starts.
 pub fn main(top: &Path, args: &[OsString], run_case: &mut RunCase<'_>) -> u8 {
     let environ: Environ = std::env::vars_os().collect();
     let setting = Setting {
         dispatch: &DISPATCH,
         environ: &environ,
         bound: START_BOUND,
+        now: SystemTime::now,
     };
     let (stdout, stderr) = (io::stdout(), io::stderr());
     command(
@@ -135,7 +142,16 @@ pub fn main(top: &Path, args: &[OsString], run_case: &mut RunCase<'_>) -> u8 {
 
 /// `command` returns 0 after help or after `All <n> expected outcomes verified.`, 2 for a usage fault
 /// or a refusal, 124 for an incomplete case, a stopped case's code, 120 where a write to `out` or
-/// `err` fails, and 1 after one line `quint-check: <sentence>` on `err` for every other failure.
+/// `err` fails, and 1 after one line `quint-check: <sentence>` on `err` for every other failure. A
+/// failed write to `out` writes `quint-check: standard output: <error>` on `err` ahead of the 120.
+/// An attached `--`, as in `--workers=--`, is the value `--`, and `-h=` is a usage fault with exit 2.
+///
+/// A write past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the
+/// handler of [`crate::stream::catch_file_size_signal`], and `command` returns 1 for `results.json`
+/// and 120 for a stream; under SIGXFSZ's default action that write ends the process. The caller
+/// leaves `command` the sole waiter of each child it starts until `command` reaps it, since the kill
+/// at the bound and the kill behind a failed capture signal the child by its id; the SIGCHLD check
+/// ahead of the first start reads the disposition alone.
 pub fn command(
     setting: &Setting<'_>,
     top: &Path,
@@ -148,7 +164,12 @@ pub fn command(
     let reader = Reader::new(TOOL, usage, HELP, Prefixes::Select, &OPTIONS);
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
-        Parsed::Help(help) => return written(out, help.as_bytes()).map_or(STREAM_FAILED, |()| 0),
+        Parsed::Help(help) => {
+            return match written(out, help.as_bytes()) {
+                Ok(()) => 0,
+                Err(error) => unwritten(err, &error),
+            };
+        }
         Parsed::Refused { code, text } => {
             return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
@@ -164,14 +185,21 @@ pub fn command(
                 .unwrap_or_default();
             written(err, line.as_bytes()).map_or(STREAM_FAILED, |()| 1)
         }
+        Err(Stop::Output(error)) => unwritten(err, &error),
         Err(Stop::Stream) => STREAM_FAILED,
     }
+}
+
+fn unwritten(err: &mut dyn Write, error: &io::Error) -> u8 {
+    let line = format!("{TOOL}: standard output: {error}\n");
+    let _ = written(err, line.as_bytes());
+    STREAM_FAILED
 }
 
 fn refused(reader: &Reader<'_>, message: String) -> Stop {
     match reader.refuse::<()>(message) {
         Parsed::Refused { code, text } => Stop::Refused(code, text),
-        Parsed::Run(()) | Parsed::Help(_) => Stop::Refused(2, String::new()),
+        Parsed::Run(()) | Parsed::Help(_) => unreachable!("Reader::refuse returns Parsed::Refused"),
     }
 }
 
@@ -194,8 +222,7 @@ fn run(
     err: &mut dyn Write,
 ) -> Result<u8, Stop> {
     let workers = match values.get("--workers") {
-        Some(given) => integer(&Text::from_os(given))
-            .map_err(|reason| refused(reader, format!("argument --workers: {reason}")))?,
+        Some(given) => integer(&Text::from_os(given)).expect("integer_check admits --workers"),
         None => Integer::from(8u64),
     };
     if workers < Integer::from(1u64) {
@@ -222,47 +249,63 @@ fn run(
         .map_err(|error| failed(&given, &error))?
         .into_os_string();
     let evidence = [b"Evidence: ", output.as_os_str().as_bytes(), b"\n"].concat();
-    written(out, &evidence).map_err(|_| Stop::Stream)?;
+    written(out, &evidence).map_err(Stop::Output)?;
     let mut record = heading(setting, err, &quint, &source)?;
     let mut results = Vec::new();
     let mut ended = None;
     for case in &selected {
-        match run_case(&loaded, case, &source, &output, &quint, &workers) {
-            End::Passed(result) => results.push(result),
-            end => {
-                ended = Some((case.fields().name.as_str(), end));
-                break;
+        let name = case.fields().name.as_str();
+        let (reason, exit) = match run_case(&loaded, case, &source, &output, &quint, &workers) {
+            End::Passed(result) => {
+                results.push(result);
+                continue;
             }
-        }
+            End::Stopped(code) => (
+                format!("{name}: the runner stopped on a signal (exit {code})"),
+                Ok(code),
+            ),
+            End::Incomplete(sentence) => (sentence, Ok(INCOMPLETE)),
+            End::Failed(sentence) => (sentence.clone(), Err(sentence)),
+        };
+        ended = Some((name, reason, exit));
+        break;
     }
     record.insert("results", Value::Array(results));
     record.insert("complete", Value::Bool(ended.is_none()));
-    record.insert("failure", ended.as_ref().map_or(Value::Null, failure));
+    let failure = ended.as_ref().map_or(Value::Null, |(name, reason, _)| {
+        let mut failure = Object::new();
+        failure.insert("case", Value::String(Text::from(*name)));
+        failure.insert("reason", Value::String(Text::from(reason.as_str())));
+        Value::Object(failure)
+    });
+    record.insert("failure", failure);
     let variable = |name: &str| {
         environ::get(setting.environ, name)
             .map_or(Value::Null, |value| Value::String(Text::from_os(value)))
     };
     let mut ci = Object::new();
-    for name in RUN_VARIABLES {
+    for name in CI_RUN {
         ci.insert(name, variable(name));
     }
     let mut host = Object::new();
-    host.insert(HOST_VARIABLE, variable(HOST_VARIABLE));
+    host.insert(HOST_RUN, variable(HOST_RUN));
     record.insert("ci", Value::Object(ci));
     record.insert("host", Value::Object(host));
     let path = output.join("results.json");
     let mut document = json::indented_in_order(&Value::Object(record));
     document.push('\n');
-    fs::write(&path, document).map_err(|error| failed(&path, &error))?;
+    let stored = fs::File::create(&path).and_then(|mut file| {
+        let wrote = file.write_all(document.as_bytes());
+        wrote.and(crate::fixtures::close(file))
+    });
+    stored.map_err(|error| failed(&path, &error))?;
     match ended {
-        None | Some((_, End::Passed(_))) => {
+        None => {
             let last = format!("All {} expected outcomes verified.\n", selected.len());
-            written(out, last.as_bytes()).map_err(|_| Stop::Stream)?;
+            written(out, last.as_bytes()).map_err(Stop::Output)?;
             Ok(0)
         }
-        Some((_, End::Stopped(code))) => Ok(code),
-        Some((_, End::Incomplete(_))) => Ok(INCOMPLETE),
-        Some((_, End::Failed(sentence))) => Err(Stop::Failed(Text::from(sentence))),
+        Some((_, _, exit)) => exit.map_err(|sentence| Stop::Failed(Text::from(sentence))),
     }
 }
 
@@ -311,7 +354,7 @@ fn heading(
     let mut record = Object::new();
     record.insert(
         "date",
-        Value::String(Text::from(isoformat(SystemTime::now())?)),
+        Value::String(Text::from(isoformat((setting.now)())?)),
     );
     record.insert("revision", Value::String(Text::from(revision).strip()));
     record.insert(
@@ -321,18 +364,6 @@ fn heading(
     record.insert("quint", Value::String(Text::from(version).strip()));
     record.insert("runtime", Value::String(Text::from(runtime)));
     Ok(record)
-}
-
-fn failure((name, end): &(&str, End)) -> Value {
-    let reason = match end {
-        End::Stopped(code) => format!("{name}: the runner stopped on a signal (exit {code})"),
-        End::Incomplete(sentence) | End::Failed(sentence) => sentence.clone(),
-        End::Passed(_) => String::new(),
-    };
-    let mut failure = Object::new();
-    failure.insert("case", Value::String(Text::from(*name)));
-    failure.insert("reason", Value::String(Text::from(reason)));
-    Value::Object(failure)
 }
 
 #[derive(Clone, Copy)]
@@ -369,11 +400,11 @@ fn probe(
     let output = match process::captured_from(&mut child, setting.bound, &unrecorded) {
         Ok(Ok(Some(output))) => output,
         Ok(Ok(None)) => {
-            let seconds = setting.bound.as_secs().to_string();
+            let seconds = setting.bound.as_secs_f64().to_string();
             let line = text!(program, " did not end within ", seconds, " seconds");
             return Err(Stop::Failed(line));
         }
-        Ok(Err(error)) => return Err(Stop::Failed(abandoned(child, &described, &error))),
+        Ok(Err(error)) => return Err(Stop::Failed(abandoned(&mut child, &described, &error))),
         Err(Interrupted(signal)) => {
             return Err(Stop::Failed(text!(described, " took signal ", signal)));
         }
@@ -401,8 +432,12 @@ fn probe(
     }
 }
 
-fn abandoned(mut child: Child, described: &Text, error: &io::Error) -> Text {
+fn abandoned(child: &mut Child, described: &Text, error: &io::Error) -> Text {
     let line = text!("the capture of ", described, " failed: ", error.to_string());
+    // ECHILD and ESRCH say the child is reaped, so its id may name another process.
+    if matches!(error.raw_os_error(), Some(libc::ECHILD | libc::ESRCH)) {
+        return line;
+    }
     let ended = match child.try_wait() {
         Ok(Some(_)) => Ok(()),
         Ok(None) => child.kill().and_then(|()| child.wait()).map(drop),
@@ -456,12 +491,18 @@ fn scratch(environ: &Environ) -> Result<PathBuf, Stop> {
     let working = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut tried = Vec::new();
     for directory in named.chain(fixed).chain([working]) {
-        let directory = if directory.is_relative() && directory != Path::new(".") {
-            std::env::current_dir().map_or(directory.clone(), |at| at.join(&directory))
-        } else {
+        let directory = if directory == Path::new(".") {
             directory
+        } else {
+            let joined = if directory.is_relative() {
+                std::env::current_dir().map_or(directory.clone(), |at| at.join(&directory))
+            } else {
+                directory
+            };
+            PathBuf::from(OsStr::from_bytes(&paths::normalize(
+                joined.as_os_str().as_bytes(),
+            )))
         };
-        let directory = pure(directory.as_os_str());
         match make_temp_dir(PREFIX, &directory) {
             Ok(made) => return Ok(made),
             Err(TempDirError::Create(_)) => {
@@ -500,10 +541,16 @@ fn isoformat(now: SystemTime) -> Result<String, Stop> {
         tm_zone: std::ptr::null(),
     };
     // SAFETY: `gmtime_r` reads the local `seconds` and writes the local `civil`, both of which outlive
-    // the call.
+    // the call; glibc's `gmtime_r` also reads `TZ` from the environment under its own lock.
     if unsafe { libc::gmtime_r(&raw const seconds, &raw mut civil) }.is_null() {
         return Err(unread());
     }
+    Ok(stamp(&civil, micro))
+}
+
+/// `stamp` writes `civil` and `micro` as `isoformat()` writes a UTC reading, with a leap second's
+/// `tm_sec` of 60 as 59.
+fn stamp(civil: &libc::tm, micro: i128) -> String {
     let year = i64::from(civil.tm_year) + 1900;
     let mut stamp = format!(
         "{year:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
@@ -511,11 +558,11 @@ fn isoformat(now: SystemTime) -> Result<String, Stop> {
         civil.tm_mday,
         civil.tm_hour,
         civil.tm_min,
-        civil.tm_sec
+        civil.tm_sec.min(59)
     );
     if micro != 0 {
         stamp.push_str(&format!(".{micro:06}"));
     }
     stamp.push_str("+00:00");
-    Ok(stamp)
+    stamp
 }
