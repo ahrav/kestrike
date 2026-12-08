@@ -390,20 +390,24 @@ impl fmt::Display for Entry<'_> {
     }
 }
 
-fn member_of<'a>(row: &'a Value, key: &str) -> Result<&'a Value, Error> {
+pub(super) fn member_of<'a>(row: &'a Value, key: &str) -> Result<&'a Value, Error> {
     match row {
         Value::Object(row) => member(row, key, "the row"),
         other => Err(unreadable("the row", Some(other))),
     }
 }
 
-fn member<'a>(object: &'a Object, key: &str, owner: impl fmt::Display) -> Result<&'a Value, Error> {
+pub(super) fn member<'a>(
+    object: &'a Object,
+    key: &str,
+    owner: impl fmt::Display,
+) -> Result<&'a Value, Error> {
     object
         .get(key)
         .ok_or_else(|| unreadable(&format!("`{key}` of {owner}"), None))
 }
 
-fn unreadable(what: &str, found: Option<&Value>) -> Error {
+pub(super) fn unreadable(what: &str, found: Option<&Value>) -> Error {
     Error::Fault(match found {
         None => text!("the judge cannot read ", what, ": it is absent"),
         Some(value) => text!(

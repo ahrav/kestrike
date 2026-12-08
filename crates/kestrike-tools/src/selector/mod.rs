@@ -3,29 +3,41 @@
 //! the fleet catalog's run lines disagree with their row. It returns the ignore registry's rows by key,
 //! the policy gaps of its `flaky-quarantine` rows on a given [`Day`], and the judgment of an `--ignored`
 //! listing's tests against the rows, or an error: a refusal with its code and reason, or a fault with
-//! its sentence. `Pattern` compiles a test inventory row's pattern and searches one output line with it.
+//! its sentence. [`Pattern`] compiles a test inventory row's pattern and searches one output line with
+//! it.
 //!
 //! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
 //! [`load_inventory`] reads the inventory's, the registry's and the catalog's files through [`read`].
 //! Each other function computes its result from its arguments alone.
 
+mod check;
+mod command;
 mod day;
+mod documents;
 mod fleet_scenarios;
 mod input;
 mod inventory;
+mod judges;
 mod lane;
 mod listing;
 mod pattern;
 mod registry;
 mod report;
+mod rows;
+mod samples;
 mod summaries;
 
+pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
 pub use fleet_scenarios::judge_fleet_scenarios;
-pub use input::{READ_BYTES, read};
+pub use input::{READ_BYTES, read, read_stream};
 pub use inventory::{
     FLEET_JUDGE_IDS, FUZZ_TARGETS, ISA_ARCHES, TEST_KINDS, check_inventory, cited_tests, declare,
     load_inventory,
+};
+pub use judges::{
+    MIRI_SELECTIONS, SCOPED, check_scoped_filter, judge_asan, judge_loom, judge_miri,
+    judge_ordinary, judge_qualified, judge_run, judge_scoped, judge_sweep, loom_summaries,
 };
 pub use lane::{members_of, selection_of, unbuilt};
 pub use listing::parse_listing;
@@ -40,7 +52,16 @@ pub use registry::{
 pub use report::{
     CREDITED, Identities, Identity, Listing, Reported, ZERO_SELECTION, count, identity_of,
 };
+pub use rows::{
+    FLEET_CYCLE_RECONCILERS, FLEET_CYCLE_ROUNDS, FLEET_CYCLE_ZONES, FLEET_JUDGES,
+    FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
+    libtest_lane, test_outputs,
+};
 pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
     parse_summaries, target_of,
 };
+
+#[cfg(test)]
+#[path = "lane_build_tests.rs"]
+mod lane_build_tests;

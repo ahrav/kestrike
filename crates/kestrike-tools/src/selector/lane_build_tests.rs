@@ -1,0 +1,1240 @@
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::classes::{SPACE, compiled};
+use crate::control_text::{cfg_formula, cfg_truth, module_scopes};
+use crate::json::Value;
+use crate::paths::tests::Scratch;
+use crate::rust_text::{Lexeme, lexemes};
+use crate::selector::command::load_declared;
+use crate::selector::{custom_harnesses, serve};
+use crate::text::Text;
+
+const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
+
+/// The cfg options the workspace lane's test build sets or leaves unset on a 64-bit Linux host of either
+/// architecture. The dev profile enables `debug_assertions`; `miri` and `loom` are false.
+const LANE_OPTIONS: [(&str, bool); 4] = [
+    ("test", true),
+    ("debug_assertions", true),
+    ("miri", false),
+    ("loom", false),
+];
+
+/// Both lane architectures share these key-value `cfg` settings.
+const LANE_VALUES: [(&str, &[&str]); 3] = [
+    ("target_os", &["linux"]),
+    ("target_pointer_width", &["64"]),
+    ("target_has_atomic", &["8", "16", "32", "64", "ptr"]),
+];
+
+/// `lane_values` adds these architecture-specific values to `LANE_VALUES`.
+const LANE_ARCH_VALUES: [(&str, &str, &[&str]); 1] = [("aarch64", "target_has_atomic", &["128"])];
+
+#[derive(Debug, PartialEq, Eq)]
+enum Fault {
+    Value(String),
+    Lookup(String),
+}
+
+fn lane_values(name: &str, arch: &str) -> BTreeSet<&'static str> {
+    let mut values: BTreeSet<&str> = LANE_VALUES
+        .iter()
+        .filter(|(held, _)| *held == name)
+        .flat_map(|(_, values)| values.iter().copied())
+        .collect();
+    for (at, held, more) in LANE_ARCH_VALUES {
+        if at == arch && held == name {
+            values.extend(more.iter().copied());
+        }
+    }
+    values
+}
+
+fn cfg_holds(predicate: &str, arch: &str) -> Result<bool, Fault> {
+    let formula = cfg_formula(predicate).map_err(|refusal| Fault::Value(refusal.to_string()))?;
+    cfg_truth(&formula, |name, value| match value {
+        None => LANE_OPTIONS
+            .iter()
+            .find(|(held, _)| *held == name)
+            .map(|(_, set)| *set)
+            .ok_or_else(|| Fault::Value(unvalued(predicate, name))),
+        Some(value) if name == "target_arch" => Ok(value == arch),
+        Some(value) if LANE_VALUES.iter().any(|(held, _)| *held == name) => {
+            Ok(lane_values(name, arch).contains(value))
+        }
+        Some(_) => Err(Fault::Value(unvalued(predicate, name))),
+    })
+}
+
+fn unvalued(predicate: &str, name: &str) -> String {
+    format!("cfg({predicate}) names {name}, which the workspace lane's build declares no value for")
+}
+
+static CFG_ATTRIBUTE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#!?\[{SPACE}*cfg{SPACE}*\(")));
+static CFG_CALL: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(?:\A|[^\p{{L}}\p{{N}}_])cfg{SPACE}*\(")));
+
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `attributes_hold` evaluates each `cfg` attribute of `attributes` on a host of `arch`; another
+/// attribute that names `target_arch` or applies a `cfg`, as a `cfg_attr` can, is a fault, since its
+/// condition falls outside direct `cfg` evaluation.
+fn attributes_hold(attributes: &str, arch: &str) -> Result<bool, Fault> {
+    let (mut held, mut rest, mut at) = (true, String::new(), 0);
+    for opened in CFG_ATTRIBUTE.find_iter(attributes) {
+        let bytes = attributes.as_bytes();
+        let (mut depth, mut end) = (1, opened.end());
+        while depth > 0 && end < bytes.len() {
+            depth += match bytes[end] {
+                b'(' => 1,
+                b')' => -1,
+                _ => 0,
+            };
+            end += 1;
+        }
+        let inside = &attributes[opened.end()..end.saturating_sub(1).max(opened.end())];
+        held = cfg_holds(inside, arch)? && held;
+        rest.push_str(&attributes[at..opened.start()]);
+        at = end;
+    }
+    rest.push_str(&attributes[at.min(attributes.len())..]);
+    if rest.contains("target_arch") {
+        return Err(Fault::Value(format!(
+            "an attribute that is no cfg names target_arch: {}",
+            words(attributes)
+        )));
+    }
+    if CFG_CALL.is_match(&rest) {
+        return Err(Fault::Value(format!(
+            "an attribute that is no cfg applies one: {}",
+            words(attributes)
+        )));
+    }
+    Ok(held)
+}
+
+fn views(source: &str) -> (String, String) {
+    let (mut code, mut masked, mut start) = (String::new(), String::new(), 0);
+    for (kind, begin, end) in lexemes(source) {
+        let span = &source[begin..end];
+        code.push_str(&source[start..begin]);
+        masked.push_str(&source[start..begin]);
+        if matches!(kind, Lexeme::Comment | Lexeme::Unclosed) {
+            code.push_str(&crate::rust_text::blank(span));
+            masked.push_str(&crate::rust_text::blank(span));
+        } else {
+            code.push_str(span);
+            let first = span.chars().next().map_or(0, char::len_utf8);
+            masked.push_str(&span[..first]);
+            masked.push_str(&crate::rust_text::blank(&span[first..]));
+        }
+        start = end;
+    }
+    code.push_str(&source[start..]);
+    masked.push_str(&source[start..]);
+    (code, masked)
+}
+
+fn outside_blocks(masked: &str, at: usize) -> bool {
+    masked[..at].matches('{').count() == masked[..at].matches('}').count()
+}
+
+/// `closing` returns the offset past the brace that closes the one at `opened`, or `None`.
+fn closing(masked: &str, opened: usize) -> Option<usize> {
+    let mut depth = 0_i64;
+    for (at, c) in masked[opened..].char_indices() {
+        depth += match c {
+            '{' => 1,
+            '}' => -1,
+            _ => continue,
+        };
+        if depth == 0 {
+            return Some(opened + at + 1);
+        }
+    }
+    None
+}
+
+const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]";
+
+static MODULE_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?m)^[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*(?:pub(?:\([^)]*\))?{SPACE}+)?mod{SPACE}+[\p{{L}}\p{{N}}_]+{SPACE}*\{{"
+    ))
+});
+static PATH_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(?:r#*)?"([^"]+)"#*{SPACE}*\]"##
+    ))
+});
+static NEVER_COMPILED: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*any{SPACE}*\({SPACE}*\){SPACE}*\){SPACE}*\]"
+    ))
+});
+static UNBUILT: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*(?:any{SPACE}*\({SPACE}*\)|false){SPACE}*\){SPACE}*\]"
+    ))
+});
+static PATH_WORD: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?:\A|[^\p{L}\p{N}_])path(?:\z|[^\p{L}\p{N}_])"));
+static ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?m)^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*)[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:(?:async{SPACE}+)?(fn)|(mod)){SPACE}+((?:r#)?[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f\s\u{{200e}}\u{{200f}}]+)"
+    ))
+});
+static INNER_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?m)^[ \t]*({})",
+        ATTRIBUTE.replacen('#', "#!", 1)
+    ))
+});
+static TEST_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^[ \t]*#\[test\]"));
+
+fn module_spans(text: &str) -> Vec<(usize, usize)> {
+    let code = crate::rust_text::code(text);
+    MODULE_HEADER
+        .find_iter(&code)
+        .filter_map(|found| closing(&code, found.end() - 1).map(|end| (found.start(), end)))
+        .collect()
+}
+
+enum Declared {
+    Unreadable,
+    Inline(usize, usize, Option<String>),
+    File(Option<String>),
+}
+
+fn declarations(text: &str, name: &str) -> Vec<Declared> {
+    let code = crate::rust_text::code(text);
+    let header = compiled(&format!(
+        r"(?m)^[ \t]*((?:#\[(?:[^\[\]]|\[[^\[\]]*\])*\]{SPACE}*)*)(?:pub(?:\([^)]*\))?{SPACE}+)?mod{SPACE}+{}{SPACE}*(;|\{{)",
+        regex::escape(name)
+    ));
+    let modules = module_spans(text);
+    let mut found = Vec::new();
+    for declared in header.captures_iter(&code) {
+        let whole = declared.get(0).expect("a match");
+        if modules
+            .iter()
+            .any(|&(opened, closed)| opened < whole.start() && whole.start() < closed)
+        {
+            continue;
+        }
+        let span = declared.get(1).expect("the attributes");
+        if NEVER_COMPILED.is_match(span.as_str()) {
+            continue;
+        }
+        let attributes = &text[span.start()..span.end()];
+        let path = PATH_ATTRIBUTE
+            .captures_iter(attributes)
+            .find(|found| {
+                code.as_bytes()[span.start() + found.get(0).expect("a match").start()] == b'#'
+            })
+            .map(|found| found[1].to_owned());
+        if path.is_none() && PATH_WORD.is_match(span.as_str()) {
+            found.push(Declared::Unreadable);
+            continue;
+        }
+        if &declared[2] == "{" {
+            let opened = whole.end() - 1;
+            let Some(&(_, closed)) = modules
+                .iter()
+                .find(|&&(start, end)| start <= opened && opened < end)
+            else {
+                continue;
+            };
+            found.push(Declared::Inline(opened, closed, path));
+        } else {
+            found.push(Declared::File(path));
+        }
+    }
+    found
+}
+
+fn read_rust(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    Some(
+        text.strip_prefix('\u{feff}')
+            .unwrap_or(&text)
+            .replace("\r\n", "\n"),
+    )
+}
+
+fn module_texts(
+    text: &str,
+    directory: &Path,
+    names: &[&str],
+    file_dir: &Path,
+    inline: bool,
+) -> Vec<(String, usize)> {
+    let Some((first, rest)) = names.split_first() else {
+        return vec![(text.to_owned(), 0)];
+    };
+    let mut found = Vec::new();
+    for declared in declarations(text, first) {
+        let base = if inline { directory } else { file_dir };
+        match declared {
+            Declared::Unreadable => found.push((String::new(), 0)),
+            Declared::Inline(opened, closed, path) => {
+                let child = path.map_or_else(|| directory.join(first), |path| base.join(path));
+                found.extend(module_texts(
+                    &text[opened + 1..closed - 1],
+                    &child,
+                    rest,
+                    file_dir,
+                    true,
+                ));
+            }
+            Declared::File(Some(path)) => {
+                let target = base.join(path);
+                if let Some(source) = target.is_file().then(|| read_rust(&target)).flatten() {
+                    let parent = target.parent().expect("a file has a parent").to_path_buf();
+                    found.extend(module_texts(&source, &parent, rest, &parent, false));
+                }
+            }
+            Declared::File(None) => {
+                let flat = directory.join(format!("{first}.rs"));
+                let nested = directory.join(first).join("mod.rs");
+                let Some(file) = [flat, nested].into_iter().find(|file| file.is_file()) else {
+                    continue;
+                };
+                if let Some(source) = read_rust(&file) {
+                    let parent = file.parent().expect("a file has a parent").to_path_buf();
+                    found.extend(module_texts(
+                        &source,
+                        &directory.join(first),
+                        rest,
+                        &parent,
+                        false,
+                    ));
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return vec![(text.to_owned(), names.len())];
+    }
+    found
+}
+
+struct View {
+    code: String,
+    masked: String,
+    inner: Vec<String>,
+    items: Vec<Item>,
+}
+
+type ScopeKey = (u64, PathBuf, String);
+
+thread_local! {
+    /// Each test thread's resolved scopes, keyed by a hash of the crate root's text, its directory and
+    /// the module path, since one root's lookups resolve the same path once per test below it.
+    static SCOPES: RefCell<HashMap<ScopeKey, Rc<View>>> = RefCell::new(HashMap::new());
+}
+
+fn scope_views(root: &str, directory: &Path, names: &[&str]) -> Result<Rc<View>, Fault> {
+    let mut hasher = DefaultHasher::new();
+    root.hash(&mut hasher);
+    let key = (hasher.finish(), directory.to_path_buf(), names.join("::"));
+    if let Some(view) = SCOPES.with(|scopes| scopes.borrow().get(&key).cloned()) {
+        return Ok(view);
+    }
+    let view = Rc::new(resolved_scope(root, directory, names)?);
+    SCOPES.with(|scopes| scopes.borrow_mut().insert(key, Rc::clone(&view)));
+    Ok(view)
+}
+
+fn resolved_scope(root: &str, directory: &Path, names: &[&str]) -> Result<View, Fault> {
+    let scopes: BTreeSet<String> = module_texts(root, directory, names, directory, false)
+        .into_iter()
+        .filter(|(_, left)| *left == 0)
+        .map(|(text, _)| text)
+        .collect();
+    if scopes.len() != 1 {
+        let shown = Text::from(names.join("::")).repr();
+        return Err(Fault::Lookup(format!(
+            "the module path {shown} resolves to {} module scopes",
+            scopes.len()
+        )));
+    }
+    let (code, masked) = views(scopes.first().expect("one scope"));
+    let inner = INNER_ATTRIBUTE
+        .captures_iter(&masked)
+        .filter(|found| outside_blocks(&masked, found.get(0).expect("a match").start()))
+        .map(|found| {
+            let span = found.get(1).expect("the attribute");
+            code[span.start()..span.end()].to_owned()
+        })
+        .collect();
+    let items = items(&masked);
+    Ok(View {
+        code,
+        masked,
+        inner,
+        items,
+    })
+}
+
+struct Item {
+    kind: &'static str,
+    name: String,
+    start: usize,
+    attributes: (usize, usize),
+}
+
+fn items(masked: &str) -> Vec<Item> {
+    ITEM.captures_iter(masked)
+        .map(|found| {
+            let attributes = found.get(1).expect("the attributes");
+            Item {
+                kind: if found.get(2).is_some() { "fn" } else { "mod" },
+                name: found[4].to_owned(),
+                start: found.get(0).expect("a match").start(),
+                attributes: (attributes.start(), attributes.end()),
+            }
+        })
+        .collect()
+}
+
+static UNBUILT_INNER: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\A{SPACE}*#!\[{SPACE}*cfg{SPACE}*\({SPACE}*(?:any{SPACE}*\({SPACE}*\)|false){SPACE}*\){SPACE}*\]"
+    ))
+});
+
+fn declared(view: &View, kind: &str, name: &str) -> Vec<String> {
+    if UNBUILT_INNER.is_match(&view.masked) {
+        return Vec::new();
+    }
+    view.items
+        .iter()
+        .filter(|item| {
+            item.kind == kind && item.name == name && outside_blocks(&view.masked, item.start)
+        })
+        .filter(|item| !UNBUILT.is_match(&view.masked[item.attributes.0..item.attributes.1]))
+        .map(|item| view.code[item.attributes.0..item.attributes.1].to_owned())
+        .collect()
+}
+
+fn all_hold(attributes: &[String], arch: &str) -> Result<bool, Fault> {
+    let mut held = true;
+    for attribute in attributes {
+        held = attributes_hold(attribute, arch)? && held;
+    }
+    Ok(held)
+}
+
+/// `lane_compiles` tells whether the workspace lane's build on `arch` compiles the fn the test ID `test`
+/// names from `root`, or with `module` the module the path names: every `cfg` on the way holds, the inner
+/// attributes of each scope and the outer attributes of one declaration of each step.
+fn lane_compiles(
+    root: &str,
+    directory: &Path,
+    test: &str,
+    arch: &str,
+    module: bool,
+) -> Result<bool, Fault> {
+    let names: Vec<&str> = test.split("::").collect();
+    for depth in 0..names.len() + usize::from(module) {
+        let view = scope_views(root, directory, &names[..depth])?;
+        if !all_hold(&view.inner, arch)? {
+            return Ok(false);
+        }
+        if depth == names.len() {
+            break;
+        }
+        let kind = if module || depth < names.len() - 1 {
+            "mod"
+        } else {
+            "fn"
+        };
+        let found = declared(&view, kind, names[depth]);
+        if found.is_empty() {
+            let place = if depth == 0 {
+                "the crate root".to_owned()
+            } else {
+                names[..depth].join("::")
+            };
+            return Err(Fault::Lookup(format!(
+                "{place} declares no {kind} {} for {test}",
+                names[depth]
+            )));
+        }
+        let mut any = false;
+        for attributes in &found {
+            any = attributes_hold(attributes, arch)? || any;
+        }
+        if !any {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `lane_witness` returns the first `#[test]` fn at or below `module`, the module's scope first and then
+/// the scopes below it, for which `lane_compiles` returns `Ok(true)`; it skips a scope where
+/// `scope_views` returns an error and a test where `lane_compiles` does.
+fn lane_witness(root: &str, directory: &Path, module: &str, arch: &str) -> Option<String> {
+    let mut pending: Vec<Vec<String>> = vec![module.split("::").map(str::to_owned).collect()];
+    let mut at = 0;
+    while at < pending.len() {
+        let path = pending[at].clone();
+        at += 1;
+        let names: Vec<&str> = path.iter().map(String::as_str).collect();
+        let Ok(view) = scope_views(root, directory, &names) else {
+            continue;
+        };
+        let mut seen: Vec<(&str, String)> = Vec::new();
+        for item in items(&view.masked) {
+            if !seen
+                .iter()
+                .any(|(kind, name)| *kind == item.kind && *name == item.name)
+            {
+                seen.push((item.kind, item.name.clone()));
+            }
+        }
+        for (kind, name) in seen {
+            if kind == "mod" {
+                let mut below = path.clone();
+                below.push(name);
+                pending.push(below);
+                continue;
+            }
+            let direct = declared(&view, kind, &name);
+            if direct
+                .iter()
+                .any(|attributes| TEST_ATTRIBUTE.is_match(attributes))
+            {
+                let test = format!("{}::{name}", path.join("::"));
+                if lane_compiles(root, directory, &test, arch, false) == Ok(true) {
+                    return Some(test);
+                }
+            }
+        }
+    }
+    None
+}
+
+use super::check::{at, names as listed_names};
+
+/// `lane_listing` returns the runnable names the workspace lane lists on `arch` as far as `required`
+/// goes: each required control the build compiles, then each witness `lane_witness` finds for a required
+/// module, then for each module declared unbuilt for `arch` that the build still compiles, its witness,
+/// each name once.
+fn lane_listing(
+    root: &str,
+    directory: &Path,
+    required: &Value,
+    arch: &str,
+) -> Result<Vec<String>, Fault> {
+    let mut names = Vec::new();
+    for test in listed_names(required, &["tests"]) {
+        if lane_compiles(root, directory, &test, arch, false)? {
+            names.push(test);
+        }
+    }
+    for module in listed_names(required, &["modules"]) {
+        names.extend(lane_witness(root, directory, &module, arch));
+    }
+    for module in listed_names(required, &["unbuilt", arch]) {
+        if lane_compiles(root, directory, &module, arch, true)? {
+            let Some(witness) = lane_witness(root, directory, &module, arch) else {
+                return Err(Fault::Value(format!(
+                    "the build for {arch} compiles the module {module}, declared unbuilt for it, and the reader finds no test under it"
+                )));
+            };
+            names.push(witness);
+        }
+    }
+    let mut once = Vec::new();
+    for name in names {
+        if !once.contains(&name) {
+            once.push(name);
+        }
+    }
+    Ok(once)
+}
+
+fn lane_ignores(
+    root: &str,
+    directory: &Path,
+    ignored: &[String],
+    arch: &str,
+) -> Result<Vec<String>, Fault> {
+    let mut names = Vec::new();
+    for name in ignored {
+        if lane_compiles(root, directory, name, arch, false)? {
+            names.push(name.clone());
+        }
+    }
+    Ok(names)
+}
+
+static INCLUDE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
+
+/// `crate_root` returns the text of `src/lib.rs` with each `INCLUDE` match that names a readable sibling
+/// and stands in code spliced to that sibling's text.
+fn crate_root(source: &Path) -> String {
+    let text = read_rust(&source.join("lib.rs")).expect("the library root reads");
+    let code = crate::rust_text::code(&text);
+    let mut spliced = String::new();
+    let mut kept = 0;
+    for found in INCLUDE.captures_iter(&text) {
+        let whole = found.get(0).expect("a match");
+        if code.as_bytes()[whole.end() - 1] != b';' {
+            continue;
+        }
+        let Some(sibling) = read_rust(&source.join(&found[1])) else {
+            continue;
+        };
+        spliced.push_str(&text[kept..whole.start()]);
+        spliced.push_str(&sibling);
+        kept = whole.end();
+    }
+    spliced.push_str(&text[kept..]);
+    spliced
+}
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+static TREE_TARGET: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r#"(?m)^name = "(\w+)"\npath = "src/\w+\.rs"$"#));
+
+struct Root {
+    krate: String,
+    target: String,
+    text: String,
+    directory: PathBuf,
+    header: String,
+}
+
+/// `libtest_roots` returns each ordinary target that requires witnesses and runs libtest: the crate's
+/// library, a `[[test]]` target whose root is a file of the library's sources, both read from the
+/// library's root, or the integration test `tests/<target>.rs`.
+fn libtest_roots(declared: &Value) -> Vec<Root> {
+    let mut roots = Vec::new();
+    let Some(Value::Object(crates)) = at(declared, &["ordinary"]) else {
+        panic!("the inventory holds its ordinary crates");
+    };
+    for (krate, entry) in crates.iter() {
+        let krate = krate.to_str().expect("UTF-8").to_owned();
+        let custom =
+            custom_harnesses(&top(), &Text::from(krate.as_str())).expect("the manifest reads");
+        let package = top().join("crates").join(&krate);
+        let manifest = fs::read_to_string(package.join("Cargo.toml")).expect("the manifest reads");
+        let trees: Vec<String> = TREE_TARGET
+            .captures_iter(&manifest)
+            .map(|found| found[1].to_owned())
+            .collect();
+        let Some(Value::Object(required)) = at(entry, &["required"]) else {
+            continue;
+        };
+        for (target, _) in required.iter() {
+            let target = target.to_str().expect("UTF-8").to_owned();
+            if custom.contains(&Text::from(target.as_str())) {
+                continue;
+            }
+            let root = if target == krate.replace('-', "_") || trees.contains(&target) {
+                let source = if target == krate.replace('-', "_") {
+                    "unittests src/lib.rs".to_owned()
+                } else {
+                    format!("src/{target}.rs")
+                };
+                (
+                    crate_root(&package.join("src")),
+                    package.join("src"),
+                    source,
+                )
+            } else {
+                let path = package.join("tests").join(format!("{target}.rs"));
+                (
+                    read_rust(&path).expect("the target's root reads"),
+                    package.join("tests"),
+                    format!("tests/{target}.rs"),
+                )
+            };
+            let header = format!(
+                "     Running {} (target/debug/deps/{target}-0123abcd)",
+                root.2
+            );
+            roots.push(Root {
+                krate: krate.clone(),
+                target,
+                text: root.0,
+                directory: root.1,
+                header,
+            });
+        }
+    }
+    roots
+}
+
+fn listing(names: &[String], header: &str) -> String {
+    let mut text = format!("{header}\n");
+    text.extend(names.iter().map(|name| format!("{name}: test\n")));
+    let plural = if names.len() == 1 { "" } else { "s" };
+    text.push_str(&format!("\n{} test{plural}, 0 benchmarks\n", names.len()));
+    text
+}
+
+fn judged(
+    scratch: &Scratch,
+    root: &Root,
+    names: &[String],
+    ignored: &[String],
+    arch: Option<&str>,
+) -> (u8, Value) {
+    let (list, ignores) = (scratch.0.join("list.txt"), scratch.0.join("ignored.txt"));
+    let all: Vec<String> = names.iter().chain(ignored).cloned().collect();
+    fs::write(&list, listing(&all, &root.header)).expect("the listing is written");
+    fs::write(&ignores, listing(ignored, &root.header)).expect("the listing is written");
+    let mut args: Vec<OsString> = [
+        "listing",
+        "--cfg",
+        "ordinary",
+        "--crate",
+        &root.krate,
+        "--target",
+        &root.target,
+    ]
+    .map(OsString::from)
+    .to_vec();
+    if let Some(arch) = arch {
+        args.extend([OsString::from("--arch"), OsString::from(arch)]);
+    }
+    args.extend([
+        OsString::from("--list"),
+        list.into_os_string(),
+        OsString::from("--ignored"),
+        ignores.into_os_string(),
+    ]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = serve(&top(), &args, &mut out, &mut err);
+    let report = crate::json::parse(String::from_utf8(out).expect("UTF-8").trim_end())
+        .expect("the report is JSON");
+    (code, report)
+}
+
+fn reason(report: &Value) -> String {
+    match at(report, &["reason"]) {
+        Some(Value::String(reason)) => reason.to_string(),
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn each_lane_architecture_lists_every_required_control() {
+    let (declared, _) = load_declared(&top()).expect("the checkout's inventory loads");
+    let scratch = Scratch::new("selector-lane-build");
+    for arch in ARCHES {
+        for root in libtest_roots(&declared) {
+            let entry = at(&declared, &["ordinary", &root.krate]).expect("the crate");
+            let required = at(entry, &["required", &root.target]).expect("the witnesses");
+            let ignored = listed_names(entry, &["ignored", &root.target]);
+            let names = lane_listing(&root.text, &root.directory, required, arch)
+                .expect("the listing reads");
+            let ignores = lane_ignores(&root.text, &root.directory, &ignored, arch)
+                .expect("the ignores read");
+            let (code, report) = judged(&scratch, &root, &names, &ignores, Some(arch));
+            assert_eq!(
+                code,
+                0,
+                "a listing of {} on {arch}: {}",
+                root.target,
+                reason(&report)
+            );
+            let controls = listed_names(required, &["tests"]);
+            if let Some(control) = names.iter().find(|name| controls.contains(name)) {
+                let renamed: Vec<String> = names
+                    .iter()
+                    .map(|name| {
+                        if name == control {
+                            format!("{name}_renamed")
+                        } else {
+                            name.clone()
+                        }
+                    })
+                    .collect();
+                let (code, report) = judged(&scratch, &root, &renamed, &ignores, Some(arch));
+                let wanted = format!("{} omits required controls ['{control}']", root.target);
+                assert_eq!((code, reason(&report)), (1, wanted));
+            }
+            if at(required, &["unbuilt", arch]).is_none() {
+                let (code, report) = judged(&scratch, &root, &names, &ignores, None);
+                assert_eq!(
+                    code,
+                    0,
+                    "a lane's listing of {} on {arch}: {}",
+                    root.target,
+                    reason(&report)
+                );
+            }
+        }
+    }
+}
+
+fn write_all(scratch: &Scratch, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let path = scratch.0.join(name);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::write(path, text).expect("the file is written");
+    }
+}
+
+fn on_both(root: &str, directory: &Path, test: &str, module: bool) -> (bool, bool) {
+    let at = |arch| {
+        lane_compiles(root, directory, test, arch, module)
+            .unwrap_or_else(|fault| panic!("{test}: {fault:?}"))
+    };
+    (at("x86_64"), at("aarch64"))
+}
+
+const CFG_ROOT: &str = concat!(
+    "#[cfg(all(test, target_os = \"linux\", any(miri, not(target_arch = \"aarch64\"))))]\nmod scripted;\n",
+    "mod inner;\n",
+    "#[cfg(all(test, target_arch = \"x86_64\"))]\nmod twice;\n#[cfg(all(test, target_arch = \"aarch64\"))]\nmod twice;\n",
+    "mod ghost;\n#[path = \"scripted.rs\"]\nmod split;\n#[path = \"inner.rs\"]\nmod split;\n",
+    "#[cfg(test)]\nmod tests {\n",
+    "    #[cfg(target_arch = \"aarch64\")]\n    #[test]\n    fn gated() {}\n",
+    "    #[test]\n    fn free() {}\n",
+    "    #[cfg(target_arch = \"aarch64\")]\n    #[cfg(test)]\n    #[test]\n    fn gated_first() {}\n",
+    "    mod deeper {\n        #![cfg(target_arch = \"x86_64\")]\n\n        #[test]\n        fn held() {}\n    }\n",
+    "    #[cfg_attr(target_arch = \"aarch64\", ignore = \"x\")]\n    #[test]\n    fn ignored_on_one() {}\n",
+    "    #[cfg(feature = \"wide\")]\n    #[test]\n    fn featured() {}\n",
+    "    #[cfg_attr(test, cfg(any()))]\n    #[test]\n    fn wrapped() {}\n",
+    "    #[cfg_attr(test, allow(dead_code))]\n    #[test]\n    fn allowed() {}\n",
+    "}\n",
+);
+
+#[test]
+fn a_cfg_on_the_way_to_a_control_keeps_it_from_the_architecture_it_excludes() {
+    let scratch = Scratch::new("selector-lane-cfg");
+    write_all(
+        &scratch,
+        &[
+            ("scripted.rs", "#[test]\nfn held() {}\n"),
+            (
+                "inner.rs",
+                "#![cfg(not(target_arch = \"x86_64\"))]\n\n#[test]\nfn held() {}\n",
+            ),
+            ("twice.rs", "#[test]\nfn held() {}\n"),
+        ],
+    );
+    let directory = &scratch.0;
+    for (test, expected) in [
+        ("scripted::held", (true, false)),
+        ("inner::held", (false, true)),
+        ("twice::held", (true, true)),
+        ("tests::gated", (false, true)),
+        ("tests::free", (true, true)),
+        ("tests::deeper::held", (true, false)),
+        ("tests::gated_first", (false, true)),
+        ("tests::allowed", (true, true)),
+    ] {
+        assert_eq!(
+            on_both(CFG_ROOT, directory, test, false),
+            expected,
+            "{test}"
+        );
+    }
+    for (module, expected) in [
+        ("scripted", (true, false)),
+        ("inner", (false, true)),
+        ("tests::deeper", (true, false)),
+        ("tests", (true, true)),
+    ] {
+        assert_eq!(
+            on_both(CFG_ROOT, directory, module, true),
+            expected,
+            "{module}"
+        );
+    }
+    let gated = format!("#![cfg(target_arch = \"aarch64\")]\n{CFG_ROOT}");
+    assert_eq!(
+        on_both(&gated, directory, "tests::free", false),
+        (false, true)
+    );
+    for (test, fault) in [
+        (
+            "tests::ignored_on_one",
+            Fault::Value("an attribute that is no cfg names target_arch".into()),
+        ),
+        (
+            "tests::featured",
+            Fault::Value(
+                "names feature, which the workspace lane's build declares no value for".into(),
+            ),
+        ),
+        (
+            "tests::wrapped",
+            Fault::Value("an attribute that is no cfg applies one".into()),
+        ),
+        (
+            "tests::absent",
+            Fault::Lookup("tests declares no fn absent".into()),
+        ),
+        (
+            "absent::held",
+            Fault::Lookup("the crate root declares no mod absent".into()),
+        ),
+        (
+            "ghost::held",
+            Fault::Lookup("the module path 'ghost' resolves to 0 module scopes".into()),
+        ),
+        (
+            "split::held",
+            Fault::Lookup("the module path 'split' resolves to 2 module scopes".into()),
+        ),
+    ] {
+        let found = lane_compiles(CFG_ROOT, directory, test, "aarch64", false).expect_err(test);
+        match (&found, &fault) {
+            (Fault::Value(found), Fault::Value(words))
+            | (Fault::Lookup(found), Fault::Lookup(words)) => {
+                assert!(found.contains(words.as_str()), "{test}: {found}");
+            }
+            _ => panic!("{test}: {found:?} is not {fault:?}"),
+        }
+    }
+}
+
+const WITNESS_ROOT: &str = concat!(
+    "mod outer;\n",
+    "#[cfg(test)]\nmod hollow {\n",
+    "    #[cfg(target_arch = \"x86_64\")]\n    #[test]\n    fn only_x86() {}\n",
+    "    fn helper() {}\n",
+    "}\n",
+    "#[cfg(test)]\nmod mixed {\n",
+    "    #[cfg(feature = \"wide\")]\n    #[test]\n    fn featured() {}\n",
+    "    #[test]\n    fn plain() {}\n",
+    "}\n",
+    "mod bare {\n    fn helper() {}\n    mod deeper {\n        fn helper() {}\n    }\n}\n",
+    "#[cfg(not(target_arch = \"aarch64\"))]\nmod gone {\n    #[test]\n    fn held() {}\n}\n",
+    "mod ghost;\n",
+    "mod above {\n    mod ghost;\n    mod below {\n        #[test]\n        fn held() {}\n    }\n}\n",
+    "mod spare {\n    #[cfg(any())]\n    #[test]\n    fn never() {}\n    #[cfg(any())]\n    mod never {}\n",
+    "    #[test]\n    fn compiled() {}\n}\n",
+    "mod void {\n    #[cfg(any())]\n    mod never {\n        #[test]\n        fn held() {}\n    }\n}\n",
+    "mod included {\n    include!(\"cases.rs\");\n}\n",
+);
+
+fn required(modules: &[&str], tests: &[&str], unbuilt: &[&str]) -> Value {
+    let list = |names: &[&str]| {
+        Value::Array(
+            names
+                .iter()
+                .map(|name| Value::String(Text::from(*name)))
+                .collect(),
+        )
+    };
+    let mut object = crate::json::Object::new();
+    object.insert("modules", list(modules));
+    object.insert("tests", list(tests));
+    if !unbuilt.is_empty() {
+        let mut by_arch = crate::json::Object::new();
+        by_arch.insert("aarch64", list(unbuilt));
+        object.insert("unbuilt", Value::Object(by_arch));
+    }
+    Value::Object(object)
+}
+
+#[test]
+fn a_required_module_is_listed_by_a_test_its_sources_compile_on_the_architecture() {
+    let scratch = Scratch::new("selector-lane-witness");
+    write_all(
+        &scratch,
+        &[
+            (
+                "outer.rs",
+                concat!(
+                    "#[cfg(target_arch = \"x86_64\")]\n#[test]\nfn only_x86() {}\n\nfn helper() {}\n",
+                    "mod nested {\n    #[cfg(target_arch = \"aarch64\")]\n    #[test]\n    fn only_aarch64() {}\n}\n",
+                ),
+            ),
+            ("cases.rs", "#[test]\nfn compiled() {}\n"),
+        ],
+    );
+    let directory = &scratch.0;
+    let witness = |module, arch| lane_witness(WITNESS_ROOT, directory, module, arch);
+    for (module, expected) in [
+        ("hollow", (Some("hollow::only_x86"), None)),
+        (
+            "outer",
+            (Some("outer::only_x86"), Some("outer::nested::only_aarch64")),
+        ),
+        ("outer::nested", (None, Some("outer::nested::only_aarch64"))),
+        ("mixed", (Some("mixed::plain"), Some("mixed::plain"))),
+        ("bare", (None, None)),
+        ("gone", (Some("gone::held"), None)),
+        ("ghost", (None, None)),
+        (
+            "above",
+            (Some("above::below::held"), Some("above::below::held")),
+        ),
+        ("spare", (Some("spare::compiled"), Some("spare::compiled"))),
+        ("void", (None, None)),
+        ("included", (None, None)),
+    ] {
+        let found = (witness(module, "x86_64"), witness(module, "aarch64"));
+        let wanted = (expected.0.map(str::to_owned), expected.1.map(str::to_owned));
+        assert_eq!(found, wanted, "{module}");
+    }
+    let declared = required(
+        &["hollow", "mixed", "outer", "outer::nested"],
+        &["mixed::plain"],
+        &[],
+    );
+    let listings: Vec<Vec<String>> = ARCHES
+        .iter()
+        .map(|arch| {
+            lane_listing(WITNESS_ROOT, directory, &declared, arch).expect("the listing reads")
+        })
+        .collect();
+    assert_eq!(
+        listings[0],
+        ["mixed::plain", "hollow::only_x86", "outer::only_x86"]
+    );
+    assert_eq!(listings[1], ["mixed::plain", "outer::nested::only_aarch64"]);
+    let unbuilt = required(
+        &["hollow", "mixed", "outer", "outer::nested"],
+        &["mixed::plain"],
+        &["gone", "spare", "above", "mixed"],
+    );
+    let mut wanted = listings[1].clone();
+    wanted.extend([
+        "spare::compiled".to_owned(),
+        "above::below::held".to_owned(),
+    ]);
+    assert_eq!(
+        lane_listing(WITNESS_ROOT, directory, &unbuilt, "aarch64").expect("the listing reads"),
+        wanted
+    );
+    assert_eq!(
+        lane_listing(WITNESS_ROOT, directory, &unbuilt, "x86_64").expect("the listing reads"),
+        listings[0]
+    );
+    for (module, fault) in [
+        (
+            "included",
+            "the build for aarch64 compiles the module included, declared unbuilt for it",
+        ),
+        (
+            "void",
+            "the build for aarch64 compiles the module void, declared unbuilt for it",
+        ),
+        ("absent", "the crate root declares no mod absent"),
+    ] {
+        let declared = required(
+            &["hollow", "mixed", "outer", "outer::nested"],
+            &["mixed::plain"],
+            &[module],
+        );
+        let found = lane_listing(WITNESS_ROOT, directory, &declared, "aarch64").expect_err(module);
+        let (Fault::Value(words) | Fault::Lookup(words)) = &found;
+        assert!(words.contains(fault), "{module}: {words}");
+    }
+    let ignored = ["hollow::only_x86".to_owned(), "mixed::plain".to_owned()];
+    assert_eq!(
+        lane_ignores(WITNESS_ROOT, directory, &ignored, "x86_64").expect("reads"),
+        ignored
+    );
+    assert_eq!(
+        lane_ignores(WITNESS_ROOT, directory, &ignored, "aarch64").expect("reads"),
+        ignored[1..]
+    );
+}
+
+const BLOCK_ROOT: &str = concat!(
+    "mod filed;\n",
+    "#[cfg(test)]\nmod tests {\n",
+    "    fn helper() {\n        #![cfg(target_arch = \"aarch64\")]\n    }\n",
+    "    impl Shape {\n        fn method(&self) {\n            #![cfg(target_arch = \"aarch64\")]\n        }\n    }\n",
+    "    #[test]\n    fn held() {}\n",
+    "    mod inner {\n        #![cfg(target_arch = \"x86_64\")]\n\n        #[test]\n        fn held() {}\n    }\n",
+    "}\n",
+    "#[cfg(test)]\nmod shadowed {\n",
+    "    struct Shape;\n    impl Shape {\n        fn held(&self) {}\n    }\n",
+    "    #[cfg(target_arch = \"x86_64\")]\n    #[test]\n    fn held() {}\n",
+    "}\n",
+);
+
+#[test]
+fn an_inner_attribute_of_a_block_is_no_attribute_of_its_module() {
+    let scratch = Scratch::new("selector-lane-block");
+    write_all(
+        &scratch,
+        &[(
+            "filed.rs",
+            concat!(
+                "#![cfg(not(target_arch = \"x86_64\"))]\n\nfn helper() {\n    #![cfg(target_arch = \"x86_64\")]\n}\n\n",
+                "#[test]\nfn held() {}\n",
+            ),
+        )],
+    );
+    for (test, expected) in [
+        ("tests::held", (true, true)),
+        ("tests::inner::held", (true, false)),
+        ("filed::held", (false, true)),
+        ("shadowed::held", (true, false)),
+    ] {
+        assert_eq!(
+            on_both(BLOCK_ROOT, &scratch.0, test, false),
+            expected,
+            "{test}"
+        );
+    }
+}
+
+#[test]
+fn a_cfg_predicate_is_read_under_the_workspace_lanes_build() {
+    for (predicate, expected) in [
+        ("test", (true, true)),
+        ("debug_assertions", (true, true)),
+        ("miri", (false, false)),
+        ("not(loom)", (true, true)),
+        ("target_os = \"linux\"", (true, true)),
+        ("target_os = \"macos\"", (false, false)),
+        ("target_pointer_width = \"64\"", (true, true)),
+        ("target_has_atomic = \"64\"", (true, true)),
+        ("target_arch = \"aarch64\"", (false, true)),
+        ("not(target_arch = \"aarch64\")", (true, false)),
+        ("target_has_atomic = \"128\"", (false, true)),
+        ("all()", (true, true)),
+        ("any()", (false, false)),
+        ("all(test, target_arch = \"x86_64\")", (true, false)),
+        ("any(miri, target_arch = \"x86_64\")", (true, false)),
+        (
+            "all(test, any(miri, not(target_arch = \"aarch64\")),)",
+            (true, false),
+        ),
+    ] {
+        let held = (
+            cfg_holds(predicate, "x86_64"),
+            cfg_holds(predicate, "aarch64"),
+        );
+        assert_eq!(held, (Ok(expected.0), Ok(expected.1)), "{predicate}");
+    }
+    for predicate in [
+        "kani",
+        "feature = \"wide\"",
+        "all(test",
+        "not(test, miri)",
+        "test miri",
+        "all(test miri)",
+        "all(test))",
+        "target_os = linux",
+        "target_os =",
+        "",
+    ] {
+        assert!(
+            matches!(cfg_holds(predicate, "aarch64"), Err(Fault::Value(_))),
+            "{predicate}"
+        );
+    }
+}
+
+#[test]
+fn the_lane_values_are_the_ones_rustc_prints_for_each_architecture() {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
+    for arch in ARCHES {
+        let printed = Command::new(&rustc)
+            .args([
+                "--print",
+                "cfg",
+                "--target",
+                &format!("{arch}-unknown-linux-gnu"),
+            ])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .expect("rustc starts");
+        assert!(
+            printed.status.success(),
+            "rustc --print cfg --target {arch}-unknown-linux-gnu"
+        );
+        let text = String::from_utf8(printed.stdout).expect("UTF-8");
+        let mut values: std::collections::BTreeMap<&str, BTreeSet<&str>> =
+            std::collections::BTreeMap::new();
+        for line in text.lines() {
+            if let Some((name, value)) = line.split_once('=') {
+                values
+                    .entry(name)
+                    .or_default()
+                    .insert(value.trim_matches('"'));
+            }
+        }
+        assert_eq!(
+            values.get("target_arch"),
+            Some(&BTreeSet::from([arch])),
+            "{arch}"
+        );
+        for (name, _) in LANE_VALUES {
+            assert_eq!(
+                values.get(name),
+                Some(&lane_values(name, arch)),
+                "{arch} {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_required_witness_names_a_source_test() {
+    let (declared, _) = load_declared(&top()).expect("the checkout's inventory loads");
+    let required = at(&declared, &["ordinary", "kestrike", "required", "kestrike"])
+        .expect("the library's witnesses");
+    let source = top().join("crates/kestrike/src");
+    for module in listed_names(required, &["modules"]) {
+        let path = module
+            .split("::")
+            .fold(source.clone(), |path, part| path.join(part));
+        let files: Vec<PathBuf> = if path.is_dir() {
+            let mut found = Vec::new();
+            let mut pending = vec![path.clone()];
+            while let Some(directory) = pending.pop() {
+                for entry in fs::read_dir(&directory).expect("the directory lists") {
+                    let entry = entry.expect("an entry").path();
+                    if entry.is_dir() {
+                        pending.push(entry);
+                    } else if entry.extension().is_some_and(|extension| extension == "rs") {
+                        found.push(entry);
+                    }
+                }
+            }
+            found
+        } else {
+            vec![path.with_extension("rs")]
+        };
+        let tested = files
+            .iter()
+            .any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains("#[test]")));
+        assert!(tested, "{module}");
+    }
+    for name in listed_names(required, &["tests"]) {
+        let function = name.rsplit("::").next().expect("a name");
+        let scopes = module_scopes(&top(), &name, OsStr::new("kestrike")).expect("the scopes read");
+        let text = scopes.first().map_or("", |scope| scope.text.as_str());
+        let pattern = compiled(&format!(
+            r"(?:\A|[^\p{{L}}\p{{N}}_])fn {}\(",
+            regex::escape(function)
+        ));
+        assert!(pattern.is_match(text), "{name}");
+    }
+}

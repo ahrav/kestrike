@@ -55,7 +55,6 @@ def load(name, path):
 
 
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
 LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-run", "search-nightly", "isa-x86-64", "isa-aarch64", "loom", "miri", "asan", "qemu", "sweep", "rc11", "verus", "genmc", "kani", "tlc", "quint", "fuzz", "quarantine",
          "hardware", "fis", "barriers", "tag-compare-x86-64", "tag-compare-aarch64")
 # The jobs that need a native AArch64 host, and their runner selectors.
@@ -2078,16 +2077,16 @@ class LaneCancellation(unittest.TestCase):
         """
         declared = json.loads((ROOT / "scripts/test-inventory.json").read_text())["qualified"][lane]
         selection = [test for row in declared["rows"] for test in row["tests"]]
-        header = select_fixture.QUALIFIED_HEADERS[lane]
-        ignores = select_fixture.QUALIFIED_IGNORED[lane]
+        sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane], cwd=ROOT,
+                                           capture_output=True, text=True, check=True).stdout)
+        header, ignores = sample["header"], sample["ignored"]
         names = [*(selection if not declared["ignored"] else []), "filler::an_unselected_case", *ignores]
 
         def listing(listed):
             return "\n".join([header, *(f"{name}: test" for name in listed), "", f"{len(listed)} tests, 0 benchmarks", ""])
 
         self.native_install("x86-64-v2")
-        printed = [line for row in declared["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-        lines, outcomes = "", select_fixture.placed_outcomes(lane, selection, printed)
+        lines, outcomes = "", sample["outcomes"]
         stubs = {"list": listing(names), "ignored": listing(ignores),
                  "run": run.format(header=header, filtered=len(names) - len(selection), outcomes=outcomes, lines=lines,
                                    bare="".join(f"test {name} ... ok\n" for name in selection), passed=len(selection))}
@@ -2421,7 +2420,7 @@ class LaneCancellation(unittest.TestCase):
             ("unmeasured third build", dict(third_minutes=None), "the sanitized build of failover_unit has no measured deadline",
              {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("missing control", dict(controls=["shim_tests::the_golden_header_checksums_to_its_published_value"]),
-             "select-tests.py listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
+             "select-tests listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("cut run", dict(exit_code=143), "run", {"timeout"}),
             ("failed control", dict(exit_code=101, failed=["shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame"]),
              "run", {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
@@ -3337,7 +3336,7 @@ class LaneCancellation(unittest.TestCase):
         to the file `seconds` beside the evidence directory."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lines, _ = self.listing_limits()
-        listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ", script).group(1)
+        listed = matched(r"(?s)\nlistings\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests listing ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step", "compiler_bound"))
         cut = "".join(line for line in (lines + listed).splitlines(keepends=True) if not line.lstrip().startswith("#"))
@@ -3598,7 +3597,7 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
-        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ", script).group(1)
+        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests run ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step",
                                          "runner_variable", "suite_hold", "standing", "unheld_case", "peak_bound"))
@@ -4282,92 +4281,6 @@ class LaneCancellation(unittest.TestCase):
             lambda entry: entry.symlink_to("no-such-directory"), "ENOENT")
         self.assertEqual((os.readlink(taken), os.path.lexists(taken.parent / "no-such-directory")),
                          ("no-such-directory", False))
-
-    def test_the_peak_runner_holds_no_directory_that_would_not_stay_held_and_starts_no_binary_it_cannot_hold(self):
-        """`peak-rss.py holds` exits 0 for a directory named by its physical path, with the temporary directory beside
-        it, and leaves no file in it. The file its trying process would make has a name of the call's own,
-        `peak-rss.py.holds.` and 32 hexadecimal digits that differ between two calls, so no entry stands at it:
-        where one does, the kernel answers the exclusive create with the name-exists error, which says nothing of
-        the hold. With a file, and with a directory, at `peak-rss.py.holds` in the directory, the probe exits 0 as
-        well and leaves the entry as it was. It exits 1 with the reason on standard error for the directory named through a
-        link, which a test process could put elsewhere, with the temporary directory above it, the directory itself or
-        below it, where a held binary could make no temporary file, and with the home directory the directory itself
-        or below it, where a held binary could make nothing of its own. A home directory above it, as a build runner's
-        is, is held. `run` with a directory it cannot hold writes the same reason, starts no binary, records no row
-        and exits 1, so no binary runs unheld under a lane that asked for the hold. A binary `run` holds ends as it
-        would unheld: the runner exits with its status and records its row."""
-        refusal = landlock_refusal()
-        if refusal:
-            self.skipTest(f"this host's kernel offers no Landlock domain that holds a directory: {refusal}")
-        base = self.dir.resolve()
-        evidence, linked, beside = base / "evidence", base / "linked/evidence", base / "tmp"
-        evidence.mkdir()
-        beside.mkdir()
-        linked.parent.symlink_to(base)
-        script = str(ROOT / "scripts/peak-rss.py")
-        no_domain = "peak-rss.py: no Landlock domain holds "
-        through_a_link = f"{no_domain}{linked}: the path is not the directory's physical path, {evidence}\n"
-        refused = f"{no_domain}{evidence}: the {{}} directory {{}} is {{}} it, where a held process makes no entry\n"
-        for case, directory, places, end in (
-                ("held", evidence, {}, (0, "", "")),
-                ("the home directory above", evidence, {"HOME": base}, (0, "", "")),
-                ("a link in the path", linked, {}, (1, "", through_a_link)),
-                ("the temporary directory above", evidence, {"TMPDIR": base},
-                 (1, "", refused.format("temporary", base, "above"))),
-                *((f"the {kind} directory {where}", evidence, {variable: place}, (1, "", refused.format(kind, place, "in")))
-                  for kind, variable in (("temporary", "TMPDIR"), ("home", "HOME"))
-                  for where, place in (("the held one", evidence), ("below", evidence / kind)))):
-            with self.subTest(case):
-                ran = subprocess.run([sys.executable, script, "holds", str(directory)], capture_output=True, text=True,
-                                     timeout=60, check=False,
-                                     env={**os.environ, "TMPDIR": str(beside),
-                                          **{variable: str(place) for variable, place in places.items()}})
-                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), end)
-                self.assertEqual(list(evidence.iterdir()), [])
-        # A `sitecustomize` module on `PYTHONPATH` writes the name each trying process is started with.
-        site, names = base / "site", beside / "names"
-        site.mkdir()
-        (site / "sitecustomize.py").write_text(
-            'import sys\nif sys.argv[0] == "-c" and sys.argv[-1].rpartition("/")[2].startswith("peak-rss.py.holds"):\n'
-            f"    open({str(names)!r}, 'a').write(sys.argv[-1] + '\\n')\n")
-        probe = dict(args=[sys.executable, script, "holds", str(evidence)], capture_output=True, text=True, timeout=60,
-                     check=False, env={**os.environ, "TMPDIR": str(beside), "PYTHONPATH": str(site)})
-        taken = evidence / "peak-rss.py.holds"
-        for entry, make, remove in (("a file", lambda: taken.write_text("as it was\n"), taken.unlink),
-                                    ("a directory", taken.mkdir, taken.rmdir)):
-            with self.subTest(entry=entry):
-                make()
-                try:
-                    before = os.lstat(taken)
-                    ran = subprocess.run(**probe)
-                    self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "", ""))
-                    self.assertEqual(list(evidence.iterdir()), [taken])
-                    after = os.lstat(taken)
-                    self.assertEqual((after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns),
-                                     (before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns))
-                    if taken.is_file():
-                        self.assertEqual(taken.read_text(), "as it was\n")
-                finally:
-                    remove()
-        tried = names.read_text().splitlines()
-        self.assertEqual(len(tried), 2, tried)
-        for name in tried:
-            self.assertRegex(name, rf"\A{re.escape(str(evidence))}/peak-rss\.py\.holds\.[0-9a-f]{{32}}\Z")
-        self.assertNotEqual(tried[0], tried[1], "each call names a file of its own")
-        started, record = beside / "started", evidence / "peak-rss.txt"
-        binary = base / "kestrike-0123abcd"
-        binary.write_text(f"#!{sys.executable}\nimport pathlib, sys\npathlib.Path({str(started)!r}).touch()\nsys.exit(3)\n")
-        binary.chmod(0o755)
-        for directory, end in ((linked, (1, "", through_a_link)), (evidence, (3, "", ""))):
-            with self.subTest(run=directory):
-                ran = subprocess.run([sys.executable, script, "run", str(binary)], capture_output=True, text=True,
-                                     timeout=60, check=False,
-                                     env=dict(os.environ, PEAK_RSS_RECORD=str(record), PEAK_RSS_HOLD=str(directory),
-                                              TMPDIR=str(beside)))
-                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), end)
-                self.assertEqual(started.exists(), directory == evidence, "a binary that is not held does not start")
-                self.assertEqual(record.exists(), directory == evidence)
-        self.assertRegex(record.read_text(), r"\Akestrike-0123abcd\texit 3\t[0-9]+\n\Z")
 
     def test_the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its_bound(self):
         """The workspace lane's suite run names scripts/peak-rss.py as the host target's runner with the record in

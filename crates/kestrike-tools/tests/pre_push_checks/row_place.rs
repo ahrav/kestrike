@@ -300,8 +300,8 @@ fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_wo
     assert_eq!(dirs.len(), 1, "{dirs:?}");
     assert!(!above(Path::new(&dirs[0]), &planted), "{dirs:?}");
     let plain = fx.commit(&[
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
-        ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
     ]);
     let run = fx.push(&[(&plain, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -314,8 +314,8 @@ fn a_cargo_configuration_planted_in_the_scratch_parent_is_not_above_the_row_s_wo
 fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
     let fx = Fixture::new();
     let plain = fx.commit(&[
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
-        ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
     ]);
     let run = fx.push(&[(&plain, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -343,8 +343,9 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[
         (INPUT, "{}\n"),
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
-        ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("crates/v.rs", "edited\n"),
+        ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
     ]);
     fx.wrap_git_around(&format!(
         "{HOLDS_LOCK}if [ \"$1\" = worktree ]; then printf '%s %s\\n' \"$2\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi"
@@ -354,8 +355,8 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     assert_eq!(
         fx.ran(),
         [
-            "test-select-tests.py",
             "verify-receipts.py admit",
+            "judge-verus.py reconcile",
             HOST_STOP_RUN
         ]
     );

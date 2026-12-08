@@ -262,12 +262,8 @@ fn an_empty_listing_starts_no_merge_base_where_a_branch_carries_the_full_name() 
     tracks_an_unrelated_root(|args| history.fx.git(args));
     history.fx.git(&["branch", FULL, &history.tip]);
     history.fx.wrap_git_around(LOGGED);
-    let every = [
-        "test-select-tests.py",
-        "verify-receipts.py admit",
-        "judge-verus.py reconcile",
-    ];
-    for (remote, ran) in [(ZERO, &every[..]), (history.mid.as_str(), &every[..2])] {
+    let every = ["verify-receipts.py admit", "judge-verus.py reconcile"];
+    for (remote, ran) in [(ZERO, &every[..]), (history.mid.as_str(), &every[..1])] {
         history.fx.clear();
         let run = history.fx.push(&[(&history.tip, remote)]);
         assert_eq!(run.code, Some(0), "{remote}: {}", run.stderr);
