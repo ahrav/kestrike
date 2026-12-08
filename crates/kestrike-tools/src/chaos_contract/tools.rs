@@ -3,12 +3,23 @@
 
 use sha2::{Digest as _, Sha256};
 
+use crate::chaos_contract::values::under;
 use crate::json::Text;
 use crate::python::hex;
 use crate::tools;
 
 /// The package's directory below the repository's top; a build digest's paths are relative to it.
 pub const PACKAGE: &str = "crates/kestrike-tools";
+
+/// `kept` returns `false` when `judges::files(library)` returns `None`; otherwise it checks `frozen`
+/// against repository-relative paths prefixed with `PACKAGE/`.
+pub fn kept(library: &str, frozen: &[Text]) -> bool {
+    crate::judges::files(library).is_some_and(|files| {
+        files
+            .iter()
+            .all(|path| under(&Text::from(format!("{PACKAGE}/{path}")), frozen))
+    })
+}
 
 const LIBRARIES: [(&str, &str); 8] = [
     (tools::chaos_judge_figure::NAME, "chaos_judges"),
