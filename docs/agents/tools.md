@@ -350,10 +350,13 @@ the Python file at `<path>`, and touches no other row file. By the row files the
 `python_lines::checkout::each_tracked_python_file_has_a_row_and_holds_at_most_the_row_s_lines` holds each
 tracked Python file to a count of lines. A change that removes lines of a Python file that stays leaves
 the file's row file as it is; the row files are lowered to the tip's counts by a change of their own.
-Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file,
-adds more lines to one than it removes, adds a row file or raises a row file's count, unless
-`verification/python-exceptions.json` names the Python file in the tree of the range's base and, for the
-Python file's rise, the commit sets the row file to the file's count.
+Beside the case, the tool `python-rise` fails a range of commits in which a commit adds a Python file
+or changes one, a line changed in place, lines removed and a new mode included, or adds a row file or
+raises a row file's count, unless `verification/python-exceptions.json` names the Python file in the
+tree of the range's base. A commit that deletes a Python file passes, so a change that removes lines
+of a Python file that stays, the cut of a self-test's cases included, passes only for a file that the
+exceptions file names at the base. For a file it names, a commit that adds the file or adds more lines
+to it than it removes also sets the row file to the file's count.
 The hosted job `comment-policy` of `.github/workflows/agent-checks.yml` runs it on a pull request of this
 repository and on a push to `main`. [The Python rise check](#the-python-rise-check)
 states its rule and the two kinds of change that get no run.
@@ -1027,7 +1030,8 @@ commit's difference from the target's tip holds the branch's net change. A pull 
 its merge, in the hosted step and at its landing alike: its inner commits are judged as one, by the
 merge's difference from its first parent. A range along a branch's own
 first-parent line judges each merge of the target into the branch by everything the target changed
-since the branch last met it: such a merge fails for a Python file that the target raised with its row
+since the branch last met it: such a merge fails for each Python file outside the exceptions that the
+target changed and kept, and for a named one that the target raised with its row
 file and then shortened, though no commit of the branch changed the file.
 
 ### The exceptions file
@@ -1036,7 +1040,9 @@ file and then shortened, though no commit of the branch changed the file.
 each a text that holds more than white space: `path`, the path of one tracked file from the top of the
 tree; `reason`, one sentence that says why the work cannot be Rust now; `decision`, the heading of the
 entry of `docs/DECISIONS.md` that rules it; `issue`, the issue that tracks the file's deletion; and
-`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. The tool reads the file from the tree of
+`leaves`, the date by which the file leaves, as `YYYY-MM-DD`. A fix of a gate that fails on `main` and
+that has to change a Python file is recorded in the same form: the entry names the file, and its
+`reason` names the gate and why the fix changes the file. The tool reads the file from the tree of
 `BASE` and from no other commit, so a change of the file inside the range grants nothing in that range:
 an entry lands on `main` in an earlier pull request than the change that uses it. A base whose tree
 holds no entry at that path names no path. An entry there that is no regular file, as a link or a
@@ -1055,10 +1061,17 @@ passes the tool, and [the review policy](../../REVIEW.md#tests-and-evidence) has
 
 ### Python files and their row files
 
-In a commit, a path whose name ends in `.py` fails in three cases:
+In a commit, a path whose name ends in `.py` and that the base's exceptions file does not name fails
+wherever the commit adds it or changes it: the commit passes for such a path only where it deletes it.
+A line changed in place, lines removed, a file left with no line and a change of the file's mode alone
+each fail, whatever the commit does to a row file. The difference is read with renames turned off, so
+a renamed file is a deleted path and an added one, and the commit fails for the new path. The fault's
+line names the first of the three cases below that holds, and where none holds that the commit changes
+the file and only its deletion passes.
 
-- The commit adds the path. The difference is read with renames turned off, so a renamed file is a
-  deleted path and an added one. A commit that changes the type of the path's entry, as where a link
+A path whose name ends in `.py` and that the base's exceptions file names fails in three cases:
+
+- The commit adds the path. A commit that changes the type of the path's entry, as where a link
   becomes a regular file or a regular file a link, is judged as one that adds the path, whatever lines
   Git counts for it.
 - The commit adds more lines to the path than it removes, by the counts of
@@ -1066,9 +1079,8 @@ In a commit, a path whose name ends in `.py` fails in three cases:
 - Git counts no lines for the path, as for a file it reads as binary. No count then shows that the
   commit adds no more lines than it removes.
 
-A commit that deletes a Python file or removes at least as many lines as it adds passes. A path that
-the base's exceptions file does not name fails in each of the three cases whatever the commit does to
-a row file. For a path that the base's exceptions file names, a commit passes for the Python file at `<path>` where it also
+A commit that deletes such a file or removes at least as many lines as it adds passes. In each of the
+three cases a commit passes for the Python file at `<path>` where it also
 adds that file's row file, `<path>.lines` under `crates/kestrike-tools/tests/python_lines/rows/`, or
 raises its count above the count that the row file holds as a regular file at the first parent, where
 the row file and the Python file are regular files at the commit, and where the

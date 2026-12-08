@@ -12,7 +12,7 @@ use std::fmt;
 
 use super::exceptions::{EXCEPTIONS, named};
 use super::rows::{feeds, row_path, rowed};
-use super::rule::{Before, Change, Counts, Row, fault, raised, shown};
+use super::rule::{Before, Change, Counts, Row, fault, frozen, raised, shown};
 use super::script::{Kind, NAMES_PYTHON, faults, kind};
 use crate::environ::Environ;
 use crate::git::{self, GitError, blob_bytes, is_object_id};
@@ -362,8 +362,9 @@ fn unnamed(path: &[u8]) -> String {
 
 /// `judged` returns the faults of `commit` against `parent` among the `changed` records, each
 /// with its path. A Python path counts as added where the commit adds it or changes its type.
-/// If the initial [`fault`] check of a Python file finds a fault, `judged`
-/// checks the row for a path in `named` and appends `unnamed(path)` for an unlisted path. For
+/// Each Python path that the commit adds or changes and `named` omits gets the fault of
+/// [`frozen`] and `unnamed(path)`. If the initial [`fault`] check of a Python file in `named`
+/// finds a fault, `judged` checks the row. For
 /// each surviving non-Python path whose blob or regular-file status changes, `judged` reads
 /// the blob at the commit and the blob at the first parent, each where the entry is a regular
 /// file and one path at a time. `judged` applies [`raised`] to row files for unlisted Python
@@ -403,7 +404,7 @@ fn judged(
             row: Row::Kept,
         };
         let text = match fault(&change) {
-            Some(text) if !named.contains(path) => Some(text + &unnamed(path)),
+            _ if !named.contains(path) => Some(frozen(&change) + &unnamed(path)),
             Some(_) => fault(&Change {
                 row: row(environ, changed, path, entry)?,
                 ..change

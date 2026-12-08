@@ -1,6 +1,8 @@
 //! The fault of one Python file's change in one commit, from the change as data.
 
-use kestrike_tools::tools::python_rise::{Before, Change, ROWS, Row, fault, row_path, shown};
+use kestrike_tools::tools::python_rise::{
+    Before, CHANGED, Change, ROWS, Row, fault, frozen, row_path, shown,
+};
 
 const ROW: &str = "crates/kestrike-tools/tests/python_lines/rows/scripts/a.py.lines";
 
@@ -277,5 +279,52 @@ fn a_row_file_stands_under_the_rows_directory_at_the_python_path_with_lines_appe
     assert_eq!(
         row_path(b"x/\xff.py"),
         [ROWS.as_bytes(), b"x/\xff.py.lines"].concat()
+    );
+}
+
+#[test]
+fn a_change_outside_the_exceptions_fails_where_the_same_change_passes_under_them() {
+    for (added, removed) in [(0, 0), (1, 1), (0, 5), (3, 4), (u64::MAX, u64::MAX)] {
+        let change = change(false, Some((added, removed)), Row::Kept);
+        assert_eq!(
+            frozen(&change),
+            format!("scripts/a.py: +{added} -{removed} lines: {CHANGED}")
+        );
+        assert_eq!(fault(&change), None, "+{added} -{removed}");
+    }
+}
+
+#[test]
+fn a_change_outside_the_exceptions_that_adds_or_grows_the_file_is_named_by_that_fault() {
+    for (added, counts) in failing() {
+        let change = change(added, counts, Row::Kept);
+        assert_eq!(Some(frozen(&change)), fault(&change), "{added} {counts:?}");
+        assert!(!frozen(&change).contains(CHANGED), "{added} {counts:?}");
+    }
+}
+
+#[test]
+fn no_row_file_lifts_or_extends_the_fault_of_a_change_outside_the_exceptions() {
+    let counts = failing().into_iter().chain([(false, Some((1, 1)))]);
+    for (added, counts) in counts {
+        let kept = frozen(&change(added, counts, Row::Kept));
+        for row in [
+            Row::Irregular,
+            set("9\n", 9),
+            set("x", 9),
+            changed("9\n", 9, earlier("8\n")),
+            changed("4\n", 4, earlier("9\n")),
+        ] {
+            assert_eq!(
+                frozen(&change(added, counts, row.clone())),
+                kept,
+                "{added} {counts:?} {row:?}"
+            );
+        }
+    }
+    assert_eq!(
+        fault(&change(false, Some((2, 1)), set("9\n", 9))),
+        None,
+        "the same row file lifts the fault of a path the exceptions name"
     );
 }
