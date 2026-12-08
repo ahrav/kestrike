@@ -4,16 +4,7 @@
 
 /// Each family of the run table, in name order.
 pub const RUN_TABLE: &[&str] = &[
-    "coverage",
-    "extent",
-    "fill",
-    "mint",
-    "overlap",
-    "pool",
-    "prefix",
-    "preserve",
-    "put",
-    "read",
+    "coverage", "extent", "fill", "mint", "overlap", "pool", "prefix", "preserve", "put", "read",
     "visit",
 ];
 
