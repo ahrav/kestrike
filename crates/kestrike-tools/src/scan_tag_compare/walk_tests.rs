@@ -137,3 +137,13 @@ fn an_aarch64_dup_past_the_list_bound_is_refused_with_the_range_sentence() {
         }
     }
 }
+
+#[test]
+fn a_forward_jump_to_an_earlier_row_is_refused() {
+    let listing = Text::from(" 4:      \tnop\n 0:      \tb\t0x4 <f+0x4>\n");
+    let judged = judge_extent("aarch64", &listing, &Rc::from(Vec::new()));
+    assert_eq!(
+        judged.as_ref().map_err(reason).err().as_deref(),
+        Some("a branch at 0x0 to 0x4, which an earlier row of the listing starts")
+    );
+}
