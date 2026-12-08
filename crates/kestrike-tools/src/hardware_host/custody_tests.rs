@@ -389,15 +389,13 @@ fn the_boot_identity_is_a_lower_case_uuid() {
     }
 }
 
-/// A `stat` record outside UTF-8 ends the read with an error once a marker reaches the process table,
-/// and the same record in UTF-8 is read.
+/// The command can contain arbitrary bytes; the fields identifying a live member must decode.
 #[test]
 fn a_stat_record_outside_utf8_ends_the_read() {
     let scratch = Scratch::new("custody-undecodable");
     let proc = scratch.0.join("proc");
-    stat(&proc, 100, "ok", "S", 100, 5000);
-    fs::create_dir(proc.join("101")).expect("made");
-    fs::write(proc.join("101/stat"), b"101 (\xff) S 1 100 0 0").expect("written");
+    fs::create_dir_all(proc.join("101")).expect("made");
+    fs::write(proc.join("101/stat"), b"101 (x) S 1 100 \xff").expect("written");
     let custody = scratch.0.join("custody");
     fs::create_dir(&custody).expect("made");
     fs::write(
@@ -410,7 +408,9 @@ fn a_stat_record_outside_utf8_ends_the_read() {
     assert!(
         matches!(judged(), Err(super::CustodyError::Undecodable(path)) if path == proc.join("101/stat"))
     );
-    fs::write(proc.join("101/stat"), b"101 (x) S 1 100 0 0").expect("written");
+    let mut member = record("101", "x", "S", 100, 5000, 1).into_bytes();
+    member[5] = 0xff;
+    fs::write(proc.join("101/stat"), member).expect("written");
     assert_eq!(judged().expect("judged").len(), 1);
 }
 

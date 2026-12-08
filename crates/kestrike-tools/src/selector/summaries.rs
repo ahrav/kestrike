@@ -30,11 +30,19 @@ use crate::text::{Text, text};
 /// The code of every refusal of [`parse_summaries`].
 pub const EXECUTION_MISMATCH: i32 = 4;
 
+/// The code of a refusal that blames the run's inputs: a file that the tool cannot read, or a capture whose
+/// form shows that its command ended short or printed lines that the tool cannot judge.
+pub const TOOL_FAILURE: i32 = 2;
+
+/// The code of a refusal that blames the declared tests: a test name that a listing repeats in one target,
+/// or inputs that list tests that disagree with the inventory's declaration.
+pub const INVENTORY_MISMATCH: i32 = 1;
+
 /// The target of the lines above the text's first header.
-const DEFAULT_TARGET: &str = "<listing>";
+pub(super) const DEFAULT_TARGET: &str = "<listing>";
 
 /// The start of a documentation-test target's name.
-const DOC_PREFIX: &str = "doc:";
+pub(super) const DOC_PREFIX: &str = "doc:";
 
 static RUNNING: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
@@ -71,7 +79,7 @@ static INTERRUPTED: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// [`parse_summaries`] returns this refusal when it refuses a run's text. `Display` writes the reason.
+/// Every selector function refuses its input with this value. `Display` writes the reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     code: i32,
@@ -79,6 +87,10 @@ pub struct Refusal {
 }
 
 impl Refusal {
+    pub(super) fn new(code: i32, reason: Text) -> Self {
+        Self { code, reason }
+    }
+
     pub fn code(&self) -> i32 {
         self.code
     }
@@ -96,16 +108,14 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// [`parse_summaries`] returns `Error` when it refuses the text or faults, and
-/// [`super::judge_fleet_scenarios`] when it faults.
+/// `Refused` carries a refusal: the code its caller exits with and the reason it writes. `Fault` is a
+/// failure whose message names a value the rules cannot judge or a buffer the allocator refuses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Refused(Refusal),
-    /// From [`parse_summaries`], the message names the target and the count: a `passed`, `failed`,
-    /// `ignored` or `filtered` count written with more than [`MAX_INTEGER_DIGITS`] digits, leading zeros
-    /// counted, or a sum of such counts whose value has more digits than that. From
-    /// [`super::judge_fleet_scenarios`], it names a line, the row or a member of the row the judge cannot
-    /// read.
+    /// The input holds a value that the function's rules cannot judge, such as a count of more than
+    /// [`MAX_INTEGER_DIGITS`] digits, or the allocator refuses a buffer the function asks for; the message
+    /// names the value or the buffer and where it stands.
     Fault(Text),
 }
 
@@ -282,10 +292,7 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
 }
 
 fn refused(reason: Text) -> Error {
-    Error::Refused(Refusal {
-        code: EXECUTION_MISMATCH,
-        reason,
-    })
+    Error::Refused(Refusal::new(EXECUTION_MISMATCH, reason))
 }
 
 struct Parser {
