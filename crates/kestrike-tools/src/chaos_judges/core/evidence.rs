@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::json::{Object, Text, Value};
@@ -72,20 +72,30 @@ fn listed(directory: &File) -> io::Result<Vec<(Text, bool, bool)>> {
     Ok(entries)
 }
 
+/// `run_name` is the last name of `pure` once it is absolute and folded as text. `here` gives the working
+/// directory. `run_name` calls `here` only when `pure` is relative.
+fn run_name(pure: &[u8], here: impl FnOnce() -> io::Result<PathBuf>) -> Result<Text, Verdict> {
+    let absolute = if pure.starts_with(b"/") {
+        normalize(pure)
+    } else {
+        let here = here()
+            .map_err(|error| fault(&format!("the working directory does not resolve: {error}")))?;
+        normalize(&join(here.as_os_str().as_bytes(), pure))
+    };
+    Ok(Text::from_os(&OsString::from_vec(split(&absolute).1)))
+}
+
 impl Evidence {
     /// # Errors
     ///
     /// `open` returns `INCOMPLETE` if the directory or its `run.json` is absent, and `INVALID` if the
     /// directory open fails for a reason other than `NotFound`, listing fails, or `run.json` is listed
-    /// as nonregular, is unreadable, or fails to parse as a JSON object. A working directory that fails
-    /// to resolve gives the `INVALID` verdict of a judge fault.
+    /// as nonregular, is unreadable, or fails to parse as a JSON object. A relative `directory` under a
+    /// working directory that fails to resolve gives the `INVALID` verdict of a judge fault.
     pub fn open(directory: &Path) -> Result<Self, Verdict> {
         let missing = || Verdict::new(INCOMPLETE, NO_RECORD);
         let pure = pure_os(directory.as_os_str().as_bytes());
-        let here = std::env::current_dir()
-            .map_err(|error| fault(&format!("the working directory does not resolve: {error}")))?;
-        let absolute = normalize(&join(here.as_os_str().as_bytes(), &pure));
-        let name = Text::from_os(&OsString::from_vec(split(&absolute).1));
+        let name = run_name(&pure, std::env::current_dir)?;
         let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
         let opened = File::options()
             .read(true)

@@ -1,11 +1,14 @@
 use std::fs;
+use std::io;
 use std::os::unix::fs::symlink;
+use std::path::PathBuf;
 use std::process::Command;
 
 use super::super::evidence_support::{Run, object, told};
 use super::super::{INCOMPLETE, INVALID};
 use super::Evidence;
 use crate::json::{Text, Value};
+use crate::paths::pure_os;
 use crate::python::hexdigest;
 
 const NO_RECORD: &str = "the run wrote no run.json, so it stopped before campaign started";
@@ -46,6 +49,31 @@ fn the_run_s_name_is_the_last_name_of_the_normalized_path() {
     assert_eq!(*evidence.name(), "r-one");
     assert_eq!(*evidence.run(), object(r#"{"k": 1}"#));
     assert!(evidence.problem().is_none());
+    fs::create_dir(run.directory().join("sub")).expect("a directory");
+    let folded = Evidence::open(&run.directory().join("sub").join("..")).expect("it opens");
+    assert_eq!(*folded.name(), "r-one");
+    assert!(folded.problem().is_some());
+}
+
+#[test]
+fn the_run_s_name_reads_the_working_directory_for_a_relative_path_alone() {
+    let gone = || Err(io::Error::from(io::ErrorKind::NotFound));
+    let here = || Ok(PathBuf::from("/roots/r-one"));
+    let named = |path: &str, here: fn() -> io::Result<PathBuf>| {
+        let name = super::run_name(&pure_os(path.as_bytes()), here);
+        name.map(|name| name.to_string()).map_err(|v| told(&v))
+    };
+    for absolute in ["/roots/r-two", "/roots/r-two/", "/roots/r-two/sub/..", "//r-two"] {
+        assert_eq!(named(absolute, gone), Ok("r-two".to_owned()), "{absolute}");
+    }
+    for relative in ["", ".", "sub/..", "../r-one/", "./sub/../."] {
+        assert_eq!(named(relative, here), Ok("r-one".to_owned()), "{relative}");
+        let (code, detail) = named(relative, gone).expect_err("no working directory");
+        assert_eq!(code, INVALID, "{relative}");
+        let head = "judge fault: the working directory does not resolve: ";
+        assert!(detail.starts_with(head), "{detail}");
+    }
+    assert_eq!(named("deeper/r-three", here), Ok("r-three".to_owned()));
 }
 
 #[test]
