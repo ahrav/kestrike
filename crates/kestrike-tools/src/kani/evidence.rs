@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -58,10 +59,18 @@ impl Evidence {
     /// # Errors
     ///
     /// `entry` returns the tool failure `<name> is a symbolic link in the evidence directory` for a
-    /// link at the name, `<name> is larger than <READ_BOUND> bytes` for a file above the bound, and
-    /// [`Error::Os`] for another failed open or read. After an error, the next call for `name`
-    /// reads it again.
+    /// link at the name, `<name> is larger than <READ_BOUND> bytes` for a file above the bound,
+    /// `<name> names no entry of the evidence directory` for a name that is empty, `.`, `..` or
+    /// holds a `/`, and [`Error::Os`] for another failed open or read. After an error, the next call
+    /// for `name` repeats validation and retries `read_entry` if `name` passes.
     pub fn entry(&self, name: &OsStr) -> Result<Rc<Entry>, Error> {
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+            return Err(tool_failure(format!(
+                "{} names no entry of the evidence directory",
+                Text::from_os(name)
+            )));
+        }
         if let Some(entry) = self.read.borrow().get(name) {
             return Ok(Rc::clone(entry));
         }

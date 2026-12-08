@@ -3955,9 +3955,10 @@ def contained(call, what, seconds=None):
     global CHILD_DEADLINE
     seconds = REJUDGE_SECONDS if seconds is None else seconds
     reader, writer = os.pipe()
+    deadline = time.monotonic() + seconds
     pid = os.fork()
     if pid == 0:
-        CHILD_DEADLINE = time.monotonic() + seconds
+        CHILD_DEADLINE = deadline
         os.close(reader)
         code = 1
         try:
@@ -3975,7 +3976,7 @@ def contained(call, what, seconds=None):
         finally:
             os._exit(code)
     os.close(writer)
-    chunks, read, deadline = [], 0, time.monotonic() + seconds
+    chunks, read = [], 0
     with os.fdopen(reader, "rb") as pipe, selectors.DefaultSelector() as waiting:
         waiting.register(pipe, selectors.EVENT_READ)
         while True:

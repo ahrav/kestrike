@@ -114,7 +114,8 @@ pub fn identity(
             "{shown}/toolchain is no link to an installed toolchain"
         )));
     }
-    let named = fs::read_to_string(&toolchain).map_err(|error| os(&toolchain, error))?;
+    let named = fs::read(&toolchain).map_err(|error| os(&toolchain, error))?;
+    let named = decoded(&named)?;
     let (bundle_sha, bundle_files) = digest(&home)?;
     let (compiler_sha, compiler_files) = digest(&compiler)?;
     let record = object([
@@ -278,7 +279,9 @@ pub fn check_identity(expected: &Declaration, record: &Value, host: &Host) -> Re
             str_of(member(member(record, "cargo_kani")?, "path")?),
             str_of(member(member(record, "bundle")?, "path")?),
         );
-        let matches = recorded.0 == Text::from_os(cargo_kani.as_os_str())
+        let matches = !kani_home.as_os_str().is_empty()
+            && !cargo_kani.as_os_str().is_empty()
+            && recorded.0 == Text::from_os(cargo_kani.as_os_str())
             && recorded.1 == Text::from_os(bundle(kani_home, kani).as_os_str());
         if !matches {
             return Err(tool_failure(format!(
