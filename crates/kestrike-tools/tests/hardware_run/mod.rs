@@ -323,3 +323,136 @@ fn a_credited_role_exits_0_and_its_receipt_records_the_tree_the_host_the_build_a
     assert_eq!(kinds, wanted.map(text));
     assert_eq!(member(&events[6], "status"), integer(0));
 }
+
+fn fixture_line(name: &str) -> String {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/recovery-package-lines.json");
+    let lines = parsed(&fs::read_to_string(fixture).expect("the package lines read"));
+    match lines.get(name) {
+        Some(Value::String(line)) => line.to_string(),
+        other => panic!("the fixture's {name} is a text, not {other:?}"),
+    }
+}
+
+fn package_campaign(state: &mut State, name: &str) -> String {
+    let manifest = fs::read(state.manifest_path()).expect("the manifest reads");
+    let seed = format!("{}/{name}/{}", hexdigest(&manifest), state.revision);
+    format!("package-{}", &hexdigest(seed.as_bytes())[..16])
+}
+
+fn package_judged(state: &mut State, campaign: &Object) -> Object {
+    let manifest = state.manifest_path();
+    let written = state.at("campaign.json");
+    let receipt = state.at("package-receipt.json");
+    let _ = fs::remove_file(&receipt);
+    let text = kestrike_tools::json::text(&Value::Object(campaign.clone()));
+    fs::write(&written, text).expect("the campaign is written");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+        .arg(env!("CARGO_MANIFEST_DIR"))
+        .args(["recovery-packages", "judge", "--manifest"])
+        .arg(&manifest)
+        .arg("--campaign")
+        .arg(&written)
+        .arg("--output")
+        .arg(&receipt)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the package judge starts");
+    let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(
+        (output.status.code(), said.as_str()),
+        (Some(1), ""),
+        "{shown}"
+    );
+    parsed(&fs::read_to_string(&receipt).expect("the package receipt reads"))
+}
+
+/// The package judge reads a receipt the lane wrote: under the committed pending disposition the
+/// repeat is missing with the lane's reason, and under `runs` the repeat is admitted and retention,
+/// progress and residuals pass from the receipt's lines.
+#[test]
+fn the_package_judge_reads_the_receipts_the_lane_writes() {
+    let mut state = State::new();
+    evidenced(&mut state);
+    let observer = state.at("observer");
+    let observer = observer.to_str().expect("UTF-8").to_owned();
+    let mappings = format!("format=4\nnvme.volume=vol-0pkg\nnvme.bdf={FUNCTION}\n");
+    fs::write(state.at("mappings"), mappings).expect("the mappings are written");
+    for (name, package, fault) in [
+        ("CR-1", &packages()[0], "controller-reset"),
+        ("PK-1", &packages()[1], "process-kill"),
+    ] {
+        let lines = [fault, "retained", "residual", "persisted"].map(fixture_line);
+        let observe: Vec<&str> = lines.iter().map(String::as_str).collect();
+        state.disposition(package.profile, "pending");
+        let campaign = package_campaign(&mut state, name);
+        let episode = format!("{campaign}-{name}-r1");
+        state.plan(&package.case, &observe);
+        let words = [
+            "--episode",
+            episode.as_str(),
+            "--observer",
+            observer.as_str(),
+        ];
+        let ran = state.lane(package.profile, &words);
+        assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+        let receipt = ran.receipt_path();
+        let run = |campaign: &str, receipt: &Path, revision: &str| {
+            parsed(&format!(
+                r#"{{"campaign":"{campaign}","package":"{name}","revision":"{revision}",
+                "runs":[{{"repeat":1,"receipt":"{}"}}],
+                "stopped":{{"repeat":1,"reason":"a repeat the lane leaves uncredited"}}}}"#,
+                receipt.display()
+            ))
+        };
+        let revision = state.revision.clone();
+        let held = package_judged(&mut state, &run(&campaign, &receipt, &revision));
+        assert_eq!(member(&held, "verdict"), text("inconclusive"));
+        let Value::Array(repeats) = member(&held, "repeats") else {
+            panic!("the receipt holds its repeats: {held:?}");
+        };
+        let Some(Value::Object(repeat)) = repeats.first() else {
+            panic!("the receipt holds one repeat: {held:?}");
+        };
+        let missing = format!("{:?}", member(repeat, "missing"));
+        assert!(missing.contains(PENDING), "{missing}");
+        state.disposition(package.profile, "runs");
+        let campaign = package_campaign(&mut state, name);
+        let episode = format!("{campaign}-{name}-r1");
+        let retained = lines[1].replace(" episode e", &format!(" episode {episode}"));
+        state.plan(
+            &package.case,
+            &[observe[0], retained.as_str(), observe[2], observe[3]],
+        );
+        let words = [
+            "--episode",
+            episode.as_str(),
+            "--observer",
+            observer.as_str(),
+        ];
+        let ran = state.lane(package.profile, &words);
+        assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+        let receipt = ran.receipt_path();
+        let mut admitted = run(&campaign, &receipt, &revision);
+        admitted.remove("stopped");
+        let safety = parsed(&format!(
+            r#"{{"tag":{{"key":"kestrike-campaign","value":"{campaign}"}},"owner":"qualification",
+            "budget_usd":10,"deadline":"2031-01-01T00:00:00Z","teardown_on_failure":true,
+            "preexisting":[],"resources":[],"teardown":[],"standing":["i-stand-in","vol-0pkg"],"residue":[]}}"#
+        ));
+        admitted.insert("safety", Value::Object(safety));
+        let judged = package_judged(&mut state, &admitted);
+        assert_eq!(
+            member(&judged, "reasons"),
+            Value::Array(Vec::new()),
+            "{judged:?}"
+        );
+        let verdicts = parsed(
+            r#"{"containment":"inconclusive","progress":"pass","residuals":"pass","retention":"pass",
+            "safety":"pass"}"#,
+        );
+        assert_eq!(member(&judged, "verdicts"), Value::Object(verdicts));
+        assert_eq!(member(&judged, "verdict"), text("inconclusive"));
+    }
+}
