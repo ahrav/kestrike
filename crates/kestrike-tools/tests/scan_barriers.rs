@@ -33,8 +33,25 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
+/// `Scratch` owns a directory under the scratch root. On drop, it attempts to unlink each file
+/// named in [`WRITTEN`], then attempts to remove the directory. Any remaining entry keeps the
+/// directory in place.
 struct Scratch(PathBuf);
+
+const WRITTEN: [&str; 12] = [
+    "demangler",
+    "kestrike-1",
+    "build.json",
+    "pins.txt",
+    "identity.json",
+    "record",
+    "report.json",
+    "extents.json",
+    "limited",
+    "limited.err",
+    "control",
+    "control.err",
+];
 
 impl Scratch {
     fn new() -> Self {
@@ -55,8 +72,32 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        for name in WRITTEN {
+            let _ = fs::remove_file(self.0.join(name));
+        }
+        let _ = fs::remove_dir(&self.0);
     }
+}
+
+#[test]
+fn a_dropped_scratch_keeps_an_unexpected_directory_and_its_contents() {
+    let scratch = Scratch::new();
+    let top = scratch.0.clone();
+    fs::write(top.join("report.json"), "{}").expect("the written file is made");
+    fs::create_dir(top.join("sentinel")).expect("the sentinel directory is made");
+    fs::write(top.join("sentinel/kept"), "kept").expect("the sentinel file is made");
+    drop(scratch);
+    let kept = fs::read(top.join("sentinel/kept"));
+    let written = top.join("report.json").exists();
+    fs::remove_file(top.join("sentinel/kept")).expect("the sentinel file is removed");
+    fs::remove_dir(top.join("sentinel")).expect("the sentinel directory is removed");
+    fs::remove_dir(&top).expect("the scratch directory is removed");
+    assert_eq!((kept.ok(), written), (Some(b"kept".to_vec()), false));
+    let control = Scratch::new();
+    let top = control.0.clone();
+    fs::write(top.join("report.json"), "{}").expect("the written file is made");
+    drop(control);
+    assert!(!top.exists(), "the scratch directory stayed");
 }
 
 /// `ran` starts `kestrike-tools <checkout> scan-barriers <args>` in the scratch directory, with
