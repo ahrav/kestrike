@@ -3,9 +3,10 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::coverage::{Planted, declared, framed, framed_argv, setting, steps};
+use super::coverage::{Planted, declared, framed_argv, steps};
 use super::dispatch::{Family, Module};
 use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, Traces, forms};
+use crate::fixtures::case::grouped;
 
 #[cfg(test)]
 #[path = "prefix_tests.rs"]
@@ -336,8 +337,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let bound = setting(case, "BOUND", BOUND);
-    framed(case, source, "prefix", &format!("BOUND = {bound}"))
+    forms::instance(case, source, "prefix", BOUND, grouped)
 }
 
 fn argv(
