@@ -83,7 +83,7 @@ fn a_start_names_the_child_s_word_the_artifact_and_the_expected_run() {
         "printf '{\"value\": \"'; printf '[%s]' \"$@\"; printf '\"}'\n",
     );
     let evidence = scratch.0.join("evidence-x-77-2");
-    let limits = "[bounded-start][--seconds][7][--bytes][67108864][--][verify-receipts]";
+    let limits = "[bounded-start][--seconds][7][--bytes][67108864][--][verify-receipts-child]";
     let path = evidence.display();
     assert_eq!(
         read(&starts, &evidence).unwrap(),
@@ -136,7 +136,7 @@ fn a_child_that_was_stopped_or_printed_no_result_is_a_crash_with_the_reason() {
         let crash = read(&starts, &evidence).unwrap_err();
         assert!(
             crash.starts_with(
-                "reading evidence-x-77-2 returned no result: verify-receipts read-artifact "
+                "reading evidence-x-77-2 returned no result: verify-receipts-child read-artifact "
             ) && crash.ends_with(&format!(" was stopped: {reason}")),
             "{crash}"
         );

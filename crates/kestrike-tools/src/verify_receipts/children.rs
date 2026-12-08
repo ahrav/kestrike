@@ -21,12 +21,12 @@ use super::evidence::named;
 use super::fault::Fault;
 use super::ingest::ingest;
 use super::rejudge::{Expectation, LaneJudges, recredit};
-use super::report::TOOL;
 use super::shapes::Expected;
 use super::shared::{Crash, read_json};
 use super::starts::{Limit, SLACK, Starts};
 use crate::json::{self, Object, Text, Value};
 use crate::text::text;
+use crate::tools::verify_receipts_child::NAME as CHILD_TOOL;
 use crate::{python, selector};
 
 /// The internal word of the child that reads one artifact: `read-artifact <evidence>
@@ -94,7 +94,7 @@ impl<'a> Started<'a> {
             .map(|word| word.to_os())
             .collect::<Option<Vec<OsString>>>()
             .ok_or_else(|| Crash::new(text!(what, " names a word that is no argument")))?;
-        match self.starts.run(TOOL, &words, limit, &[]) {
+        match self.starts.run(CHILD_TOOL, &words, limit, &[]) {
             Ok(ended) => child_value(what, ended.code(), ended.stdout()),
             Err(crash) => Err(stopped(what, limit, &crash)),
         }
