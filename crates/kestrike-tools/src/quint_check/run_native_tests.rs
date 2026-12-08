@@ -250,7 +250,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "detect-typecheck",
     "detect-witness-replay",
     "drifted-trace",
-    "loss-replay",
     "malformed-trace",
     "missing-trace",
     "mutant-recipe-pass",
