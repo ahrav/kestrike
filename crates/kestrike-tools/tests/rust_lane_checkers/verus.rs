@@ -15,6 +15,7 @@ use super::{
 use crate::pre_push_checks::push::{Run, which};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
+use crate::rust_lane::fixture::{INIT, git};
 
 struct Verus {
     lane: Lane,
@@ -77,6 +78,7 @@ impl Verus {
         let home = self.lane.path("home");
         let mut env = vec![
             ("HOME", home.as_os_str()),
+            ("GIT_CEILING_DIRECTORIES", self.lane.dir().as_os_str()),
             ("STUB_FETCHES", self.fetches.as_os_str()),
             ("STUB_LAUNCHER", self.launcher.as_os_str()),
         ];
@@ -176,7 +178,7 @@ fn the_verus_lane_stops_before_running_a_refused_or_empty_command() {
             "2",
             "verus\n",
             "judge-verus: first\njudge-verus: last\n",
-            "declaration was refused: judge-verus: last",
+            "declaration was refused: judge-verus: last\n",
         ),
         ("2", "verus\n", "", "declaration was refused"),
         ("0", "", "", "has no executable"),
@@ -214,6 +216,14 @@ fn the_verus_lane_stops_before_running_a_refused_or_empty_command() {
 #[test]
 fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
     let verus = Verus::new();
+    git(&verus.lane, &verus.top, &INIT);
+    git(&verus.lane, &verus.top, &["add", "--", "Cargo.lock"]);
+    git(
+        &verus.lane,
+        &verus.top,
+        &["commit", "--quiet", "-m", "lane"],
+    );
+    let revision = git(&verus.lane, &verus.top, &["rev-parse", "HEAD"]);
     verus.install_launcher();
     verus.python("[ \"${1:-} ${2:-}\" != 'scripts/judge-verus.py identity' ] || exit 0");
     let cpuinfo = fs::read_to_string("/proc/cpuinfo").expect("cpuinfo is readable");
@@ -288,4 +298,6 @@ fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
         "{failure}\n{step:?}"
     );
     assert_eq!(verus.lane.read("evidence/cargo.d"), library);
+    let receipt = parsed(&verus.lane.path("evidence/receipt.json"));
+    assert_eq!(string(member(&receipt, "revision")), revision);
 }

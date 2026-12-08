@@ -529,6 +529,20 @@ fn no_survivors(fixture: &BatchLane) {
     );
 }
 
+fn observe_stop(fixture: &BatchLane, child: Running, bound: Duration) {
+    let begun = Instant::now();
+    while !child.ended() {
+        assert!(
+            begun.elapsed() < bound,
+            "the lane did not stop within {bound:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fixture.lane.read("evidence/exit.txt"), "143\n");
+    no_survivors(fixture);
+    child.wait(HANG);
+}
+
 fn wait_for_batch(fixture: &BatchLane, lane: &Running) -> libc::pid_t {
     let begun = Instant::now();
     loop {
@@ -573,9 +587,7 @@ fn the_kani_run_record_holds_each_batch_as_its_child_exits() {
         0,
         "the lane's group takes SIGTERM"
     );
-    child.wait(HANG);
-    assert_eq!(fixture.lane.read("evidence/exit.txt"), "143\n");
-    no_survivors(&fixture);
+    observe_stop(&fixture, child, HANG);
     assert!(
         !exists(&fixture.evidence.join("credit.json"))
             && !exists(&fixture.evidence.join("report.json"))
@@ -622,9 +634,7 @@ fn a_stop_while_a_finished_batch_drains_leaves_no_process() {
         );
         assert!(!child.ended(), "the lane ended before the stop");
         signal(child.pid(), stop);
-        child.wait(SIGINT_GRACE);
-        assert_eq!(fixture.lane.read("evidence/exit.txt"), "143\n");
-        no_survivors(&fixture);
+        observe_stop(&fixture, child, SIGINT_GRACE);
         assert!(
             !exists(&fixture.evidence.join("kani-1.exit"))
                 && !exists(&fixture.evidence.join("report.json"))
