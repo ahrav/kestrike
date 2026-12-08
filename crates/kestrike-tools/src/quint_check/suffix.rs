@@ -13,8 +13,9 @@ use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use super::dispatch::InputTexts;
-use super::{Case, CaseFields, Command, Expected, Refusal, Settings, forms};
+use super::dispatch::{InputTexts, Module};
+use super::tenure::prefixed;
+use super::{Case, CaseFields, Command, Depth, Expected, Family, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::{grouped, module};
 use crate::fixtures::close;
 use crate::json::Integer;
@@ -197,6 +198,82 @@ const MUTANT_RECIPES: &[(&str, Recipe)] = &[
                                   "corrupt(0)", "lose", "recover"]]),
 ];
 
+#[rustfmt::skip]
+const DRAINED: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", "stopFills", "publish", EVICT_X, "seal",
+                           COMPLETE, COMPLETE, "certify", "stopMutations"];
+#[rustfmt::skip]
+const PENDING_REMOVE: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", "stopFills", "publish", EVICT_X, "seal",
+                                  "stopMutations"];
+
+#[rustfmt::skip]
+const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
+    ("handoffCutExact", &[DRAINED, &["transfer", "recover"]],
+     r#"ev == "handoffRecover" and recovered == prior._1 and recovered.size() == 1 and recovered.forall(r => r.key == 2) and not(damage) and excludedIds == Set(1)"#),
+    ("handoffCutDamageReported", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
+     r#"ev == "handoffRecover" and damage and recovered != prior._1"#),
+    ("handoffLostDuringDrain", &[&[FILL_X, "seal", COMPLETE, "stopFills", "publish", EVICT_X, "seal", "lose", "recover"]],
+     r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.key == 1)"#),
+    ("handoffResumeAdmitsFill", &[&["stopFills", "resumeDrain", FILL_X]],
+     r#"ev == "fill" and phase == "serving" and open.length() == 1"#),
+];
+
+#[rustfmt::skip]
+const UNSEALED: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", "stopFills", "publish", EVICT_X, "stopMutations"];
+const SEALS_OPEN: (&str, &str) = (
+    "    val sealed = open.length() == 0\n",
+    "    val sealed = true\n",
+);
+const SKIPS_PUBLISH: (&str, &str) = (
+    r#"phase == "published", sealed, tick("stopMutations"),"#,
+    r#"Set("fillsStopped", "published").contains(phase), sealed, tick("stopMutations"),"#,
+);
+const CERTIFIED_HEAD: &str = "val certifiedThroughHead = certified == lsnHead";
+const SKIPS_CERTIFY: (&str, &str) = (CERTIFIED_HEAD, "val certifiedThroughHead = true");
+const RECOVERED_DAMAGE: &str = "recovered' = loaded.map(p => p._2), damage' = damaged,";
+
+#[rustfmt::skip]
+const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
+    ("transfer-before-certify", "HandoffCutIsExact", &[PENDING_REMOVE, &["transfer", "recover"]], &[SKIPS_CERTIFY]),
+    ("transfer-at-durable-head", "TransferAtCertifiedHead", &[PENDING_REMOVE, &[COMPLETE, "transfer"]],
+     &[(CERTIFIED_HEAD, "val certifiedThroughHead = durable == lsnHead")]),
+    ("transfer-below-head", "HandoffCutIsExact", &[PENDING_REMOVE, &["transfer", "recover"]],
+     &[(CERTIFIED_HEAD, "val certifiedThroughHead = certified == durable")]),
+    ("transfer-unsealed", "HandoffCutIsExact", &[UNSEALED, &["transfer", "recover"]], &[SEALS_OPEN]),
+    ("transfer-with-open-block", "TransferAtCertifiedHead", &[UNSEALED, &["transfer"]], &[SEALS_OPEN]),
+    ("transfer-before-publish", "TransferFollowsPublish",
+     &[&[FILL_X, "seal", COMPLETE, "certify", "stopFills", "stopMutations", "transfer"]], &[SKIPS_PUBLISH]),
+    ("transfer-on-earlier-publish", "TransferFollowsPublish",
+     &[&[FILL_X, "seal", COMPLETE, "certify", "publish", "stopFills", EVICT_X, "seal", COMPLETE, "certify",
+         "stopMutations", "transfer"]], &[SKIPS_PUBLISH]),
+    ("fill-after-stop", "TransferFollowsPublish",
+     &[&["stopFills", "publish", FILL_X, "seal", COMPLETE, "certify", "stopMutations", "transfer"]],
+     &[(r#"phase == "serving", open.length() == 0, not(owned.contains(u)), live.forall(x => x.key != k),"#,
+        "appending, open.length() == 0, not(owned.contains(u)), live.forall(x => x.key != k),")]),
+    ("transfer-before-certify-reports-damage", "HandoffCutIsExact", &[PENDING_REMOVE, &["transfer", "recover"]],
+     &[SKIPS_CERTIFY, (RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = true,")]),
+    ("handoff-damage-unreported", "HandoffCutIsExact", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
+     &[(RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = false,")]),
+];
+
+const DRAIN_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "certify"];
+const DRAIN_TURNS: usize = 10;
+const HANDOFF_WITNESSES: &[&str] = &[
+    "witnessHandoffRecovered",
+    "witnessHandoffDamage",
+    "witnessHandoffSuffixReplayed",
+];
+
+pub(super) static SUFFIX: Family = Family {
+    constants: CONSTANTS,
+    module: &Module {
+        witness_model: None,
+        cases,
+    },
+    inputs,
+    argv: command,
+    binds_traces: Traces::None,
+};
+
 fn declaration(name: String) -> CaseFields {
     CaseFields {
         family: FAMILY.into(),
@@ -249,28 +326,83 @@ pub(super) fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> 
         cases.extend(run_cases(name, &recipe, outcome, bound, None)?);
     }
     for &(name, run, property, mutations) in MUTANTS {
-        let case = format!("{FAMILY}-mutant-{name}");
         let Some(&(_, run_recipe, _)) = RUNS.iter().find(|row| row.0 == run) else {
-            return Err(Refusal(format!("{case}: no run is named {run}")));
+            return Err(Refusal(format!(
+                "{FAMILY}-mutant-{name}: no run is named {run}"
+            )));
         };
         let recipe = MUTANT_RECIPES
             .iter()
             .find(|row| row.0 == name)
-            .map_or(run_recipe, |row| row.1)
-            .concat();
-        let mut f = declaration(case);
-        f.invariant = Some(property.into());
+            .map_or(run_recipe, |row| row.1);
+        cases.push(mutant(
+            name,
+            property,
+            recipe,
+            mutations,
+            run_settings(run),
+        )?);
+    }
+    handoff_cases(&mut cases)?;
+    Ok(cases)
+}
+
+fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    let root: Vec<_> = DRAIN_ROOT.iter().copied().map(String::from).collect();
+    let bound = DRAIN_ROOT.len() + DRAIN_TURNS;
+    let mut safety = declaration("suffix-handoff-safety".into());
+    safety.invariant = Some("safety".into());
+    safety.step = Some("prefixed".into());
+    safety.settings = settings(bound, &[]);
+    safety.extra = prefixed(&root, Some("drainStep"));
+    safety.depth = Some(Depth::after(&Integer::from(bound)));
+    cases.push(Case::try_from(safety.clone())?);
+    for witness in HANDOFF_WITNESSES {
+        let mut f = safety.clone();
+        f.name = format!("suffix-handoff-reach-{witness}");
+        f.invariant = Some("unreached".into());
         f.expected = Expected::Violation;
-        f.settings = settings(recipe.len(), run_settings(run));
-        f.trace = Some(Integer::from(recipe.len() + 1));
-        f.recipe = recipe.into_iter().map(String::from).collect();
-        f.mutations = mutations
-            .iter()
-            .map(|&(old, new)| (old.into(), new.into()))
-            .collect();
+        f.depth = None;
+        f.after = Some(Integer::from(DRAIN_ROOT.len() + 1));
+        f.extra
+            .push_str(&format!("  val unreached = not({witness})\n"));
         cases.push(Case::try_from(f)?);
     }
-    Ok(cases)
+    for &(name, recipe, outcome) in HANDOFF_RUNS {
+        let recipe = recipe.concat();
+        cases.extend(run_cases(
+            name,
+            &recipe,
+            outcome,
+            settings(recipe.len(), &[]),
+            Some(Integer::from(recipe.len() + 1)),
+        )?);
+    }
+    for &(name, property, recipe, mutations) in HANDOFF_MUTANTS {
+        cases.push(mutant(name, property, recipe, mutations, &[])?);
+    }
+    Ok(())
+}
+
+fn mutant(
+    name: &str,
+    property: &str,
+    recipe: Recipe,
+    mutations: Pairs,
+    more: Pairs,
+) -> Result<Case, Refusal> {
+    let recipe = recipe.concat();
+    let mut f = declaration(format!("{FAMILY}-mutant-{name}"));
+    f.invariant = Some(property.into());
+    f.expected = Expected::Violation;
+    f.settings = settings(recipe.len(), more);
+    f.trace = Some(Integer::from(recipe.len() + 1));
+    f.recipe = recipe.into_iter().map(String::from).collect();
+    f.mutations = mutations
+        .iter()
+        .map(|&(old, new)| (old.into(), new.into()))
+        .collect();
+    Case::try_from(f)
 }
 
 /// A run's safety case and its `-reached` twin share the recipe and `settings`. The twin checks `unreached`.

@@ -117,6 +117,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
+    ("suffix", &super::suffix::SUFFIX),
     ("watchdog", &super::watchdog::FAMILY),
     ("watermark", &super::watermark::FAMILY),
     ("window", &super::window::FAMILY),

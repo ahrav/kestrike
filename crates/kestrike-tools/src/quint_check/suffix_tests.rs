@@ -9,12 +9,11 @@ use std::sync::LazyLock;
 use std::{ffi::CString, os::fd::AsRawFd, thread};
 
 use super::*;
-use crate::json::{self, Object, Value};
+use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::quint_check::case_tests::{array, fields, object, text};
-use crate::quint_check::dispatch::{Dispatch, Family, Module};
-use crate::quint_check::{DISPATCH, Traces, names_tests, recorded_tests};
+use crate::quint_check::case_tests::{array, count, fields, object, text};
+use crate::quint_check::{DISPATCH, names_tests, recorded_tests};
 use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
@@ -64,7 +63,12 @@ fn generated() -> Vec<Case> {
 }
 
 fn paired() -> Vec<(Case, &'static Object)> {
-    let generated = generated();
+    let generated: Vec<_> = DISPATCH
+        .cases(&source())
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.fields().family == FAMILY)
+        .collect();
     assert_eq!(generated.len(), CASES.len());
     generated
         .into_iter()
@@ -79,13 +83,11 @@ fn paired() -> Vec<(Case, &'static Object)> {
 
 #[test]
 fn the_cases_are_the_recorded_cases_in_order() {
-    let generated = generated();
     assert_eq!(
         CASES.len(),
-        76,
+        98,
         "recorded case count differs from the reviewed count"
     );
-    assert_eq!(generated.len(), CASES.len());
     for (case, row) in paired() {
         let recorded = row.get("case").unwrap();
         assert_eq!(object(recorded).len(), 16);
@@ -96,7 +98,7 @@ fn the_cases_are_the_recorded_cases_in_order() {
 #[test]
 fn each_case_s_input_texts_are_the_recorded_texts() {
     for (case, row) in paired() {
-        let seen = inputs(&case, &source()).unwrap();
+        let seen = DISPATCH.inputs(&case, &source()).unwrap();
         let name = &case.fields().name;
         assert_texts(&seen, object(row.get("inputs").unwrap()), name);
     }
@@ -105,8 +107,21 @@ fn each_case_s_input_texts_are_the_recorded_texts() {
 #[test]
 fn each_case_s_argv_is_the_recorded_argv() {
     for (case, row) in paired() {
+        let argv = DISPATCH
+            .command(
+                &case,
+                OsStr::new("quint"),
+                Path::new("/evidence"),
+                Some(9999),
+                None,
+            )
+            .unwrap();
+        let seen: Vec<_> = argv
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect();
         let recorded = texts(row.get("argv").unwrap());
-        assert_eq!(argv(&case).unwrap(), recorded, "{}", case.fields().name);
+        assert_eq!(seen, recorded, "{}", case.fields().name);
     }
 }
 
@@ -225,7 +240,7 @@ fn a_verify_steps_under_the_recipe_or_a_nonempty_step_and_names_an_invariant() {
 }
 
 #[test]
-fn the_cases_are_the_first_suffix_names_of_the_runner_recording() {
+fn the_cases_are_all_suffix_names_of_the_runner_recording_in_order() {
     let recorded: Vec<String> = names_tests::rows("names")
         .iter()
         .map(array)
@@ -236,11 +251,7 @@ fn the_cases_are_the_first_suffix_names_of_the_runner_recording() {
         .iter()
         .map(|c| c.fields().name.clone())
         .collect();
-    assert_eq!(recorded[..names.len()], names);
-    let next = recorded
-        .get(names.len())
-        .expect("a planted-exit name follows the cases");
-    assert!(next.starts_with("suffix-handoff-"));
+    assert_eq!(recorded, names);
 }
 
 fn named<'c>(cases: &'c [Case], name: &str) -> &'c CaseFields {
@@ -317,82 +328,112 @@ fn a_directed_run_twin_declares_no_trace_length_and_a_mutant_its_recipe_length_p
 }
 
 #[test]
-fn the_tree_s_family_module_and_model_have_the_recorded_blobs() {
-    let Ok(Value::Object(document)) = json::parse_unique(RECORDED) else {
-        panic!("the recording is an object")
-    };
-    let blobs = object(
-        object(document.get("recorded").unwrap())
-            .get("blobs")
-            .unwrap(),
-    );
-    let tree: [(&str, &[u8]); 2] = [
+fn the_tree_has_all_five_recorded_blobs() {
+    let tree: [(&str, &[u8]); 5] = [
+        (
+            "quint/check.py",
+            include_bytes!("../../../../quint/check.py"),
+        ),
         (
             "quint/suffix_check.py",
             include_bytes!("../../../../quint/suffix_check.py"),
+        ),
+        (
+            "quint/tenure_check.py",
+            include_bytes!("../../../../quint/tenure_check.py"),
+        ),
+        (
+            "quint/detect_route_check.py",
+            include_bytes!("../../../../quint/detect_route_check.py"),
         ),
         (
             "quint/suffix.qnt",
             include_bytes!("../../../../quint/suffix.qnt"),
         ),
     ];
-    for (path, bytes) in tree {
-        assert_eq!(
-            text(blobs.get(path).unwrap()),
-            blob_id::<sha1::Sha1>(bytes),
-            "{path}"
-        );
-    }
+    let expected: Vec<_> = tree
+        .into_iter()
+        .map(|(path, bytes)| (path.to_owned(), blob_id::<sha1::Sha1>(bytes)))
+        .collect();
+    assert_eq!(recorded_tests::blobs(RECORDED).unwrap(), expected);
 }
 
 #[test]
-fn the_library_answers_suffix_as_a_family_that_is_not_registered() {
-    let refusal = "suffix-typecheck: family suffix is not registered";
-    let case = &generated()[0];
-    assert_eq!(
-        DISPATCH.family_checks(case).err().unwrap().to_string(),
-        refusal
-    );
-    assert_eq!(
-        DISPATCH.inputs(case, &source()).unwrap_err().to_string(),
-        refusal
-    );
-    let quint = OsStr::new("quint");
-    let argv = DISPATCH.command(case, quint, Path::new("/evidence"), None, None);
-    assert_eq!(argv.unwrap_err().to_string(), refusal);
+fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
     let listed = DISPATCH.cases(&source()).unwrap();
-    assert!(listed.iter().all(|c| c.fields().family != FAMILY));
-}
-
-static MODULE: Module = Module {
-    witness_model: None,
-    cases,
-};
-static ROW: Family = Family {
-    constants: CONSTANTS,
-    module: &MODULE,
-    inputs,
-    argv: command,
-    binds_traces: Traces::None,
-};
-static MADE: Dispatch = Dispatch(&[("suffix", &ROW)]);
-
-#[test]
-fn a_dispatch_row_of_the_family_gives_its_cases_texts_and_argv_and_refuses_another_setting_first() {
-    let loaded = MADE.load_cases(&source()).unwrap();
-    assert_eq!(loaded.cases(), generated().as_slice());
-    let quint = OsStr::new("quint");
-    for case in loaded.cases() {
-        let seen = loaded
-            .command(case, quint, Path::new("/evidence"), Some(9999))
-            .unwrap();
-        let seen: Vec<_> = seen.into_iter().map(|a| a.into_string().unwrap()).collect();
-        assert_eq!(seen, argv(case).unwrap());
-        assert_eq!(
-            MADE.inputs(case, &source()).unwrap(),
-            inputs(case, &source()).unwrap()
+    let seen: Vec<_> = listed
+        .iter()
+        .map(Case::fields)
+        .filter(|f| f.step.as_deref() == Some("prefixed") && f.expected == Expected::Violation)
+        .map(|f| {
+            assert!(
+                f.after.is_some() || f.trace.is_some(),
+                "{}: {}",
+                f.family,
+                f.name
+            );
+            (
+                f.family.as_str(),
+                f.name.as_str(),
+                f.after.clone(),
+                f.trace.clone(),
+            )
+        })
+        .collect();
+    for family in ["detect", "tenure", "suffix"] {
+        assert!(
+            seen.iter().any(|row| row.0 == family),
+            "no prefixed violation from {family}"
         );
     }
+    let expected = rows("prefixed_violations");
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|row| {
+            let row = object(row);
+            assert_eq!(row.len(), 4);
+            let get = |key| row.get(key).unwrap();
+            (
+                text(get("family")),
+                text(get("name")),
+                count(get("after")),
+                count(get("trace")),
+            )
+        })
+        .collect();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn the_dispatch_registers_the_suffix_defaults_without_witness_text_or_replay() {
+    let loaded = DISPATCH.load_cases(&source()).unwrap();
+    let case = loaded
+        .cases()
+        .iter()
+        .find(|c| c.fields().family == FAMILY)
+        .unwrap();
+    assert_eq!(loaded.model(FAMILY), None);
+    assert_eq!(
+        DISPATCH.constants(case).unwrap().entries(),
+        &[
+            ("BOUND".into(), "12".into()),
+            ("UNCERTIFIED".into(), "4".into())
+        ]
+    );
+    assert!(matches!(
+        DISPATCH.family_checks(case).unwrap().binds_traces,
+        Traces::None
+    ));
+    assert!(
+        loaded
+            .cases()
+            .iter()
+            .all(|c| c.fields().family != FAMILY || c.fields().command != Command::Replay)
+    );
+}
+
+#[test]
+fn the_dispatch_refuses_an_unknown_suffix_setting_before_reading_the_model() {
     let mut f = CaseFields {
         family: "suffix".into(),
         invariant: Some("safety".into()),
@@ -404,7 +445,7 @@ fn a_dispatch_row_of_the_family_gives_its_cases_texts_and_argv_and_refuses_anoth
     let empty = Scratch::new("quint-suffix-empty");
     assert!(inputs(&case, &empty.0).is_err());
     assert_eq!(
-        MADE.inputs(&case, &empty.0).unwrap_err().to_string(),
+        DISPATCH.inputs(&case, &empty.0).unwrap_err().to_string(),
         "stray: settings ['OTHER'] name no suffix constant"
     );
 }
