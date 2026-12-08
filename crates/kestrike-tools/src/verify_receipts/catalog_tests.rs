@@ -242,3 +242,25 @@ fn a_credited_job_that_no_record_names_is_an_uncovered_lane() {
         )]
     );
 }
+
+#[test]
+fn a_violation_that_holds_a_lone_surrogate_is_absent_from_every_control() {
+    let control = r#"[{"test": "m::t", "violation": "\ud800x"}]"#;
+    let catalog = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        record("a", "workspace", r#"["m::t"]"#, control, "r")
+    );
+    let refused = judged(&catalog);
+    let missing: Vec<_> = refused
+        .iter()
+        .filter(|(code, ..)| code == "missing-violation")
+        .map(|(_, record, reason)| (record.as_str(), reason.as_str()))
+        .collect();
+    assert_eq!(
+        missing,
+        [(
+            "a",
+            "'\\ud800x' is absent from the attributes and body of m::t"
+        )]
+    );
+}

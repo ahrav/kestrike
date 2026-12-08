@@ -83,7 +83,10 @@ fn store(top: &Path) -> Vec<Plant> {
                 name,
                 files: files.clone(),
                 proof: proof.to_owned(),
-                target: record.get("target").cloned(),
+                target: record
+                    .get("target")
+                    .filter(|target| **target != Value::Null)
+                    .cloned(),
             });
         }
     }

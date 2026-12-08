@@ -689,12 +689,14 @@ impl Catalog<'_> {
             }
             let any = Text::from("*");
             let krate = derived.get(&test).unwrap_or(&any);
-            let wanted = written.to_str().unwrap_or_default();
+            let wanted = written.to_str();
             let reason = if word == "quint" {
-                (wanted != self.control_text(&test, word, &any)?)
+                let outcome = self.control_text(&test, word, &any)?;
+                (wanted != Some(outcome.as_str()))
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
             } else {
-                (!self.control_text(&test, word, krate)?.contains(wanted)).then(|| {
+                let held = self.control_text(&test, word, krate)?;
+                (!wanted.is_some_and(|wanted| held.contains(wanted))).then(|| {
                     text!(
                         written.repr(),
                         " is absent from the attributes and body of ",

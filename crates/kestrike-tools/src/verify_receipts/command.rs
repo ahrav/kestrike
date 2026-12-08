@@ -179,13 +179,13 @@ fn unbound(reason: impl Into<Text>) -> Refused {
 
 fn lane_cfg(job: &str, qualified: &[Text]) -> Option<&'static str> {
     match job {
+        _ if qualified.iter().any(|lane| *lane == job) => Some("qualified"),
         "workspace" => Some("ordinary"),
         "loom" => Some("loom"),
         "miri" => Some("miri"),
         "sweep" => Some("miri-sweep"),
         "asan" => Some("asan"),
         "qemu" => Some("qemu"),
-        _ if qualified.iter().any(|lane| *lane == job) => Some("qualified"),
         _ => None,
     }
 }
