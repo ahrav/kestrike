@@ -957,7 +957,7 @@ fn each_digest_is_derived_again_from_the_checkout() {
 }
 
 #[test]
-fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
+fn the_table_names_the_ten_judges_with_ordered_paths_under_each() {
     assert_eq!(
         NAMES,
         [
@@ -967,6 +967,8 @@ fn the_table_names_the_eight_judges_with_ordered_paths_under_each() {
             "measurement_frame",
             "readiness",
             "recovery_packages",
+            "scan_barriers",
+            "scan_tag_compare",
             "selector",
             "sizing_worksheet",
         ]
