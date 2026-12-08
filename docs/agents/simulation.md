@@ -472,11 +472,12 @@ bash scripts/rust-lane.sh plants-due [BASE]
 
 That command reads the change from the merge base of `BASE`, by default
 `origin/main`, to `HEAD` and prints the lane command that covers it, with
-each plant's name quoted for the shell. It needs no `STABLE`: the launcher
-`scripts/tool.sh` builds the tool with the pinned toolchain it reads from the
-workflow, and the tool asks the `cargo` of the caller's `PATH` for the roots
-of the crate's test targets, which under rustup is the toolchain the caller's
-environment and the checkout select. It reads the
+each plant's name quoted for the shell. Set `STABLE` for it as for the lane
+`plants`: the command asks rustup for that toolchain's Cargo by its path
+(`rustup which --toolchain "$STABLE" cargo`) and hands the path to the tool,
+which starts that file and searches no `PATH` for the roots of the crate's
+test targets. With `STABLE` unset, or where rustup names no such Cargo, the
+command asks none, and each plant with a `target` is due for every change. It reads the
 proofs' paths from the checkout's files and the change list from
 `BASE...HEAD`, so it reads a clean checkout as the change stands. A change
 to the runner, the tool `plant-runner` of the tools crate
@@ -523,14 +524,16 @@ the merge base as under the one it names in the checkout, inside
 leaves out keys of its table, `harness` among them, so the command takes a
 change of the file as a change of every target. The walk starts at a root
 that is a regular file of the tree and that the path Cargo names resolves to.
-Every other state leaves the target undecided, and every change under
-`crates/kestrike/` then makes its plant due:
+Where the tool gives no answer for the checkout, every changed path makes
+each plant with a `target` due, and the plant's line names those paths:
+`STABLE` is unset or names a toolchain rustup does not hold, the launcher or
+Cargo cannot be started, the host is not Linux, where the tool exits 2, or
+Cargo refuses the checkout's manifest or the manifest of another member of
+the workspace. Every other state without a start leaves the target undecided,
+and every change under `crates/kestrike/` then makes its plant due:
 
-- the launcher or Cargo cannot be started, as on a host without the pinned
-  toolchain or without `cargo` on `PATH`, or on a host that is not Linux,
-  where the tool exits 2;
-- Cargo refuses the tree's manifest, or in the checkout the manifest of
-  another member of the workspace;
+- the tool gives no answer for the merge base's tree, as where Cargo refuses
+  that tree's manifest;
 - Cargo lists no test target of that name, which is also its answer for a
   table without `path` that has two default roots or none;
 - the root is a link, lies behind a directory that is a link, lies outside
@@ -577,23 +580,18 @@ proof draws on beside its own, such as a fixture another module holds, is
 selected only where `files` names it. One limit of the root's reading stays:
 a root that is a link, or lies behind one, and whose file lies outside
 `crates/kestrike/` is undecided, so a change of that file that touches
-nothing under the crate does not name the plant. Four limits beside it can
-also read `not due` where a proof changed, each for a target whose root or
-proof lies outside `crates/kestrike/` or whose paths are unusual:
-
-- where the tool gives no answer for the checkout, the command knows no root,
-  so a change of a root outside the crate, with nothing under the crate
-  changed, does not name the plant;
-- the walk reads no file outside `crates/kestrike/`, so a proof whose module
-  stands outside the crate, behind a root outside it, has no file by the
-  walk: a change of that module alone does not name the plant, and every
-  change under the crate does;
-- the merge base's tree holds no link outside `src`, so a default root that
-  is a link at the merge base is absent from it: where the merge base holds
-  two default roots, one of them such a link, and the change removes the
-  link, the target reads as decided in both trees;
-- the changed paths are read from Git as text, so a path whose name holds a
-  carriage return matches no root and no file.
+nothing under the crate does not name the plant. One limit of the merge
+base's tree stands beside it: that tree holds no link outside `src`, so a
+default root that is a link at the merge base is absent from it, and where
+the merge base holds two default roots, one of them such a link, and the
+change removes the link, the target reads as decided in both trees. A walk
+that starts at a target's root reads files of the tree, so a proof module
+outside the crate, behind a root outside it, is found; a walk from the
+library's roots reads files of the crate alone. The changed paths are read
+from Git as bytes, so a path with a carriage return in its name is matched as
+it stands. A launcher that cannot be started at all, or a reply of the tool
+at exit 0 that is no such object, ends the run with the lane's error line and
+no verdict.
 
 Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
