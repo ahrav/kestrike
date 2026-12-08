@@ -16,6 +16,10 @@ use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::scratch_support::scratch_root;
 
+mod command;
+mod recorder;
+mod replay;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const CALLER: &str =
     "net::tag_compare_tests::the_tag_callers_decide_equal_tags_and_every_mismatch_position";
