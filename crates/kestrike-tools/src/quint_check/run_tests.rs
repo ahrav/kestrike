@@ -438,6 +438,8 @@ fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() 
     assert_ne!(other, port);
     drop(second);
     drop(claim);
+    // A child that another test thread forks holds a copy of the claim's socket until its `execve`
+    // closes it, so `port` can remain bound after `drop(claim)`.
     let mut redraws = 0;
     let mut redraw = || {
         redraws += 1;

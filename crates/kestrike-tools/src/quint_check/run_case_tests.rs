@@ -600,6 +600,8 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     assert!(directory.join("_apalache-out").is_dir());
     let port = endpoint(&args);
     assert_ne!(port, 0);
+    // A child that another test thread forks holds a copy of the claim's socket until its `execve`
+    // closes it, so `port` can remain bound after the case ends.
     let rebinds = (0..500).any(|_| {
         let bound = std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok();
         if !bound {
@@ -689,7 +691,9 @@ fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
         &Interrupt::new(),
     );
     assert!(ran.output.0.join("plain").is_dir());
-    for name in ["..", "a/b", "../escaped"] {
+    let elsewhere = Scratch::new("quint-elsewhere");
+    let absolute = elsewhere.0.join("abs").to_str().unwrap().to_owned();
+    for name in ["..", "a/b", "../escaped", absolute.as_str()] {
         let ran = own(
             &typecheck(name, None),
             "#!/bin/sh\nexit 0\n",
@@ -701,6 +705,7 @@ fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
         assert_eq!(ran.lines, "");
         assert_eq!(fs::read_dir(&ran.output.0).unwrap().count(), 0, "{name}");
     }
+    assert_eq!(fs::read_dir(&elsewhere.0).unwrap().count(), 0);
 }
 
 #[test]
