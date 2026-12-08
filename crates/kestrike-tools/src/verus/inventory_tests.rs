@@ -68,10 +68,6 @@ fn relative(name: &Text) -> PathBuf {
 
 fn filled(text: &str, top: &Path, parent: &Path) -> String {
     let (top, parent) = (top.display().to_string(), parent.display().to_string());
-    assert!(
-        !parent.contains(|c: char| c == '"' || c == '\\' || u32::from(c) < 0x20),
-        "{parent} holds a character that a JSON string escapes"
-    );
     text.replace("{top}", &top).replace("{parent}", &parent)
 }
 
@@ -80,7 +76,14 @@ fn filled(text: &str, top: &Path, parent: &Path) -> String {
 /// times.
 fn content(spec: &Value, top: &Path, parent: &Path) -> Vec<u8> {
     if let Value::String(_) = spec {
-        return filled(utf8(spec), top, parent).into_bytes();
+        let text = utf8(spec);
+        let shown = parent.display().to_string();
+        assert!(
+            !(text.contains("{top}") || text.contains("{parent}"))
+                || !shown.contains(|c: char| c == '"' || c == '\\' || u32::from(c) < 0x20),
+            "{shown} holds a character that a JSON string escapes"
+        );
+        return filled(text, top, parent).into_bytes();
     }
     bytes(spec)
 }
@@ -570,7 +573,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
         counts.into_iter().collect::<Vec<_>>(),
         [
             ("", 307),
-            ("n", 2),
+            ("n", 4),
             ("o", 8),
             ("r", 2),
             ("t", 22),
@@ -721,10 +724,55 @@ fn read_document_marks_a_document_read_from_a_pipe() {
     assert_eq!(piped.value(), file.value());
 }
 
+/// The value parses from the packet's first 32 bytes alone, so the refusal of the `x` behind it shows
+/// that `read_document` read the whole packet.
+#[cfg(target_os = "linux")]
+#[test]
+fn read_document_reads_a_packet_of_a_pipe_whole() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut ends = [0; 2];
+    // SAFETY: `pipe2` writes two descriptors into `ends`, an array of two `c_int` that outlives the call.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_DIRECT | libc::O_CLOEXEC) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `pipe2` returned 0, so each of `ends` is an open descriptor that nothing else owns.
+    let (reader, writer) =
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    let document = format!("{{\"sources\": {{}}, \"rows\": []}}{}x", " ".repeat(10));
+    fs::File::from(writer)
+        .write_all(document.as_bytes())
+        .expect("the packet is written");
+    let path = PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
+    assert_eq!(
+        read_document(&path)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        Err(format!(
+            "unreadable {}: text after the value at byte 37",
+            path.display()
+        ))
+    );
+    drop(reader);
+}
+
 #[test]
 fn checked_takes_the_declaration_s_digest_from_its_one_read() {
     let placed = placed(row("inventory-base-tree-passes"));
     let top = placed.scratch.0.join("top");
+    let listed = fs::read_to_string(top.join(INVENTORY)).expect("the inventory reads");
+    let quoted = listed.replacen(
+        "\"rows\": [",
+        r#""rows": [{"item": "the declaration's count", "class": "trusted", "source": "verification/verus/expected.json", "text": "\"verified\": 1"},"#,
+        1,
+    );
+    assert_ne!(quoted, listed);
+    fs::remove_file(top.join(INVENTORY)).expect("the file is removed");
+    place(
+        &top,
+        &Text::from(INVENTORY),
+        &text(&quoted),
+        &top,
+        &placed.scratch.0,
+    );
     let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
     let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
     let replacement = declaration
@@ -757,10 +805,11 @@ fn digested_keeps_the_bytes_of_the_listed_sources_alone() {
         .mode(0o700)
         .create(&hidden)
         .expect("the directory is made");
+    let large = "\n".repeat(65_537);
     place(
         &hidden,
         &Text::from("x.rs"),
-        &text("fn x() {}\n"),
+        &text(&large),
         &top,
         &placed.scratch.0,
     );
@@ -775,20 +824,32 @@ fn digested_keeps_the_bytes_of_the_listed_sources_alone() {
     let proof = top.join("verification/verus/src/proof.rs");
     assert!(!kept.contains(behind.as_os_str()));
     assert!(kept.contains(proof.as_os_str()));
-    let digests = json::parse(&format!(
-        r#"{{"verification/verus/src/linked/x.rs": "{}", "verification/verus/src/proof.rs": "{}"}}"#,
-        crate::python::hexdigest(b"fn x() {}\n"),
-        crate::python::hexdigest(
-            &fs::read(&proof).expect("the source reads")
-        )
-    ))
-    .expect("JSON");
+    let digests_of = |behind_digest: String| {
+        json::parse(&format!(
+            r#"{{"verification/verus/src/linked/x.rs": "{behind_digest}", "verification/verus/src/proof.rs": "{}"}}"#,
+            crate::python::hexdigest(&fs::read(&proof).expect("the source reads"))
+        ))
+        .expect("JSON")
+    };
+    let digests = digests_of(crate::python::hexdigest(large.as_bytes()));
     let texts = digested(&top, members(&digests), &[], |path| {
         kept.contains(path.as_os_str())
     })
     .expect("the digests match");
     assert!(!texts.contains_key(behind.as_os_str()));
     assert!(texts.contains_key(proof.as_os_str()));
+    let first_block = digests_of(crate::python::hexdigest(&large.as_bytes()[..65_536]));
+    assert_eq!(
+        digested(&top, members(&first_block), &[], |path| {
+            kept.contains(path.as_os_str())
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string()),
+        Err(
+            "inventory source verification/verus/src/linked/x.rs changed since its digest was reviewed"
+                .to_owned()
+        )
+    );
 }
 /// A byte outside UTF-8 in a document's path reads as its surrogate escape in `unreadable <path>: `.
 #[test]

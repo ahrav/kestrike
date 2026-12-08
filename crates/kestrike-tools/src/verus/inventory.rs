@@ -88,8 +88,9 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
     let read = || -> io::Result<(bool, String)> {
         let mut file = File::open(path)?;
         let regular = file.metadata()?.is_file();
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
+        let mut bytes = Vec::new();
+        blocks(&mut file, |block| bytes.extend_from_slice(block))?;
+        let text = io::read_to_string(bytes.as_slice())?;
         close(file)?;
         Ok((regular, text))
     };
@@ -116,23 +117,26 @@ pub fn read_document(path: &Path) -> Result<Document, Error> {
 /// two leading slashes stay as `//`, empty and `.` components drop, and each kept component is the
 /// range of `name` that spells it.
 fn spelled(top: &Path, name: &Text) -> Text {
-    let bytes = name.as_bytes();
-    let (root, _) = parts_os(bytes);
+    let (root, _) = parts_os(name.as_bytes());
     let mut path = if root.is_empty() {
         Text::from_os(top.as_os_str())
     } else {
         Text::from_os(OsStr::from_bytes(root))
     };
-    let mut start = 0;
-    for part in bytes.split(|&byte| byte == b'/') {
-        let end = start + part.len();
-        if !part.is_empty() && part != b"." {
+    let slash = u32::from(b'/');
+    let mut part = Text::new();
+    for code in name.code_points().chain([slash]) {
+        if code != slash {
+            part.push_code_point(code).expect("a code point of a text");
+            continue;
+        }
+        if !part.is_empty() && part != "." {
             if !path.is_empty() && !path.as_bytes().ends_with(b"/") {
                 path.push_str("/");
             }
-            path.push_range(name, start..end);
+            path.push_text(&part);
         }
-        start = end + 1;
+        part = Text::new();
     }
     path
 }
@@ -467,15 +471,9 @@ fn digested<'d>(
                                 .map_err(|error| failed(&error))?;
                             (hexdigest(&bytes), Some(Cow::Owned(bytes)))
                         } else {
-                            let (mut hasher, mut block) = (Sha256::new(), [0_u8; 1 << 16]);
-                            loop {
-                                match file.read(&mut block) {
-                                    Ok(0) => break,
-                                    Ok(count) => hasher.update(&block[..count]),
-                                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                                    Err(error) => return Err(failed(&error)),
-                                }
-                            }
+                            let mut hasher = Sha256::new();
+                            blocks(&mut file, |block| hasher.update(block))
+                                .map_err(|error| failed(&error))?;
                             (hex(&hasher.finalize()), None)
                         };
                         close(file).map_err(|error| failed(&error))?;
@@ -496,6 +494,21 @@ fn digested<'d>(
             Some((path, text))
         })
         .collect())
+}
+
+/// `blocks` hands each read of `file` to `each` until the end of the file, through one buffer of 64 KiB:
+/// a read of a pipe in packet mode returns one packet and drops what the buffer has no room for, and a
+/// packet holds at most one page, which is at most 64 KiB on Linux.
+fn blocks(file: &mut File, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut block = vec![0_u8; 1 << 16];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => return Ok(()),
+            Ok(count) => each(&block[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn spelled_os(source: &Source, error: &io::Error) -> Error {
