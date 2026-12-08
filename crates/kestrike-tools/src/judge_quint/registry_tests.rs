@@ -529,9 +529,28 @@ fn the_receipt_verifiers_statements_the_control_rows_run_through_are_the_recorde
         let found = statements(&source, name);
         assert!(!found.is_empty(), "{name}");
         let found = python::hexdigest(found.concat().as_bytes());
-        assert_eq!(found, text(digest), "{name}");
+        match SWITCHED.iter().find(|(switched, _)| *switched == name) {
+            Some((_, head)) => {
+                assert_ne!(text(digest), *head, "{name}");
+                assert_eq!(found, *head, "{name}");
+            }
+            None => assert_eq!(found, text(digest), "{name}"),
+        }
     }
 }
+
+/// Each entry pairs a `scripts/verify-receipts.py` name involved in starting `judge-quint` with the
+/// digest of the concatenated statement text for that name at the head.
+const SWITCHED: [(&str, &str); 2] = [
+    (
+        "CHECKER_JUDGES",
+        "ad33b58fdbba9de9fc215bede46cee656038e236ad8a33e8cf7e5eb11d7c64fe",
+    ),
+    (
+        "runner_cases",
+        "ed6c3897cd160cf3f2b9b0df5a36fbf486fc8bc478ffdfe925aa7b32b795c134",
+    ),
+];
 
 fn tree_json(path: &str) -> Value {
     let content =

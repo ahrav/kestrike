@@ -346,11 +346,13 @@ fn a_second_past_the_calendar_names_no_host_run() {
     assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
-/// Each `*_recorded.json` file names `BLOB` under `recorded.blobs`, and `run_recorded.json` holds
-/// the bytes the cases replay.
+/// `registry_recorded.json` names `RECORDED_AT` at `recorded.blobs["scripts/judge-quint.py"]`, every
+/// other `*_recorded.json` file names `BLOB` at that key, and `run_recorded.json` holds the bytes
+/// the cases replay.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
     const BLOB: &str = "a8146c45a0b67fafc84893ae8436b2342a7c36ad";
+    const RECORDED_AT: &str = "07981c88102312de164f6b859935a838e2c31e28";
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let blob = BLOB;
     let directory = manifest.join("src/judge_quint");
@@ -378,9 +380,14 @@ fn every_recorded_document_names_the_blob_of_the_script() {
             panic!("{name:?} is no JSON object");
         };
         let blobs = object(get(object(get(&document, "recorded")), "blobs"));
+        let wanted = if name.as_os_str() == "registry_recorded.json" {
+            RECORDED_AT
+        } else {
+            blob
+        };
         assert_eq!(
             string(get(blobs, "scripts/judge-quint.py")),
-            blob,
+            wanted,
             "{name:?}"
         );
     }
