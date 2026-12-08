@@ -1,6 +1,5 @@
-use super::{Parameters, Table, digests, inside, out_of_range, rows_by_id, text, under};
-use crate::chaos_contract::{Arguments, Checker};
-use crate::json::{self, Object, Text, Value};
+use super::{digests, inside, number, out_of_range, positive, rows_by_id, text, under};
+use crate::json::{self, Text, Value};
 
 fn value(document: &str) -> Value {
     json::parse(document).expect("JSON")
@@ -22,6 +21,28 @@ fn text_needs_a_code_point_outside_python_white_space() {
 }
 
 #[test]
+fn number_takes_an_integer_of_any_size_and_a_finite_float_and_positive_one_above_zero() {
+    let digits = "1".repeat(400);
+    for (document, is_number, is_positive) in [
+        ("true", false, false),
+        ("0", true, false),
+        ("-0.0", true, false),
+        ("-1", true, false),
+        ("1.0", true, true),
+        (digits.as_str(), true, true),
+        ("NaN", false, false),
+        ("Infinity", false, false),
+        ("1e999", false, false),
+        (r#""1""#, false, false),
+        ("null", false, false),
+    ] {
+        let parsed = value(document);
+        assert_eq!(number(&parsed), is_number, "number of {document:.10}");
+        assert_eq!(positive(&parsed), is_positive, "positive of {document:.10}");
+    }
+}
+
+#[test]
 fn digests_take_one_final_line_feed_and_refuse_two() {
     let digit = "0".repeat(64);
     assert!(digests(&value(&format!(r#"{{"a": "{digit}"}}"#))));
@@ -33,22 +54,53 @@ fn digests_take_one_final_line_feed_and_refuse_two() {
     ))));
     assert!(!digests(&value(&format!(r#"{{" ": "{digit}"}}"#))));
     assert!(!digests(&value("{}")));
+    assert!(digests(&value(&format!(
+        r#"{{"a": "{digit}", "b": "{digit}"}}"#
+    ))));
+    assert!(!digests(&value(&format!(
+        r#"{{"a": "{digit}", "b": "x"}}"#
+    ))));
+    assert!(!digests(&value(&format!(
+        r#"{{"b": "x", "a": "{digit}"}}"#
+    ))));
+    assert!(!digests(&value(&format!(
+        r#"{{"a": "{}"}}"#,
+        "0".repeat(65)
+    ))));
+    assert!(!digests(&value(&format!(
+        r#"{{"a": "{}"}}"#,
+        "A".repeat(64)
+    ))));
+    assert!(!digests(&value(r#"{"a": 1}"#)));
 }
 
 #[test]
 fn out_of_range_keeps_a_maximum_share_below_one_and_a_minimum_above_zero() {
     let sentence = |key: &str, number: &str| out_of_range(&Text::from(key), &value(number));
-    assert!(sentence("max_share", "1").is_some());
-    assert!(sentence("max_share", "1.0").is_some());
+    let share = Some(
+        "is a share: from 0 to 1, below 1 for a maximum and above 0 for a minimum, so that some run can miss it",
+    );
+    assert_eq!(sentence("max_share", "1"), share);
+    assert_eq!(sentence("max_share", "1.0"), share);
     assert!(sentence("max_share", "0.5").is_none());
-    assert!(sentence("min_share", "-0.0").is_some());
+    assert_eq!(sentence("min_share", "0"), share);
+    assert_eq!(sentence("min_share", "-0.0"), share);
     assert!(sentence("x_share", "1").is_none());
-    assert!(sentence("x_share", "1.5").is_some());
-    assert!(sentence("min_runs", "0").is_some());
+    assert_eq!(sentence("x_share", "1.5"), share);
+    assert_eq!(
+        sentence("min_runs", "0"),
+        Some("is a minimum above 0: a minimum of 0 asks for nothing")
+    );
     assert!(sentence("max_runs", "0").is_none());
-    assert!(sentence("quantile", "0").is_some());
+    let quantile = Some("is a quantile above 0 and at most 1");
+    assert_eq!(sentence("quantile", "0"), quantile);
+    assert_eq!(sentence("quantile", "1.5"), quantile);
     assert!(sentence("quantile", "1").is_none());
     assert_eq!(sentence("other", "-1"), Some("is a number of at least 0"));
+    assert_eq!(
+        sentence("x_share", "-0.5"),
+        Some("is a number of at least 0")
+    );
 }
 
 #[test]
@@ -68,6 +120,8 @@ fn inside_drops_empty_and_dot_components_and_refuses_a_parent_component() {
     assert!(!under(&Text::from("ab"), &frozen(&["a"])));
     assert!(under(&Text::from("a/b"), &frozen(&["a//"])));
     assert!(under(&Text::from("a"), &frozen(&["a/"])));
+    assert!(under(&Text::from("a/b"), &frozen(&["x", "a"])));
+    assert!(!under(&Text::from("a"), &frozen(&[])));
 }
 
 #[test]
@@ -80,31 +134,5 @@ fn rows_by_id_keeps_the_first_place_and_the_last_content_of_an_id() {
     assert_eq!(
         rows.get(&Text::from("a")).and_then(|row| row.get("n")),
         Some(&value("2"))
-    );
-}
-
-#[test]
-fn unknown_and_parameters_write_their_findings_in_the_order_the_validator_reads() {
-    let mut checker = Checker::new(Object::new(), Arguments::default());
-    let Value::Object(fence) = value(r#"{"z": 1, "id": "f", "b": 2}"#) else {
-        panic!("an object");
-    };
-    checker.unknown(Some(&Text::from("f")), Table::Fence, &fence);
-    checker.parameters(
-        None,
-        Parameters::LoadDelivery,
-        &value(r#"{"x": "a", "y": -1}"#),
-    );
-    checker.parameters(Some(&Text::new()), Parameters::Fault, &value("[]"));
-    let findings: Vec<String> = checker.findings().iter().map(Text::to_string).collect();
-    assert_eq!(
-        findings,
-        [
-            "f: unknown-field: fence field 'b' is not part of the schema",
-            "f: unknown-field: fence field 'z' is not part of the schema",
-            "ledger: bad-parameter: load_delivery.x must be a number; only no field may hold text",
-            "ledger: bad-parameter: load_delivery.y is a number of at least 0",
-            "ledger: bad-parameter: fault must be an object",
-        ]
     );
 }

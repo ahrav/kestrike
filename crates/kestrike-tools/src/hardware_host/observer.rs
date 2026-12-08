@@ -595,23 +595,7 @@ impl Log {
     }
 }
 
-/// The deepest nesting of arrays and objects in `value`, the value itself counted when it is one;
-/// the walk keeps its own stack, so a value of any depth is measured.
-pub(super) fn nesting(value: &Value) -> usize {
-    let mut deepest = 0;
-    let mut pending = vec![(value, 1)];
-    while let Some((value, depth)) = pending.pop() {
-        match value {
-            Value::Array(items) => pending.extend(items.iter().map(|item| (item, depth + 1))),
-            Value::Object(members) => {
-                pending.extend(members.iter().map(|(_, member)| (member, depth + 1)));
-            }
-            _ => continue,
-        }
-        deepest = deepest.max(depth);
-    }
-    deepest
-}
+pub(super) use crate::chaos_judges::core::nesting;
 
 /// `discard` drops `value` iteratively through `pending`, so a value nested past the stack's reach
 /// is freed: [`Object::into_members`] moves out each member, the members under keys with a
