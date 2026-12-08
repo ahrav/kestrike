@@ -4,17 +4,25 @@
 //! The recorded names identify the runner by its blob. A change confined to a family module can leave
 //! its recording stale until registration brings that family's generated names into the comparison.
 
+mod allowance;
+mod board;
 mod burst;
+mod capture;
 mod case;
+mod claims;
+mod custody;
 mod detect_route;
 mod dispatch;
 pub mod endbind;
+mod escrow;
 pub mod forms;
 mod gate;
 mod grace;
 mod judge;
 mod lookup;
 mod loss;
+mod marklog;
+mod mempool;
 mod projection;
 mod reclaim;
 mod register;

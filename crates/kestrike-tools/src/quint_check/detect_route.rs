@@ -517,12 +517,13 @@ fn prefixed(prefix: &[&str]) -> Result<String, Refusal> {
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let family = &case.fields().family;
+    let bindings = format!("BOUND = {}", forms::setting(case, "BOUND", BOUND));
     forms::instance_as(
         case,
         source,
         family,
         "coreCase",
-        BOUND,
+        &bindings,
         fixtures::case::grouped,
     )
 }
