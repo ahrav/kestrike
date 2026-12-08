@@ -157,6 +157,13 @@ fn exclusive(path: &Path, data: &[u8]) {
         .unwrap();
 }
 
+fn cargo_script(record: &Object) -> Option<&str> {
+    record
+        .get("cargo")
+        .filter(|value| **value != Value::Null)
+        .map(text)
+}
+
 fn install_cargo(root: &Path, name: &str, script: &str, command: &mut Command) {
     executable(&root.join("bin/cargo"), script);
     command
@@ -207,11 +214,11 @@ fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cargo) = record.get("cargo").filter(|value| **value != Value::Null) {
+    if let Some(cargo) = cargo_script(record) {
         let [name] = selected else {
             panic!("one case selects the Cargo report")
         };
-        install_cargo(root, name, text(cargo), &mut cmd);
+        install_cargo(root, name, cargo, &mut cmd);
     }
     ended(cmd.spawn().expect("native CLI starts"), root)
 }
@@ -237,7 +244,7 @@ fn logged_endpoint(contents: &str) -> String {
     normalized
 }
 
-fn comparison(row: &Object, found: &Outcome) -> Result<(), &'static str> {
+fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
     if found.code != Some(code(member(row, "code"))) {
         return Err("exit");
     }
@@ -257,32 +264,39 @@ fn comparison(row: &Object, found: &Outcome) -> Result<(), &'static str> {
     if canonical(results) != json::text_sorted(member(row, "results")) {
         return Err("results.json");
     }
-    let actual: BTreeMap<_, _> = found
-        .files
-        .iter()
-        .filter_map(|(name, contents)| {
-            let tail = name
-                .strip_prefix("out/")
-                .expect("output relative to scratch");
-            if tail.is_empty() || tail == "results.json" {
-                return None;
-            }
-            Some((
-                tail,
-                if tail.ends_with(".qnt") {
-                    hexdigest(contents.as_bytes())
-                } else if tail.ends_with("/quint.log") {
-                    logged_endpoint(contents)
-                } else {
-                    contents.to_owned()
-                },
-            ))
-        })
-        .collect();
     let recorded: BTreeMap<_, _> = object(member(row, "files"))
         .iter()
-        .map(|(name, digest)| (name.to_str().unwrap(), text(digest).to_owned()))
+        .map(|(name, data)| (name.to_str().unwrap(), text(data).to_owned()))
         .collect();
+    let mut actual = BTreeMap::new();
+    for (name, contents) in &found.files {
+        let tail = name
+            .strip_prefix("out/")
+            .expect("output relative to scratch");
+        if tail.is_empty() || tail == "results.json" {
+            continue;
+        }
+        let contents = if tail.ends_with(".qnt") {
+            hexdigest(contents.as_bytes())
+        } else if tail.ends_with("/quint.log") {
+            let log = logged_endpoint(contents);
+            if cargo
+                && recorded
+                    .get(tail)
+                    .is_some_and(|frozen| frozen.starts_with("arg=test\n"))
+            {
+                let rest = log
+                    .strip_prefix("arg=test\narg=--locked\n")
+                    .ok_or("Cargo --locked immediately after test")?;
+                format!("arg=test\n{rest}")
+            } else {
+                log
+            }
+        } else {
+            contents.to_owned()
+        };
+        actual.insert(tail, contents);
+    }
     if actual != recorded {
         return Err("output entries or bytes");
     }
@@ -411,18 +425,20 @@ pub(crate) fn check_with(
     let expected = count
         .checked_add(refusals.len())
         .expect("the row count fits");
-    verify_executions(family, expected, completed).unwrap_or_else(|reason| panic!("{reason}"));
+    verify_executions(family, expected, cargo_script(record).is_some(), completed)
+        .unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 fn verify_executions<'a>(
     family: &str,
     expected: usize,
+    cargo: bool,
     completed: impl Iterator<Item = (&'a Object, Outcome)>,
 ) -> Result<(), String> {
     let mut checked = 0usize;
     for (row, found) in completed {
         let id = text(member(row, "id"));
-        comparison(row, &found)
+        comparison(row, &found, cargo)
             .map_err(|reason| format!("{family} {id}: {reason}, stderr {:?}", found.err))?;
         let mut changed = row.clone();
         let Some(Value::Object(result)) = changed.get_mut("results") else {
@@ -430,7 +446,7 @@ fn verify_executions<'a>(
         };
         let complete = member(result, "complete") == &Value::Bool(true);
         result.insert("complete", Value::Bool(!complete));
-        assert_eq!(comparison(&changed, &found), Err("results.json"));
+        assert_eq!(comparison(&changed, &found, cargo), Err("results.json"));
         checked = checked.checked_add(1).expect("the executed count fits");
     }
     if checked == 0 || checked != expected {
@@ -444,7 +460,7 @@ fn verify_executions<'a>(
 #[test]
 fn the_starter_refuses_zero_executed_rows() {
     assert_eq!(
-        verify_executions("stand-in", 1, std::iter::empty()),
+        verify_executions("stand-in", 1, false, std::iter::empty()),
         Err("stand-in: executed 0 of 1 CLI replay rows".into())
     );
 }
@@ -480,15 +496,20 @@ fn stand_in_family_requires_the_recorded_exit_streams_and_files() {
         hexdigest(b"sample")
     ))
     .unwrap();
-    assert_eq!(comparison(object(&fixture), &found), Ok(()));
+    assert_eq!(comparison(object(&fixture), &found, false), Ok(()));
     let kept = found.files.remove("out/probe/case.qnt").unwrap();
     assert_eq!(
-        comparison(object(&fixture), &found),
+        comparison(object(&fixture), &found, false),
         Err("output entries or bytes")
     );
     found.files.insert("out/probe/case.qnt".into(), kept);
     assert_eq!(
-        verify_executions("stand-in", 1, std::iter::once((object(&fixture), found))),
+        verify_executions(
+            "stand-in",
+            1,
+            false,
+            std::iter::once((object(&fixture), found))
+        ),
         Ok(())
     );
 }
@@ -568,6 +589,66 @@ fn recorded_sources_use_the_declared_module_and_model_names() {
             }
         ));
     }
+}
+
+#[test]
+fn cargo_replay_requires_the_locked_insertion_and_preserves_declared_argv() {
+    let fixture = json::parse_unique(
+        r#"{
+        "code":0,"stdout":"","stderr":"",
+        "results":{"results":[{"command":["test","-p","keyops"],"port":null}]},
+        "files":{"probe/quint.log":"arg=test\narg=-p\narg=keyops\nreport\n"}
+    }"#,
+    )
+    .unwrap();
+    let row = object(&fixture);
+    let result_path = "out/results.json";
+    let log_path = "out/probe/quint.log";
+    let locked = "arg=test\narg=--locked\narg=-p\narg=keyops\nreport\n";
+    let mut found = Outcome {
+        code: Some(0),
+        out: String::new(),
+        err: String::new(),
+        made: true,
+        files: BTreeMap::from([
+            (
+                result_path.into(),
+                json::text_sorted(member(row, "results")),
+            ),
+            (log_path.into(), locked.into()),
+        ]),
+    };
+    assert_eq!(comparison(row, &found, true), Ok(()));
+    assert_eq!(
+        comparison(row, &found, false),
+        Err("output entries or bytes")
+    );
+    for without_lock in [
+        "arg=test\narg=-p\narg=keyops\nreport\n",
+        "arg=test\narg=-p\narg=keyops\narg=--locked\nreport\n",
+    ] {
+        found.files.insert(log_path.into(), without_lock.into());
+        assert_eq!(
+            comparison(row, &found, true),
+            Err("Cargo --locked immediately after test")
+        );
+    }
+    for changed in [
+        "arg=test\narg=--locked\narg=--locked\narg=-p\narg=keyops\nreport\n",
+        "arg=test\narg=--locked\narg=-p\narg=keyops\na different report\n",
+    ] {
+        found.files.insert(log_path.into(), changed.into());
+        assert_eq!(
+            comparison(row, &found, true),
+            Err("output entries or bytes")
+        );
+    }
+    found.files.insert(log_path.into(), locked.into());
+    found.files.insert(
+        result_path.into(),
+        r#"{"results":[{"command":["test","--locked","-p","keyops"],"port":null}]}"#.into(),
+    );
+    assert_eq!(comparison(row, &found, true), Err("results.json"));
 }
 
 #[test]
