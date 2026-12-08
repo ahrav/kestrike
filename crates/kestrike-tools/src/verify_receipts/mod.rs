@@ -5,6 +5,7 @@
 
 mod arguments;
 mod entry;
+mod fault;
 mod gate;
 mod policy;
 mod report;
@@ -13,6 +14,7 @@ mod shapes;
 mod shared;
 
 pub use entry::run;
+pub use fault::Fault;
 pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
@@ -23,6 +25,8 @@ pub use shared::{
 mod delivery_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(test)]
+mod fault_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
