@@ -433,6 +433,28 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
 }
 
 #[test]
+fn the_tools_build_ends_at_a_changed_source_whose_index_entry_git_skips() {
+    for (mark, tag) in [("--assume-unchanged", "h"), ("--skip-worktree", "S")] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        committed(&lane, &root);
+        git(&lane, &root, &["update-index", mark, "scripts/tool.sh"]);
+        fs::write(root.join("scripts/tool.sh"), "two\n").expect("the launcher is rewritten");
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(1), "{mark}: {}", shown(&step));
+        assert_eq!(calls(&lane), "identity\n", "{mark}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "the trace writer's sources hold an index entry marked to be skipped: {tag} \
+                 scripts/tool.sh\n"
+            ),
+            "{mark}"
+        );
+    }
+}
+
+#[test]
 fn the_tools_build_ends_at_a_root_cargo_config() {
     let lane = Lane::new();
     let root = rooted(&lane, true);

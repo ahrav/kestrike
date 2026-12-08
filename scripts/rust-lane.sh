@@ -1980,7 +1980,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed tracked
+  local prefix workers code=0 shard=$1 names name changed hidden tracked
   local -a argv identity=() artifact=()
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
@@ -2030,6 +2030,9 @@ quint() {
   changed=$(git status --porcelain -z --untracked-files=all -- crates/kestrike-tools crates/kept-threads \
     crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
   [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
+  hidden=$(git ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
+    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
+  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
   step quint-tools deadline 30m bash scripts/tool.sh binder_fixtures --help
   argv=(python3 quint/check.py --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
