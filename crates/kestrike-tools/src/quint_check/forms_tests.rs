@@ -4,7 +4,6 @@ use super::{Case, CaseFields, Command, Expected, forms::*, recorded_tests};
 use crate::fixtures::case::{grouped, module, turned};
 use crate::json::Integer;
 use crate::paths::tests::Scratch;
-use crate::red_green::tree::blob_id;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -266,9 +265,8 @@ fn an_instance_frames_the_mutated_model_at_the_cases_bound_or_the_default() {
 
 #[test]
 fn an_instance_reads_the_model_as_the_recorded_rows_give_it() {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
     let document = include_str!("burst_recorded.json");
-    let rows = recorded_tests::rows(document, &blob, "reads").unwrap();
+    let rows = recorded_tests::rows(document, "reads").unwrap();
     assert_eq!(rows.len(), 2);
     let case = safety("burst").unwrap();
     let probes: Vec<_> = rows

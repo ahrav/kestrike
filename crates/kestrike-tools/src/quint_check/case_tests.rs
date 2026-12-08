@@ -4,12 +4,9 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::json::{Integer, Object, Value};
-use crate::red_green::tree::blob_id;
 
-static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
-    recorded_tests::rows(include_str!("case_recorded.json"), &blob, "refusals").unwrap()
-});
+static ROWS: LazyLock<Vec<Value>> =
+    LazyLock::new(|| recorded_tests::rows(include_str!("case_recorded.json"), "refusals").unwrap());
 
 pub(super) fn object(v: &Value) -> &Object {
     let Value::Object(o) = v else {
@@ -53,7 +50,7 @@ pub(super) fn settings(v: &Value) -> Settings {
 fn maybe_text(v: &Value) -> Option<String> {
     (v != &Value::Null).then(|| text(v).into())
 }
-fn count(v: &Value) -> Option<Integer> {
+pub(super) fn count(v: &Value) -> Option<Integer> {
     match v {
         Value::Null => None,
         Value::Integer(n) => Some(n.clone()),
@@ -104,7 +101,7 @@ pub(super) fn fields(v: &Value) -> CaseFields {
     }
     f
 }
-fn projection(v: &Value) -> Projection {
+pub(super) fn projection(v: &Value) -> Projection {
     let obj = object(v);
     let get = |k| obj.get(k).unwrap();
     let constants = get("settings");

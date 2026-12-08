@@ -4,6 +4,8 @@
 //! The recorded names identify the runner by its blob. A change confined to a family module can leave
 //! its recording stale until registration brings that family's generated names into the comparison.
 
+#[cfg(target_os = "linux")]
+pub mod bridge;
 mod burst;
 mod case;
 mod dispatch;
@@ -15,12 +17,15 @@ mod loss;
 mod projection;
 mod reclaim;
 mod register;
+mod run_table;
 mod session;
 mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
+pub mod standbys;
 pub mod tenure;
+mod traces;
 mod watchdog;
 
 #[cfg(test)]
@@ -37,4 +42,6 @@ mod session_tests;
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
+pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
+pub use traces::{Declaration, Trace, Traces, verify_fixtures};

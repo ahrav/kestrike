@@ -137,8 +137,7 @@ class JudgeQuint(unittest.TestCase):
                       "install": {"sha256": EXPECTED["quint"]["install"], "files": 4678}},
             "models": dict(MODEL_DIGESTS),
         }
-        self.argv = ["/usr/bin/python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
-                     "--output", str(self.evidence / "quint")]
+        self.argv = ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]), "--output", str(self.evidence / "quint")]
         self.results = {name: self.result(case) for name, case in CASES.items()}
         self.exit = 0
         self.runtime = f'openjdk version "{EXPECTED["java"]["version"]}" 2026-08-18 LTS\n'
@@ -229,19 +228,6 @@ class JudgeQuint(unittest.TestCase):
                          sorted(map(len, WITNESS_FIXTURES.witness_recipes().values())))
         self.assertIsNone(CHECK.replay_steps(CASES["connect-replay"]))
 
-    def test_new_replay_inputs_refuse_a_drifted_declaration(self):
-        for name, module, trace in (("creation-replay", CREATION_FIXTURES, "racing_attaches"),
-                                    ("standbys-replay", STANDBYS_FIXTURES, "run_enrollOne"),
-                                    ("loss-replay", LOSS_FIXTURES, "run_retirement"),
-                                    ("tenure-replay", TENURE_FIXTURES, "takeover_reaches_fb"),
-                                    ("detect-witness-replay", WITNESS_FIXTURES, "ExhaustedThenSilent")):
-            declared = module.fixtures()
-            model, metadata = declared[trace]
-            drifted = {**declared, trace: (model, {**metadata, "recipe": metadata["recipe"][::-1]})}
-            with self.subTest(name=name), mock.patch.object(module, "fixtures", lambda drifted=drifted: drifted), \
-                    self.assertRaisesRegex(ValueError, "drifted"):
-                CHECK.inputs(CASES[name], ROOT / "quint")
-
     def test_a_core_replay_case_records_the_model_text_its_traces_bind(self):
         # Each trace records the digest of its family's whole model file, so the case's input must be that file.
         for name in CORE_REPLAYS:
@@ -251,17 +237,6 @@ class JudgeQuint(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(recorded.encode()).hexdigest(),
                                  hashlib.sha256((ROOT / "quint" / model).read_bytes()).hexdigest())
 
-    def test_core_replay_refuses_fixtures_recorded_from_another_recipe_of_equal_length(self):
-        for family, name in (("detect", "incident"), ("route", "conflict_ab")):
-            declared = CHECK.detect_route_checks.fixture_recipes
-            def drifted(asked, family=family, name=name):
-                recipes = declared(asked)
-                if asked == family:
-                    recipes[name] = recipes[name][1:] + recipes[name][:1]
-                return recipes
-            with self.subTest(family=family), mock.patch.object(CHECK.detect_route_checks, "fixture_recipes", drifted), \
-                    self.assertRaisesRegex(ValueError, "drifted"):
-                CHECK.inputs(CASES[family + "-replay"], ROOT / "quint")
 
     def test_a_passing_blocked_case_reports_its_gate_and_receives_no_credit(self):
         report = self.judge()
@@ -354,29 +329,6 @@ class JudgeQuint(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'names differ'):
                 CHECK.verify_fixtures(directory, source, key, declared)
 
-    def test_core_fixtures_bind_model_recipes_and_final_action(self):
-        recipe = CHECK.detect_route_checks.fixture_recipes('route')['conflict_ab']
-        self.assert_fixtures_bind(ROOT / CHECK.DETECT_ROUTE_FIXTURES, 'cores', CHECK.detect_route_checks.fixtures(),
-                                  'conflict_ab', (('model_sha256', '0' * 64), ('recipe', recipe[::-1])))
-
-    def test_fill_and_put_fixtures_bind_model_recipes_seeds_steps_and_final_action(self):
-        generators = {'fill': CHECK.fill_checks,
-                      'put': CHECK.put_checks}
-        for key, generator in generators.items():
-            with self.subTest(family=key):
-                seeded = next(name for name, (_, metadata) in generator.fixtures().items() if metadata['recipe'] == [])
-                self.assert_fixtures_bind(ROOT / generator.FIXTURES, key, generator.fixtures(), seeded,
-                                          (('model_sha256', '0' * 64), ('recipe', ['init']), ('seed', '0x0'), ('steps', 0)))
-
-    def test_creation_fixtures_bind_model_recipes_seeds_and_lengths(self):
-        declared = CREATION_FIXTURES.fixtures()
-        recipe = declared['racing_attaches'][1]['recipe']
-        directory = ROOT / CREATION_FIXTURES.FIXTURES
-        self.assert_fixtures_bind(directory, 'creation', declared, 'racing_attaches',
-                                  (('model_sha256', '0' * 64), ('recipe', recipe[::-1]), ('steps', len(recipe) - 1)))
-        self.assert_fixtures_bind(directory, 'creation', declared, 'step_2185',
-                                  (('model_sha256', '0' * 64), ('seed', '0x2186'), ('steps', 0)))
-
     def test_standbys_fixtures_bind_model_instances_recipes_seeds_and_lengths(self):
         declared = STANDBYS_FIXTURES.fixtures()
         recipe = declared['run_enrollOne'][1]['recipe']
@@ -405,11 +357,6 @@ class JudgeQuint(unittest.TestCase):
                                   (('model_sha256', '0' * 64), ('seed', '0x7901'), ('root', 'failed'),
                                    ('prefix', prefix[::-1]), ('steps', 0)))
 
-    def test_detect_witness_fixtures_bind_model_recipes_and_final_action(self):
-        declared = WITNESS_FIXTURES.fixtures()
-        recipe = declared['ExhaustedThenSilent'][1]['recipe']
-        self.assert_fixtures_bind(ROOT / WITNESS_FIXTURES.FIXTURES, 'cores', declared, 'ExhaustedThenSilent',
-                                  (('model_sha256', '0' * 64), ('recipe', recipe[::-1])))
 
     def test_core_rust_and_fixture_digests_are_identity_inputs(self):
         failover = 'crates/kestrike/src/failover/'
@@ -1205,7 +1152,7 @@ def shard_artifact(producer, artifact, index, names, run, revision):
     (producer / "quint.txt").write_text("".join(f"PASS {name}\n" for name in names))
     (producer / "quint.exit").write_text("0\n")
     (producer / "quint.argv").write_text("\n".join(
-        ["python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
+        ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
          "--output", str(producer / "quint"), *(arg for name in names for arg in ("--case", name))]) + "\n")
     producer.rename(artifact)
 

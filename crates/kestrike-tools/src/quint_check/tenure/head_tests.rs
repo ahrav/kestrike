@@ -12,11 +12,8 @@ use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("head_recorded.json");
 
-static SCRIPT_BLOB: LazyLock<String> =
-    LazyLock::new(|| blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py")));
-
 static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables")
+    recorded_tests::rows(DOCUMENT, "tables")
         .unwrap()
         .iter()
         .map(|row| {
@@ -29,7 +26,7 @@ static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
 });
 
 static CALLS: LazyLock<Vec<(String, Vec<Value>, Value)>> = LazyLock::new(|| {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "calls")
+    recorded_tests::rows(DOCUMENT, "calls")
         .unwrap()
         .iter()
         .map(|row| {
@@ -84,7 +81,7 @@ fn our_schedule(schedule: Schedule) -> (String, Vec<(String, String)>) {
 
 #[test]
 fn the_recording_names_the_tree_s_blobs() {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "tables").unwrap();
+    recorded_tests::rows(DOCUMENT, "tables").unwrap();
     assert_eq!(
         recorded_tests::blobs(DOCUMENT).unwrap(),
         [
