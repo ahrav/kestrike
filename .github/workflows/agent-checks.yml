@@ -59,7 +59,7 @@ jobs:
           MEASUREMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
         run: |
-          python3 scripts/test-select-tests.py
+          bash scripts/tool.sh select-tests check
           python3 scripts/test-judge-rc11.py
           python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
