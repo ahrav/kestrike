@@ -22,12 +22,13 @@ use std::path::{Path, PathBuf};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
+use crate::judges;
 use crate::python;
 use crate::text::text;
 
 use super::evidence::Evidence;
 use super::read::{class_of, entry_of};
-use super::receipt::{Judged, KEY, Start, receipt_for, receipt_place, stamp_now};
+use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
 use super::values::{cut, fault, held, named, object, quoted, shown, string};
 use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ParseError, Verdict, parse, read_regular};
 
@@ -427,6 +428,32 @@ pub fn judge(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    let hashed = || {
+        judges::tree_digest(LIBRARY, start.top).map_err(|error| match error {
+            judges::TreeError::Io { error, .. } => class_of(&error),
+            _ => "ValueError",
+        })
+    };
+    judge_hashed(start, args, family, out, err, &hashed)
+}
+
+/// `judge_hashed` is [`judge`] with `hashed`, which gives the digest of the judges' sources in the
+/// judged tree or the class of the error that left them unread.
+///
+/// A digest at the start that differs from the digest the build compiled in ends the start with
+/// `cannot read the judge` and exit 2. If the initial digest matches the compiled digest,
+/// `judge_hashed` calls `hashed` again behind the decision: another digest is the invalid verdict
+/// `a judge file changed while the judge ran`, and an error is a verdict that cannot be reported. If
+/// the initial call returns an error, as in a tree without the tool's sources, the judgement runs
+/// with the compiled digest and `hashed` is called once.
+fn judge_hashed(
+    start: &Start<'_>,
+    args: &[OsString],
+    family: &mut dyn Family,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    hashed: &dyn Fn() -> Result<String, &'static str>,
+) -> u8 {
     let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let tool = start.tool;
     let started = format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]");
@@ -452,6 +479,14 @@ pub fn judge(
         }
     };
     let row_id = Text::from_os(values.get("row").expect("the row is required"));
+    let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
+    let loaded = hashed().ok();
+    if loaded.as_deref().is_some_and(|loaded| loaded != compiled) {
+        let words = ": cannot read the judge: ValueError: the judge was not built from the sources \
+                     its tree holds";
+        warn(text!(row_id, words));
+        return INVALID.exit();
+    }
     let directory = values.get("--evidence").expect("--evidence is required");
     let asked = values.get("--receipt").map(Text::from_os);
     let folder = match asked.filter(|path| !path.is_empty()) {
@@ -488,6 +523,13 @@ pub fn judge(
         let head = "an evidence file could not be read for the receipt's digest: ";
         (code, detail) = (INCOMPLETE, cut(&text!(head, error.sentence()), 600));
     }
+    let rehashed = loaded.as_ref().map(|_| hashed());
+    if let (Some(loaded), Some(Ok(after))) = (&loaded, &rehashed)
+        && loaded != after
+    {
+        let changed = "a judge file changed while the judge ran";
+        (code, detail) = (INVALID, Text::from(changed));
+    }
     let mut added = Object::new();
     if code != INVALID && parts.decided {
         match extension(family) {
@@ -520,6 +562,7 @@ pub fn judge(
     });
     let mut created: Option<PathBuf> = None;
     let filed = match folder.as_ref().zip(receipt.as_deref()) {
+        Some(_) if matches!(rehashed, Some(Err(_))) => Ok(()),
         Some(((folder, name), text)) => filed(folder, name, text, &mut created),
         None => Ok(()),
     };
@@ -528,10 +571,11 @@ pub fn judge(
     // sorts a string with an id of another type, after it has created the receipt.
     let mixed = parts.scenario.as_ref().map(|row| held(row, "id"));
     let unsorted = folder.is_some() && mixed.is_some_and(|id| string(id).is_none());
-    let reported = match (filed, unsorted) {
-        (Err(error), _) => Err(class_of(&error)),
-        (Ok(()), true) => Err("TypeError"),
-        (Ok(()), false) => {
+    let reported = match (rehashed, filed, unsorted) {
+        (Some(Err(class)), _, _) => Err(class),
+        (_, Err(error), _) => Err(class_of(&error)),
+        (_, Ok(()), true) => Err("TypeError"),
+        (_, Ok(()), false) => {
             let line = text!(row_id, ": ", code.word(), ": ", detail, "\n");
             let written = out.write_all(ascii(&line).as_bytes());
             written

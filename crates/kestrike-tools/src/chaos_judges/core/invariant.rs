@@ -251,7 +251,7 @@ impl Family for Invariant {
             return Err(invalid(cut(&detail, 600)));
         }
         let profiles = distinct(&scenario_profiles(scenario)?);
-        let digest = rule_digest(rule).ok_or_else(|| fault("the rule text has no UTF-8 form"))?;
+        let digest = rule_digest(rule).ok_or_else(|| fault(&unencodable(rule)))?;
         let mut matched: BTreeSet<(String, Text)> = BTreeSet::new();
         // Each pending reason refuses held, and either path below that shows a break comes first. The
         // highest-priority pending reason supplies the invalid verdict's detail: the unreproduced
@@ -353,6 +353,26 @@ impl Family for Invariant {
         );
         Ok((HELD, text!(head, quoted, "; ", detail)))
     }
+}
+
+/// `unencodable` gives the class and words of the `UnicodeEncodeError` that Python 3.9 raises when it
+/// encodes `text` as UTF-8: the first run of surrogates, by its code point offsets.
+fn unencodable(text: &Text) -> String {
+    let surrogate = |code: &u32| (0xd800..0xe000).contains(code);
+    let codes: Vec<u32> = text.code_points().collect();
+    let start = codes.iter().position(surrogate).unwrap_or(0);
+    let run = codes[start..]
+        .iter()
+        .take_while(|code| surrogate(code))
+        .count();
+    let place = match run {
+        0 | 1 => {
+            let code = codes.get(start).copied().unwrap_or(0);
+            format!("character '\\u{code:04x}' in position {start}")
+        }
+        _ => format!("characters in position {start}-{}", start + run - 1),
+    };
+    format!("UnicodeEncodeError: 'utf-8' codec can't encode {place}: surrogates not allowed")
 }
 
 #[cfg(test)]

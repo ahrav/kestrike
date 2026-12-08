@@ -254,11 +254,13 @@ impl Sum {
     /// # Errors
     ///
     /// `printed` returns the `INVALID` verdict of a judge fault for a sum of more than
-    /// [`MAX_INTEGER_DIGITS`] digits, the limit for a decimal count in a detail.
+    /// [`MAX_INTEGER_DIGITS`] digits, with the words of the `ValueError` that Python 3.9 raises when
+    /// it writes such an integer in decimal.
     pub fn printed(&self) -> Result<&Count, Verdict> {
         self.0.as_ref().ok_or_else(|| {
             fault(&format!(
-                "a sum of counts holds more than {MAX_INTEGER_DIGITS} digits"
+                "ValueError: Exceeds the limit ({MAX_INTEGER_DIGITS}) for integer string \
+                 conversion; use sys.set_int_max_str_digits() to increase the limit"
             ))
         })
     }

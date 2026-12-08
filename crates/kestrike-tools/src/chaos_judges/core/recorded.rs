@@ -75,8 +75,14 @@ pub fn sweep_options(argv: &Value) -> Result<(BTreeMap<&'static str, Text>, Sets
             (Some((key, number)), _)
                 if *flag == "--set" && is_decimal(number) && !sets.contains_key(key) =>
             {
-                let number = Integer::from_digits(false, number)
-                    .ok_or_else(|| fault("a --set count of more digits than an integer holds"))?;
+                let number = Integer::from_digits(false, number).ok_or_else(|| {
+                    let digits = number.len();
+                    fault(&format!(
+                        "ValueError: Exceeds the limit ({}) for integer string conversion: value \
+                         has {digits} digits; use sys.set_int_max_str_digits() to increase the limit",
+                        json::MAX_INTEGER_DIGITS
+                    ))
+                })?;
                 sets.insert(key.to_owned(), number);
             }
             (_, Some(single)) if !options.contains_key(single) => {

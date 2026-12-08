@@ -216,7 +216,8 @@ fn a_set_count_past_the_integer_digit_limit_is_a_judge_fault() {
     };
     let (_, sets) = read(4300).expect("a count of 4,300 digits");
     assert_eq!(sets["a"].to_string(), "9".repeat(4300));
-    let fault = "judge fault: a --set count of more digits than an integer holds";
+    let fault = "judge fault: ValueError: Exceeds the limit (4300) for integer string conversion: \
+                 value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit";
     assert_eq!(read(4301).map(|_| ()), Err(fault.to_owned()));
     let repeated = format!(
         r#"["/c", "sweep", "--set", "a=1", "--set", "a={}"]"#,
@@ -563,7 +564,8 @@ fn a_sum_past_4300_digits_is_above_every_count_and_a_judge_fault_where_a_detail_
     };
     let last = "9".repeat(4300);
     let below = format!("{}8", "9".repeat(4299));
-    let fault = "judge fault: a sum of counts holds more than 4300 digits";
+    let fault = "judge fault: ValueError: Exceeds the limit (4300) for integer string conversion; \
+                 use sys.set_int_max_str_digits() to increase the limit";
     let exact = format!(
         r#"{{"runs": {last}, "caught": {last}, "caught_rules": {{"r": {below}, "s": 1}}}}"#
     );
