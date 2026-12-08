@@ -456,15 +456,17 @@ fn a_family_s_scope_ends_every_detail_and_its_key_joins_a_receipt_that_is_not_in
 fn a_family_key_that_names_a_member_the_receipt_writes_is_a_judge_fault() {
     let tree = Tree::sound();
     let text = |text: &str| Value::String(Text::from(text));
-    for own in ["judge", "command", "detail", "row"] {
-        let mut family = Fixed::new(Section::Scenarios, HELD, "d");
+    let codes = [HELD, BROKEN, INCOMPLETE];
+    for (at, own) in super::super::receipt::KEY.into_iter().enumerate() {
+        let mut family = Fixed::new(Section::Scenarios, codes[at % codes.len()], "d");
         family.scope = Some("The scope.");
         family.key = object(&format!(r#"{{"figure": [1], "{own}": "replaced"}}"#));
         let name = format!("{own}.json");
-        let line = format!(
-            "s-one: invalid: judge fault: the family's key names '{own}', a member the receipt writes \
-             itself; The scope.\n"
+        let detail = format!(
+            "judge fault: the family's key names '{own}', a member the receipt writes itself; The \
+             scope."
         );
+        let line = format!("s-one: invalid: {detail}\n");
         let judged = tree.judge(&mut family, "s-one", Some(&name));
         assert_eq!(judged, (2, line.clone(), String::new()), "{own}");
         let receipt = read_receipt(&tree, &name);
@@ -472,6 +474,7 @@ fn a_family_key_that_names_a_member_the_receipt_writes_is_a_judge_fault() {
         let member = |name: &str| super::super::values::member(key, name).clone();
         assert_eq!(member("figure"), Value::Null, "{own}");
         assert_eq!(member("outcome"), text("invalid"), "{own}");
+        assert_eq!(member("detail"), text(&detail), "{own}");
         assert_ne!(member(own), text("replaced"), "{own}");
         let members = super::super::values::object(key).map(Object::len);
         assert_eq!(members, Some(super::super::receipt::KEY.len()), "{own}");
@@ -479,6 +482,17 @@ fn a_family_key_that_names_a_member_the_receipt_writes_is_a_judge_fault() {
         assert_eq!(unreceipted, (2, line, String::new()), "{own}");
         assert_eq!(family.decided, 2, "{own}");
     }
+    let mut family = Fixed::new(Section::Scenarios, HELD, "d");
+    family.key = object(r#"{"figure": [1], "rows": 1, "judge": 2}"#);
+    let (exit, out, _) = tree.judge(&mut family, "s-one", Some("two.json"));
+    let line = "s-one: invalid: judge fault: the family's key names 'rows', a member the receipt writes \
+                itself\n";
+    assert_eq!((exit, out.as_str()), (2, line));
+    let receipt = read_receipt(&tree, "two.json");
+    let key = receipt.get("key").expect("a key");
+    assert_eq!(super::super::values::member(key, "figure"), &Value::Null);
+    let members = super::super::values::object(key).map(Object::len);
+    assert_eq!(members, Some(super::super::receipt::KEY.len()));
 }
 
 #[test]
@@ -562,8 +576,8 @@ fn the_stored_problem_and_the_record_s_check_come_ahead_of_the_decision() {
 #[test]
 fn an_evidence_file_that_cannot_be_read_for_its_digest_makes_the_verdict_incomplete() {
     let late = Tree::sound();
-    /// A family that replaces an evidence file by a directory while it decides.
-    struct Replacing(PathBuf);
+    /// A family that replaces an evidence file by a directory while it decides, and gives a key.
+    struct Replacing(PathBuf, Object);
     impl Family for Replacing {
         fn section(&self) -> Section {
             Section::Invariants
@@ -578,12 +592,15 @@ fn an_evidence_file_that_cannot_be_read_for_its_digest_makes_the_verdict_incompl
             fs::create_dir(&self.0).expect("a directory takes its name");
             Ok((HELD, Text::from("held")))
         }
+        fn key(&self) -> Object {
+            self.1.clone()
+        }
         fn scope(&self) -> Option<&'static str> {
             Some("The scope.")
         }
     }
     late.run.write("extra.json", b"{}");
-    let mut family = Replacing(late.run.directory().join("extra.json"));
+    let mut family = Replacing(late.run.directory().join("extra.json"), Object::new());
     let (exit, out, _) = late.judge(&mut family, "i-one", Some("i-one.json"));
     let detail = "an evidence file could not be read for the receipt's digest: extra.json is no regular \
                   file; The scope.";
@@ -596,6 +613,23 @@ fn an_evidence_file_that_cannot_be_read_for_its_digest_makes_the_verdict_incompl
     let record = fs::read(late.run.directory().join("run.json")).expect("the record");
     let digests = format!(r#"{{"run.json": "{}"}}"#, crate::python::hexdigest(&record));
     assert_eq!(member("evidence"), Value::Object(object(&digests)));
+    for receipt in [Some("i-one.json"), None] {
+        let refused = Tree::sound();
+        refused.run.write("extra.json", b"{}");
+        let extra = refused.run.directory().join("extra.json");
+        let key = object(r#"{"figure": [1], "detail": "replaced"}"#);
+        let (exit, out, _) = refused.judge(&mut Replacing(extra, key), "i-one", receipt);
+        assert_eq!((exit, out), (3, format!("i-one: incomplete: {detail}\n")));
+        if let Some(name) = receipt {
+            let written = read_receipt(&refused, name);
+            let key = written.get("key").expect("a key");
+            let member = |name: &str| super::super::values::member(key, name).clone();
+            assert_eq!(member("detail"), Value::String(Text::from(detail)));
+            assert_eq!(member("outcome"), Value::String(Text::from("incomplete")));
+            assert_eq!(member("evidence"), Value::Object(object(&digests)));
+            assert_eq!(member("figure"), Value::Null);
+        }
+    }
 }
 
 #[test]

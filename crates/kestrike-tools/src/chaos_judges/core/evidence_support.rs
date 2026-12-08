@@ -8,25 +8,11 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 
-use super::{Code, Evidence, Verdict, parse, row_digest};
+use super::{Evidence, Verdict, row_digest};
 use crate::json::{Object, Text, Value};
 use crate::paths::tests::Scratch;
 
-pub(crate) fn value(document: &str) -> Value {
-    parse(document.as_bytes()).expect("the case's document parses")
-}
-
-pub(crate) fn object(document: &str) -> Object {
-    match value(document) {
-        Value::Object(object) => object,
-        other => panic!("{other:?} is no object"),
-    }
-}
-
-/// `told` is the code and the detail of a verdict, for a comparison with a whole sentence.
-pub(crate) fn told(verdict: &Verdict) -> (Code, String) {
-    (verdict.code(), verdict.detail().to_string())
-}
+pub(crate) use super::values_support::{object, told, value};
 
 /// A scenario row of one cluster profile with one count and every minimum a core judge reads.
 pub(crate) fn scenario() -> Object {
@@ -198,7 +184,13 @@ impl Run {
     }
 
     /// `suspect` is a suspect line of this campaign, build and counts, with a line feed.
-    pub(crate) fn suspect(&self, profile: &str, key: &str, class: &str, run: u64) -> String {
+    pub(crate) fn suspect(
+        &self,
+        profile: &str,
+        key: &str,
+        class: &str,
+        run: impl std::fmt::Display,
+    ) -> String {
         format!(
             r#"{{"key": "{key}", "profile": "{profile}", "class": "{class}", "run": {run}, "seed": 5, "campaign": "{}", "build": "{}", "counts": {{"restarts": 3}}}}
 "#,

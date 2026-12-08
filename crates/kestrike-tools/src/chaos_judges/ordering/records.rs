@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use crate::chaos_judges::core::values::{
-    Count, capped, count, counted, cut, fault, held, member, natural, object, shown, string, total,
+    Count, count, counted, cut, fault, held, member, natural, object, shown, string,
 };
 use crate::chaos_judges::core::{
     Evidence, INVALID, SWEEP_FLAGS, Verdict, distinct, identity, kinds, scenario_profiles,
@@ -60,8 +60,8 @@ pub fn flags(status: &Object) -> Vec<&'static str> {
 /// control in the listing and the status with `history` and `failing_history` markers that agree with
 /// its listing line ([`kinds`]), every other profile that ran is marked a history and no control, and
 /// the status's `histories` totals equal the number of profiles so marked, the number of them with runs
-/// and the sum of their runs. The run record lists the swept profiles alone, so an unswept profile's
-/// history marker is the status's own word, held to those totals.
+/// and the sum of their runs, capped at 2^64 - 1. The run record lists the swept profiles alone, so an
+/// unswept profile's history marker is the status's own word, held to those totals.
 ///
 /// The evidence has passed [`Evidence::check`], which holds the run record's profile list to names.
 ///
@@ -171,16 +171,13 @@ pub fn controls(
         .map(|(_, _, runs)| runs)
         .collect();
     let with_runs = marked.iter().filter(|runs| ***runs > 0).count();
+    let runs = marked.iter().map(|runs| runs.capped());
     let summed = [
         marked.len() as u64,
         with_runs as u64,
-        capped(total(marked.iter().copied())),
+        runs.fold(0, u64::saturating_add),
     ];
-    if reported
-        .iter()
-        .zip(summed)
-        .any(|(reported, sum)| *reported != sum)
-    {
+    if reported != summed {
         let detail = format!(
             "scope: the status's histories count {} profiles, {} with runs and {} runs, and its entries \
              marked as histories hold {}, {} and {}",
@@ -290,16 +287,16 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
 }
 
 /// `totals` holds the status's totals of missed, no-effect and other-ending control runs to the sums
-/// over its entries marked as controls. The caller passes a status that the core's `recorded` returned,
-/// which holds every entry to a boolean control marker; `totals` sums the entries whose marker is
-/// `true`.
+/// over its entries marked as controls, each sum capped at 2^64 - 1. The caller passes a status that
+/// the core's `recorded` returned, which holds every entry to a boolean control marker; `totals` sums
+/// the entries whose marker is `true`.
 ///
 /// # Errors
 ///
 /// `totals` returns `INVALID` for a control entry without an `uncredited` object, a member that is no
 /// count, and totals that differ from the sums.
 pub fn totals(status: &Object) -> Result<(), Verdict> {
-    let (mut missed, mut no_effect, mut other) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut missed, mut no_effect, mut other) = (0_u64, 0_u64, 0_u64);
     for (profile, entry) in entries(status)?.iter() {
         if *member(entry, "control") != Value::Bool(true) {
             continue;
@@ -308,16 +305,16 @@ pub fn totals(status: &Object) -> Result<(), Verdict> {
             return Err(invalid(text!(profile, " records no uncredited map")));
         };
         let what = text!("control ", profile);
-        missed.push(count(entry, "missed", &what)?);
+        missed = missed.saturating_add(count(entry, "missed", &what)?.capped());
         for (key, value) in endings.iter() {
-            let ended = counted(value, key, &what)?;
+            let ended = counted(value, key, &what)?.capped();
             match *key == NO_EFFECT {
-                true => no_effect.push(ended),
-                false => other.push(ended),
+                true => no_effect = no_effect.saturating_add(ended),
+                false => other = other.saturating_add(ended),
             }
         }
     }
-    let held_sums = [missed, no_effect, other].map(|counts| capped(total(&counts)));
+    let held_sums = [missed, no_effect, other];
     let (controls, what) = (
         held(status, "controls"),
         Text::from("the status's controls"),
@@ -326,11 +323,7 @@ pub fn totals(status: &Object) -> Result<(), Verdict> {
     for key in ["missed", "no_effect", "other"] {
         reported.push(count(controls, key, &what)?);
     }
-    if reported
-        .iter()
-        .zip(held_sums)
-        .any(|(reported, sum)| *reported != sum)
-    {
+    if reported != held_sums {
         let detail = format!(
             "the status's controls count {} missed, {} with no effect and {} under other endings, and its \
              entries marked as controls hold {} missed, {} with no effect and {} under other endings",
@@ -342,17 +335,18 @@ pub fn totals(status: &Object) -> Result<(), Verdict> {
 }
 
 /// `alarm` gives the alarm a sweep writes for the status's missed runs, of controls and histories alike,
-/// and `None` where no profile missed a run.
+/// and `None` where no profile missed a run. The alarm names the sum of the profiles' `missed` counts,
+/// capped at 2^64 - 1.
 ///
 /// # Errors
 ///
 /// `alarm` returns `INVALID` for an entry whose `missed` is no count.
 pub fn alarm(status: &Object) -> Result<Option<Text>, Verdict> {
-    let mut missed = Vec::new();
+    let mut missed = 0_u64;
     for (profile, entry) in entries(status)?.iter() {
-        missed.push(count(entry, "missed", &text!("profile ", profile))?);
+        let count = count(entry, "missed", &text!("profile ", profile))?;
+        missed = missed.saturating_add(count.capped());
     }
-    let missed = capped(total(&missed));
     Ok((missed > 0).then(|| Text::from(format!("{missed} control runs were missed"))))
 }
 

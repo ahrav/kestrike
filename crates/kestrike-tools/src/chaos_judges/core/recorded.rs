@@ -8,9 +8,10 @@
 //! view through [`Evidence::judged_as`] runs it on the record it read. A success here states that the
 //! values the harness recorded agree with each other and with the row.
 //!
-//! When the status caps a sum at 2^64 - 1, the judge applies the same cap with [`capped`] before
-//! comparing.
+//! When the status caps a sum at 2^64 - 1, the judge compares it with the saturating sum of the
+//! entries' counts, each cut at 2^64 - 1 ([`Count::capped`]).
 
+use std::collections::btree_map::Entry as Slot;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::json::{self, Integer, Object, Text, Value};
@@ -21,8 +22,8 @@ use super::evidence::Evidence;
 use super::record::recorded_exit;
 use super::rows::{distinct, is_count_key, is_decimal, scenario_counts, scenario_profiles};
 use super::values::{
-    Count, capped, count, counted, cut, equals, fault, held, member, natural, object, shown,
-    string, summed, total, whole,
+    Count, Sum, count, counted, cut, equals, fault, held, member, natural, object, shown, string,
+    total, whole,
 };
 use super::{INVALID, Verdict, finite, identity, same};
 
@@ -185,14 +186,13 @@ pub fn entry_counts(profile: &Text, entry: &Object) -> Result<(), Verdict> {
         let detail = text!(what, " records caught_rules as ", shown(rules));
         return Err(Verdict::new(INVALID, detail));
     };
-    let mut buckets = Vec::new();
+    let mut buckets = Vec::with_capacity(rules.len());
     for (name, value) in rules.iter() {
         buckets.push(counted(value, name, &what)?);
     }
     let sum = total(&buckets);
     let (runs, pass, caught, covered) = (of("runs"), of("pass"), of("caught"), of("covered"));
-    let above = |sum: &Option<Count>, most: &Count| sum.as_ref().is_none_or(|sum| sum > most);
-    if above(&pass.plus(&caught), &runs) || covered > pass || above(&sum, &caught) {
+    if pass.plus(&caught) > runs || covered > pass || sum > caught {
         let mut counts = Object::new();
         for (name, count) in &written {
             counts.insert(*name, Value::Integer(count.integer()));
@@ -202,7 +202,7 @@ pub fn entry_counts(profile: &Text, entry: &Object) -> Result<(), Verdict> {
             " records counts no sweep writes: ",
             json::line_sorted(&Value::Object(counts)),
             ", caught_rules summing to ",
-            summed(sum)?.to_string()
+            sum.printed()?.to_string()
         );
         return Err(Verdict::new(INVALID, detail));
     }
@@ -249,23 +249,34 @@ pub fn entry_counts(profile: &Text, entry: &Object) -> Result<(), Verdict> {
 }
 
 /// `uncredited` sums the entry's `uncredited` counts, the runs that ended unsuccessful or inconclusive.
+/// An empty object sums to zero.
 ///
 /// # Errors
 ///
-/// `uncredited` returns `INVALID` for an `uncredited` that is no object and for a member of it that
-/// [`counted`] refuses.
-pub fn uncredited(profile: &Text, entry: &Object) -> Result<Option<Count>, Verdict> {
+/// `uncredited` returns `INVALID` for an `uncredited` that is absent or no object and for a member of
+/// it that [`counted`] refuses.
+pub fn uncredited(profile: &Text, entry: &Object) -> Result<Sum, Verdict> {
+    let mut ended = Vec::new();
+    each_uncredited(profile, entry, |count| ended.push(count))?;
+    Ok(total(&ended))
+}
+
+/// `each_uncredited` gives `take` each count of the entry's `uncredited` object in document order.
+fn each_uncredited(
+    profile: &Text,
+    entry: &Object,
+    mut take: impl FnMut(Count),
+) -> Result<(), Verdict> {
     let rules = held(entry, "uncredited");
     let Some(counts) = object(rules) else {
         let detail = text!("profile ", profile, " records uncredited as ", shown(rules));
         return Err(Verdict::new(INVALID, detail));
     };
     let what = text!("profile ", profile, "'s uncredited");
-    let mut ended = Vec::new();
     for (rule, value) in counts.iter() {
-        ended.push(counted(value, rule, &what)?);
+        take(counted(value, rule, &what)?);
     }
-    Ok(total(&ended))
+    Ok(())
 }
 
 /// A status entry in the form [`Entries::read`] accepts, with its suspect key counts as numbers.
@@ -276,8 +287,8 @@ struct Entry<'a> {
 }
 
 impl Entry<'_> {
-    fn under(&self, key: &Text) -> Count {
-        self.keys.get(key).cloned().unwrap_or(Count::ZERO)
+    fn under(&self, key: &Text) -> &Count {
+        self.keys.get(key).unwrap_or(&Count::ZERO)
     }
 
     fn count(&self, key: &str) -> Result<Count, Verdict> {
@@ -322,8 +333,8 @@ impl<'a> Entries<'a> {
                 &text!("profile ", profile),
             )?;
             let keyed = total(keys.values());
-            if keyed.as_ref() != Some(&listed_sum) {
-                let (sum, keyed) = (listed_sum.to_string(), summed(keyed)?.to_string());
+            if keyed != listed_sum {
+                let (sum, keyed) = (listed_sum.to_string(), keyed.printed()?.to_string());
                 let rule = " under its suspect_keys, and a sweep counts each suspect once in both";
                 let detail = text!(profile, " counts ", sum, " suspects and ", keyed, rule);
                 return Err(Verdict::new(INVALID, detail));
@@ -447,23 +458,24 @@ fn controls(status: &Object, entries: &Entries<'_>) -> Result<(), Verdict> {
         total_of("runs")?,
         total_of("caught")?,
         total_of("missed")?,
-        Count::from(capped(total_of("no_effect")?.plus(&total_of("other")?))),
+        Count::from(total_of("no_effect")?.plus(&total_of("other")?).capped()),
     ];
     let control = Text::from("a control");
     let sum_of = |key: &str| {
-        let mut counts = Vec::new();
+        let mut sum = 0_u64;
         for entry in &marked {
-            counts.push(counted(held(entry.entry, key), &Text::from(key), &control)?);
+            let count = counted(held(entry.entry, key), &Text::from(key), &control)?;
+            sum = sum.saturating_add(count.capped());
         }
-        Ok::<u64, Verdict>(capped(total(&counts)))
+        Ok::<u64, Verdict>(sum)
     };
     let ended = || {
-        let mut sums = Vec::new();
+        let mut sum = 0_u64;
         for entry in &marked {
-            sums.push(uncredited(entry.profile, entry.entry)?);
+            let add = |count: Count| sum = sum.saturating_add(count.capped());
+            each_uncredited(entry.profile, entry.entry, add)?;
         }
-        let sums: Option<Vec<Count>> = sums.into_iter().collect();
-        Ok::<u64, Verdict>(capped(sums.and_then(|sums| total(&sums))))
+        Ok::<u64, Verdict>(sum)
     };
     let summed = [
         marked.len() as u64,
@@ -472,11 +484,7 @@ fn controls(status: &Object, entries: &Entries<'_>) -> Result<(), Verdict> {
         sum_of("missed")?,
         ended()?,
     ];
-    if reported
-        .iter()
-        .zip(summed)
-        .any(|(reported, sum)| *reported != sum)
-    {
+    if reported != summed {
         let sums = summed.map(|sum| sum.to_string());
         let detail = format!(
             "the status's controls count {} profiles, {} runs, {} caught, {} missed and {} with no effect \
@@ -583,10 +591,11 @@ fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), 
             && string(member(line, "build")) == string(held(run, "system_build"))
             && same(member(line, "counts"), held(run, "counts"));
         let entry = entries.of(profile).filter(|_| agrees).ok_or_else(outside)?;
-        if !cursors.contains_key(profile) {
-            cursors.insert(profile, entry.count("next")?);
-        }
-        if cursors.get(profile).is_none_or(|cursor| number >= *cursor) {
+        let cursor = match cursors.entry(profile) {
+            Slot::Occupied(slot) => slot.into_mut(),
+            Slot::Vacant(slot) => slot.insert(entry.count("next")?),
+        };
+        if number >= *cursor {
             return Err(outside());
         }
         let held_here = listed.entry((profile, key)).or_insert(0);
@@ -604,7 +613,7 @@ fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), 
             return Err(Verdict::new(INVALID, detail));
         }
         let status_count = entry.under(key);
-        if status_count < held_here {
+        if *status_count < held_here {
             let detail = text!(
                 "suspects.jsonl lists ",
                 held_here.to_string(),
@@ -638,7 +647,7 @@ fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), 
     for entry in &entries.listed {
         let distinct_lines = others.get(entry.profile).map_or(0, BTreeSet::len);
         let other_count = entry.under(&other);
-        if other_count > distinct_lines as u64 {
+        if *other_count > distinct_lines as u64 {
             let detail = text!(
                 entry.profile,
                 " counts ",

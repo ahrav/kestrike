@@ -1,8 +1,8 @@
 //! Judges treat a missing member as JSON `null` in ledger rows and evidence files.
 //!
-//! A count is a nonnegative integer: [`Count`] stores values up to 2^64 - 1 as a `u64` and larger
-//! values as the record's [`Integer`]. A sum of counts is an `Option<Count>`: `None` stands for a sum
-//! of more than [`MAX_INTEGER_DIGITS`] decimal digits, which lies above every count a record holds.
+//! A count is a nonnegative integer of at most [`MAX_INTEGER_DIGITS`] decimal digits, the most the JSON
+//! reader takes: [`Count`] stores values up to 2^64 - 1 as a `u64` and larger values as the record's
+//! [`Integer`]. A [`Sum`] of counts is exact up to that many digits.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -37,6 +37,12 @@ impl Count {
         }
     }
 
+    /// `capped` is the count cut at 2^64 - 1. A capped total of counts is the saturating sum of its
+    /// capped counts.
+    pub fn capped(&self) -> u64 {
+        self.narrow().unwrap_or(u64::MAX)
+    }
+
     pub fn integer(&self) -> Integer {
         match &self.0 {
             Width::Narrow(number) => Integer::from(*number),
@@ -44,9 +50,7 @@ impl Count {
         }
     }
 
-    /// `plus` is the sum of the two counts, and `None` for a sum of more than [`MAX_INTEGER_DIGITS`]
-    /// digits.
-    pub fn plus(&self, other: &Self) -> Option<Self> {
+    pub fn plus(&self, other: &Self) -> Sum {
         total([self, other])
     }
 
@@ -137,7 +141,8 @@ pub fn whole(value: &Value) -> Option<&Integer> {
     }
 }
 
-/// `natural` reads a JSON integer of at least 0 as a count, at any width.
+/// `natural` reads a JSON integer of at least 0 as a count. The JSON reader bounds its width at
+/// [`MAX_INTEGER_DIGITS`] decimal digits.
 pub fn natural(value: &Value) -> Option<Count> {
     let integer = whole(value)?;
     let digits = integer.to_string();
@@ -201,9 +206,8 @@ pub fn count(entry: &Value, key: &str, what: &Text) -> Result<Count, Verdict> {
     counted(member(entry, key), &Text::from(key), what)
 }
 
-/// `total` is the sum of `counts`, and `None` for a sum of more than [`MAX_INTEGER_DIGITS`] digits. It
-/// adds the counts above 2^64 - 1 in ascending order.
-pub fn total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Option<Count> {
+/// `total` is the sum of `counts`. It adds the counts above 2^64 - 1 in ascending order.
+pub fn total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Sum {
     let (mut narrow, mut wide) = (0_u128, Vec::new());
     for count in counts {
         match &count.0 {
@@ -215,28 +219,54 @@ pub fn total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Option<Count> {
         }
     }
     if let (true, Ok(sum)) = (wide.is_empty(), u64::try_from(narrow)) {
-        return Some(Count::from(sum));
+        return Sum(Some(Count::from(sum)));
     }
-    let narrow = Integer::from_digits(false, &narrow.to_string())?;
     wide.sort();
-    Integer::sum(std::iter::once(&narrow).chain(wide)).map(|sum| Count(Width::Wide(sum)))
+    let narrow = Integer::from_digits(false, &narrow.to_string());
+    let sum = narrow.and_then(|narrow| Integer::sum(std::iter::once(&narrow).chain(wide)));
+    Sum(sum.map(|sum| Count(Width::Wide(sum))))
 }
 
-/// `capped` is a sum of counts cut at 2^64 - 1, as a sweep prints a total.
-pub fn capped(sum: Option<Count>) -> u64 {
-    sum.and_then(|sum| sum.narrow()).unwrap_or(u64::MAX)
+/// A sum of counts. A sum of more than [`MAX_INTEGER_DIGITS`] decimal digits holds no digits and
+/// compares above every count.
+#[derive(Clone, Debug)]
+pub struct Sum(Option<Count>);
+
+impl Sum {
+    /// `exact` is the sum as a count, and `None` for a sum of more than [`MAX_INTEGER_DIGITS`] digits.
+    pub fn exact(&self) -> Option<&Count> {
+        self.0.as_ref()
+    }
+
+    /// `capped` is the sum cut at 2^64 - 1, as a sweep prints a total.
+    pub fn capped(&self) -> u64 {
+        self.0.as_ref().map_or(u64::MAX, Count::capped)
+    }
+
+    /// `printed` is the sum that a detail prints.
+    ///
+    /// # Errors
+    ///
+    /// `printed` returns the `INVALID` verdict of a judge fault for a sum of more than
+    /// [`MAX_INTEGER_DIGITS`] digits, the limit for a decimal count in a detail.
+    pub fn printed(&self) -> Result<&Count, Verdict> {
+        self.0.as_ref().ok_or_else(|| {
+            fault(&format!(
+                "a sum of counts holds more than {MAX_INTEGER_DIGITS} digits"
+            ))
+        })
+    }
 }
 
-/// `summed` is a sum of counts that a detail prints.
-///
-/// # Errors
-///
-/// `summed` returns the `INVALID` verdict of a judge fault for a sum of more than
-/// [`MAX_INTEGER_DIGITS`] digits, the limit for a decimal count in a detail.
-pub fn summed(sum: Option<Count>) -> Result<Count, Verdict> {
-    sum.ok_or_else(|| {
-        fault(&format!(
-            "a sum of counts holds more than {MAX_INTEGER_DIGITS} digits"
-        ))
-    })
+impl PartialEq<Count> for Sum {
+    fn eq(&self, other: &Count) -> bool {
+        self.0.as_ref() == Some(other)
+    }
+}
+
+impl PartialOrd<Count> for Sum {
+    fn partial_cmp(&self, other: &Count) -> Option<Ordering> {
+        let exact = self.0.as_ref().map(|sum| sum.cmp(other));
+        Some(exact.unwrap_or(Ordering::Greater))
+    }
 }

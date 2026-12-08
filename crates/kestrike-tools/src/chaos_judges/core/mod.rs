@@ -14,6 +14,8 @@ pub mod record;
 pub mod recorded;
 pub mod rows;
 pub mod values;
+#[cfg(test)]
+pub(crate) mod values_support;
 pub mod verdicts;
 
 pub use evidence::Evidence;

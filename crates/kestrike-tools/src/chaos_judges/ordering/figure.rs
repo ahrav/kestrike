@@ -19,7 +19,7 @@ use crate::python::{format_general, repr_float};
 use crate::text::text;
 
 use super::super::core::values::{
-    Count, count, counted, cut, fault, held, member, named, object, shown, string, summed, total,
+    Count, count, counted, cut, fault, held, member, named, object, shown, string, total,
 };
 use super::super::core::{
     BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, INVALID, Section, Verdict, minimum, recorded,
@@ -214,12 +214,12 @@ fn measured(
     let runs = count(entry, "runs", &what)?;
     let caught = count(entry, "caught", &what)?;
     let missed = count(entry, "missed", &what)?;
-    if runs > MOST_RUNS {
+    let Some(runs) = runs.narrow().filter(|runs| *runs <= MOST_RUNS) else {
         let detail = format!(
             "{control} has {runs} runs, and the lower bound's arithmetic is checked up to {MOST_RUNS}"
         );
         return Err(Verdict::new(INVALID, detail));
-    }
+    };
     let Some(uncredited) = object(member(entry, "uncredited")) else {
         let detail = text!(control, " records no uncredited map");
         return Err(Verdict::new(INVALID, detail));
@@ -261,24 +261,20 @@ fn measured(
     }
     let other = total(&others);
     let suspects = count(entry, "suspects", &what)?;
-    let parts = [&caught, &missed, &no_effect].map(Count::narrow);
-    let narrow = other.as_ref().and_then(Count::narrow).zip(runs.narrow());
-    let accounted = match (parts, narrow) {
-        ([Some(caught), Some(missed), Some(no_effect)], Some((other, runs))) => {
-            let ended = [caught, missed, no_effect, other].map(u128::from);
-            let left = u128::from(runs).checked_sub(ended.iter().sum());
-            let left = left.and_then(|left| u64::try_from(left).ok());
-            let within = |left: &u64| {
-                let most = left.checked_add(missed);
-                most.is_some_and(|most| suspects >= most)
-            };
-            left.filter(within)
-                .map(|left| (runs, caught, missed, no_effect, other, left))
+    // A sum past the digits a detail prints lies above the runs, so the detail below would print it.
+    let other = other.printed()?;
+    let accounted = match [&caught, &missed, &no_effect, other].map(Count::narrow) {
+        [Some(caught), Some(missed), Some(no_effect), Some(other)] => {
+            let ended = [caught, missed, no_effect, other];
+            let left = ended
+                .iter()
+                .try_fold(runs, |left, ended| left.checked_sub(*ended));
+            left.filter(|left| suspects >= left + missed)
+                .map(|left| (caught, missed, no_effect, other, left))
         }
         _ => None,
     };
-    let Some((runs, caught, missed, no_effect, other, unaccounted)) = accounted else {
-        let other = summed(other)?;
+    let Some((caught, missed, no_effect, other, unaccounted)) = accounted else {
         let detail = format!(
             "{control} counts {caught} caught, {missed} missed, {no_effect} with no effect, {other} under \
              other endings and {suspects} suspects, which do not account for its {runs} runs"
@@ -341,27 +337,15 @@ fn measured(
     })
 }
 
-/// `scope` checks the status and history against the run record and returns the resulting scope and the
-/// scope's sentence.
-fn scope(
-    evidence: &mut Evidence,
-    status: &Object,
-    controls: &[String],
-    confidence: f64,
-) -> Result<(Object, Text), Verdict> {
-    records::ranges(evidence, status)?;
+/// `scope` gives the scope of the measured `lines`, one for each control of the sweep list in its
+/// order, and the scope's sentence. The run counts are those of the lines, each at most [`MOST_RUNS`].
+fn scope(evidence: &Evidence, lines: &[Line], confidence: f64) -> Result<(Object, Text), Verdict> {
     let run = evidence.run();
-    let entries = held(status, "profiles");
     let mut runs = Object::new();
     let mut each = Vec::new();
-    for control in controls {
-        let counted = count(
-            member(entries, control),
-            "runs",
-            &text!("control ", control),
-        )?;
-        runs.insert(control.as_str(), Value::Integer(counted.integer()));
-        each.push(counted.to_string());
+    for line in lines {
+        runs.insert(line.control.as_str(), Value::Integer(line.runs.into()));
+        each.push(line.runs.to_string());
     }
     let mut counts: Vec<&(Text, Value)> =
         object(held(run, "counts")).map_or_else(Vec::new, |set| set.iter().collect());
@@ -438,7 +422,7 @@ impl Family for Figure {
         let code = recorded_exit(evidence)?;
         let status = evidence.status()?;
         let controls = records::controls(scenario, evidence, &status)?;
-        let (found, sentence) = scope(evidence, &status, &controls, confidence)?;
+        records::ranges(evidence, &status)?;
         // Dropping `status` frees the first copy before `recorded` reads and returns another.
         drop(status);
         let status = recorded(scenario, evidence)?;
@@ -543,6 +527,7 @@ impl Family for Figure {
                 }
             }
         }
+        let (found, sentence) = scope(evidence, &lines, confidence)?;
         self.measured.insert("scope", Value::Object(found));
         self.measured.insert(
             "figure",

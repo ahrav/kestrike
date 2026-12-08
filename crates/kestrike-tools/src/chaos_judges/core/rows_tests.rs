@@ -1,8 +1,6 @@
-#![cfg(target_os = "linux")]
-
 use super::super::INVALID;
-use super::super::evidence_support::{object, told, value};
-use super::super::values::{Count, capped, count, counted, natural, summed, total};
+use super::super::values::{Count, count, counted, natural, total};
+use super::super::values_support::{object, told, value};
 use super::{
     distinct, is_count_key, is_decimal, is_digest, is_name, minimum, scenario_counts,
     scenario_profiles,
@@ -106,32 +104,36 @@ fn a_count_is_an_integer_of_at_least_0_at_any_width() {
 }
 
 #[test]
-fn a_sum_of_counts_is_exact_past_64_bits_and_none_past_4300_digits() {
+fn a_sum_of_counts_is_exact_through_4300_digits_and_above_every_count_past_them() {
     let read = |digits: &str| natural(&value(digits)).expect("a count");
     let most = Count::from(u64::MAX);
-    let sum = total([&most, &most, &Count::from(2)]).expect("a sum");
-    assert_eq!(sum, read("36893488147419103232"));
-    assert_eq!(
-        total([&Count::from(3), &Count::from(4)]),
-        Some(Count::from(7))
-    );
-    assert_eq!(total([]), Some(Count::ZERO));
-    assert_eq!(
-        most.plus(&Count::from(1)),
-        Some(read("18446744073709551616"))
-    );
+    let sum = total([&most, &most, &Count::from(2)]);
+    assert_eq!(sum.exact(), Some(&read("36893488147419103232")));
+    let seven = total([&Count::from(3), &Count::from(4)]);
+    assert_eq!(seven.exact(), Some(&Count::from(7)));
+    assert!(seven == Count::from(7) && seven > Count::from(6) && seven < Count::from(8));
+    assert!(seven != most && seven < most && sum > most);
+    assert_eq!(total([]).exact(), Some(&Count::ZERO));
+    let past = read("18446744073709551616");
+    assert_eq!(most.plus(&Count::from(1)).exact(), Some(&past));
     let wide = read("100000000000000000000");
-    let mixed = total([&wide, &Count::from(5), &read("18446744073709551616"), &most]);
-    assert_eq!(mixed, Some(read("136893488147419103236")));
+    let mixed = total([&wide, &Count::from(5), &past, &most]);
+    assert_eq!(mixed.exact(), Some(&read("136893488147419103236")));
     let last = read(&"9".repeat(4300));
-    assert_eq!(last.plus(&Count::ZERO), Some(last.clone()));
-    assert_eq!(last.plus(&Count::from(1)), None);
-    assert_eq!(total([&wide, &last, &Count::from(1)]), None);
-    assert_eq!(capped(Some(Count::from(9))), 9);
-    assert_eq!(capped(Some(wide.clone())), u64::MAX);
-    assert_eq!(capped(None), u64::MAX);
-    assert_eq!(summed(Some(wide.clone())), Ok(wide));
-    let fault = summed(None).expect_err("a sum past the digits");
+    let (held, over) = (last.plus(&Count::ZERO), last.plus(&Count::from(1)));
+    assert_eq!(held.exact(), Some(&last));
+    assert!(held == last && !(held > last) && !(held < last));
+    assert_eq!(over.exact(), None);
+    assert!(over > last && over != last && !(over < last));
+    assert_eq!(total([&wide, &last, &Count::from(1)]).exact(), None);
+    let capped = [&seven, &mixed, &held, &over].map(|sum| sum.capped());
+    assert_eq!(capped, [7, u64::MAX, u64::MAX, u64::MAX]);
+    assert_eq!(
+        [Count::from(9).capped(), most.capped(), past.capped()],
+        [9, u64::MAX, u64::MAX]
+    );
+    assert_eq!(mixed.printed().ok(), mixed.exact());
+    let fault = over.printed().expect_err("a sum past the digits");
     let sentence = "judge fault: a sum of counts holds more than 4300 digits";
     assert_eq!(told(&fault), (INVALID, sentence.to_owned()));
 }

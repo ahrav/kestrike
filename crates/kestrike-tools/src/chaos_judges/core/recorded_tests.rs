@@ -535,7 +535,7 @@ fn an_entry_s_counts_are_counts_a_sweep_writes() {
     }
     let ended = |entry: &str| {
         let sum = uncredited(&Text::from("alpha"), &object(entry));
-        sum.map(|sum| sum.map(|sum| sum.to_string()))
+        sum.map(|sum| sum.exact().map(ToString::to_string))
             .map_err(|v| refusal(&v))
     };
     assert_eq!(
@@ -553,6 +553,48 @@ fn an_entry_s_counts_are_counts_a_sweep_writes() {
         ended(r#"{"uncredited": {"a": 1.5}}"#),
         Err(bucket.to_owned())
     );
+    assert_eq!(ended(r#"{"uncredited": {}}"#), Ok(Some("0".to_owned())));
+}
+
+#[test]
+fn a_sum_past_4300_digits_is_above_every_count_and_a_judge_fault_where_a_detail_prints_it() {
+    let checked = |entry: &str| {
+        entry_counts(&Text::from("alpha"), &object(entry)).map_err(|verdict| refusal(&verdict))
+    };
+    let last = "9".repeat(4300);
+    let below = format!("{}8", "9".repeat(4299));
+    let fault = "judge fault: a sum of counts holds more than 4300 digits";
+    let exact = format!(
+        r#"{{"runs": {last}, "caught": {last}, "caught_rules": {{"r": {below}, "s": 1}}}}"#
+    );
+    assert_eq!(checked(&exact), Ok(()));
+    let compared =
+        format!(r#"{{"runs": {last}, "pass": {last}, "caught": 1, "caught_rules": {{"r": 1}}}}"#);
+    let counts = format!(r#"{{"caught": 1, "pass": {last}, "runs": {last}}}"#);
+    let sentence =
+        format!("alpha records counts no sweep writes: {counts}, caught_rules summing to 1");
+    assert_eq!(checked(&compared), Err(sentence));
+    let printed =
+        format!(r#"{{"runs": {last}, "caught": {last}, "caught_rules": {{"r": {last}, "s": 1}}}}"#);
+    assert_eq!(checked(&printed), Err(fault.to_owned()));
+    let keyed = |suspects: &str, first: &str| {
+        format!(
+            r#"{{"profiles": {{"alpha": {{"suspects": {suspects},
+                "suspect_keys": {{"limit: a": {first}, "limit: b": 1}}}}}}}}"#
+        )
+    };
+    let planted = Planted {
+        status: &keyed(&last, &below),
+        ..Planted::default()
+    };
+    assert!(judged(&planted).is_ok());
+    assert_eq!(refused_status(&keyed(&last, &last)), fault);
+    let wide = "18446744073709551616";
+    let sentence = format!(
+        "alpha counts {wide} suspects and 18446744073709551617 under its suspect_keys, and a sweep \
+         counts each suspect once in both"
+    );
+    assert_eq!(refused_status(&keyed(wide, wide)), sentence);
 }
 
 #[test]
@@ -681,6 +723,44 @@ fn the_controls_totals_sum_every_control_entry_and_stop_at_the_count_width() {
         refused.ends_with(&format!("hold 2, {most}, 0, 0, {most}")),
         "{refused}"
     );
+    let (past, last) = ("18446744073709551616", "9".repeat(4300));
+    let ended = format!(r#"{{"no effect": {last}, "limit": {last}}}"#);
+    let (wide, wider) = (control(past, 0, 0, &ended), control(&last, 0, 0, &ended));
+    let capped = |runs: &str, no_effect: &str| {
+        format!(
+            r#"{{"profiles": 2, "runs": {runs}, "caught": 0, "missed": 0, "no_effect": {no_effect},
+                "other": {last}}}"#
+        )
+    };
+    let most = most.to_string();
+    assert_eq!(
+        accepted(&status(&wide, &wider, &capped(&most, &last))),
+        Ok(())
+    );
+    assert_eq!(
+        accepted(&status(&wide, &wider, &capped(&most, "0"))),
+        Ok(())
+    );
+    let sentence = format!(
+        "the status's controls count 2 profiles, {past} runs, 0 caught, 0 missed and {most} with no \
+         effect or another ending, and its entries marked as controls hold 2, {most}, 0, 0, {most}"
+    );
+    let over = accepted(&status(&wide, &wider, &capped(past, &last)));
+    assert_eq!(over, Err(sentence));
+    let missed = |control: &str, missed: &str| {
+        control.replace(r#""missed": 0"#, &format!(r#""missed": {missed}"#))
+    };
+    let (first, odd) = (
+        missed(&wide, past),
+        missed(&control("1", 0, 0, "{}"), "1.5"),
+    );
+    let sentence = "a control records missed as 1.5, which is no count";
+    let behind = accepted(&status(&first, &odd, &capped(&most, &last)));
+    assert_eq!(behind, Err(sentence.to_owned()));
+    let odd = control("1", 0, 0, r#"{"limit": true}"#);
+    let sentence = "profile delta's uncredited records limit as True, which is no count";
+    let behind = accepted(&status(&wide, &odd, &capped(&most, &last)));
+    assert_eq!(behind, Err(sentence.to_owned()));
 }
 
 #[test]
@@ -853,6 +933,54 @@ fn a_profile_lists_a_distinct_line_for_each_suspect_it_counts_under_other() {
     assert_eq!(with(format!("{line}{reordered}")), Err(sentence.to_owned()));
     let second = run.suspect("alpha", "other", "limit", 1);
     assert_eq!(with(format!("{line}{second}")), Ok(()));
+}
+
+#[test]
+fn a_run_range_and_a_listed_run_above_2_to_the_64_are_compared_as_integers() {
+    let run = Run::new("r-one");
+    let (cursor, other) = ("18446744073709551621", "18446744073709551622");
+    let violation = format!("violation: 0201{}", "0".repeat(84));
+    let status = format!(
+        r#"{{"profiles": {{"alpha": {{"next": {cursor}, "suspects": 1,
+            "suspect_keys": {{"{violation}": 1}}}}}}}}"#
+    );
+    let with = |record: &str, history: &str, lines: String| {
+        let record = format!(r#"{{"runs": {{"alpha": {{"next": {record}}}}}}}"#);
+        let planted = Planted {
+            record: &record,
+            status: &status,
+            history: Some(run.history("alpha", history)),
+            suspects: Some(lines),
+            ..Planted::default()
+        };
+        judged(&planted).map(|_| ())
+    };
+    let below = run.suspect("alpha", &violation, "violation", "18446744073709551620");
+    assert_eq!(with(cursor, cursor, below.clone()), Ok(()));
+    let differs = "history.jsonl's line for alpha disagrees with the run record or the status on its \
+                   next run";
+    assert_eq!(with(other, cursor, below.clone()), Err(differs.to_owned()));
+    assert_eq!(with(cursor, other, below), Err(differs.to_owned()));
+    let at = run.suspect("alpha", &violation, "violation", cursor);
+    let sentence = format!(
+        "suspects.jsonl lists run {cursor} of alpha under another campaign, build, counts or run range \
+         than this run's"
+    );
+    assert_eq!(with(cursor, cursor, at), Err(sentence));
+    let wide = "18446744073709551616";
+    let counted = format!(
+        r#"{{"profiles": {{"alpha": {{"suspects": {wide}, "suspect_keys": {{"other": {wide}}}}}}}}}"#
+    );
+    let planted = Planted {
+        status: &counted,
+        suspects: Some(run.suspect("alpha", "other", "limit", 0)),
+        ..Planted::default()
+    };
+    let sentence = format!(
+        "alpha counts {wide} suspects under other and lists 1, so no record shows that none of them \
+         replayed with another ending"
+    );
+    assert_eq!(judged(&planted).map(|_| ()), Err(sentence));
 }
 
 #[test]

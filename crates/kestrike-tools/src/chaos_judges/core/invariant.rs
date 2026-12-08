@@ -24,8 +24,7 @@ use super::judge::{Family, Section};
 use super::listing::{Declared, declaration, kinds};
 use super::rows::{distinct, scenario_profiles};
 use super::values::{
-    Count, count, counted, cut, fault, held, member, named, natural, object, string, summed, total,
-    whole,
+    Count, count, counted, cut, fault, held, member, named, natural, object, string, total, whole,
 };
 use super::verdicts::{held_run, trusted, validity};
 use super::{BROKEN, Code, HELD, INVALID, Verdict, identity, rule_digest};
@@ -90,8 +89,8 @@ fn caught_under<'a>(
     }
     let (caught, runs) = (count(entry, "caught", what)?, count(entry, "runs", what)?);
     let sum = total(&counts);
-    if sum.as_ref().is_none_or(|sum| *sum > caught) || caught > runs {
-        let sum = summed(sum)?;
+    if sum > caught || caught > runs {
+        let sum = sum.printed()?;
         let detail = format!(
             "{what} counts {sum} caught runs under its rules, {caught} caught runs and {runs} runs"
         );
@@ -298,7 +297,8 @@ impl Family for Invariant {
                 .map(|(profile, _)| profile.as_str())
                 .collect();
             let names = names.into_iter().collect::<Vec<_>>().join(", ");
-            let suspects = summed(total(&suspects))?;
+            let suspects = total(&suspects);
+            let suspects = suspects.printed()?;
             let head = format!("{suspects} suspects of {names}");
             if !found.is_empty() {
                 let issues = known_issues(&status, &matched);

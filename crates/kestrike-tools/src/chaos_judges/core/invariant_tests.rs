@@ -319,6 +319,24 @@ fn a_suspect_under_the_rule_that_confirm_reproduced_breaks_the_row() {
 }
 
 #[test]
+fn the_suspects_of_two_matched_keys_are_summed_past_2_to_the_64() {
+    let key = key();
+    let second = key.replace("violation: 0201", "violation: 0202");
+    let status = format!(
+        r#"{{"profiles": {{"alpha": {{"suspects": 18446744073709551618,
+            "suspect_keys": {{"{second}": 18446744073709551616}}}}}}}}"#
+    );
+    let broken = live(&status, &[(key.as_str(), 7)], &[finding("f-one", "{}")]);
+    let detail = "18446744073709551618 suspects of alpha ended in the violation of the row's rule \"the \
+                  rule\" (obligation 7); campaign confirm reproduced 1 as findings f-one";
+    assert_eq!(broken, (BROKEN, detail.to_owned()));
+    let unreproduced = live(&status, &[(key.as_str(), 7)], &[]);
+    let detail = "18446744073709551618 suspects of alpha carry the row's rule \"the rule\" (obligation \
+                  7), and campaign confirm reproduced none of their 1 listed runs as a finding";
+    assert_eq!(unreproduced, (INVALID, detail.to_owned()));
+}
+
+#[test]
 fn a_finding_of_another_job_reproduces_no_listed_suspect() {
     let key = key();
     let listed = [(key.as_str(), 7), (key.as_str(), 3)];
@@ -539,7 +557,7 @@ fn wide(total: &str) -> (Run, super::super::Evidence) {
 }
 
 /// `count` in `chaos/judges/core/common.py` accepts nonnegative integers, including 2^64. The script's
-/// validity judge caps `hits.total` at `hits.runs * (2^32 - 1)`.
+/// validity judge refuses a `hits.total` above `hits.runs * (2^32 - 1)`.
 #[test]
 fn a_sweep_of_2_to_the_64_covered_passes_is_valid_as_the_script_judges_it() {
     let (_run, mut evidence) = wide("79228162495817593519834398720");

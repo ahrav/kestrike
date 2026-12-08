@@ -171,6 +171,20 @@ fn every_other_profile_that_ran_is_a_history_the_totals_count() {
     let none = judged(r#"{"histories": null}"#);
     let sentence = "the status's histories records profiles as None, which is no count";
     assert_eq!(none, Err((INVALID, sentence.to_owned())));
+    let (most, past) = (u64::MAX, "18446744073709551616");
+    let wide = |reported: &str| {
+        format!(
+            r#"{{"profiles": {{"hist": {{"control": false, "history": true, "runs": {most}, "next": {most}}},
+                "more": {{"control": false, "history": true, "runs": {past}, "next": {past}}}}},
+                "histories": {{"profiles": 2, "ran": 2, "runs": {reported}}}}}"#
+        )
+    };
+    assert_eq!(judged(&wide(&most.to_string())), Ok(()));
+    let sentence = format!(
+        "scope: the status's histories count 2 profiles, 2 with runs and {past} runs, and its entries \
+         marked as histories hold 2, 2 and {most}"
+    );
+    assert_eq!(judged(&wide(past)), Err((INVALID, sentence)));
 }
 
 #[test]
@@ -213,6 +227,28 @@ fn the_run_ranges_the_runs_and_the_history_agree_with_the_run_record() {
     let length = judged("{}", r#"{"profiles": {"order-2": {"runs": 7}}}"#);
     let sentence = "scope: the status counts 7 runs of order-2, and its run range holds 8";
     assert_eq!(length, refused(sentence));
+    let (cursor, other) = ("18446744073709551617", "18446744073709551618");
+    let wide = |record: &str, history: &str| {
+        let record = format!(r#"{{"runs": {{"order-1": {{"next": {record}}}}}}}"#);
+        let status =
+            format!(r#"{{"profiles": {{"order-1": {{"runs": {cursor}, "next": {cursor}}}}}}}"#);
+        let line = format!(r#"{{"runs": {{"next": {history}}}}}"#);
+        let files = [record.as_str(), status.as_str(), ""];
+        let (_run, mut evidence) = sweep_of(&scenario(), files, [10, 8], ("order-1", &line));
+        let status = evidence.status().expect("the status reads");
+        ranges(&mut evidence, &status).map_err(|verdict| told(&verdict))
+    };
+    assert_eq!(wide(cursor, cursor), Ok(()));
+    let sentence = format!(
+        "scope: the evidence shows run range of order-1 {{'first': 0, 'next': {cursor}}} and run.json \
+         records {{'first': 0, 'next': {other}}}"
+    );
+    assert_eq!(wide(other, cursor), refused(&sentence));
+    let sentence = format!(
+        "scope: the evidence shows history line's run range of order-1 {{'first': 0, 'next': {other}}} \
+         and run.json records {{'first': 0, 'next': {cursor}}}"
+    );
+    assert_eq!(wide(cursor, other), refused(&sentence));
 }
 
 #[test]
@@ -283,6 +319,23 @@ fn the_control_totals_equal_the_sums_over_the_control_entries_by_ending() {
     let none = judged(r#"{"profiles": {"order-1": {"uncredited": null}}}"#);
     let sentence = "order-1 records no uncredited map";
     assert_eq!(none, Err((INVALID, sentence.to_owned())));
+    let (most, past) = (u64::MAX, "18446744073709551616");
+    let capped = |reported: &str, other: &str| {
+        format!(
+            r#"{{"profiles": {{"order-1": {{"missed": {past}, "uncredited": {{"{NO_EFFECT}": {most}}}}}}},
+                "controls": {{"missed": {reported}, "no_effect": {most}, "other": {other}}}}}"#
+        )
+    };
+    assert_eq!(judged(&capped(&most.to_string(), "1")), Ok(()));
+    let sentence = format!(
+        "the status's controls count {past} missed, {most} with no effect and 1 under other endings, \
+         and its entries marked as controls hold {most} missed, {most} with no effect and 1 under \
+         other endings"
+    );
+    assert_eq!(judged(&capped(past, "1")), Err((INVALID, sentence)));
+    let behind = capped(&most.to_string(), "true");
+    let sentence = "the status's controls records other as True, which is no count";
+    assert_eq!(judged(&behind), Err((INVALID, sentence.to_owned())));
 }
 
 #[test]
@@ -322,6 +375,16 @@ fn the_alarm_names_the_missed_runs_of_every_profile_and_stands_only_with_them() 
         alarmed(&other).map_err(|v| told(&v)),
         Err((INVALID, sentence.to_owned()))
     );
+    let most = u64::MAX;
+    for first in [most.to_string(), "18446744073709551616".to_owned()] {
+        let over = format!(
+            r#"{{"profiles": {{"order-1": {{"missed": {first}}},
+                "hist": {{"control": false, "history": true, "missed": 1}}}}}}"#
+        );
+        let expected = Text::from(format!("{most} control runs were missed"));
+        let named = alarm(&status_with(&over)).map_err(|v| told(&v));
+        assert_eq!(named, Ok(Some(expected)), "{first}");
+    }
 }
 
 #[test]

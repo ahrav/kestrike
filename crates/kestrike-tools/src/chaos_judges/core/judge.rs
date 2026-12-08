@@ -65,8 +65,9 @@ pub trait Family {
 
     /// For a verdict other than invalid, `judge` calls `key` once after [`Family::decide`] returned in
     /// the same judgement and adds its members to the receipt's key. A member under a name of [`KEY`]
-    /// causes `judge` to report an invalid verdict for a judge fault and discard every member returned
-    /// by `key`.
+    /// causes `judge` to discard every member returned by `key` and to report an invalid verdict for a
+    /// judge fault. When `Evidence::digests` failed in that judgement, `judge` reports the `INCOMPLETE`
+    /// verdict of the failed read and discards the members.
     fn key(&self) -> Object {
         Object::new()
     }
@@ -267,6 +268,25 @@ fn decided(
     family.decide(row, scenario, evidence)
 }
 
+/// `extension` gives the members the family adds to the receipt's key.
+///
+/// # Errors
+///
+/// `extension` returns the `INVALID` verdict of a judge fault that names the family's first member
+/// under a name of [`KEY`].
+fn extension(family: &dyn Family) -> Result<Object, Verdict> {
+    let members = family.key();
+    let own = |(name, _): &&(Text, Value)| KEY.iter().any(|written| *name == *written);
+    let refused = members.iter().find(own).map(|(name, _)| name.repr());
+    match refused {
+        Some(name) => {
+            let tail = ", a member the receipt writes itself";
+            Err(fault(&format!("the family's key names {name}{tail}")))
+        }
+        None => Ok(members),
+    }
+}
+
 /// `ascii` writes each code point above U+007F as `\xXX`, `\uXXXX` or `\UXXXXXXXX`.
 fn ascii(text: &Text) -> String {
     let mut out = String::new();
@@ -351,24 +371,22 @@ pub fn judge(
         Ok(decided) => decided,
         Err(verdict) => (verdict.code(), verdict.detail().clone()),
     };
-    if let Some(evidence) = &mut parts.evidence
-        && let Err(error) = evidence.digests()
-    {
+    let unread = parts
+        .evidence
+        .as_mut()
+        .and_then(|evidence| evidence.digests().err());
+    if let Some(error) = &unread {
         let head = "an evidence file could not be read for the receipt's digest: ";
         (code, detail) = (INCOMPLETE, cut(&text!(head, error.sentence()), 600));
     }
     let mut added = Object::new();
     if code != INVALID && parts.decided {
-        let key = family.key();
-        let own = |(name, _): &&(Text, Value)| KEY.iter().any(|own| *name == *own);
-        let refused = key.iter().find(own).map(|(name, _)| name.repr());
-        match refused {
-            Some(name) => {
-                let tail = ", a member the receipt writes itself";
-                let refused = fault(&format!("the family's key names {name}{tail}"));
+        match extension(family) {
+            Ok(members) => added = members,
+            Err(refused) if unread.is_none() => {
                 (code, detail) = (refused.code(), refused.detail().clone());
             }
-            None => added = key,
+            Err(_) => {}
         }
     }
     if let Some(scope) = family.scope() {

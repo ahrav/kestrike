@@ -457,6 +457,15 @@ fn the_row_states_a_rule_a_floor_a_confidence_and_each_control_s_depth_n_and_k()
         wide,
         "i-ord: threshold.order-1.n and k give more than 2^53 orders, past the yardstick's arithmetic"
     );
+    for wide in ["order-2.k", "order-1.n"] {
+        let detail = judged(&format!(r#"{{"threshold": {{"{wide}": {WIDE}}}}}"#));
+        let control = wide.split('.').next().expect("a control's name");
+        let sentence = format!(
+            "i-ord: threshold.{control}.n and k give more than 2^53 orders, past the yardstick's \
+             arithmetic"
+        );
+        assert_eq!(detail, sentence, "{wide}");
+    }
     let (_run, mut evidence) = most(MOST_RUNS + 1);
     let refused = Figure::default()
         .decide(&row(), &scenario(), &mut evidence)
@@ -489,40 +498,97 @@ fn the_figure_reads_counts_and_floors_of_2_to_the_64_as_the_script_does() {
          suspects, which do not account for its 10 runs"
     );
     assert_eq!((code, detail), (INVALID, sentence));
-    let on_row = |threshold: &str| {
+    let missed = format!(
+        r#"{{"profiles": {{"order-1": {{"missed": {WIDE}}}}}, "controls": {{"missed": 18446744073709551615}}}}"#
+    );
+    let (code, detail, _) = status(&missed);
+    let sentence = format!(
+        "order-1 counts 4 caught, {WIDE} missed, 5 with no effect, 1 under other endings and 0 \
+         suspects, which do not account for its 10 runs"
+    );
+    assert_eq!((code, detail), (INVALID, sentence));
+    let last = "9".repeat(4300);
+    let past = format!(
+        r#"{{"profiles": {{"order-1": {{"uncredited": {{"limit: wall": {last}, "limit: cpu": {last}}}}}}},
+            "controls": {{"other": 18446744073709551615}}}}"#
+    );
+    let (code, detail, key) = status(&past);
+    let fault = "judge fault: a sum of counts holds more than 4300 digits";
+    assert_eq!((code, detail.as_str()), (INVALID, fault));
+    assert!(key.is_empty());
+    let on_row = |threshold: &str, status: &str| {
         decided(&Planted {
             row: &format!(r#"{{"threshold": {{{threshold}}}}}"#),
             record: "{}",
-            status: "{}",
+            status,
             suspects: "",
         })
     };
-    let (code, detail, key) = on_row(&format!(r#""min_runs_per_control": {WIDE}"#));
+    let floor = format!(r#""min_runs_per_control": {WIDE}"#);
     let short = format!(
         "order-1 has 9 runs that ended caught, missed or with no effect, of its 10 runs, and the row \
          requires {WIDE}; order-2 has 8 runs that ended caught, missed or with no effect, of its 8 \
          runs, and the row requires {WIDE}"
     );
-    assert_eq!((code, detail), (INCOMPLETE, short));
-    assert_eq!(lines(&key).len(), 2);
-    let (code, detail, _) = on_row(&format!(r#""order-2.depth": {WIDE}"#));
+    for status in ["{}", CAUGHT_NONE] {
+        let (code, detail, key) = on_row(&floor, status);
+        assert_eq!((code, detail), (INCOMPLETE, short.clone()), "{status}");
+        assert_eq!(lines(&key).len(), 2, "{status}");
+    }
+    let (code, detail, _) = on_row(&format!(r#""order-2.depth": {WIDE}"#), "{}");
     let sentence =
         format!("i-ord: threshold.order-2.depth is {WIDE}, and the figure covers depth 1 to 3");
     assert_eq!((code, detail), (INVALID, sentence));
-    let (code, detail, key) = on_row(&format!(r#""order-1.k": {WIDE}"#));
+    let (code, detail, key) = on_row(&format!(r#""order-1.k": {WIDE}"#), "{}");
     assert_eq!(code, HELD, "{detail}");
     let head = format!("order-1 (depth 1, n 20, k {WIDE}): runs 10, ");
     assert!(detail.contains(&head), "{detail}");
     assert_eq!(*member(&lines(&key)[0], "k"), value(WIDE));
-    for wide in ["order-2.k", "order-1.n"] {
-        let (code, detail, _) = on_row(&format!(r#""{wide}": {WIDE}"#));
-        let control = wide.split('.').next().expect("a control's name");
-        let sentence = format!(
-            "i-ord: threshold.{control}.n and k give more than 2^53 orders, past the yardstick's \
-             arithmetic"
+}
+
+#[test]
+fn a_weighted_sweep_list_gives_a_line_and_a_run_count_for_each_of_its_names() {
+    let reference = r#"{"load": {"reference": "order-1,order-2,order-1; the controls"}}"#;
+    let weighted = merged(&scenario(), &object(reference));
+    let judged = |range: &str, status: &str, line: &str| {
+        let record = format!(
+            r#"{{"profiles": ["order-1", "order-2", "order-1"], "runs": {{"order-1": {range}}},
+                "commands": {{"sweep": ["/c", "sweep", "--root", "/roots/r", "--archive", "/a",
+                    "--campaign", "r-one", "--profiles", "order-1,order-2,order-1", "--workers", "2",
+                    "--batch", "5", "--for", "10", "--set", "restarts=3"]}}}}"#
         );
-        assert_eq!((code, detail), (INVALID, sentence), "{wide}");
-    }
+        let files = [record.as_str(), status, ""];
+        let (_run, mut evidence) =
+            super::super::sweep_support::sweep_of(&weighted, files, [10, 8], ("order-1", line));
+        let mut figure = Figure::default();
+        let decided = match figure.decide(&row(), &weighted, &mut evidence) {
+            Ok((code, detail)) => (code, detail.to_string()),
+            Err(verdict) => told(&verdict),
+        };
+        (decided, figure.key())
+    };
+    let ((code, detail), key) = judged("{}", "{}", "{}");
+    assert_eq!(code, HELD, "{detail}");
+    assert!(
+        detail.contains(", over 10, 8 and 10 runs each, "),
+        "{detail}"
+    );
+    assert_eq!(lines(&key).len(), 3);
+    let runs = member(key.get("scope").expect("a scope"), "runs");
+    assert_eq!(*runs, value(r#"{"order-1": 10, "order-2": 8}"#));
+    let last = "9".repeat(4300);
+    let range = format!(r#"{{"next": {last}}}"#);
+    let status = format!(
+        r#"{{"profiles": {{"order-1": {{"runs": {last}, "next": {last}}}}},
+            "controls": {{"runs": 18446744073709551615}}}}"#
+    );
+    let line = format!(r#"{{"runs": {range}}}"#);
+    let ((code, detail), key) = judged(&range, &status, &line);
+    let sentence = format!(
+        "order-1 has {last} runs, and the lower bound's arithmetic is checked up to 10000000"
+    );
+    assert_eq!((code, detail), (INVALID, sentence));
+    assert!(key.is_empty());
 }
 
 /// The evidence of a sweep in which each of `runs` runs of `order-1` was caught.
