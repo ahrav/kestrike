@@ -1,6 +1,7 @@
 //! Each recorded case row stores the case's fields, the Git blob ID of each input, the full text of
 //! `case.qnt` and the argument vector; each scan row stores the model edits and the expected
 //! `check_model` result (`ok` or the error text).
+#![cfg(target_os = "linux")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
