@@ -902,18 +902,13 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
     }
 }
 
-/// The job's `timeout-minutes` leaves at least ten minutes for the lane tests behind the `timeout` and
-/// `--kill-after` grace of the toolchain install and of the `bash scripts/tool.sh judge-rc11 options` step.
+/// The lane tests run behind the toolchain install in one job, so the job's limit leaves them ten
+/// minutes where the install spends its whole `timeout` and `--kill-after` grace.
 #[test]
 fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests() {
     let jobs = both_workflow_jobs();
     let job = jobs.get("lane-script");
-    assert_eq!(job.matches("exec timeout ").count(), 2, "{job}");
-    let build = matched(
-        r"exec timeout --kill-after=(\d+)s (\d+)m\n +bash scripts/tool.sh judge-rc11 options > /dev/null\n",
-        job,
-    );
-    let (build_kill, build_minutes) = (number(&build[1]), number(&build[2]));
+    assert_eq!(job.matches("exec timeout ").count(), 1, "{job}");
     let step = matched(
         r#"exec timeout --kill-after=(\d+)s (\d+)m\n +rustup toolchain install "\$STABLE" --profile minimal\n"#,
         job,
@@ -921,7 +916,7 @@ fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_th
     let (kill_after, minutes) = (number(&step[1]), number(&step[2]));
     let timeout = number(&matched(r"timeout-minutes: (\d+)", job)[1]);
     assert!(
-        60 * (timeout - minutes - build_minutes) - kill_after - build_kill >= 600,
+        60 * (timeout - minutes) - kill_after >= 600,
         "{timeout} - {minutes} - {kill_after} / 60 holds less than ten minutes"
     );
 }
