@@ -1,3 +1,5 @@
+//! [`control_text`] returns the source of the one `fn` a test id names in the scopes it reaches.
+
 use std::ffi::OsStr;
 use std::path::Path;
 
