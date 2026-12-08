@@ -6,7 +6,10 @@
 mod arguments;
 mod contract;
 mod entry;
+mod evidence;
+mod fault;
 mod gate;
+mod items;
 mod policy;
 mod ratchet;
 mod records;
@@ -16,12 +19,17 @@ mod results;
 mod rows;
 mod shapes;
 mod shared;
+mod values;
+mod views;
+mod workspace;
 
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
     names_record,
 };
 pub use entry::run;
+pub use fault::Fault;
+pub use items::{Item, Items, Kind};
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use report::Refusal;
@@ -34,6 +42,8 @@ pub use shared::{
     Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
     same_json,
 };
+pub use views::{Views, rust_views};
+pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 
 #[cfg(all(test, target_os = "linux"))]
 mod contract_tests;
@@ -41,6 +51,10 @@ mod contract_tests;
 mod delivery_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(test)]
+mod fault_tests;
+#[cfg(test)]
+mod items_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
@@ -59,3 +73,7 @@ mod shared_tests;
 mod table_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod views_tests;
+#[cfg(test)]
+mod workspace_tests;

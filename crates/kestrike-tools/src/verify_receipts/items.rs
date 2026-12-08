@@ -1,0 +1,297 @@
+//! The `fn` and `mod` items of one masked code, its blocks, and the items a scope declares
+//! directly. Masking blanks comments and literal contents, so every brace and every keyword these
+//! patterns meet is code. Each byte offset in the masked code identifies the same position in its
+//! source.
+
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::classes::{SPACE, compiled};
+use crate::control_text::name_of;
+use crate::production_text::closing;
+use crate::text::is_space;
+
+/// One attribute, whose bracket nests brackets two deep.
+pub(super) const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]";
+
+/// `NAME_CHARACTER` matches ASCII letters, digits, `_`, and characters outside ASCII other than
+/// white space, U+200E and U+200F.
+const NAME_CHARACTER: &str = r"[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f\s\x{200e}\x{200f}]";
+
+/// Group 1 holds the attribute lines, among which blank lines may stand; group 2 or 3 the
+/// keyword, group 4 the name as written, and group 5 the `;` or `{` behind it, or the empty text.
+static ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?m)^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*)[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:(?:async{SPACE}+)?(fn)|(mod)){SPACE}+((?:r#)?{NAME_CHARACTER}+){SPACE}*([;{{]?)"
+    ))
+});
+
+/// `UNBUILT` recognizes `#[cfg(any())]` and `#[cfg(false)]`, which disable the item in every
+/// build.
+static UNBUILT: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*(?:any{SPACE}*\({SPACE}*\)|false){SPACE}*\){SPACE}*\]"
+    ))
+});
+
+/// One inner attribute at the start of the text, with the blank ahead of it; group 1 is its
+/// bracket.
+static INNER_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\A{SPACE}*#{SPACE}*!{SPACE}*({})",
+        &ATTRIBUTE[1..]
+    ))
+});
+
+/// `UNBUILT_INNER` matches a whole bracket that reads `[cfg(any())]` or `[cfg(false)]`.
+static UNBUILT_INNER: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\A\[{SPACE}*cfg{SPACE}*\({SPACE}*(?:any{SPACE}*\({SPACE}*\)|false){SPACE}*\){SPACE}*\]\z"
+    ))
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Fn,
+    Mod,
+}
+
+/// The header of one item: its attribute lines, its signature through its name, and the `;` or
+/// `{` directly behind the name where one stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    kind: Kind,
+    span: Range<usize>,
+    attributes: Range<usize>,
+    name: Range<usize>,
+    ending: Range<usize>,
+    unbuilt: bool,
+}
+
+impl Item {
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    pub fn span(&self) -> Range<usize> {
+        self.span.clone()
+    }
+
+    /// The attribute lines, which start where the header starts.
+    pub fn attributes(&self) -> Range<usize> {
+        self.attributes.clone()
+    }
+
+    /// The name as written, a raw identifier with its `r#`.
+    pub fn name(&self) -> Range<usize> {
+        self.name.clone()
+    }
+
+    /// The `;` or `{` that ends the header, or an empty span at the header's end.
+    pub fn ending(&self) -> Range<usize> {
+        self.ending.clone()
+    }
+
+    /// Whether the attribute lines hold `#[cfg(any())]` or `#[cfg(false)]`.
+    pub fn unbuilt(&self) -> bool {
+        self.unbuilt
+    }
+}
+
+/// The items of one masked code with its blocks, each computed once. Every scope a method takes
+/// is a span of that code.
+pub struct Items {
+    masked: String,
+    keys: Vec<(Kind, String)>,
+    listed: Vec<Vec<Item>>,
+    places: HashMap<(Kind, String), usize>,
+    modules: OnceCell<Vec<Range<usize>>>,
+    blocks: OnceCell<Vec<Range<usize>>>,
+}
+
+impl Items {
+    /// Reads each item of `masked` in source order. A name is indexed by its NFC form, in which
+    /// rustc compares two names, and a raw identifier keeps its `r#`.
+    pub fn new(masked: &str) -> Self {
+        let mut items = Self {
+            masked: masked.to_owned(),
+            keys: Vec::new(),
+            listed: Vec::new(),
+            places: HashMap::new(),
+            modules: OnceCell::new(),
+            blocks: OnceCell::new(),
+        };
+        for found in ITEM.captures_iter(masked) {
+            let group = |index| found.get(index).map(|group| group.range());
+            let kind = if found.get(2).is_some() {
+                Kind::Fn
+            } else {
+                Kind::Mod
+            };
+            let attributes = group(1).expect("the attribute lines always take part");
+            let name = group(4).expect("the name always takes part");
+            let item = Item {
+                kind,
+                span: found.get_match().range(),
+                unbuilt: UNBUILT.is_match(&masked[attributes.clone()]),
+                attributes,
+                ending: group(5).expect("the ending always takes part"),
+                name: name.clone(),
+            };
+            let key = (kind, name_of(&masked[name]));
+            let place = *items.places.entry(key.clone()).or_insert_with(|| {
+                items.keys.push(key);
+                items.listed.push(Vec::new());
+                items.listed.len() - 1
+            });
+            items.listed[place].push(item);
+        }
+        items
+    }
+
+    pub fn masked(&self) -> &str {
+        &self.masked
+    }
+
+    /// Each kind and name with its items in source order, the names in the order of their first
+    /// item.
+    pub fn index(&self) -> impl Iterator<Item = (Kind, &str, &[Item])> {
+        self.keys
+            .iter()
+            .zip(&self.listed)
+            .map(|((kind, name), items)| (*kind, name.as_str(), items.as_slice()))
+    }
+
+    /// The items of `kind` whose name has the NFC form of `name`, in source order.
+    pub fn named(&self, kind: Kind, name: &str) -> &[Item] {
+        self.places
+            .get(&(kind, name_of(name)))
+            .map_or(&[], |&place| &self.listed[place])
+    }
+
+    /// The span of each `mod` item that ends in `{`, in the index's order: from the item's start
+    /// to the offset past the brace that closes its `{`, or to the code's end for an unmatched
+    /// `{`. The result includes nested inline modules.
+    pub fn inline_modules(&self) -> &[Range<usize>] {
+        self.modules.get_or_init(|| {
+            self.index()
+                .filter(|(kind, _, _)| *kind == Kind::Mod)
+                .flat_map(|(_, _, items)| items)
+                .filter(|item| &self.masked[item.ending.clone()] == "{")
+                .map(|item| {
+                    let closed = closing(&self.masked, item.ending.start);
+                    item.span.start..closed.unwrap_or(self.masked.len())
+                })
+                .collect()
+        })
+    }
+
+    /// The span of each brace block, sorted: from its opening brace to the offset past the brace
+    /// that closes it, or to the code's end for an unmatched `{`. The scan skips each unmatched
+    /// `}`.
+    pub fn brace_blocks(&self) -> &[Range<usize>] {
+        self.blocks.get_or_init(|| {
+            let mut blocks = Vec::new();
+            let mut opened = Vec::new();
+            for (at, byte) in self.masked.bytes().enumerate() {
+                match byte {
+                    b'{' => opened.push(at),
+                    b'}' => blocks.extend(opened.pop().map(|start| start..at + 1)),
+                    _ => {}
+                }
+            }
+            blocks.extend(opened.into_iter().map(|start| start..self.masked.len()));
+            blocks.sort_by_key(|block| (block.start, block.end));
+            blocks
+        })
+    }
+
+    /// The bracket of each inner attribute that opens `scope`, in order. Reading starts at the
+    /// scope's start, after an opening `{`, or after a shebang line when the scope starts at
+    /// offset 0. It ends at the first text other than an inner attribute or at the scope's end.
+    /// The result is empty for a start past the scope's end and for a scope edge inside a
+    /// character.
+    pub fn scope_opening(&self, scope: &Range<usize>) -> Vec<Range<usize>> {
+        let masked = self.masked.as_str();
+        let mut at = scope.start + usize::from(masked.as_bytes().get(scope.start) == Some(&b'{'));
+        if at == 0
+            && let Some(end) = shebang_end(masked)
+        {
+            at = end;
+        }
+        let end = scope.end.min(masked.len());
+        let mut brackets = Vec::new();
+        while let Some(found) = masked
+            .get(at..end)
+            .and_then(|ahead| INNER_ATTRIBUTE.captures(ahead))
+        {
+            let bracket = found.get(1).expect("the bracket always takes part");
+            brackets.push(at + bracket.start()..at + bracket.end());
+            at += found.get_match().end();
+        }
+        brackets
+    }
+
+    /// Whether `scope` opens with `#![cfg(any())]` or `#![cfg(false)]`, alone or among its
+    /// other inner attributes. These predicates disable the module in every build.
+    pub fn unbuilt_scope(&self, scope: &Range<usize>) -> bool {
+        self.scope_opening(scope)
+            .into_iter()
+            .any(|bracket| UNBUILT_INNER.is_match(&self.masked[bracket]))
+    }
+
+    /// The `kind` items named `name` that `scope` declares directly, in source order: each whose
+    /// start lies in the scope and outside every nested block that starts at or after the
+    /// scope's start and differs from the scope itself. For `fn` matches, only inline modules
+    /// count as nested blocks. For `mod` matches, all brace blocks count. When `unbuilt` is
+    /// true, the method returns only items marked `#[cfg(any())]` or `#[cfg(false)]`; when
+    /// false, it returns only the remaining items. The method returns an empty vector when
+    /// [`Items::unbuilt_scope`] returns `true` for `scope`.
+    pub fn direct_matches(
+        &self,
+        scope: &Range<usize>,
+        kind: Kind,
+        name: &str,
+        unbuilt: bool,
+    ) -> Vec<&Item> {
+        if self.unbuilt_scope(scope) {
+            return Vec::new();
+        }
+        let blocks = match kind {
+            Kind::Fn => self.inline_modules(),
+            Kind::Mod => self.brace_blocks(),
+        };
+        self.named(kind, name)
+            .iter()
+            .filter(|item| {
+                let at = item.span.start;
+                scope.contains(&at)
+                    && item.unbuilt == unbuilt
+                    && !blocks.iter().any(|block| {
+                        scope.start <= block.start
+                            && block.start < at
+                            && at < block.end
+                            && block != scope
+                    })
+            })
+            .collect()
+    }
+}
+
+/// `shebang_end` returns the end of the first line for a leading shebang: the offset of the
+/// first line feed, or the code's length. It returns `None` when `#!` precedes optional white
+/// space and `[`, which make the line an inner attribute.
+fn shebang_end(masked: &str) -> Option<usize> {
+    let rest = masked.strip_prefix("#!")?;
+    if rest
+        .trim_start_matches(|c: char| is_space(u32::from(c)))
+        .starts_with('[')
+    {
+        return None;
+    }
+    Some(masked.find('\n').unwrap_or(masked.len()))
+}
