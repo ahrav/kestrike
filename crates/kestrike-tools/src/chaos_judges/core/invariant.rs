@@ -24,7 +24,8 @@ use super::judge::{Family, Section};
 use super::listing::{Declared, declaration, kinds};
 use super::rows::{distinct, scenario_profiles};
 use super::values::{
-    count, counted, cut, fault, held, member, named, natural, object, string, total, whole,
+    Count, count, counted, cut, fault, held, member, named, natural, object, string, summed, total,
+    whole,
 };
 use super::verdicts::{held_run, trusted, validity};
 use super::{BROKEN, Code, HELD, INVALID, Verdict, identity, rule_digest};
@@ -63,6 +64,7 @@ fn rule_of(row: &Object) -> Result<(&Text, u8), Verdict> {
     let rule = string(member(held(row, "control"), "expect")).filter(|rule| !rule.is_empty());
     let code = natural(member(held(row, "witness"), "obligation"));
     let code = code
+        .and_then(|code| code.narrow())
         .and_then(|code| u8::try_from(code).ok())
         .filter(|&code| code > 0);
     rule.zip(code).ok_or_else(|| {
@@ -78,7 +80,7 @@ fn caught_under<'a>(
     entry: &'a Value,
     rule: &Text,
     what: &Text,
-) -> Result<(u64, &'a Object), Verdict> {
+) -> Result<(Count, &'a Object), Verdict> {
     let Some(rules) = object(member(entry, "caught_rules")) else {
         return Err(invalid(text!(what, " records no caught_rules")));
     };
@@ -87,15 +89,16 @@ fn caught_under<'a>(
         counts.push(counted(value, name, what)?);
     }
     let (caught, runs) = (count(entry, "caught", what)?, count(entry, "runs", what)?);
-    let sum = total(counts);
-    if sum > u128::from(caught) || caught > runs {
+    let sum = total(&counts);
+    if sum.as_ref().is_none_or(|sum| *sum > caught) || caught > runs {
+        let sum = summed(sum)?;
         let detail = format!(
             "{what} counts {sum} caught runs under its rules, {caught} caught runs and {runs} runs"
         );
         return Err(Verdict::new(INVALID, detail));
     }
-    let under = rules.get_text(rule).and_then(natural).unwrap_or(0);
-    Ok((under, rules))
+    let under = rules.get_text(rule).and_then(natural);
+    Ok((under.unwrap_or(Count::ZERO), rules))
 }
 
 /// `reproduced` gives the ids of the verified findings of kind violation whose job is one of the listed
@@ -255,7 +258,7 @@ impl Family for Invariant {
         // suspects, then the first unreadable key in profile and key order, then the first history
         // caught under other texts alone.
         let mut pending: Vec<Text> = Vec::new();
-        let mut suspects = 0_u128;
+        let mut suspects = Vec::new();
         for profile in &profiles {
             let keys = object(member(entry(profile)?, "suspect_keys"))
                 .ok_or_else(|| fault("a status entry lost its suspect_keys"))?;
@@ -271,7 +274,7 @@ impl Family for Invariant {
                             && hash == digest =>
                     {
                         matched.insert((profile.clone(), key.clone()));
-                        suspects += u128::from(natural(counted).unwrap_or(0));
+                        suspects.extend(natural(counted));
                     }
                     _ => {}
                 }
@@ -295,6 +298,7 @@ impl Family for Invariant {
                 .map(|(profile, _)| profile.as_str())
                 .collect();
             let names = names.into_iter().collect::<Vec<_>>().join(", ");
+            let suspects = summed(total(&suspects))?;
             let head = format!("{suspects} suspects of {names}");
             if !found.is_empty() {
                 let issues = known_issues(&status, &matched);

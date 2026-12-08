@@ -1,5 +1,9 @@
+#![cfg(target_os = "linux")]
+
 use super::super::super::core::evidence_support::{merged, object};
-use super::super::super::core::{BROKEN, Code, Family as _, HELD, INCOMPLETE, INVALID, Section};
+use super::super::super::core::{
+    BROKEN, Code, Count, Family as _, HELD, INCOMPLETE, INVALID, Section,
+};
 use super::super::shared::SCOPE;
 use super::super::sweep_support::{
     CONTROL, ENTRY, LABEL, NONE, RULE, judged, judged_on, row, scenario, sweep,
@@ -282,17 +286,18 @@ fn a_control_s_label_names_an_excused_pair_of_the_table() {
 #[test]
 fn an_unreached_entry_disagrees_under_the_floor_then_on_a_reaching_pass_then_on_an_excuse() {
     let floor = "the profile is under the row's covered-pass floor, where the gate is not armed";
-    assert_eq!(disagreement(3, false, false).as_deref(), Some(floor));
+    let (none, three) = (Count::ZERO, Count::from(3));
+    assert_eq!(disagreement(&three, false, false).as_deref(), Some(floor));
     assert_eq!(
-        disagreement(3, true, false).as_deref(),
+        disagreement(&three, true, false).as_deref(),
         Some("3 covered passes reached it")
     );
-    let excused = disagreement(0, true, false).expect("an excused event");
+    let excused = disagreement(&none, true, false).expect("an excused event");
     assert!(
         excused.starts_with("the committed table excuses it"),
         "{excused}"
     );
-    assert_eq!(disagreement(0, true, true), None);
+    assert_eq!(disagreement(&none, true, true), None);
 }
 
 #[test]
@@ -376,6 +381,37 @@ fn reach_keys_outside_the_scenario_come_ahead_of_the_floor_and_the_floor_ahead_o
          armed for each profile; {NONE}"
     );
     assert_eq!(reach(clean, short), (INCOMPLETE, expected));
+}
+
+/// `minimum` in `chaos/judges/core/common.py` accepts integers of at least 1, including 2^64, and
+/// `decide` in `chaos/judges/reach/reach.py` gives incomplete for profiles under the row's floor.
+#[test]
+fn a_floor_of_2_to_the_64_covered_passes_leaves_the_gate_unarmed_as_the_script_judges_it() {
+    let wide = "18446744073709551616";
+    let floor = format!(r#"{{"threshold": {{"min_covered_passes": {wide}}}}}"#);
+    let stated = format!(r#"{{"load_delivery": {{"min_covered_per_profile": {wide}}}}}"#);
+    let (row, scenario) = (
+        merged(&row(), &object(&floor)),
+        merged(&scenario(), &object(&stated)),
+    );
+    let expected = format!(
+        "covered passes under the row's floor of {wide}: cluster-swarm 80, cluster-broad 80, \
+         cluster-pressure 80, so the required-event gate was not armed for each profile; {NONE}"
+    );
+    assert_eq!(
+        judged_on(&mut Reach, &row, &scenario, ["{}", "{}", ""]),
+        (INCOMPLETE, expected)
+    );
+    let differs = format!(
+        "s-reach: load_delivery.min_covered_per_profile is 64, and the row's covered-pass floor is {wide}"
+    );
+    assert_eq!(on_row(&floor), (INVALID, differs));
+    let reaching = format!(r#"{{"threshold": {{"min_reaching_passes": {wide}}}}}"#);
+    let sentence = format!(
+        "i-reach: threshold.min_reaching_passes is {wide}, and the gate reads one covered pass as \
+         reaching an event"
+    );
+    assert_eq!(on_row(&reaching), (INVALID, sentence));
 }
 
 #[test]

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io;

@@ -1,7 +1,9 @@
+#![cfg(target_os = "linux")]
+
 use std::path::Path;
 
 use super::super::super::core::evidence_support::{Run, merged, object, told, value};
-use super::super::super::core::{INCOMPLETE, INVALID};
+use super::super::super::core::{Count, INCOMPLETE, INVALID};
 use super::super::sweep_support::{CONTROL, scenario, sweep};
 use super::{
     COVERAGE, EXCUSED, MISSED, NO_PASS_RUNS, REACH_KEYS, SCOPE, bounded, excused, excused_reached,
@@ -726,13 +728,14 @@ fn the_reach_counts_read_an_absent_counter_as_zero_and_name_the_excused_pairs_re
         reach_counts(&status, &profiles)
     };
     let counts = of(&["cluster-pressure", "cluster-swarm"]).expect("two maps of counters");
-    assert_eq!(counts[0].1, [0, 7, 0, 0, 0, 2, 0, 0, 0, 0]);
-    assert_eq!(counts[1].1, [0, 0, 0, 0, 9, 0, 0, 0, 0, 0]);
+    assert_eq!(counts[0].1, [0, 7, 0, 0, 0, 2, 0, 0, 0, 0].map(Count::from));
+    assert_eq!(counts[1].1, [0, 0, 0, 0, 9, 0, 0, 0, 0, 0].map(Count::from));
     assert_eq!(
         excused_reached(&counts),
         "excused pairs reached: cluster-pressure: cancelled by 2 covered passes"
     );
-    let both = vec![("cluster-pressure".to_owned(), [1; COVERAGE.len()])];
+    let ones = [const { Count::ZERO }; COVERAGE.len()].map(|_| Count::from(1));
+    let both = vec![("cluster-pressure".to_owned(), ones)];
     assert_eq!(
         excused_reached(&both),
         "excused pairs reached: cluster-pressure: invalidated by 1 covered passes, cluster-pressure: \

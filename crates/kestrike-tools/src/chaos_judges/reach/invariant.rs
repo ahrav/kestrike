@@ -14,7 +14,7 @@ use crate::json::{Object, Text};
 use crate::text::text;
 
 use super::super::core::rows::is_name;
-use super::super::core::values::{count, fault, held, member, named, object, string};
+use super::super::core::values::{Count, count, fault, held, member, named, object, string};
 use super::super::core::{
     BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, Section, Verdict, distinct, minimum, reached,
     scenario_profiles,
@@ -73,12 +73,12 @@ fn planted(row: &Object, evidence: &Evidence) -> Result<Plant, Verdict> {
 
 /// `disagreement` says why the profile's counts or the table contradict an `unreached` entry: the
 /// profile is under the floor, a covered pass reached the event, or the table excuses it.
-fn disagreement(reached: u64, armed: bool, required: bool) -> Option<String> {
+fn disagreement(reached: &Count, armed: bool, required: bool) -> Option<String> {
     if !armed {
         let rule = "the profile is under the row's covered-pass floor, where the gate is not armed";
         return Some(rule.to_owned());
     }
-    if reached != 0 {
+    if *reached != 0 {
         return Some(format!("{reached} covered passes reached it"));
     }
     (!required).then(|| {
@@ -110,8 +110,8 @@ fn listed(profile: &str, events: &[Text], plant: Plant) -> String {
 /// at least the row's floor.
 struct Swept<'a> {
     name: &'a str,
-    reached: &'a [u64; COVERAGE.len()],
-    covered: u64,
+    reached: &'a [Count; COVERAGE.len()],
+    covered: Count,
     armed: bool,
 }
 
@@ -130,7 +130,7 @@ fn agreement(profile: &Swept<'_>, events: &[Text], planted: Option<&str>) -> Res
         let at =
             counter(event).ok_or_else(|| fault("an unreached event is no coverage counter"))?;
         let contradiction =
-            disagreement(profile.reached[at], profile.armed, required(COVERAGE[at]));
+            disagreement(&profile.reached[at], profile.armed, required(COVERAGE[at]));
         if let Some(contradiction) = contradiction {
             return Err(invalid(format!(
                 "the status lists {name}: {event} under unreached, and {contradiction}"
@@ -208,11 +208,12 @@ impl Family for Reach {
         for (name, reached) in &counts {
             let what = text!("profile ", name);
             let covered = count(held(entries, name), "covered", &what)?;
+            let armed = covered >= floor;
             profiles.push(Swept {
                 name,
                 reached,
                 covered,
-                armed: covered >= floor,
+                armed,
             });
         }
         for profile in &profiles {

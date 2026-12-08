@@ -19,7 +19,7 @@ use crate::python::{format_general, repr_float};
 use crate::text::text;
 
 use super::super::core::values::{
-    count, counted, cut, fault, held, member, named, object, shown, string, total,
+    Count, count, counted, cut, fault, held, member, named, object, shown, string, summed, total,
 };
 use super::super::core::{
     BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, INVALID, Section, Verdict, minimum, recorded,
@@ -116,14 +116,14 @@ struct Line {
     control: String,
     depth: u64,
     n: u64,
-    k: u64,
+    k: Count,
     runs: u64,
     caught: u64,
     no_effect: u64,
     missed: u64,
     other: u64,
     endings: Object,
-    suspects: u64,
+    suspects: Count,
     unaccounted: u64,
     eligible: u64,
     /// The rate and the lower bound, for a control with runs that each have an ending.
@@ -141,19 +141,19 @@ impl Line {
         let mut line = Object::new();
         line.insert("control", text_of(&self.control));
         for (key, count) in [
-            ("depth", self.depth),
-            ("n", self.n),
-            ("k", self.k),
-            ("runs", self.runs),
+            ("depth", self.depth.into()),
+            ("n", self.n.into()),
+            ("k", self.k.integer()),
+            ("runs", self.runs.into()),
         ] {
-            line.insert(key, number(count));
+            line.insert(key, Value::Integer(count));
         }
         line.insert("caught", number(self.caught));
         line.insert("no_effect", number(self.no_effect));
         line.insert("missed", number(self.missed));
         line.insert("other", number(self.other));
         line.insert("other_endings", Value::Object(self.endings.clone()));
-        line.insert("suspects", number(self.suspects));
+        line.insert("suspects", Value::Integer(self.suspects.integer()));
         line.insert("unaccounted", number(self.unaccounted));
         line.insert("eligible", number(self.eligible));
         line.insert("rate", share(self.sampled.map(|(rate, _)| rate)));
@@ -226,7 +226,7 @@ fn measured(
     };
     let mut sorted: Vec<&(Text, Value)> = uncredited.iter().collect();
     sorted.sort_by(|left, right| left.0.cmp(&right.0));
-    let (mut endings, mut no_effect, mut others) = (Object::new(), 0, Vec::new());
+    let (mut endings, mut no_effect, mut others) = (Object::new(), Count::ZERO, Vec::new());
     for (key, value) in sorted {
         let ended = counted(value, key, &what)?;
         if *key == NO_EFFECT {
@@ -248,7 +248,7 @@ fn measured(
         }
     }
     let expected = if caught > 0 {
-        vec![(rule, caught)]
+        vec![(rule, caught.clone())]
     } else {
         Vec::new()
     };
@@ -259,34 +259,49 @@ fn measured(
         let detail = cut(&text!(head, tail, rule, "\""), 600);
         return Err(Verdict::new(INVALID, detail));
     }
-    let other = total(others);
+    let other = total(&others);
     let suspects = count(entry, "suspects", &what)?;
-    let ended = u128::from(caught) + u128::from(missed) + u128::from(no_effect) + other;
-    let unaccounted = u128::from(runs).checked_sub(ended);
-    let unaccounted = unaccounted.filter(|&left| left + u128::from(missed) <= u128::from(suspects));
-    let Some(unaccounted) = unaccounted.and_then(|left| u64::try_from(left).ok()) else {
+    let parts = [&caught, &missed, &no_effect].map(Count::narrow);
+    let narrow = other.as_ref().and_then(Count::narrow).zip(runs.narrow());
+    let accounted = match (parts, narrow) {
+        ([Some(caught), Some(missed), Some(no_effect)], Some((other, runs))) => {
+            let ended = [caught, missed, no_effect, other].map(u128::from);
+            let left = u128::from(runs).checked_sub(ended.iter().sum());
+            let left = left.and_then(|left| u64::try_from(left).ok());
+            let within = |left: &u64| {
+                let most = left.checked_add(missed);
+                most.is_some_and(|most| suspects >= most)
+            };
+            left.filter(within)
+                .map(|left| (runs, caught, missed, no_effect, other, left))
+        }
+        _ => None,
+    };
+    let Some((runs, caught, missed, no_effect, other, unaccounted)) = accounted else {
+        let other = summed(other)?;
         let detail = format!(
             "{control} counts {caught} caught, {missed} missed, {no_effect} with no effect, {other} under \
              other endings and {suspects} suspects, which do not account for its {runs} runs"
         );
         return Err(Verdict::new(INVALID, detail));
     };
-    // The ending counts total at most `runs`, so both `other` and `eligible` fit in `u64`.
-    let other = u64::try_from(other).expect("the other endings are at most the runs");
+    // The ending counts total at most `runs`, so `eligible` fits in `u64`.
     let eligible = caught + missed + no_effect;
     let depth = minimum(row, "threshold", &format!("{control}.depth"))?;
     let n = minimum(row, "threshold", &format!("{control}.n"))?;
     let k = minimum(row, "threshold", &format!("{control}.k"))?;
-    if depth > DEEPEST {
+    let Some(depth) = depth.narrow().filter(|depth| *depth <= DEEPEST) else {
         let id = named(held(row, "id"));
         let tail = format!(
             ": threshold.{control}.depth is {depth}, and the figure covers depth 1 to {DEEPEST}"
         );
         return Err(Verdict::new(INVALID, text!(id, tail)));
-    }
+    };
     // A product up to 2^53 is a float exactly, so its reciprocal is rounded once.
-    let orders = (1..depth).try_fold(n, |orders, _| orders.checked_mul(k));
-    let Some(orders) = orders.filter(|&orders| orders <= 1 << 53) else {
+    let orders = n
+        .narrow()
+        .and_then(|n| (1..depth).try_fold(n, |orders, _| orders.checked_mul(k.narrow()?)));
+    let Some((n, orders)) = n.narrow().zip(orders.filter(|&orders| orders <= 1 << 53)) else {
         let id = named(held(row, "id"));
         let tail = format!(
             ": threshold.{control}.n and k give more than 2^53 orders, past the yardstick's arithmetic"
@@ -345,7 +360,7 @@ fn scope(
             "runs",
             &text!("control ", control),
         )?;
-        runs.insert(control.as_str(), Value::Integer(counted.into()));
+        runs.insert(control.as_str(), Value::Integer(counted.integer()));
         each.push(counted.to_string());
     }
     let mut counts: Vec<&(Text, Value)> =
@@ -490,7 +505,7 @@ impl Family for Figure {
             );
             return Err(Verdict::new(INVALID, detail));
         }
-        let uncaught = |line: &&Line| line.caught == 0 && line.eligible >= need;
+        let uncaught = |line: &&Line| line.caught == 0 && need <= line.eligible;
         let mut unfound: Vec<&Line> = lines.iter().filter(uncaught).collect();
         if !evidence.live() {
             let label = evidence.defect();
@@ -557,7 +572,7 @@ impl Family for Figure {
         }
         let short: Vec<Text> = lines
             .iter()
-            .filter(|line| line.eligible < need)
+            .filter(|line| need > line.eligible)
             .map(|line| {
                 Text::from(format!(
                     "{} has {} runs that ended caught, missed or with no effect, of its {} runs, and the row \

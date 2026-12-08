@@ -1,10 +1,12 @@
+#![cfg(target_os = "linux")]
+
 use std::path::Path;
 
 use super::super::super::core::evidence_support::{Run, merged, object, told, value};
 use super::super::super::core::values::{member, natural, string};
 use super::super::super::core::{BROKEN, Code, Family as _, HELD, INCOMPLETE, INVALID};
 use super::super::records::NO_EFFECT;
-use super::super::sweep_support::{row, scenario, sweep, sweep_with};
+use super::super::sweep_support::{WIDE, row, scenario, sweep, sweep_with, wide};
 use super::{DEEPEST, Figure, MOST_CONFIDENCE, MOST_RUNS, SCOPE, measured};
 use crate::json::{Object, Text, Value};
 
@@ -102,8 +104,8 @@ fn a_sweep_that_caught_each_control_is_held_with_the_figure_and_the_scope() {
     let names: Vec<String> = key.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(names, ["scope", "figure", "figure_rounding"]);
     let first = &lines(&key)[0];
-    assert_eq!(natural(member(first, "eligible")), Some(9));
-    assert_eq!(natural(member(first, "other")), Some(1));
+    assert_eq!(natural(member(first, "eligible")), Some(9.into()));
+    assert_eq!(natural(member(first, "other")), Some(1.into()));
     assert_eq!(*member(first, "rate"), Value::Float(0.4));
     // The bisection gives 0.15002824080668012 for 4 of 10 runs at 95%, which the slack lowers to
     // 0.15002822580385605 and the receipt cuts down.
@@ -464,6 +466,65 @@ fn the_row_states_a_rule_a_floor_a_confidence_and_each_control_s_depth_n_and_k()
     assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
 }
 
+/// `measured` in `chaos/judges/ordering/figure.py` refuses a control of more runs than `MOST_RUNS` and
+/// endings that sum past its runs, each with the counts as it read them, and `decide` compares the
+/// eligible runs with the row's floor as integers.
+#[test]
+fn the_figure_reads_counts_and_floors_of_2_to_the_64_as_the_script_does() {
+    let (_run, mut evidence) = wide();
+    let refused = Figure::default()
+        .decide(&row(), &scenario(), &mut evidence)
+        .expect_err("too many runs");
+    let sentence = format!(
+        "order-1 has {WIDE} runs, and the lower bound's arithmetic is checked up to 10000000"
+    );
+    assert_eq!(told(&refused), (INVALID, sentence));
+    let ended = format!(
+        r#"{{"profiles": {{"order-1": {{"uncredited": {{"limit: wall": {WIDE}}}}}}},
+            "controls": {{"other": 18446744073709551615}}}}"#
+    );
+    let (code, detail, _) = status(&ended);
+    let sentence = format!(
+        "order-1 counts 4 caught, 0 missed, 5 with no effect, {WIDE} under other endings and 0 \
+         suspects, which do not account for its 10 runs"
+    );
+    assert_eq!((code, detail), (INVALID, sentence));
+    let on_row = |threshold: &str| {
+        decided(&Planted {
+            row: &format!(r#"{{"threshold": {{{threshold}}}}}"#),
+            record: "{}",
+            status: "{}",
+            suspects: "",
+        })
+    };
+    let (code, detail, key) = on_row(&format!(r#""min_runs_per_control": {WIDE}"#));
+    let short = format!(
+        "order-1 has 9 runs that ended caught, missed or with no effect, of its 10 runs, and the row \
+         requires {WIDE}; order-2 has 8 runs that ended caught, missed or with no effect, of its 8 \
+         runs, and the row requires {WIDE}"
+    );
+    assert_eq!((code, detail), (INCOMPLETE, short));
+    assert_eq!(lines(&key).len(), 2);
+    let (code, detail, _) = on_row(&format!(r#""order-2.depth": {WIDE}"#));
+    let sentence =
+        format!("i-ord: threshold.order-2.depth is {WIDE}, and the figure covers depth 1 to 3");
+    assert_eq!((code, detail), (INVALID, sentence));
+    let (code, detail, key) = on_row(&format!(r#""order-1.k": {WIDE}"#));
+    assert_eq!(code, HELD, "{detail}");
+    let head = format!("order-1 (depth 1, n 20, k {WIDE}): runs 10, ");
+    assert!(detail.contains(&head), "{detail}");
+    assert_eq!(*member(&lines(&key)[0], "k"), value(WIDE));
+    for wide in ["order-2.k", "order-1.n"] {
+        let (code, detail, _) = on_row(&format!(r#""{wide}": {WIDE}"#));
+        let control = wide.split('.').next().expect("a control's name");
+        let sentence = format!(
+            "i-ord: threshold.{control}.n and k give more than 2^53 orders, past the yardstick's \
+             arithmetic"
+        );
+        assert_eq!((code, detail), (INVALID, sentence), "{wide}");
+    }
+}
+
 /// The evidence of a sweep in which each of `runs` runs of `order-1` was caught.
 fn most(runs: u64) -> (Run, super::super::super::core::Evidence) {
     let status = format!(
@@ -526,7 +587,7 @@ fn a_row_and_a_sweep_at_each_limit_of_the_figure_are_measured() {
     assert_eq!(code, HELD, "{detail}");
     assert_eq!(
         natural(member(&lines(&figure.key())[0], "runs")),
-        Some(MOST_RUNS)
+        Some(MOST_RUNS.into())
     );
 }
 
@@ -746,7 +807,7 @@ fn the_ledger_row_s_depth_n_and_k_equal_the_supervisor_s_control_table() {
         let held = |key: &str| natural(member(threshold, &format!("{name}.{key}")));
         assert_eq!(
             [held("depth"), held("n"), held("k")],
-            [Some(depth), Some(n), Some(k)],
+            [Some(depth), Some(n), Some(k)].map(|held| held.map(Into::into)),
             "{name}"
         );
         controls.push(name.to_owned());

@@ -1,14 +1,111 @@
 //! Judges treat a missing member as JSON `null` in ledger rows and evidence files.
 //!
-//! A count is an integer from 0 through 2^64 - 1, the width of every count a sweep prints.
+//! A count is a nonnegative integer: [`Count`] stores values up to 2^64 - 1 as a `u64` and larger
+//! values as the record's [`Integer`]. A sum of counts is an `Option<Count>`: `None` stands for a sum
+//! of more than [`MAX_INTEGER_DIGITS`] decimal digits, which lies above every count a record holds.
 
-use crate::json::{Integer, Object, Text, Value};
+use std::cmp::Ordering;
+use std::fmt;
+
+use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Text, Value};
 use crate::python;
 use crate::text::text;
 
 use super::{INVALID, Verdict};
 
 static NULL: Value = Value::Null;
+
+/// A count of a record or a floor of a row: an integer of at least 0.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Count(Width);
+
+/// `Wide` holds an integer above 2^64 - 1 alone, so the derived order is the numeric one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Width {
+    Narrow(u64),
+    Wide(Integer),
+}
+
+impl Count {
+    pub const ZERO: Self = Self(Width::Narrow(0));
+
+    /// `narrow` is the count as a `u64`, and `None` for a count above 2^64 - 1.
+    pub fn narrow(&self) -> Option<u64> {
+        match &self.0 {
+            Width::Narrow(number) => Some(*number),
+            Width::Wide(_) => None,
+        }
+    }
+
+    pub fn integer(&self) -> Integer {
+        match &self.0 {
+            Width::Narrow(number) => Integer::from(*number),
+            Width::Wide(integer) => integer.clone(),
+        }
+    }
+
+    /// `plus` is the sum of the two counts, and `None` for a sum of more than [`MAX_INTEGER_DIGITS`]
+    /// digits.
+    pub fn plus(&self, other: &Self) -> Option<Self> {
+        total([self, other])
+    }
+
+    pub fn at_most_times(&self, base: &Self, factor: u32) -> bool {
+        if let (Some(count), Some(base)) = (self.narrow(), base.narrow()) {
+            return u128::from(count) <= u128::from(base) * u128::from(factor);
+        }
+        let (count, product) = (self.to_string(), scaled(&base.to_string(), factor));
+        (count.len(), count.as_str()) <= (product.len(), product.as_str())
+    }
+}
+
+/// `scaled` returns the shortest decimal representation of `digits` times `factor`.
+fn scaled(digits: &str, factor: u32) -> String {
+    let mut product = Vec::with_capacity(digits.len() + 10);
+    let mut carry = 0_u64;
+    for digit in digits.bytes().rev() {
+        let step = u64::from(digit - b'0') * u64::from(factor) + carry;
+        product.push(b'0' + (step % 10) as u8);
+        carry = step / 10;
+    }
+    while carry > 0 {
+        product.push(b'0' + (carry % 10) as u8);
+        carry /= 10;
+    }
+    product.reverse();
+    let product = String::from_utf8(product).expect("digits are ASCII");
+    match product.trim_start_matches('0') {
+        "" => "0".to_owned(),
+        trimmed => trimmed.to_owned(),
+    }
+}
+
+impl From<u64> for Count {
+    fn from(number: u64) -> Self {
+        Self(Width::Narrow(number))
+    }
+}
+
+impl fmt::Display for Count {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Width::Narrow(number) => number.fmt(f),
+            Width::Wide(integer) => integer.fmt(f),
+        }
+    }
+}
+
+impl PartialEq<u64> for Count {
+    fn eq(&self, other: &u64) -> bool {
+        self.0 == Width::Narrow(*other)
+    }
+}
+
+impl PartialOrd<u64> for Count {
+    fn partial_cmp(&self, other: &u64) -> Option<Ordering> {
+        Some(self.0.cmp(&Width::Narrow(*other)))
+    }
+}
 
 /// A `value` that is no object gives `null` for every `key`.
 pub fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
@@ -40,13 +137,19 @@ pub fn whole(value: &Value) -> Option<&Integer> {
     }
 }
 
-/// `natural` accepts only JSON integers from 0 through 2^64 - 1.
-pub fn natural(value: &Value) -> Option<u64> {
-    whole(value).and_then(|integer| integer.to_string().parse().ok())
+/// `natural` reads a JSON integer of at least 0 as a count, at any width.
+pub fn natural(value: &Value) -> Option<Count> {
+    let integer = whole(value)?;
+    let digits = integer.to_string();
+    match digits.parse() {
+        Ok(number) => Some(Count(Width::Narrow(number))),
+        Err(_) if digits.starts_with('-') => None,
+        Err(_) => Some(Count(Width::Wide(integer.clone()))),
+    }
 }
 
 pub fn equals(value: &Value, number: u64) -> bool {
-    natural(value) == Some(number)
+    natural(value).is_some_and(|count| count == number)
 }
 
 pub fn is_text(value: &Value, expected: &str) -> bool {
@@ -79,7 +182,7 @@ pub fn fault(what: &str) -> Verdict {
 /// # Errors
 ///
 /// When [`natural`] returns `None`, `counted` returns an `INVALID` verdict that quotes `value`.
-pub fn counted(value: &Value, key: &Text, what: &Text) -> Result<u64, Verdict> {
+pub fn counted(value: &Value, key: &Text, what: &Text) -> Result<Count, Verdict> {
     natural(value).ok_or_else(|| {
         let detail = text!(
             what,
@@ -94,10 +197,46 @@ pub fn counted(value: &Value, key: &Text, what: &Text) -> Result<u64, Verdict> {
 }
 
 /// A non-object `entry` produces an `INVALID` verdict.
-pub fn count(entry: &Value, key: &str, what: &Text) -> Result<u64, Verdict> {
+pub fn count(entry: &Value, key: &str, what: &Text) -> Result<Count, Verdict> {
     counted(member(entry, key), &Text::from(key), what)
 }
 
-pub fn total(counts: impl IntoIterator<Item = u64>) -> u128 {
-    counts.into_iter().map(u128::from).sum()
+/// `total` is the sum of `counts`, and `None` for a sum of more than [`MAX_INTEGER_DIGITS`] digits. It
+/// adds the counts above 2^64 - 1 in ascending order.
+pub fn total<'a>(counts: impl IntoIterator<Item = &'a Count>) -> Option<Count> {
+    let (mut narrow, mut wide) = (0_u128, Vec::new());
+    for count in counts {
+        match &count.0 {
+            Width::Narrow(number) => {
+                let sum = narrow.checked_add(u128::from(*number));
+                narrow = sum.expect("memory holds fewer than 2^64 counts");
+            }
+            Width::Wide(integer) => wide.push(integer),
+        }
+    }
+    if let (true, Ok(sum)) = (wide.is_empty(), u64::try_from(narrow)) {
+        return Some(Count::from(sum));
+    }
+    let narrow = Integer::from_digits(false, &narrow.to_string())?;
+    wide.sort();
+    Integer::sum(std::iter::once(&narrow).chain(wide)).map(|sum| Count(Width::Wide(sum)))
+}
+
+/// `capped` is a sum of counts cut at 2^64 - 1, as a sweep prints a total.
+pub fn capped(sum: Option<Count>) -> u64 {
+    sum.and_then(|sum| sum.narrow()).unwrap_or(u64::MAX)
+}
+
+/// `summed` is a sum of counts that a detail prints.
+///
+/// # Errors
+///
+/// `summed` returns the `INVALID` verdict of a judge fault for a sum of more than
+/// [`MAX_INTEGER_DIGITS`] digits, the limit for a decimal count in a detail.
+pub fn summed(sum: Option<Count>) -> Result<Count, Verdict> {
+    sum.ok_or_else(|| {
+        fault(&format!(
+            "a sum of counts holds more than {MAX_INTEGER_DIGITS} digits"
+        ))
+    })
 }

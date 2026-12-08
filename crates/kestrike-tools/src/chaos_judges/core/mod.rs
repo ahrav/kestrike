@@ -30,5 +30,5 @@ pub use receipt::{Judged, Refused, Start, receipt_directory, receipt_for};
 pub use record::recorded_exit;
 pub use recorded::recorded;
 pub use rows::{distinct, minimum, scenario_counts, scenario_profiles};
-pub use values::{count, counted};
+pub use values::{Count, count, counted};
 pub use verdicts::{SWEEP_FLAGS, held_run, reached, trusted, validity, witnessed};

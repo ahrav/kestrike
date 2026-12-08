@@ -25,6 +25,22 @@ use super::{Code, row_digest};
 /// The judges' name in the build's table of digests, the name of their directory under `src`.
 pub const LIBRARY: &str = "chaos_judges";
 
+/// The members of the key that [`receipt_for`] writes for every judgement, in its order.
+pub const KEY: [&str; 12] = [
+    "row",
+    "scenario",
+    "mode",
+    "defect",
+    "command",
+    "evidence",
+    "system_build",
+    "harness",
+    "judge",
+    "rows",
+    "outcome",
+    "detail",
+];
+
 /// `top` names the checkout root. `tool` supplies the first word of the receipt's command.
 pub struct Start<'a> {
     pub top: &'a Path,

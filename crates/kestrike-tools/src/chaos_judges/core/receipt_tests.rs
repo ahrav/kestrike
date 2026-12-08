@@ -1,10 +1,12 @@
+#![cfg(target_os = "linux")]
+
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::super::evidence_support::{Run, object, scenario};
 use super::super::{BROKEN, INVALID};
-use super::{Judged, Start, receipt_directory, receipt_for, stamp_at};
+use super::{Judged, KEY, Start, receipt_directory, receipt_for, stamp_at};
 use crate::json::{Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -68,6 +70,11 @@ fn a_receipt_names_the_row_the_command_the_digests_read_and_the_verdict() {
         crate::json::line(&digest(&scenario)),
     ));
     assert_eq!(receipt.get("key"), Some(&Value::Object(key)));
+    let written = match receipt.get("key") {
+        Some(Value::Object(key)) => key.iter().map(|(name, _)| name.to_string()).collect(),
+        _ => Vec::new(),
+    };
+    assert_eq!(written, KEY);
     let times = object(&format!(
         r#"{{"run_id": "r-one", "started": "2026-11-20T22:58:00Z", "judged": "2026-11-20T23:00:00Z",
             "interpreter": "the-judge {}"}}"#,

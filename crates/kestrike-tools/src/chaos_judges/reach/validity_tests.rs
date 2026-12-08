@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use super::super::super::core::evidence_support::object;
 use super::super::super::core::{Family as _, HELD, INVALID, Section};
 use super::super::shared::SCOPE;

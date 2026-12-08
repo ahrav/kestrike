@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use crate::chaos_judges::core::values::{
-    count, counted, cut, fault, held, member, natural, object, shown, string, total,
+    Count, capped, count, counted, cut, fault, held, member, natural, object, shown, string, total,
 };
 use crate::chaos_judges::core::{
     Evidence, INVALID, SWEEP_FLAGS, Verdict, distinct, identity, kinds, scenario_profiles,
@@ -130,7 +130,7 @@ pub fn controls(
         }
         kinds(evidence, status, name)?;
     }
-    let mut runs: Vec<(&Text, &Value, u64)> = Vec::new();
+    let mut runs: Vec<(&Text, &Value, Count)> = Vec::new();
     for (profile, entry) in entries.iter().filter(|(_, entry)| object(entry).is_some()) {
         runs.push((
             profile,
@@ -163,20 +163,24 @@ pub fn controls(
     let totals = held(status, "histories");
     let mut reported = Vec::new();
     for key in ["profiles", "ran", "runs"] {
-        reported.push(u128::from(count(totals, key, &what)?));
+        reported.push(count(totals, key, &what)?);
     }
-    let marked: Vec<u64> = runs
+    let marked: Vec<&Count> = runs
         .iter()
         .filter(|(_, entry, _)| history(entry))
-        .map(|(_, _, runs)| *runs)
+        .map(|(_, _, runs)| runs)
         .collect();
-    let with_runs = marked.iter().filter(|runs| **runs > 0).count();
+    let with_runs = marked.iter().filter(|runs| ***runs > 0).count();
     let summed = [
-        marked.len() as u128,
-        with_runs as u128,
-        total(marked).min(u128::from(u64::MAX)),
+        marked.len() as u64,
+        with_runs as u64,
+        capped(total(marked.iter().copied())),
     ];
-    if reported != summed {
+    if reported
+        .iter()
+        .zip(summed)
+        .any(|(reported, sum)| *reported != sum)
+    {
         let detail = format!(
             "scope: the status's histories count {} profiles, {} with runs and {} runs, and its entries \
              marked as histories hold {}, {} and {}",
@@ -201,15 +205,15 @@ fn span(value: &Value, what: &Text) -> Result<Object, Verdict> {
     }
     let what = text!("scope: ", what);
     Ok(range(
-        count(value, "first", &what)?,
-        count(value, "next", &what)?,
+        &count(value, "first", &what)?,
+        &count(value, "next", &what)?,
     ))
 }
 
-fn range(first: u64, next: u64) -> Object {
+fn range(first: &Count, next: &Count) -> Object {
     let mut range = Object::new();
-    range.insert("first", Value::Integer(first.into()));
-    range.insert("next", Value::Integer(next.into()));
+    range.insert("first", Value::Integer(first.integer()));
+    range.insert("next", Value::Integer(next.integer()));
     range
 }
 
@@ -265,7 +269,7 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
             );
             return Err(Verdict::new(INVALID, detail));
         }
-        let seen = Value::Object(range(0, next));
+        let seen = Value::Object(range(&Count::ZERO, &next));
         hold(
             &|| text!("run range of ", profile),
             &seen,
@@ -295,7 +299,7 @@ pub fn ranges(evidence: &mut Evidence, status: &Object) -> Result<(), Verdict> {
 /// `totals` returns `INVALID` for a control entry without an `uncredited` object, a member that is no
 /// count, and totals that differ from the sums.
 pub fn totals(status: &Object) -> Result<(), Verdict> {
-    let (mut missed, mut no_effect, mut other) = (0_u128, 0_u128, 0_u128);
+    let (mut missed, mut no_effect, mut other) = (Vec::new(), Vec::new(), Vec::new());
     for (profile, entry) in entries(status)?.iter() {
         if *member(entry, "control") != Value::Bool(true) {
             continue;
@@ -304,26 +308,29 @@ pub fn totals(status: &Object) -> Result<(), Verdict> {
             return Err(invalid(text!(profile, " records no uncredited map")));
         };
         let what = text!("control ", profile);
-        missed += u128::from(count(entry, "missed", &what)?);
+        missed.push(count(entry, "missed", &what)?);
         for (key, value) in endings.iter() {
-            let ended = u128::from(counted(value, key, &what)?);
+            let ended = counted(value, key, &what)?;
             match *key == NO_EFFECT {
-                true => no_effect += ended,
-                false => other += ended,
+                true => no_effect.push(ended),
+                false => other.push(ended),
             }
         }
     }
-    let width = u128::from(u64::MAX);
-    let held_sums = [missed.min(width), no_effect.min(width), other.min(width)];
+    let held_sums = [missed, no_effect, other].map(|counts| capped(total(&counts)));
     let (controls, what) = (
         held(status, "controls"),
         Text::from("the status's controls"),
     );
     let mut reported = Vec::new();
     for key in ["missed", "no_effect", "other"] {
-        reported.push(u128::from(count(controls, key, &what)?));
+        reported.push(count(controls, key, &what)?);
     }
-    if reported != held_sums {
+    if reported
+        .iter()
+        .zip(held_sums)
+        .any(|(reported, sum)| *reported != sum)
+    {
         let detail = format!(
             "the status's controls count {} missed, {} with no effect and {} under other endings, and its \
              entries marked as controls hold {} missed, {} with no effect and {} under other endings",
@@ -341,11 +348,11 @@ pub fn totals(status: &Object) -> Result<(), Verdict> {
 ///
 /// `alarm` returns `INVALID` for an entry whose `missed` is no count.
 pub fn alarm(status: &Object) -> Result<Option<Text>, Verdict> {
-    let mut missed = 0_u128;
+    let mut missed = Vec::new();
     for (profile, entry) in entries(status)?.iter() {
-        missed += u128::from(count(entry, "missed", &text!("profile ", profile))?);
+        missed.push(count(entry, "missed", &text!("profile ", profile))?);
     }
-    let missed = missed.min(u128::from(u64::MAX));
+    let missed = capped(total(&missed));
     Ok((missed > 0).then(|| Text::from(format!("{missed} control runs were missed"))))
 }
 

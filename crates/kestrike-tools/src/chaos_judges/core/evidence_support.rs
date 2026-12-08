@@ -1,6 +1,8 @@
 //! This module provides Linux tests with a scratch run directory and a complete record for one scenario
 //! row.
 
+#![cfg(target_os = "linux")]
+
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -186,7 +188,7 @@ impl Run {
     }
 
     /// `history` is the history line of `profile` for [`Run::record`], with a line feed.
-    pub(crate) fn history(&self, profile: &str, next: u64) -> String {
+    pub(crate) fn history(&self, profile: &str, next: impl std::fmt::Display) -> String {
         format!(
             r#"{{"profile": "{profile}", "campaign": "{}", "counts": {{"restarts": 3}}, "build": "{}", "runs": {{"first": 0, "next": {next}}}}}
 "#,

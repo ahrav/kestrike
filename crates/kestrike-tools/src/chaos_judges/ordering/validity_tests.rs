@@ -1,4 +1,6 @@
-use super::super::sweep_support::{scenario, sweep, sweep_of};
+#![cfg(target_os = "linux")]
+
+use super::super::sweep_support::{WIDE, scenario, sweep, sweep_of, wide};
 use super::Validity;
 use crate::chaos_judges::core::evidence_support::{merged, object, told};
 use crate::chaos_judges::core::{Family as _, HELD, INVALID, Section};
@@ -171,5 +173,22 @@ fn a_control_with_a_listed_suspect_is_invalid_with_its_first_key() {
             INVALID,
             "order-2 lists 2 suspects: ['violation: a']".to_owned()
         )
+    );
+}
+
+/// `count` in `chaos/judges/core/common.py` accepts nonnegative integers, including 2^64, and `decide`
+/// in `chaos/judges/ordering/validity.py` writes each control's runs into the detail.
+#[test]
+fn a_control_of_2_to_the_64_runs_is_valid_as_the_script_judges_it() {
+    let (_run, mut evidence) = wide();
+    let held = Validity.decide(&Object::new(), &scenario(), &mut evidence);
+    let detail = format!(
+        "valid: order-1 {WIDE} runs of 2 required, 1 replays, 3 link faults; order-2 8 runs of 2 \
+         required, 1 replays, 2 link faults"
+    );
+    assert_eq!(
+        held.map(|(code, detail)| (code, detail.to_string()))
+            .map_err(|verdict| told(&verdict)),
+        Ok((HELD, detail))
     );
 }

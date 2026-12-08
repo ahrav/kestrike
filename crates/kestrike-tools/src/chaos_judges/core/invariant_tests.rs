@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use super::super::evidence_support::{CONTROL, Run, merged, object, scenario, told};
 use super::super::{BROKEN, Code, Family as _, HELD, INVALID, Section, rule_digest};
 use super::{Invariant, Validity};
@@ -514,4 +516,46 @@ fn the_validity_judge_holds_a_valid_run_and_gives_no_other_verdict_of_its_own() 
 fn each_judge_names_the_ledger_section_of_its_rows() {
     assert_eq!(Invariant.section(), Section::Invariants);
     assert_eq!(Validity.section(), Section::Scenarios);
+}
+
+const WIDE: &str = "18446744073709551616";
+
+/// The fixture sets `alpha`'s `runs`, `pass`, `covered` and `next` counts to 2^64 in the status and
+/// `next` to 2^64 in the run range and the history line. Across 2^64 covered passes, `alpha` reaches
+/// `hits` a total of `total` times.
+fn wide(total: &str) -> (Run, super::super::Evidence) {
+    let run = Run::new("r-one");
+    let entry = format!(
+        r#"{{"runs": {WIDE}, "pass": {WIDE}, "covered": {WIDE}, "next": {WIDE},
+            "reached": {{"hits": {{"runs": {WIDE}, "total": {total}}}}}}}"#
+    );
+    let status = format!(r#"{{"profiles": {{"alpha": {entry}}}}}"#);
+    let status = merged(&run.status(), &object(&status));
+    let history = run.history("alpha", WIDE);
+    run.fill(&status, &history, "", r#"{"findings": []}"#);
+    let range = format!(r#"{{"runs": {{"alpha": {{"next": {WIDE}}}}}}}"#);
+    let evidence = run.opened(&merged(&run.record(), &object(&range)));
+    (run, evidence)
+}
+
+/// `count` in `chaos/judges/core/common.py` accepts nonnegative integers, including 2^64. The script's
+/// validity judge caps `hits.total` at `hits.runs * (2^32 - 1)`.
+#[test]
+fn a_sweep_of_2_to_the_64_covered_passes_is_valid_as_the_script_judges_it() {
+    let (_run, mut evidence) = wide("79228162495817593519834398720");
+    let held = Validity.decide(&Object::new(), &scenario(), &mut evidence);
+    let detail = format!("valid: alpha {WIDE} covered of 1 required, 1 replays");
+    assert_eq!(
+        held.map_err(|verdict| told(&verdict)),
+        Ok((HELD, Text::from(detail)))
+    );
+    let (_run, mut evidence) = wide("79228162495817593519834398721");
+    let refused = Validity
+        .decide(&Object::new(), &scenario(), &mut evidence)
+        .expect_err("a total past the runs times 2^32 - 1");
+    let sentence = format!(
+        "alpha records {WIDE} passes that reached hits 79228162495817593519834398721 times, which no \
+         sweep writes"
+    );
+    assert_eq!(told(&refused), (INVALID, sentence));
 }

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::unix::fs::symlink;

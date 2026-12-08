@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use super::super::figure::{MOST_CONFIDENCE, MOST_RUNS};
 use super::{Rounding, ceiling, floored, lgamma, lower_bound, percent, shortest, tail, written};
 use crate::measurement_frame::numbers_support::release;

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::collections::BTreeMap;
 
 use super::super::evidence_support::{Run, merged, object, scenario, told, value};
@@ -432,10 +434,14 @@ fn a_status_entry_holds_a_control_marker_and_suspect_keys_that_sum_to_its_suspec
         r#"{"profiles": {"alpha": {"suspect_keys": null}}}"#,
         r#"{"profiles": {"alpha": {"suspect_keys": {"k": 0}}}}"#,
         r#"{"profiles": {"alpha": {"suspect_keys": {"k": true}}}}"#,
-        r#"{"profiles": {"alpha": {"suspect_keys": {"k": 18446744073709551616}}}}"#,
     ] {
         assert_eq!(refused_status(changes), rule, "{changes}");
     }
+    let wide =
+        refused_status(r#"{"profiles": {"alpha": {"suspect_keys": {"k": 18446744073709551616}}}}"#);
+    let sentence = "alpha counts 0 suspects and 18446744073709551616 under its suspect_keys, and a sweep \
+                    counts each suspect once in both";
+    assert_eq!(wide, sentence);
     let odd = refused_status(r#"{"profiles": {"beta": 7}}"#);
     assert_eq!(odd, rule.replace("alpha", "beta"));
     let sum = refused_status(
@@ -527,12 +533,17 @@ fn an_entry_s_counts_are_counts_a_sweep_writes() {
     for (entry, sentence) in sentences {
         assert_eq!(checked(entry), Err(sentence.to_owned()), "{entry}");
     }
-    let ended =
-        |entry: &str| uncredited(&Text::from("alpha"), &object(entry)).map_err(|v| refusal(&v));
+    let ended = |entry: &str| {
+        let sum = uncredited(&Text::from("alpha"), &object(entry));
+        sum.map(|sum| sum.map(|sum| sum.to_string()))
+            .map_err(|v| refusal(&v))
+    };
     assert_eq!(
         ended(r#"{"uncredited": {"a": 18446744073709551615, "b": 2}}"#),
-        Ok(u128::from(u64::MAX) + 2)
+        Ok(Some("18446744073709551617".to_owned()))
     );
+    let past = format!(r#"{{"uncredited": {{"a": {}, "b": 1}}}}"#, "9".repeat(4300));
+    assert_eq!(ended(&past), Ok(None));
     assert_eq!(
         ended("{}"),
         Err("profile alpha records uncredited as None".to_owned())

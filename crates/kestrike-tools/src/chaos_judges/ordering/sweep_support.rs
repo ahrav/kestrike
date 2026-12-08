@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use crate::chaos_judges::core::evidence_support::{Run, merged, object};
 use crate::chaos_judges::core::{Evidence, row_digest};
 use crate::json::{Object, Text, Value};
@@ -56,6 +58,21 @@ pub(crate) fn sweep_with(
     next: [u64; 2],
 ) -> (Run, Evidence) {
     sweep_of(&scenario(), [record, status, suspects], next, ("", "{}"))
+}
+
+pub(crate) const WIDE: &str = "18446744073709551616";
+
+/// `wide` is [`sweep`] with 2^64 runs of `order-1` in its status entry, its run range and its history
+/// line. The controls' total of runs is 2^64 - 1.
+pub(crate) fn wide() -> (Run, Evidence) {
+    let range = format!(r#"{{"runs": {{"order-1": {{"next": {WIDE}}}}}}}"#);
+    let status = format!(
+        r#"{{"profiles": {{"order-1": {{"runs": {WIDE}, "next": {WIDE}}}}},
+            "controls": {{"runs": 18446744073709551615}}}}"#
+    );
+    let files = [range.as_str(), status.as_str(), ""];
+    let line = format!(r#"{{"runs": {{"next": {WIDE}}}}}"#);
+    sweep_of(&scenario(), files, [10, 8], ("order-1", &line))
 }
 
 /// `sweep_of` is [`sweep_with`] for the scenario row `row`, whose digest the run record names, with

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -392,7 +394,7 @@ fn a_family_s_scope_ends_every_detail_and_its_key_joins_a_receipt_that_is_not_in
     let tree = Tree::sound();
     let mut family = Fixed::new(Section::Scenarios, INCOMPLETE, "short");
     family.scope = Some("The scope.");
-    family.key = object(r#"{"figure": [1], "detail": "replaced", "outcome": "held", "row": 7}"#);
+    family.key = object(r#"{"figure": [1]}"#);
     let (exit, out, _) = tree.judge(&mut family, "s-one", Some("s-one.json"));
     assert_eq!(
         (exit, out.as_str()),
@@ -438,6 +440,45 @@ fn a_family_s_scope_ends_every_detail_and_its_key_joins_a_receipt_that_is_not_in
     let receipt = read_receipt(&stopped, "stopped.json");
     let key = receipt.get("key").expect("a key");
     assert_eq!(super::super::values::member(key, "figure"), &Value::Null);
+
+    let unopened = Tree::sound();
+    fs::remove_file(unopened.run.directory().join("run.json")).expect("the record leaves");
+    let (exit, out, _) = unopened.judge(&mut family, "s-one", Some("unopened.json"));
+    let line = "s-one: incomplete: the run wrote no run.json, so it stopped before campaign started; \
+                The scope.\n";
+    assert_eq!((exit, out.as_str(), family.decided), (3, line, decided));
+    let receipt = read_receipt(&unopened, "unopened.json");
+    let key = receipt.get("key").expect("a key");
+    assert_eq!(super::super::values::member(key, "figure"), &Value::Null);
+}
+
+#[test]
+fn a_family_key_that_names_a_member_the_receipt_writes_is_a_judge_fault() {
+    let tree = Tree::sound();
+    let text = |text: &str| Value::String(Text::from(text));
+    for own in ["judge", "command", "detail", "row"] {
+        let mut family = Fixed::new(Section::Scenarios, HELD, "d");
+        family.scope = Some("The scope.");
+        family.key = object(&format!(r#"{{"figure": [1], "{own}": "replaced"}}"#));
+        let name = format!("{own}.json");
+        let line = format!(
+            "s-one: invalid: judge fault: the family's key names '{own}', a member the receipt writes \
+             itself; The scope.\n"
+        );
+        let judged = tree.judge(&mut family, "s-one", Some(&name));
+        assert_eq!(judged, (2, line.clone(), String::new()), "{own}");
+        let receipt = read_receipt(&tree, &name);
+        let key = receipt.get("key").expect("a key");
+        let member = |name: &str| super::super::values::member(key, name).clone();
+        assert_eq!(member("figure"), Value::Null, "{own}");
+        assert_eq!(member("outcome"), text("invalid"), "{own}");
+        assert_ne!(member(own), text("replaced"), "{own}");
+        let members = super::super::values::object(key).map(Object::len);
+        assert_eq!(members, Some(super::super::receipt::KEY.len()), "{own}");
+        let unreceipted = tree.judge(&mut family, "s-one", None);
+        assert_eq!(unreceipted, (2, line, String::new()), "{own}");
+        assert_eq!(family.decided, 2, "{own}");
+    }
 }
 
 #[test]

@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::text;
 
-use super::super::core::values::{count, cut, fault, held, member, object, string};
+use super::super::core::values::{Count, count, cut, fault, held, member, object, string};
 use super::super::core::{
     Evidence, INVALID, Verdict, distinct, identity, recorded_exit, scenario_profiles, trusted,
 };
@@ -61,7 +61,7 @@ const QUOTED: usize = 200;
 /// The status's `unreached`: each listed profile with its events, in the document's order.
 pub type Unreached = Vec<(Text, Vec<Text>)>;
 /// Each profile with its reaching covered passes by coverage counter, in the order of [`COVERAGE`].
-pub type Counts = Vec<(String, [u64; COVERAGE.len()])>;
+pub type Counts = Vec<(String, [Count; COVERAGE.len()])>;
 
 /// The records of a sweep that [`sound`] accepted.
 pub struct Sweep {
@@ -531,7 +531,7 @@ pub fn reach_counts(status: &Object, profiles: &[String]) -> Result<Counts, Verd
                 quoted(events)
             )));
         };
-        let mut reached = [0; COVERAGE.len()];
+        let mut reached = [const { Count::ZERO }; COVERAGE.len()];
         for (at, value) in places {
             let what = text!(profile, "'s reached.", COVERAGE[at]);
             reached[at] = count(value, "runs", &what)?;
@@ -549,7 +549,7 @@ pub fn excused_reached(counts: &Counts) -> String {
         let events = excused(profile).map_or(&[][..], |(_, events)| events);
         for event in events {
             let at = COVERAGE.iter().position(|name| name == event);
-            let passes = at.map_or(0, |at| reached[at]);
+            let passes = at.map_or(Count::ZERO, |at| reached[at].clone());
             if passes > 0 {
                 found.push(format!("{profile}: {event} by {passes} covered passes"));
             }

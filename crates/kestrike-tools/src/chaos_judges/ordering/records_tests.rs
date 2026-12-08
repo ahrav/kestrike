@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::path::Path;
 
 use super::super::sweep_support::{scenario, sweep, sweep_of};

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use super::super::core::evidence_support::{Run, merged, object, told};
 use super::super::core::values::named;
 use super::super::core::{Code, Evidence, Family, row_digest};

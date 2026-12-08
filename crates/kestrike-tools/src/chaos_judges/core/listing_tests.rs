@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use super::super::INVALID;
 use super::super::evidence_support::{Run, object, told};
 use super::{Declared, Kinds, declaration, kinds};

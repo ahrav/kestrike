@@ -8,8 +8,8 @@
 //! view through [`Evidence::judged_as`] runs it on the record it read. A success here states that the
 //! values the harness recorded agree with each other and with the row.
 //!
-//! The functions sum counts in 128 bits. An evidence file of at most 2^28 bytes holds fewer than 2^28
-//! counts of at most 2^64 - 1 each, so every sum stays below 2^92.
+//! When the status caps a sum at 2^64 - 1, the judge applies the same cap with [`capped`] before
+//! comparing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +21,8 @@ use super::evidence::Evidence;
 use super::record::recorded_exit;
 use super::rows::{distinct, is_count_key, is_decimal, scenario_counts, scenario_profiles};
 use super::values::{
-    count, counted, cut, equals, fault, held, member, natural, object, shown, string, total, whole,
+    Count, capped, count, counted, cut, equals, fault, held, member, natural, object, shown,
+    string, summed, total, whole,
 };
 use super::{INVALID, Verdict, finite, identity, same};
 
@@ -176,7 +177,7 @@ pub fn entry_counts(profile: &Text, entry: &Object) -> Result<(), Verdict> {
     }
     let of = |name: &str| {
         let found = written.iter().find(|(written, _)| *written == name);
-        found.map_or(0, |(_, number)| u128::from(*number))
+        found.map_or(Count::ZERO, |(_, number)| number.clone())
     };
     let empty = Value::Object(Object::new());
     let rules = entry.get("caught_rules").unwrap_or(&empty);
@@ -184,21 +185,24 @@ pub fn entry_counts(profile: &Text, entry: &Object) -> Result<(), Verdict> {
         let detail = text!(what, " records caught_rules as ", shown(rules));
         return Err(Verdict::new(INVALID, detail));
     };
-    let mut sum = 0;
+    let mut buckets = Vec::new();
     for (name, value) in rules.iter() {
-        sum += u128::from(counted(value, name, &what)?);
+        buckets.push(counted(value, name, &what)?);
     }
-    if of("pass") + of("caught") > of("runs") || of("covered") > of("pass") || sum > of("caught") {
+    let sum = total(&buckets);
+    let (runs, pass, caught, covered) = (of("runs"), of("pass"), of("caught"), of("covered"));
+    let above = |sum: &Option<Count>, most: &Count| sum.as_ref().is_none_or(|sum| sum > most);
+    if above(&pass.plus(&caught), &runs) || covered > pass || above(&sum, &caught) {
         let mut counts = Object::new();
         for (name, count) in &written {
-            counts.insert(*name, Value::Integer(Integer::from(*count)));
+            counts.insert(*name, Value::Integer(count.integer()));
         }
         let detail = text!(
             profile,
             " records counts no sweep writes: ",
             json::line_sorted(&Value::Object(counts)),
             ", caught_rules summing to ",
-            sum.to_string()
+            summed(sum)?.to_string()
         );
         return Err(Verdict::new(INVALID, detail));
     }
@@ -213,7 +217,7 @@ pub fn entry_counts(profile: &Text, entry: &Object) -> Result<(), Verdict> {
             count(counts, "runs", &what)?,
             count(counts, "total", &what)?,
         );
-        if u128::from(got) > of("covered") {
+        if got > covered {
             let rule = ", more than its covered passes";
             let got = got.to_string();
             let detail = text!(
@@ -226,7 +230,7 @@ pub fn entry_counts(profile: &Text, entry: &Object) -> Result<(), Verdict> {
             );
             return Err(Verdict::new(INVALID, detail));
         }
-        if got > times || u128::from(times) > u128::from(got) * u128::from(u32::MAX) {
+        if got > times || !times.at_most_times(&got, u32::MAX) {
             let (got, times) = (got.to_string(), times.to_string());
             let detail = text!(
                 profile,
@@ -250,33 +254,33 @@ pub fn entry_counts(profile: &Text, entry: &Object) -> Result<(), Verdict> {
 ///
 /// `uncredited` returns `INVALID` for an `uncredited` that is no object and for a member of it that
 /// [`counted`] refuses.
-pub fn uncredited(profile: &Text, entry: &Object) -> Result<u128, Verdict> {
+pub fn uncredited(profile: &Text, entry: &Object) -> Result<Option<Count>, Verdict> {
     let rules = held(entry, "uncredited");
     let Some(counts) = object(rules) else {
         let detail = text!("profile ", profile, " records uncredited as ", shown(rules));
         return Err(Verdict::new(INVALID, detail));
     };
     let what = text!("profile ", profile, "'s uncredited");
-    let mut sum = 0;
+    let mut ended = Vec::new();
     for (rule, value) in counts.iter() {
-        sum += u128::from(counted(value, rule, &what)?);
+        ended.push(counted(value, rule, &what)?);
     }
-    Ok(sum)
+    Ok(total(&ended))
 }
 
 /// A status entry in the form [`Entries::read`] accepts, with its suspect key counts as numbers.
 struct Entry<'a> {
     profile: &'a Text,
     entry: &'a Object,
-    keys: BTreeMap<&'a Text, u64>,
+    keys: BTreeMap<&'a Text, Count>,
 }
 
 impl Entry<'_> {
-    fn under(&self, key: &Text) -> u64 {
-        self.keys.get(key).copied().unwrap_or(0)
+    fn under(&self, key: &Text) -> Count {
+        self.keys.get(key).cloned().unwrap_or(Count::ZERO)
     }
 
-    fn count(&self, key: &str) -> Result<u64, Verdict> {
+    fn count(&self, key: &str) -> Result<Count, Verdict> {
         let what = text!("profile ", self.profile);
         counted(held(self.entry, key), &Text::from(key), &what)
     }
@@ -298,7 +302,7 @@ impl<'a> Entries<'a> {
         let mut listed = Vec::with_capacity(profiles.len());
         for (profile, entry) in profiles.iter() {
             let marked = matches!(member(entry, "control"), Value::Bool(_));
-            let positive = |number: &Value| natural(number).filter(|&number| number > 0);
+            let positive = |number: &Value| natural(number).filter(|number| *number > 0);
             let keys = object(member(entry, "suspect_keys")).and_then(|keys| {
                 let counts = keys
                     .iter()
@@ -317,9 +321,9 @@ impl<'a> Entries<'a> {
                 &Text::from("suspects"),
                 &text!("profile ", profile),
             )?;
-            let keyed = total(keys.values().copied());
-            if u128::from(listed_sum) != keyed {
-                let (sum, keyed) = (listed_sum.to_string(), keyed.to_string());
+            let keyed = total(keys.values());
+            if keyed.as_ref() != Some(&listed_sum) {
+                let (sum, keyed) = (listed_sum.to_string(), summed(keyed)?.to_string());
                 let rule = " under its suspect_keys, and a sweep counts each suspect once in both";
                 let detail = text!(profile, " counts ", sum, " suspects and ", keyed, rule);
                 return Err(Verdict::new(INVALID, detail));
@@ -437,38 +441,42 @@ fn controls(status: &Object, entries: &Entries<'_>) -> Result<(), Verdict> {
     let marked: Vec<&Entry<'_>> = entries.listed.iter().filter(is_control).collect();
     let totals = held(status, "controls");
     let what = Text::from("the status's controls");
-    let cap = u128::from(u64::MAX);
-    let total_of = |key: &str| count(totals, key, &what).map(u128::from);
+    let total_of = |key: &str| count(totals, key, &what);
     let reported = [
         total_of("profiles")?,
         total_of("runs")?,
         total_of("caught")?,
         total_of("missed")?,
-        (total_of("no_effect")? + total_of("other")?).min(cap),
+        Count::from(capped(total_of("no_effect")?.plus(&total_of("other")?))),
     ];
     let control = Text::from("a control");
     let sum_of = |key: &str| {
-        let mut sum = 0;
+        let mut counts = Vec::new();
         for entry in &marked {
-            sum += u128::from(counted(held(entry.entry, key), &Text::from(key), &control)?);
+            counts.push(counted(held(entry.entry, key), &Text::from(key), &control)?);
         }
-        Ok::<u128, Verdict>(sum.min(cap))
+        Ok::<u64, Verdict>(capped(total(&counts)))
     };
     let ended = || {
-        let mut sum = 0;
+        let mut sums = Vec::new();
         for entry in &marked {
-            sum += uncredited(entry.profile, entry.entry)?;
+            sums.push(uncredited(entry.profile, entry.entry)?);
         }
-        Ok::<u128, Verdict>(sum.min(cap))
+        let sums: Option<Vec<Count>> = sums.into_iter().collect();
+        Ok::<u64, Verdict>(capped(sums.and_then(|sums| total(&sums))))
     };
     let summed = [
-        marked.len() as u128,
+        marked.len() as u64,
         sum_of("runs")?,
         sum_of("caught")?,
         sum_of("missed")?,
         ended()?,
     ];
-    if reported != summed {
+    if reported
+        .iter()
+        .zip(summed)
+        .any(|(reported, sum)| *reported != sum)
+    {
         let sums = summed.map(|sum| sum.to_string());
         let detail = format!(
             "the status's controls count {} profiles, {} runs, {} caught, {} missed and {} with no effect \
@@ -558,13 +566,13 @@ fn ranges(entries: &Entries<'_>, evidence: &mut Evidence) -> Result<(), Verdict>
 fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), Verdict> {
     let mut listed: BTreeMap<(&Text, &Text), u64> = BTreeMap::new();
     let mut others: BTreeMap<&Text, BTreeSet<String>> = BTreeMap::new();
-    let mut cursors: BTreeMap<&Text, u64> = BTreeMap::new();
+    let mut cursors: BTreeMap<&Text, Count> = BTreeMap::new();
     let lost = || fault("a suspect line lost a member");
     let mut differing = Vec::new();
     for line in lines {
         let text_at = |key: &str| string(member(line, key)).ok_or_else(lost);
         let (profile, key, class) = (text_at("profile")?, text_at("key")?, text_at("class")?);
-        let number = whole(member(line, "run")).ok_or_else(lost)?;
+        let number = natural(member(line, "run")).ok_or_else(lost)?;
         let outside = || {
             let rule = " under another campaign, build, counts or run range than this run's";
             let number = number.to_string();
@@ -575,11 +583,10 @@ fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), 
             && string(member(line, "build")) == string(held(run, "system_build"))
             && same(member(line, "counts"), held(run, "counts"));
         let entry = entries.of(profile).filter(|_| agrees).ok_or_else(outside)?;
-        let cursor = match cursors.get(profile) {
-            Some(cursor) => *cursor,
-            None => *cursors.entry(profile).or_insert(entry.count("next")?),
-        };
-        if *number >= Integer::from(cursor) {
+        if !cursors.contains_key(profile) {
+            cursors.insert(profile, entry.count("next")?);
+        }
+        if cursors.get(profile).is_none_or(|cursor| number >= *cursor) {
             return Err(outside());
         }
         let held_here = listed.entry((profile, key)).or_insert(0);
@@ -631,7 +638,7 @@ fn suspects(run: &Object, entries: &Entries<'_>, lines: &[Value]) -> Result<(), 
     for entry in &entries.listed {
         let distinct_lines = others.get(entry.profile).map_or(0, BTreeSet::len);
         let other_count = entry.under(&other);
-        if u128::from(other_count) > distinct_lines as u128 {
+        if other_count > distinct_lines as u64 {
             let detail = text!(
                 entry.profile,
                 " counts ",

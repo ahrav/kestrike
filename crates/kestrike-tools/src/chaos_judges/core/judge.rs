@@ -27,7 +27,7 @@ use crate::text::text;
 
 use super::evidence::Evidence;
 use super::read::entry_of;
-use super::receipt::{Judged, Start, class_of, receipt_directory, receipt_for, stamp_now};
+use super::receipt::{Judged, KEY, Start, class_of, receipt_directory, receipt_for, stamp_now};
 use super::values::{cut, fault, held, named, object, shown, string};
 use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ReadError, Verdict, parse, read_regular};
 
@@ -51,6 +51,8 @@ impl Section {
 pub trait Family {
     fn section(&self) -> Section;
 
+    /// `judge` calls `decide` on evidence that has passed [`Evidence::check`] against `scenario`.
+    ///
     /// # Errors
     ///
     /// The verdict that ends the judgement ahead of a decided check.
@@ -62,8 +64,9 @@ pub trait Family {
     ) -> Result<(Code, Text), Verdict>;
 
     /// For a verdict other than invalid, `judge` calls `key` once after [`Family::decide`] returned in
-    /// the same judgement and adds its members to the receipt's key. The core value takes precedence
-    /// when names match.
+    /// the same judgement and adds its members to the receipt's key. A member under a name of [`KEY`]
+    /// causes `judge` to report an invalid verdict for a judge fault and discard every member returned
+    /// by `key`.
     fn key(&self) -> Object {
         Object::new()
     }
@@ -354,6 +357,20 @@ pub fn judge(
         let head = "an evidence file could not be read for the receipt's digest: ";
         (code, detail) = (INCOMPLETE, cut(&text!(head, error.sentence()), 600));
     }
+    let mut added = Object::new();
+    if code != INVALID && parts.decided {
+        let key = family.key();
+        let own = |(name, _): &&(Text, Value)| KEY.iter().any(|own| *name == *own);
+        let refused = key.iter().find(own).map(|(name, _)| name.repr());
+        match refused {
+            Some(name) => {
+                let tail = ", a member the receipt writes itself";
+                let refused = fault(&format!("the family's key names {name}{tail}"));
+                (code, detail) = (refused.code(), refused.detail().clone());
+            }
+            None => added = key,
+        }
+    }
     if let Some(scope) = family.scope() {
         detail = text!(detail, "; ", scope);
     }
@@ -367,14 +384,9 @@ pub fn judge(
             detail: &detail,
         };
         let mut receipt = receipt_for(start, &judged, &stamp_now());
-        if code != INVALID
-            && parts.decided
-            && let Some(Value::Object(key)) = receipt.get_mut("key")
-        {
-            for (name, member) in family.key().into_members() {
-                if key.get_text(&name).is_none() {
-                    key.insert(name, member);
-                }
+        if let Some(Value::Object(key)) = receipt.get_mut("key") {
+            for (name, member) in added.into_members() {
+                key.insert(name, member);
             }
         }
         json::indented_by_nonfinite(&Value::Object(receipt), 2)

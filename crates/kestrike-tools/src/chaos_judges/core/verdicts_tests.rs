@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use super::super::evidence_support::{CONTROL, Run, merged, object, scenario, sweep, told};
 use super::super::{INCOMPLETE, INVALID};
 use super::{SWEEP_FLAGS, held_run, reached, trusted, validity, witnessed};
