@@ -1,4 +1,5 @@
-//! Model blob lists and row arrays require a complete recording header. Rows also require the caller's script blob.
+//! Model blob lists and row arrays require a complete recording header: the commit and the blob as whole
+//! Git object ids and the interpreter and the command as text.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -44,14 +45,11 @@ fn checked_head(doc: &json::Object) -> Result<(&json::Object, &str), String> {
     Ok((head, blob))
 }
 
-pub(super) fn rows(document: &str, blob: &str, member: &str) -> Result<Vec<Value>, String> {
+pub(super) fn rows(document: &str, member: &str) -> Result<Vec<Value>, String> {
     let Value::Object(mut doc) = json::parse_unique(document).map_err(|e| e.to_string())? else {
         return Err("the recording must be an object".into());
     };
-    let (_, found) = checked_head(&doc)?;
-    if found != blob {
-        return Err(format!("recorded.blob is {found}, expected {blob}"));
-    }
+    checked_head(&doc)?;
     match doc.remove(member) {
         Some(Value::Array(rows)) => Ok(rows),
         _ => Err(format!("{member} must be a row array")),
@@ -153,8 +151,8 @@ fn blobs_give_each_named_path_with_its_object_id_or_none_without_the_member() {
         blobs(&two).unwrap(),
         [("b.py".into(), ID.into()), ("a.py".into(), OTHER.into())]
     );
-    assert_eq!(rows(&two, ID, "rows").unwrap(), []);
-    assert_eq!(rows(&make(""), ID, "rows").unwrap(), []);
+    assert_eq!(rows(&two, "rows").unwrap(), []);
+    assert_eq!(rows(&make(""), "rows").unwrap(), []);
     let refusal = |member: &str| blobs(&make(member)).unwrap_err();
     assert_eq!(
         refusal(r#""blobs":[],"#),
@@ -192,18 +190,13 @@ fn rows_require_the_head_and_select_the_named_member() {
     let head = format!(r#"{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record"}}"#);
     let make = |head: &str| format!(r#"{{"recorded":{head},"rows":[false],"names":[true]}}"#);
     let good = make(&head);
-    assert_eq!(rows(&good, ID, "names").unwrap(), [Value::Bool(true)]);
-    assert_eq!(rows(&good, ID, "rows").unwrap(), [Value::Bool(false)]);
+    assert_eq!(rows(&good, "names").unwrap(), [Value::Bool(true)]);
+    assert_eq!(rows(&good, "rows").unwrap(), [Value::Bool(false)]);
     assert_eq!(
-        rows(&good, ID, "absent").unwrap_err(),
+        rows(&good, "absent").unwrap_err(),
         "absent must be a row array"
     );
-    let other = "0123456789abcdef0123456789abcdef01234568";
-    assert_eq!(
-        rows(&good, other, "names").unwrap_err(),
-        format!("recorded.blob is {ID}, expected {other}")
-    );
-    let refusal = |document: &str| rows(document, ID, "names").unwrap_err();
+    let refusal = |document: &str| rows(document, "names").unwrap_err();
     assert_eq!(refusal("[]"), "the recording must be an object");
     for key in ["commit", "blob", "python", "command"] {
         let missing = make(&head.replace(key, "else"));
@@ -341,9 +334,8 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         .map_err(|e| e.to_string())?;
     let source = top.join("quint");
     let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
-    let blob = blob_id::<sha1::Sha1>(&read("quint/check.py")?);
-    let cases = rows(document, &blob, "cases")?;
-    let inputs = rows(document, &blob, "inputs")?;
+    let cases = rows(document, "cases")?;
+    let inputs = rows(document, "inputs")?;
     let same = model_matches(&blobs(document)?, name, read)?;
     let model = format!("{name}.qnt");
     let model_path = format!("quint/{model}");

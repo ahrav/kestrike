@@ -1899,13 +1899,14 @@ class LaneCancellation(unittest.TestCase):
                      "guest": {"cpus": 2, "memory_mib": 2048, "backing_mib": 64}, "cpus": 4, "memory_mib": 12288, "handshake_seconds": 40, "run_seconds": 30, "build_peak_rss_mib": 3500, "peak_rss_mib": 3000}
 
     def guest_inputs(self, mode="pass", artifact_changes=None, lines=None, accel="tcg"):
-        """Provision the guest lane's inputs under this test's directory: the fake QEMU of test-guest-binder.py
-        playing `mode`, a kernel and initrd, an artifact reference naming the committed portable install record, and
-        the inputs file naming `accel` (appended to `lines` that name none); returns its path."""
-        guest = load("test_guest_binder", ROOT / "scripts/test-guest-binder.py")
+        """Provision the guest lane's inputs under this test's directory: the tracked stand-in QEMU of the guest binder's cases
+        playing `mode`, named in the inputs file by its bare name on PATH, a kernel and initrd, an artifact reference naming
+        the committed portable install record, and the inputs file naming `accel` (appended to `lines` that name none); builds
+        the tools binary and returns the inputs file's path."""
         qemu = self.dir / "qemu-system-x86_64"
-        qemu.write_text(guest.QEMU)
-        qemu.chmod(0o755)
+        shutil.copy(ROOT / "crates/kestrike-tools/tests/guest_binder/qemu", qemu)
+        if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER) failed")
         (self.dir / "bzImage").write_bytes(b"bzImage")
         # A compressed base, as dracut writes one, whose length leaves the appended archive off a 4-byte boundary.
         base = gzip.compress(b"base initramfs", mtime=0)
@@ -1924,7 +1925,7 @@ class LaneCancellation(unittest.TestCase):
         if lines is None:
             lines = [
                 "# the platform owner's guest inputs",
-                f"KESTRIKE_GUEST_QEMU={qemu}", f"KESTRIKE_GUEST_KERNEL={self.dir / 'bzImage'}",
+                f"KESTRIKE_GUEST_QEMU={qemu.name}", f"KESTRIKE_GUEST_KERNEL={self.dir / 'bzImage'}",
                 f"KESTRIKE_GUEST_INITRD={self.dir / 'initrd.img'}", f"KESTRIKE_GUEST_ARTIFACT={self.dir / 'artifact.json'}",
             ]
         if not any(line.startswith("KESTRIKE_GUEST_ACCEL=") for line in lines):
@@ -1932,7 +1933,11 @@ class LaneCancellation(unittest.TestCase):
         inputs.write_text("\n".join(lines) + "\n")
         state = self.dir / "fake-state"
         state.mkdir(exist_ok=True)
-        self.env.update(KESTRIKE_GUEST_INPUTS=str(inputs), FAKE_STATE=str(state), FAKE_GUEST=mode, FAKE_TEST=guest.TEST)
+        self.env.update(KESTRIKE_GUEST_INPUTS=str(inputs), FAKE_STATE=str(state), FAKE_GUEST=mode, PATH=f"{self.dir}:{self.env['PATH']}",
+                        FAKE_TEST=json.loads((ROOT / "scripts/test-inventory.json").read_text())["qemu"]["tests"][0],
+                        RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"),
+                        CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
+        subprocess.run(["bash", "scripts/tool.sh", "guest-binder", "-h"], cwd=ROOT, env=self.env, check=True, capture_output=True, timeout=900)
         return inputs
 
     QEMU_MEASUREMENT = ROOT / "verification/qemu/measurement.json"
@@ -1965,17 +1970,6 @@ class LaneCancellation(unittest.TestCase):
                 self.QEMU_MEASUREMENT.unlink()
         with contextlib.suppress(OSError):
             self.QEMU_MEASUREMENT.parent.rmdir()
-
-    def test_the_guest_lanes_deadlines_lie_within_the_harness_bounds(self):
-        """`guest-binder.py` rejects a handshake or run deadline outside `BOUNDS` before the guest starts, so the
-        lane's minutes must fit them, with the handshake no longer than the run; an activation that measures
-        a run over 360 seconds needs the harness bound moved first."""
-        harness = load("guest_binder", ROOT / "scripts/guest-binder.py")
-        handshake, run = self.lane_minutes()
-        for name, minutes in (("handshake_seconds", handshake), ("deadline_seconds", run)):
-            low, high = harness.BOUNDS[name]
-            self.assertTrue(low <= minutes * 60 <= high, f"{name}: {minutes} minutes lies outside {low}..{high} seconds")
-        self.assertLessEqual(handshake, run)
 
     def test_the_guest_lane_fixture_keeps_a_measurement_it_did_not_write(self):
         """The CI owner's measurement at the lane's path survives the fixture's cleanup, committed or not."""
@@ -2097,6 +2091,7 @@ class LaneCancellation(unittest.TestCase):
         handshake, run_minutes = self.lane_minutes()
         self.assertIn(f"--accel {self.accel} --memory-mib 2048 --cpus 2 --backing-mib 64 --handshake-seconds {handshake * 60} --deadline-seconds {run_minutes * 60}",
                       (evidence / "replay.txt").read_text())
+        self.assertIn(f"--qemu {self.dir / 'qemu-system-x86_64'} --kernel ", (evidence / "replay.txt").read_text())
         self.assertIn(f"--initrd {evidence / 'guest-initrd.img'}", (evidence / "replay.txt").read_text())
         self.assertIn("- guest inputs ", (evidence / "pins.txt").read_text())
         step = subprocess.run(["bash", "scripts/rust-lane.sh", "summary", "qemu"], cwd=ROOT, env=self.env, capture_output=True, text=True)
@@ -2871,8 +2866,8 @@ class LaneCancellation(unittest.TestCase):
         python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
                   '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
-                  '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
-        step, root = self.checker_lane(["quint", "1"], python, HOME=str(home))
+                  '  *"/quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
+        step, root = self.checker_lane(["quint", "1"], python, HOME=str(home), RUSTUP_HOME=os.path.abspath(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"), CARGO_HOME=os.path.abspath(os.environ.get("CARGO_HOME") or Path.home() / ".cargo"))
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
         self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")

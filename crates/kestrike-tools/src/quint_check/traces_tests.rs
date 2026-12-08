@@ -20,7 +20,6 @@ use crate::red_green::tree::blob_id;
 use crate::restart::{Start, started_again};
 
 const DOCUMENT: &str = include_str!("traces_recorded.json");
-const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 const MALFORMED: &str = ": fixture is malformed: ";
 
 fn top() -> PathBuf {
@@ -32,7 +31,7 @@ fn source() -> PathBuf {
 }
 
 fn rows(member: &str) -> Vec<Value> {
-    recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(SCRIPT), member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 
 fn get<'a>(row: &'a Value, key: &str) -> &'a Value {

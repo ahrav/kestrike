@@ -12,10 +12,8 @@ use super::*;
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::quint_check::DISPATCH;
-use crate::red_green::tree::blob_id;
 
 const RECORDED: &str = include_str!("traces_recorded.json");
-const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 
 fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
@@ -41,7 +39,7 @@ fn argv(case: &Case) -> Result<Vec<OsString>, Refusal> {
 }
 
 fn recorded(member: &str) -> Vec<Value> {
-    recorded_tests::rows(RECORDED, &blob_id::<sha1::Sha1>(SCRIPT), member).unwrap()
+    recorded_tests::rows(RECORDED, member).unwrap()
 }
 
 fn get<'a>(row: &'a Value, key: &str) -> &'a Value {
