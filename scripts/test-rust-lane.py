@@ -334,28 +334,49 @@ def landlock_refusal():
 
 def first_tool_call():
     """Start the tool peak-rss once through the launcher, as the workspace lane's step `tool` does, with its record at
-    the null device and 1800 seconds on this test's clock, so that the cases whose lane lines start the tool find its
-    binary built. Return the host target of the pinned stable, which names the binary's directory, the launcher's
-    line where the pinned toolchain or rustup is missing, which those cases skip with, and the call's output where it
-    failed another way, which fails those cases; each of the three is None where it does not apply."""
+    the null device, in a session of its own and with 1800 seconds on this test's clock, at whose end the session's
+    group is killed and the launcher reaped; then read the pinned stable's host target with `rustc -vV`, rustup kept
+    from fetching a toolchain. The cases whose lane lines start the tool then find its binary built. Return the host
+    target, which names the binary's directory, the launcher's last line where it exits 127 because the pinned
+    toolchain or rustup is missing, which those cases skip with, and the output of a call that failed another way,
+    which fails those cases; each of the three is None where it does not apply. A launcher or a `rustc` that cannot
+    start or does not end in its time fails those cases as well."""
+    env = dict(os.environ, PEAK_RSS_RECORD=os.devnull, RUSTUP_AUTO_INSTALL="0", **caller_homes())
+    try:
+        launcher = subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "peak-rss", "run", "true"], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as error:
+        return None, None, f"the launcher's first call of peak-rss did not start: {error}"
+    try:
+        _, stderr = launcher.communicate(timeout=1800)
+    except subprocess.TimeoutExpired:
+        os.killpg(launcher.pid, signal.SIGKILL)
+        launcher.communicate()
+        return None, None, "the launcher's first call of peak-rss did not end in 1800 seconds"
+    last = stderr.strip().splitlines()[-1:]
+    missing = (r"tool\.sh: no rustup on PATH|tool\.sh: the pinned toolchain \S+ is not installed; install it with: "
+               r"rustup toolchain install \S+")
+    if launcher.returncode == 127 and last and re.fullmatch(missing, last[0]):
+        return None, last[0], None
+    if launcher.returncode:
+        return None, None, f"the launcher's first call of peak-rss ended {launcher.returncode}: {stderr}"
     stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', WORKFLOW.read_text()).group(1)
-    probe = subprocess.run(["rustc", f"+{stable}", "-vV"], capture_output=True, text=True, timeout=60, check=False)
+    try:
+        probe = subprocess.run(["rustc", f"+{stable}", "-vV"], env=env, capture_output=True, text=True, timeout=60,
+                               check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, None, f"rustc +{stable} -vV gave no host target: {error}"
     host = re.search(r"(?m)^host: (\S+)$", probe.stdout)
-    ran = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "peak-rss", "run", "true"], cwd=ROOT,
-                         env=dict(os.environ, PEAK_RSS_RECORD=os.devnull), capture_output=True, text=True, timeout=1800,
-                         check=False)
-    if ran.returncode == 127 and re.search(r"is not installed|no rustup on PATH", ran.stderr):
-        return None, ran.stderr.strip().splitlines()[-1], None
-    if ran.returncode or not host:
-        return None, None, f"the launcher's first call of peak-rss ended {ran.returncode}: {ran.stderr}{probe.stderr}"
+    if probe.returncode or not host:
+        return None, None, f"rustc +{stable} -vV gave no host target: {probe.stderr}"
     return host.group(1), None, None
 
 
 def caller_homes():
-    """`RUSTUP_HOME` and `CARGO_HOME` as this test's process resolves them, for a lane that starts the launcher under
-    a scratch `HOME`, which holds no toolchain."""
-    return {"RUSTUP_HOME": os.environ.get("RUSTUP_HOME") or os.path.expanduser("~/.rustup"),
-            "CARGO_HOME": os.environ.get("CARGO_HOME") or os.path.expanduser("~/.cargo")}
+    """`RUSTUP_HOME` and `CARGO_HOME` as this test's process resolves them, each an absolute path, for a lane that
+    starts the launcher in a stand-in checkout under a scratch `HOME`, which holds no toolchain."""
+    return {"RUSTUP_HOME": os.path.abspath(os.environ.get("RUSTUP_HOME") or os.path.expanduser("~/.rustup")),
+            "CARGO_HOME": os.path.abspath(os.environ.get("CARGO_HOME") or os.path.expanduser("~/.cargo"))}
 
 
 def plant_lock(path, text):
@@ -3564,7 +3585,10 @@ class LaneCancellation(unittest.TestCase):
         The checkout's `again` is a link to the checkout. The stand-in Cargo starts two binaries through
         the runner its environment names, each in the member's directory with `CARGO_MANIFEST_DIR` naming it, as
         Cargo does; it resolves the runner's program against this tree's root, where the class's first call built
-        the tools' binary, so the stand-in checkout holds no `target` of the lane's. The lane's lines start the
+        the tools' binary, so the stand-in checkout holds no `target` of the lane's. In the lane itself the step
+        `tool` builds below the checkout's `target` ahead of `suite_hold`, so a `target` that is a file or a link
+        with no end stops the lane at that step; the cases that give the stand-in checkout such a `target` read
+        `suite_hold` where the launcher's top is another tree, as the stand-in checkout's `scripts` link makes it. The lane's lines start the
         launcher with the caller's `RUSTUP_HOME` and `CARGO_HOME`, and the stand-in `rustc` names the host target of
         that binary. Where the class's first call found no pinned toolchain, the case skips with its line. The evidence holds the three listing files, as the listings
         leave them ahead of these lines, less the one `lacking` names, the files of EARLIER, as the steps ahead of
@@ -4254,7 +4278,7 @@ class LaneCancellation(unittest.TestCase):
         self.assertEqual(lane.count("unheld_case"), 1, "the case runs outside the hold once, ahead of the suite")
         hold = script.split("\nsuite_hold() {", 1)[1].split("\n}\n", 1)[0]
         limit = matched(r'\n  if deadline (\d+)s bash scripts/tool\.sh peak-rss holds "\$EVIDENCE"; then\n', hold)
-        probe = matched(r"(?m)^pub\(super\) const PROBE_SECONDS: u64 = (\d+);$",
+        probe = matched(r"(?m)^(?:pub(?:\([a-z]+\))? )?const PROBE_SECONDS: u64 = (\d+);$",
                         (ROOT / "crates/kestrike-tools/src/peak_rss/hold.rs").read_text())
         self.assertGreater(int(limit.group(1)), int(probe.group(1)), "the probe's own bound answers ahead of the lane's")
         again = script.split("\nunheld_case() {", 1)[1].split("\n}\n", 1)[0]
@@ -4428,7 +4452,6 @@ class LaneCancellation(unittest.TestCase):
                 checkout = self.dir / name
                 package = checkout / "crates/spaced"
                 (package / "src").mkdir(parents=True)
-                (checkout / "scripts").symlink_to(ROOT / "scripts")
                 (checkout / "target").symlink_to(ROOT / "target")
                 (checkout / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/spaced"]\nresolver = "2"\n')
                 (package / "Cargo.toml").write_text('[package]\nname = "spaced"\nversion = "0.0.0"\nedition = "2021"\n')

@@ -1,6 +1,6 @@
-//! On Linux, [`run`] catches SIGXFSZ and then passes `args` to [`crate::peak_rss::entry`], which
+//! On Linux, [`run`] catches SIGXFSZ and then passes `args` to `crate::peak_rss::entry`, which
 //! serves the peak runner's commands `run`, `check` and `holds`; on other hosts, [`run`] refuses
-//! the run with exit 2.
+//! the run with exit 2. Every path the tool opens comes from `args` or its environment.
 
 pub const NAME: &str = "peak-rss";
 

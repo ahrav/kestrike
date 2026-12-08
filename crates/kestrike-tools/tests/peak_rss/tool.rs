@@ -2,24 +2,17 @@
 //! `rust-lane.sh` and `tool.sh` as text to check the lane's patterns and the launcher's binary path.
 
 use super::{LIMIT, Scratch, bounded};
+use crate::weaken_orderings::{BINARY, top};
 use std::{
     fs::{self, File},
     io::Write,
     os::unix::process::ExitStatusExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
 };
 
-const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const USAGE: &[u8] =
     b"usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY\n";
-
-fn top() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the checkout's top resolves")
-}
 
 fn script(name: &str) -> String {
     fs::read_to_string(top().join("scripts").join(name)).expect("the script reads")
@@ -99,32 +92,40 @@ fn each_pattern_the_lane_passes_is_one_the_check_compiles() {
 #[test]
 fn each_command_ends_alike_under_a_top_that_does_not_exist() {
     let scratch = Scratch::new("peak-tool");
-    let record = scratch.0.join("peak-rss.txt");
-    fs::write(&record, "cargo\texit 0\t1024\n").unwrap();
-    let missing = scratch.0.join("no-such-top");
-    let path = record.to_str().unwrap();
-    let held = scratch.0.to_str().unwrap();
-    let commands: [&[&str]; 3] = [
-        &["run", "/bin/sh", "-c", "printf ran; exit 3"],
-        &["check", path, "cargo", "1"],
-        &["holds", held],
+    let base = scratch.0.canonicalize().unwrap();
+    fs::write(base.join("peak-rss.txt"), "cargo\texit 0\t1024\n").unwrap();
+    let missing = base.join("no-such-top");
+    let held = base.to_str().unwrap();
+    let verdict = b"the library's test process cargo (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB\n";
+    let commands: [(&[&str], Option<i32>, &[u8]); 2] = [
+        (
+            &["run", "/bin/sh", "-c", "printf ran; exit 3"],
+            Some(3),
+            b"ran",
+        ),
+        (&["check", "peak-rss.txt", "cargo", "1"], Some(0), verdict),
     ];
-    for words in commands {
-        let outcomes = [top(), missing.clone()].map(|top| {
+    for (words, code, stdout) in commands {
+        for top in [top(), missing.clone()] {
             let mut command = started(&top, words);
-            command.env("PEAK_RSS_RECORD", &record);
-            bounded(command, LIMIT)
-        });
-        assert_eq!(ended(&outcomes[0]), ended(&outcomes[1]), "{words:?}");
+            command
+                .current_dir(&base)
+                .env("PEAK_RSS_RECORD", "peak-rss.txt");
+            let out = bounded(command, LIMIT);
+            assert_eq!(ended(&out), (code, stdout, &b""[..]), "{words:?} {top:?}");
+        }
     }
-    let rows = fs::read_to_string(&record).unwrap();
-    assert_eq!(
-        rows.lines()
-            .filter(|row| row.starts_with("sh\texit 3\t"))
-            .count(),
-        2,
-        "{rows}"
-    );
+    let rows = fs::read_to_string(base.join("peak-rss.txt")).unwrap();
+    let ran = rows.lines().filter(|row| row.starts_with("sh\texit 3\t"));
+    assert_eq!(ran.count(), 2, "{rows}");
+    let holds = [top(), missing].map(|top| bounded(started(&top, &["holds", held]), LIMIT));
+    assert_eq!(ended(&holds[0]), ended(&holds[1]));
+    let refusal = super::hold::landlock_refusal();
+    if refusal.is_none() && !base.starts_with("/tmp") {
+        assert_eq!(ended(&holds[0]), (Some(0), &b""[..], &b""[..]));
+    } else {
+        eprintln!("holds under a missing top compared without a hold: {refusal:?}, {base:?}");
+    }
 }
 
 #[test]

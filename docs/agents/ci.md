@@ -201,13 +201,15 @@ Pull requests and pushes to `main` run, in dependency order:
    own and each later start of the tool finds the binary built; its
    exit 0 says that the tool was built, registered and started and that
    its child ended with 0. Three cold builds of the tools from an empty
-   build directory at two Cargo jobs on that host took 51, 52 and 54
-   seconds, and the step's 2 minutes hold twice that. The lane's
+   build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
+   outside a runner service's cgroup, took 51, 52 and 54 seconds, and the
+   step's 2 minutes hold twice that; the lane's `tool took` line on the
+   runner class that runs the job is the figure to judge the deadline by. The lane's
    deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
    of the suite's hold among them, sum to 204.5 minutes, and the
-   workflow's step for the lane, 212 minutes, holds them with five
-   minutes of margin.
+   workflow's step for the lane, 212 minutes, holds them with 7.5
+   minutes of margin, above the five minutes the lane's self-test asks.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON

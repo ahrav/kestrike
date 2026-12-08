@@ -25,7 +25,6 @@ fn every_record_has_its_observed_code_and_line() {
 
 #[test]
 fn the_verifier_holds_the_verdict_of_the_recorded_blob() {
-    use sha2::{Digest, Sha256};
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../scripts/verify-receipts.py"
@@ -35,11 +34,7 @@ fn the_verifier_holds_the_verdict_of_the_recorded_blob() {
     let starts: Vec<_> = text.match_indices(head).map(|(at, _)| at).collect();
     assert_eq!(starts.len(), 1, "{head}");
     let block: String = text[starts[0]..].split_inclusive('\n').take(34).collect();
-    let digest: String = Sha256::digest(block.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(digest, VERDICT_SHA256);
+    assert_eq!(crate::python::hexdigest(block.as_bytes()), VERDICT_SHA256);
     assert_eq!(text.matches("\ndef verdict(").count(), 1);
 }
 
@@ -361,9 +356,11 @@ fn the_parents_of_a_path_are_its_own_prefixes_nearest_first() {
 }
 
 #[test]
-fn a_failed_kill_still_reaps_the_child_and_names_the_send() {
+fn a_refused_kill_names_the_send_and_waits_for_the_child_no_longer_than_its_grace() {
     use super::hold::stopped;
+    use std::io;
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
     let start = |program: &str, args: &[&str]| {
         let child = Command::new(program)
             .args(args)
@@ -375,54 +372,52 @@ fn a_failed_kill_still_reaps_the_child_and_names_the_send() {
         let pid = libc::pid_t::try_from(child.id()).unwrap();
         (child, pid)
     };
-    let reaped = |mut child: std::process::Child| child.wait().unwrap_err().raw_os_error();
-    let waitable = |pid| {
-        let mut status = 0;
-        // SAFETY: `status` is writable for the call, and `waitpid` takes `pid` by value.
-        unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) }
-    };
-    let refused = |_| {
-        // SAFETY: `__errno_location` returns a writable pointer to the calling thread's errno.
-        unsafe { *libc::__errno_location() = libc::EPERM };
-        -1
-    };
-    let (child, ended) = start("/bin/true", &[]);
-    let (call, error) = stopped(ended, refused).unwrap_err();
+    let refused = |_| Err(io::Error::from_raw_os_error(libc::EPERM));
+    let grace = Duration::from_millis(200);
+    let (mut child, ended) = start("/bin/true", &[]);
+    let (call, error) = stopped(ended, refused, Duration::from_secs(60)).unwrap_err();
     assert_eq!((call, error.raw_os_error()), ("kill", Some(libc::EPERM)));
-    assert_eq!(waitable(ended), -1);
-    assert_eq!(reaped(child), Some(libc::ECHILD));
-    let (child, running) = start("/bin/sleep", &["600"]);
-    assert_eq!(waitable(running), 0);
-    // SAFETY: `running` stays unreaped until `stopped` waits for it, so `kill` targets that child.
-    assert_eq!(
-        stopped(running, |pid| unsafe { libc::kill(pid, libc::SIGKILL) }).unwrap(),
-        None
+    assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    let (mut child, running) = start("/bin/sleep", &["600"]);
+    let began = Instant::now();
+    let (call, _) = stopped(running, refused, grace).unwrap_err();
+    assert_eq!(call, "kill");
+    assert!(
+        began.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        began.elapsed()
     );
-    assert_eq!(waitable(running), -1);
-    assert_eq!(reaped(child), Some(libc::ECHILD));
+    assert_eq!(child.try_wait().unwrap(), None);
+    child.kill().unwrap();
+    assert!(child.wait().is_ok());
+    let (mut child, running) = start("/bin/sleep", &["600"]);
+    let killed = |pid| {
+        // SAFETY: `pid` names `child`, which stays unreaped until `stopped` waits for it.
+        if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    assert_eq!(stopped(running, killed, grace).unwrap(), None);
+    assert_eq!(child.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    let (call, error) = stopped(1, refused, grace).unwrap_err();
+    assert_eq!(
+        (call, error.raw_os_error()),
+        ("waitpid", Some(libc::ECHILD))
+    );
 }
 
 #[test]
-fn a_report_that_cannot_be_read_names_the_report_beside_a_started_child() {
+fn a_report_descriptor_that_cannot_be_read_is_named_the_report() {
     use super::hold::{reason, reported};
-    use std::os::fd::AsRawFd;
-    use std::process::{Command, Stdio};
-    let (reader, writer) = std::io::pipe().unwrap();
-    let mut child = Command::new("/bin/true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    use std::os::fd::OwnedFd;
     let directory = std::fs::File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
-    // SAFETY: both descriptors stay open for the call, and `dup2` takes their numbers by value.
-    assert!(unsafe { libc::dup2(directory.as_raw_fd(), reader.as_raw_fd()) } >= 0);
+    let reader = std::io::PipeReader::from(OwnedFd::from(directory));
     let error = reported(reader).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(libc::EISDIR));
     assert_eq!(
         reason(Err(error)),
         Some(b"the report: Is a directory".to_vec())
     );
-    assert!(child.wait().unwrap().success());
-    drop(writer);
 }

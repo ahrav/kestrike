@@ -774,13 +774,13 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
   unheld_case
   suite_hold
   # Cargo starts each test binary of the run through the tool peak-rss, whose `run` records the binary's peak
-  # resident memory in peak-rss.txt. The runner setting names `$BUILT`, the path relative to the checkout's root
-  # where the step tool and the build steps left the tools' binary, so Cargo starts that binary directly at each
-  # test binary's start. `.` supplies the binary's checkout-root argument. Cargo splits the runner value at
-  # whitespace and then resolves a program path that holds a slash against its working directory, so `$BUILT`
-  # resolves even when the checkout path contains whitespace. A case of the suite that starts the launcher can
-  # build the binary again between two test binaries; Cargo runs one test binary at a time, so that build ends
-  # before Cargo starts the next one.
+  # resident memory in peak-rss.txt. The launcher runs rustup, `rustc -vV` and a build under Cargo's lock on each
+  # call, so the runner setting names `$BUILT`, the path relative to the checkout's root where the step tool and
+  # the build steps left the tools' binary, and Cargo starts that binary directly at each test binary's start.
+  # Cargo splits the runner value at whitespace and then resolves a program path that holds a slash against its
+  # working directory, so `$BUILT` resolves even when the checkout path contains whitespace. A case of the suite
+  # that starts the launcher can build the binary again between two test binaries; Cargo runs one test binary at
+  # a time, so that build ends before Cargo starts the next one.
   runner_variable
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)

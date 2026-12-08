@@ -25,7 +25,9 @@ const USAGE: &str =
 ///
 /// `holds DIRECTORY` reads `TMPDIR` and `HOME`, builds the hold, forks this process and returns 0
 /// if the hold denies the child permission to create a file in DIRECTORY, else 1. The parent kills
-/// the child if the child is still running 10 seconds after the fork. The caller keeps SIGCHLD
+/// the child when a poll shows it still running and the deadline check finds that 10 seconds have
+/// elapsed since the fork. If the kill fails, the parent polls with a 10-second grace period,
+/// checking for exit before checking elapsed time, and returns 1. The caller keeps SIGCHLD
 /// waitable and this process the sole waiter of the forked child until `holds` returns.
 pub fn entry(words: &[OsString]) -> u8 {
     let result = match words {
