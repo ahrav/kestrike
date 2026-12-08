@@ -190,7 +190,8 @@ fn every_case_builds_its_inputs_and_argv_and_each_declared_edit_changes_the_mode
     let mut edited = 0;
     for case in cases().unwrap() {
         let f = case.fields();
-        for (target, _) in &f.mutations {
+        for (target, replacement) in &f.mutations {
+            assert_ne!(target, replacement, "{}", f.name);
             assert_eq!(
                 model.matches(target.as_str()).count(),
                 1,
@@ -212,15 +213,15 @@ fn the_reach_tables_and_the_campaign_name_every_action_and_outcome_of_the_model(
     let model = std::fs::read_to_string(source().join(MODEL)).unwrap();
     let declared: Vec<&str> = model
         .lines()
-        .filter_map(|line| line.strip_prefix("  action "))
+        .filter_map(|line| line.trim_start().strip_prefix("action "))
         .filter_map(|rest| rest.split(['(', ' ', ':']).next())
         .filter(|name| !["init", "commit", "step"].contains(name))
         .collect();
     assert_eq!(declared, ACTIONS);
     let literals: std::collections::BTreeSet<&str> = model
-        .split('"')
-        .skip(1)
-        .step_by(2)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split('"').skip(1).step_by(2))
         .filter(|text| !text.is_empty() && *text != "init" && !ACTIONS.contains(text))
         .collect();
     assert_eq!(literals, OUTCOMES.into_iter().collect());
