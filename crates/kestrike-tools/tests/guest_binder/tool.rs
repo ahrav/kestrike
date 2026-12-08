@@ -12,7 +12,7 @@ use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::{self, Value};
 
 use crate::fis_support::tree;
-use crate::genmc_declaration::{Scratch, member, string};
+use crate::genmc_declaration::{Scratch, array, member, string};
 use crate::pre_push_checks::file_size::started;
 use crate::restart::bounded;
 
@@ -149,7 +149,9 @@ fn inputs(scratch: &Scratch) {
 }
 
 /// The pass arm runs the stand-in to a qualified pass, writes `guest.json` and `console.log` and
-/// removes the backing. Each refused arm changes one input of the pass arm, a missing kernel or a
+/// removes the backing. QEMU's words name the qemu, kernel and initrd paths whose digests the
+/// record holds: the launch resolves QEMU by that path, and QEMU opens the kernel and the initrd by
+/// theirs. Each refused arm changes one input of the pass arm, a missing kernel or a
 /// `--qemu` value without a slash; for either, the binary prints the reason and exits 2 before it
 /// starts the stand-in or creates the artifacts directory.
 #[test]
@@ -176,6 +178,13 @@ fn the_binder_runs_the_stand_in_to_a_pass_and_refuses_an_input_before_the_guest(
     let cleanup = member(&record, "cleanup");
     assert_eq!(member(cleanup, "backing_removed"), &Value::Bool(true));
     assert_eq!(member(cleanup, "qemu_reaped"), &Value::Bool(true));
+    let hashed = |name: &str| string(member(member(member(&record, "inputs"), name), "path"));
+    let argv: Vec<&str> = array(member(&record, "argv")).iter().map(string).collect();
+    let after = |flag: &str| argv[argv.iter().position(|word| *word == flag).unwrap() + 1];
+    assert_eq!(
+        (argv[0], after("-kernel"), after("-initrd")),
+        (hashed("qemu"), hashed("kernel"), hashed("initrd"))
+    );
     let backing = fs::read_to_string(scratch.path().join("state/backing.txt")).unwrap();
     assert!(!Path::new(&backing).parent().unwrap().exists());
     let console = fs::read_to_string(dir.join("console.log")).unwrap();
