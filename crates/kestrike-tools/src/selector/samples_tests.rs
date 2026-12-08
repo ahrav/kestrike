@@ -213,3 +213,27 @@ fn a_required_test_with_no_utf_8_spelling_stands_in_the_sample_listing() {
         );
     }
 }
+
+#[test]
+fn a_name_listed_twice_stands_once_in_the_sample_listing_at_its_first_place() {
+    let plain = long_run(&declared());
+    let ignored = plain
+        .ignored
+        .first()
+        .expect("the lane's target has ignores")
+        .clone();
+    assert_eq!(
+        plain.listed.iter().filter(|name| **name == ignored).count(),
+        1
+    );
+    let mut inventory = declared();
+    required_tests(&mut inventory).insert(0, Value::String(ignored.clone()));
+    let listed = long_run(&inventory).listed;
+    assert_eq!(
+        listed.iter().filter(|name| **name == ignored).count(),
+        1,
+        "{listed:?}"
+    );
+    assert_eq!(listed[0], ignored);
+    assert_eq!(listed.len(), plain.listed.len());
+}

@@ -8,6 +8,7 @@
 //! Two rules of `check` read the samples: the rows of the test lanes and the rows with sample lines are
 //! one set, and the judge credits each lane's run that prints its rows' sample lines.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -574,6 +575,8 @@ pub(super) fn lane_run(
         listed.extend(selection.iter().cloned());
     }
     listed.extend(ignored.iter().cloned());
+    let mut seen = HashSet::new();
+    listed.retain(|name| seen.insert(name.clone()));
     let rows: Vec<(Value, Vec<Text>)> = lane_rows(lane)
         .iter()
         .map(|row| {
