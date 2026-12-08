@@ -894,7 +894,7 @@ ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
 ASAN_BUILD_JOBS=2
 # Deadlines in minutes for each of the two sanitized build steps the
 # measurement holds, `build` and `build-net`, for each sanitized listing,
-# which builds nothing, and for the run; scripts/qualified-envelope.py
+# which builds nothing, and for the run; qualified-envelope
 # refuses the build's or the run's below its factor times the basis
 # verification/asan/measurement.json records: four times the 931 s of the
 # longer build step and ten times the run's 713 s, each rounded up to whole
@@ -957,9 +957,9 @@ asan() {
   # that step, `build_failover_seconds`, taken behind the two build steps ahead of it in one target directory. A
   # record without the figure gives the step none, and the lane stops here, ahead of its envelope and of any
   # build: no other step's minutes stand in for a build nobody measured.
-  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \
+  failover=$(bash scripts/tool.sh qualified-envelope minutes asan build-failover) \
     || fail "the sanitized build of failover_unit has no measured deadline; verification/asan/measurement.json needs build_failover_seconds"
-  envelope=$(python3 scripts/qualified-envelope.py asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
+  envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
     --archives "$NATIVE_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
@@ -1158,7 +1158,7 @@ litmus() {
 }
 
 # Deadlines in minutes for the guest's ready handshake and for its run;
-# scripts/qualified-envelope.py refuses either below its factor times the
+# qualified-envelope refuses either below its factor times the
 # basis verification/qemu/measurement.json records under the runner quota.
 QEMU_HANDSHAKE_MINUTES=5
 QEMU_RUN_MINUTES=15
@@ -1252,7 +1252,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     (cd "$overlay" && find usr | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0); } > "$initrd" \
     || fail "appending the test executable to the guest initrd failed"
   rm -rf "$overlay"
-  envelope=$(python3 scripts/qualified-envelope.py qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
+  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
     --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \

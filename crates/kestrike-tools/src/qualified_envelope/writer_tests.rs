@@ -1404,6 +1404,53 @@ const ENVELOPE: [&str; 10] = [
 const ENVELOPED_ASAN: [&str; 2] = ["sanitizer", "runtime"];
 const ENVELOPED_QEMU: [&str; 5] = ["artifact", "host", "inputs", "executable", "initrd"];
 
+#[test]
+fn the_verifier_credits_the_fields_the_writer_fills() {
+    let source = include_str!("../../../../scripts/verify-receipts.py");
+    let table = |name| {
+        let prefix = format!("\n{name} = {{");
+        let mut definitions = source.split(&prefix).skip(1);
+        let (body, _) = definitions.next().unwrap().split_once("\n}").unwrap();
+        assert!(definitions.next().is_none());
+        let fields = format!("{{{body}\n}}")
+            .replace('(', "[")
+            .replace(')', "]")
+            .replace(": None", ": null");
+        let trailing = regex::Regex::new(r",\s*}").unwrap();
+        json::parse_unique(&trailing.replace_all(&fields, "}")).unwrap()
+    };
+    let keys = |record: &Value| -> Vec<String> {
+        object(record, "field table")
+            .iter()
+            .map(|(k, _)| utf8(k).to_owned())
+            .collect()
+    };
+    let mut common = keys(&table("ENVELOPE"));
+    common.sort_unstable();
+    let mut expected = ENVELOPE;
+    expected.sort_unstable();
+    assert_eq!(common, expected);
+    let domains = table("ENVELOPED");
+    for (domain, fields) in [
+        ("asan", ENVELOPED_ASAN.as_slice()),
+        ("qemu", ENVELOPED_QEMU.as_slice()),
+    ] {
+        let mut found = keys(member(&domains, &[domain]));
+        found.sort_unstable();
+        let mut expected = fields.to_vec();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{domain}");
+    }
+    let artifact = list(member(&domains, &["qemu", "artifact"]), "artifact fields");
+    assert_eq!(
+        artifact
+            .iter()
+            .map(|v| utf8(text(v, "field")))
+            .collect::<Vec<_>>(),
+        super::super::records::ARTIFACT_FIELDS
+    );
+}
+
 fn sorted(value: &Value) -> String {
     json::text_sorted(value)
 }
