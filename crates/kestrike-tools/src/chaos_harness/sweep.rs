@@ -8,8 +8,7 @@
 //! made before it reads anything else.
 //!
 //! The harness's process ignores SIGXFSZ ahead of [`Sweep::run`], as the script's interpreter does,
-//! so a harness write that the soft file size limit blocks entirely yields `EFBIG` as a [`Fault`],
-//! and each campaign command starts with the signal ignored.
+//! so a harness write that the soft file size limit blocks entirely yields `EFBIG` as a [`Fault`].
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

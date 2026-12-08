@@ -139,7 +139,8 @@ impl<'a> Stopper<'a> {
     ///
     /// # Errors
     ///
-    /// `run` returns `cannot start <word>: <error>` for an empty `argv`, a capture file it cannot
+    /// `run` returns `cannot start <word>: <error>` for an empty `argv`, an ignored SIGCHLD, a
+    /// capture file it cannot
     /// create and a start that fails, and `cannot stop <word>: <error>` when `followed` returns an
     /// error. On a `followed` error other than `ECHILD`, `run` attempts SIGKILL on the group and
     /// then on `child`. If `child.kill()` succeeds, `run` calls `child.wait()`.
@@ -155,11 +156,6 @@ impl<'a> Stopper<'a> {
         if self.stopped() {
             return Ok(None);
         }
-        if self.deadline.is_none() {
-            let seconds = self.deadline_s.to_string().parse().ok();
-            let limit = seconds.map(Duration::from_secs);
-            self.deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
-        }
         let word = argv
             .get(1)
             .map_or_else(Text::new, |word| Text::from_os(word));
@@ -168,6 +164,16 @@ impl<'a> Stopper<'a> {
         let Some((program, arguments)) = argv.split_first() else {
             return Err(unstarted(io::ErrorKind::InvalidInput.into()));
         };
+        process::refuse_ignored_sigchld()
+            .map_err(|refusal| RunError::new(text!("cannot start ", word, ": ", refusal)))?;
+        if self.deadline.is_none() {
+            let limit = match self.deadline_s.to_string().parse() {
+                Ok(seconds) => Some(Duration::from_secs(seconds)),
+                Err(_) if self.deadline_s < Integer::from(0_u64) => Some(Duration::ZERO),
+                Err(_) => None,
+            };
+            self.deadline = limit.and_then(|limit| Instant::now().checked_add(limit));
+        }
         let stdout = create_log(out).map_err(unstarted)?;
         let stderr = create_log(err).map_err(unstarted)?;
         self.late();

@@ -127,9 +127,14 @@ fn a_capture_file_that_stands_and_a_program_that_cannot_start_are_refused_by_the
         "{refused}"
     );
     let (out, err) = (bench.path("none.out"), bench.path("none.err"));
+    let mut stopper = Stopper::new(&interrupt, &seconds(3600));
     let refused = stopper.run(&[], &Vec::new(), &bench.0.0, &out, &err);
     let words = refused.expect_err("no program and no word").to_string();
     assert!(words.starts_with("cannot start : "), "{words}");
+    assert!(
+        stopper.deadline.is_none(),
+        "an empty argument vector starts no deadline"
+    );
     assert!(
         !out.exists() && !err.exists(),
         "an empty argument vector makes no capture file"
@@ -238,9 +243,9 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         let signals = scope.spawn(|| {
             assert!(bench.ready(), "the stand-in's traps stand");
             let first = Instant::now();
-            for _ in 0..40 {
+            for _ in 0..400 {
                 interrupt.record(libc::SIGINT);
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(5));
             }
             first
         });
@@ -327,4 +332,11 @@ fn a_deadline_past_the_clocks_range_names_its_seconds_and_sets_no_timer() {
     let mut stopper = Stopper::new(&interrupt, &wide);
     assert_eq!(bench.run(&mut stopper, "listing"), Ok(Some(0)));
     assert!(!stopper.late() && stopper.deadline.is_none());
+    let under = Integer::from_digits(true, "5").expect("-5");
+    let mut stopper = Stopper::new(&interrupt, &under);
+    assert_eq!(bench.run(&mut stopper, "sweep"), Ok(None));
+    assert!(
+        stopper.deadline_fired(),
+        "a deadline under zero has passed at the first command"
+    );
 }
