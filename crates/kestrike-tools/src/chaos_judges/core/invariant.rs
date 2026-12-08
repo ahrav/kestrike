@@ -153,8 +153,8 @@ fn reproduced(run: &Object, lines: &[&Value], findings: &[Value]) -> Vec<Text> {
                 && whole(member(line, "seed")) == Some(seed)
                 && string(member(line, "key")) == Some(&key)
         };
-        let listed = by_run.get(&(profile, number));
-        if overridden && listed.is_some_and(|lines| lines.iter().any(confirms)) {
+        let listed = || by_run.get(&(profile, number));
+        if overridden && listed().is_some_and(|lines| lines.iter().any(confirms)) {
             found.extend(string(member(finding, "id")).cloned());
         }
     }
