@@ -280,6 +280,7 @@ pub(crate) fn malformed(error: &Error) -> String {
     };
     match error {
         Error::Os(error) => format!("the judgment cannot read an input: {error}"),
+        Error::Loop(text) => format!("the judgment cannot read an input: {text}"),
         Error::Key(key) => format!("malformed evidence: KeyError({key})"),
         Error::Type(text) => shown("TypeError", text),
         Error::Value(text) => shown("ValueError", text),

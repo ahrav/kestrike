@@ -29,8 +29,8 @@
 //! (`suspects.jsonl`, `confirm.err` and a profile's manifest) and take every other input as a value;
 //! each child a judgment needs, it asks of its caller.
 //!
-//! [`Run`] runs the checked plants: the run's worktrees, the proof reruns in the proof's worktree with
-//! the head's staged helper as their judge, the planted commits, the archives, the sweeps and the
+//! [`Run`] runs the checked plants: the run's worktrees, the proof reruns in the proof's worktree, the
+//! planted commits, the archives, the sweeps and the
 //! children a judgment asks for. [`publish`] makes the score's directory where it is absent and writes
 //! the score's bytes through a staging file, [`publish_with`] writes another tool's file through a
 //! staging file in an existing directory, [`publish_staged`] a file with the staging name's suffix, its
@@ -85,7 +85,7 @@ pub use publish::{
 };
 pub use record::{FIELDS, Plant, RECORD_BOUND};
 pub(crate) use removal::remove;
-pub use rerun::{HelperVerdict, Rerun, judge_rerun};
+pub use rerun::{Rerun, judge_rerun};
 pub(crate) use run::progress;
 pub(crate) use run::said;
 pub(crate) use run::stands;

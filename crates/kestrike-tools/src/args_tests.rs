@@ -1092,6 +1092,31 @@ fn a_positional_row_of_two_names_is_refused() {
 }
 
 #[test]
+fn the_destination_names_the_missing_or_unknown_word() {
+    use crate::args::{Commands, Word};
+    let words = [Word {
+        word: "run",
+        reader: Reader::new("t run", "usage: t run", "help", Prefixes::Select, &[HELP]),
+    }];
+    let parser = Commands::with_destination("t", "usage: t", "help", &words, "action");
+    for (argv, why) in [
+        (vec![], "the following arguments are required: action"),
+        (
+            vec!["bad".into()],
+            "argument action: invalid choice: 'bad' (choose from 'run')",
+        ),
+    ] {
+        assert_eq!(
+            parser.parse(&argv),
+            Parsed::Refused {
+                code: 2,
+                text: format!("usage: t\nt: error: {why}\n")
+            }
+        );
+    }
+}
+
+#[test]
 #[should_panic(expected = "the table holds at most one positional row")]
 fn a_second_positional_row_is_refused() {
     table(&[
