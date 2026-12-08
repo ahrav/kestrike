@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::super::DISPATCH;
 use super::super::case_tests::{array, fields, object, text};
-use super::super::recorded_tests::{control, rows};
+use super::super::recorded_tests::{blobs, control, rows};
 use super::*;
 use crate::paths::tests::Scratch;
 
@@ -12,13 +12,60 @@ const DOCUMENT: &str = include_str!("keyops_recorded.json");
 #[test]
 fn recorded_cases_keep_all_fields_input_digests_and_argv() {
     control(DOCUMENT, FAMILY_NAME, 72);
+    assert!(pinned_provenance(DOCUMENT));
+    let wrong = DOCUMENT.replacen(
+        "8747df080ea10438b2836b802fe1524cc37038d0",
+        "0747df080ea10438b2836b802fe1524cc37038d0",
+        1,
+    );
+    assert!(!pinned_provenance(&wrong));
+}
+
+fn pinned_provenance(document: &str) -> bool {
+    let doc = crate::json::parse_unique(document).unwrap();
+    let header = object(object(&doc).get("recorded").unwrap());
+    let pins = [
+        ("commit", "7592e8ab22ec6810fe3fce64e2ad1d23224842c1"),
+        ("blob", "8747df080ea10438b2836b802fe1524cc37038d0"),
+        ("python", "3.9.25"),
+        ("command", "LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\""),
+    ];
+    if !pins
+        .into_iter()
+        .all(|(field, id)| header.get(field).is_some_and(|value| text(value) == id))
+    {
+        return false;
+    }
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    blobs(document).unwrap().into_iter().all(|(path, id)| {
+        if path == "quint/keyops_check.py" {
+            id == RECORDED_MODULE_BLOB
+        } else {
+            let bytes = fs::read(top.join(path)).unwrap();
+            id == crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes)
+        }
+    })
 }
 
 #[test]
 fn input_probes_keep_grouped_recipes_settings_and_mutation_refusals() {
     let source = Scratch::new("keyops-inputs");
     let probes = rows(DOCUMENT, "input_probes").unwrap();
-    assert_eq!(probes.len(), 8);
+    assert!(
+        probes
+            .iter()
+            .map(|row| text(object(row).get("label").unwrap()))
+            .eq([
+                "unknown setting",
+                "typecheck setting",
+                "replay setting",
+                "no recipe",
+                "group repeated actions",
+                "absent mutation target",
+                "unique mutation target",
+                "repeated mutation target",
+            ])
+    );
     for row in &probes {
         let row = object(row);
         let label = text(row.get("label").unwrap());
@@ -71,7 +118,12 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
 
     let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let probes = rows(DOCUMENT, "trace_probes").unwrap();
-    assert_eq!(probes.len(), 6);
+    assert!(
+        probes
+            .iter()
+            .map(|row| text(object(row).get("defect").unwrap()))
+            .eq(["clean", "missing", "extra", "short", "recipe", "digest",])
+    );
     for probe in &probes {
         let row = object(probe);
         let defect = text(row.get("defect").unwrap());

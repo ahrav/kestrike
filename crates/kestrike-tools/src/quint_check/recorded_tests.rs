@@ -295,14 +295,38 @@ fn tree() -> std::path::PathBuf {
     top().join("quint")
 }
 
+fn source_blob(top: &Path, path: &str) -> Result<String, String> {
+    match fs::read(top.join(path)) {
+        Ok(bytes) => Ok(blob_id::<sha1::Sha1>(&bytes)),
+        Err(error)
+            if path == "quint/keyops_check.py" && error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(super::keyops::RECORDED_MODULE_BLOB.into())
+        }
+        Err(error) => Err(format!("{path}: {error}")),
+    }
+}
+
+#[test]
+fn keyops_checks_the_frozen_module_identity_after_the_script_leaves() {
+    let top = Scratch::new("keyops-frozen-module");
+    let path = "quint/keyops_check.py";
+    assert_eq!(
+        source_blob(&top.0, path).unwrap(),
+        super::keyops::RECORDED_MODULE_BLOB
+    );
+    fs::create_dir(top.0.join("quint")).unwrap();
+    fs::write(top.0.join(path), b"changed source").unwrap();
+    assert_ne!(
+        source_blob(&top.0, path).unwrap(),
+        super::keyops::RECORDED_MODULE_BLOB
+    );
+}
+
 /// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs.
-/// Before reading either file, `model_matches` checks that `pairs` names exactly
+/// Before reading either blob, `model_matches` checks that `pairs` names exactly
 /// `quint/<name>.qnt` and `quint/<name>_check.py`.
-fn model_matches(
-    pairs: &[(String, String)],
-    name: &str,
-    read: impl Fn(&str) -> Result<Vec<u8>, String>,
-) -> Result<bool, String> {
+fn model_matches(pairs: &[(String, String)], name: &str, top: &Path) -> Result<bool, String> {
     let model_path = format!("quint/{name}.qnt");
     let module_path = format!("quint/{name}_check.py");
     let named = |wanted: &String| pairs.iter().any(|(path, _)| path == wanted);
@@ -311,7 +335,7 @@ fn model_matches(
     }
     let mut same = false;
     for (path, id) in pairs {
-        let found = blob_id::<sha1::Sha1>(&read(path)?);
+        let found = source_blob(top, path)?;
         if *path == model_path {
             same = found == *id;
         } else if found != *id {
@@ -336,7 +360,7 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
     let cases = rows(document, "cases")?;
     let inputs = rows(document, "inputs")?;
-    let same = model_matches(&blobs(document)?, name, read)?;
+    let same = model_matches(&blobs(document)?, name, top)?;
     let model = format!("{name}.qnt");
     let model_path = format!("quint/{model}");
     let reads = entry.module.witness_model.is_some();
@@ -640,7 +664,7 @@ fn controlled(
                 let wanted = if refusal.starts_with(&module) {
                     let pairs = blobs(&changed).unwrap();
                     let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
-                    let found = blob_id::<sha1::Sha1>(&fs::read(top.join(&module)).unwrap());
+                    let found = source_blob(&top, &module).unwrap();
                     format!("{module} is blob {found}, recorded {id}")
                 } else {
                     refusal.clone()

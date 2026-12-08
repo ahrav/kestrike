@@ -12,6 +12,8 @@ mod tests;
 
 const FAMILY_NAME: &str = "keyops";
 const MODEL: &str = "keyops.qnt";
+#[cfg(test)]
+pub(super) const RECORDED_MODULE_BLOB: &str = "af881482c7dc6110d238c06469f39a79ceaf4c50";
 const CONSTANTS: [(&str, &str); 2] = [("BOUND", "16"), ("UNITS", "3")];
 const TWO: &[(&str, &str)] = &[("UNITS", "2")];
 const SHORT: &[(&str, &str)] = &[("BOUND", "12")];
