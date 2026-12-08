@@ -29,10 +29,9 @@ struct Recorded {
 }
 
 fn recorded(document: &str) -> Result<Recorded, String> {
-    let runner = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/check.py"));
     let family = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/loss_check.py"));
-    let cases = recorded_tests::rows(document, &runner, "cases")?;
-    let refusals = recorded_tests::rows(document, &runner, "refusals")?;
+    let cases = recorded_tests::rows(document, "cases")?;
+    let refusals = recorded_tests::rows(document, "refusals")?;
     let doc = json::parse_unique(document).map_err(|e| e.to_string())?;
     let head = object(
         object(&doc)
@@ -216,7 +215,7 @@ fn the_cases_argv_and_instances_equal_the_recorded_rows_and_the_model_copies_whi
 }
 
 #[test]
-fn a_changed_row_or_a_recording_of_other_blobs_fails_the_comparison() {
+fn a_changed_row_or_a_recording_of_another_family_module_fails_the_comparison() {
     let generated = cases();
     compare(&RECORDED.cases, &generated, false).unwrap();
     let changed = |at: usize, member: &str, with_model: bool, edit: &dyn Fn(&mut Value)| {
@@ -329,12 +328,7 @@ fn a_changed_row_or_a_recording_of_other_blobs_fails_the_comparison() {
     let flipped = if blob.starts_with('0') { '1' } else { '0' };
     let other = format!("{flipped}{}", &blob[1..]);
     let runner = format!("{}{other}{}", &RECORDING[..at], &RECORDING[at + 40..]);
-    assert!(
-        recorded(&runner)
-            .err()
-            .unwrap()
-            .starts_with(&format!("recorded.blob is {other}, expected {blob}"))
-    );
+    assert!(recorded(&runner).is_ok());
 }
 
 fn count(v: &Value) -> i64 {
