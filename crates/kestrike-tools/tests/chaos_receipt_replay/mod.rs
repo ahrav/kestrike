@@ -25,9 +25,9 @@ pub use crate::pre_push_checks::push::{BINARY, Run, Tool, executable, finished, 
 use crate::process_support::{Pinned, records};
 pub use watch::Watch;
 
-const PYTHON: &str = "#!/bin/sh\n\
-if [ \"$1\" != -I ] || [ \"$2\" != -B ]; then exit 9; fi\n\
-shift 2\n\
+const STARTER: &str = "#!/bin/sh\n\
+if [ \"$1\" != . ]; then exit 9; fi\n\
+shift\n\
 exec /bin/sh \"$@\"\n";
 
 pub const COPY: &str = "here=$(/bin/pwd -P)\n\
@@ -133,7 +133,7 @@ impl Tree {
             tmp,
             bin,
         };
-        tree.python(PYTHON);
+        tree.starter(STARTER);
         tree.write(
             "chaos/ledger.json",
             r#"{"invariants": [{"id": "row-a", "judge": "chaos/judges/judge.sh row-a"}]}"#,
@@ -158,8 +158,8 @@ impl Tree {
             .into_owned()
     }
 
-    pub fn python(&self, text: &str) {
-        executable(&self.bin.join("python3"), text);
+    pub fn starter(&self, text: &str) {
+        executable(&self.bin.join("starter"), text);
     }
 
     pub fn write(&self, name: &str, text: &str) {
@@ -174,6 +174,7 @@ impl Tree {
         path.push(":/usr/bin:/bin");
         let mut command = Command::new(BINARY);
         command
+            .arg0(self.bin.join("starter"))
             .arg(&self.bin)
             .arg("chaos-receipt-replay")
             .current_dir(&self.root)

@@ -7,6 +7,7 @@ use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::scenarios::judge_words;
+use crate::chaos_contract::tools::library;
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, digests, get, inside, is_string, names, one_of, text,
 };
@@ -322,6 +323,16 @@ impl Checker {
         }
         for kind in ["judge", "harness"] {
             for (path, digest) in as_dict(get(receipt, kind)).iter() {
+                if let Some(library) = library(path) {
+                    let built = crate::judges::digest(library).map(Text::from);
+                    if !equal(&built.map_or(Value::Null, Value::String), digest) {
+                        return Ok(Some(text!(
+                            path,
+                            " differs from the build that produced it"
+                        )));
+                    }
+                    continue;
+                }
                 let differs = if inside(&Value::String(path.clone())) {
                     let (Some(root), Some(name)) = (self.root.as_ref(), path.to_os()) else {
                         return Err(Refusal::failed(Text::from(

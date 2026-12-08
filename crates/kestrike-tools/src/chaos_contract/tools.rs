@@ -1,0 +1,49 @@
+//! Receipts of these chaos tools name the build digest of a library directory under
+//! `crates/kestrike-tools/src/`.
+
+use sha2::{Digest as _, Sha256};
+
+use crate::json::Text;
+use crate::python::hex;
+use crate::tools;
+
+/// The package's directory below the repository's top; a build digest's paths are relative to it.
+pub const PACKAGE: &str = "crates/kestrike-tools";
+
+const LIBRARIES: [(&str, &str); 8] = [
+    (tools::chaos_judge_figure::NAME, "chaos_judges"),
+    (tools::chaos_judge_invariant::NAME, "chaos_judges"),
+    (tools::chaos_judge_ordering_validity::NAME, "chaos_judges"),
+    (tools::chaos_judge_reach::NAME, "chaos_judges"),
+    (tools::chaos_judge_reach_validity::NAME, "chaos_judges"),
+    (tools::chaos_judge_validity::NAME, "chaos_judges"),
+    (tools::chaos_reach_probe::NAME, "chaos_harness"),
+    (tools::chaos_run_scenario::NAME, "chaos_harness"),
+];
+
+/// `library` gives the directory under `src/` whose build digest a receipt names for `tool`, or `None`
+/// for a name outside the chaos tools.
+pub fn library(tool: &Text) -> Option<&'static str> {
+    LIBRARIES
+        .iter()
+        .find(|(name, _)| tool.as_bytes() == name.as_bytes())
+        .map(|(_, library)| *library)
+}
+
+/// `directory` is the library's directory as a path below the repository's top, with a trailing
+/// slash, as `frozen_paths` names a directory.
+pub fn directory(library: &str) -> Text {
+    Text::from(format!("{PACKAGE}/src/{library}/"))
+}
+
+/// `digest_of` computes the build digest of `library` over the bytes `bytes` reads for each of its
+/// hashed paths, relative to the package, in the order `judges::files` gives them; `None` where a
+/// read gives none.
+pub fn digest_of(library: &str, mut bytes: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<String> {
+    let mut lines = String::new();
+    for path in crate::judges::files(library)? {
+        let data = bytes(&format!("{PACKAGE}/{path}"))?;
+        lines.push_str(&format!("{}  {path}\n", hex(&Sha256::digest(&data))));
+    }
+    Some(hex(&Sha256::digest(lines.as_bytes())))
+}

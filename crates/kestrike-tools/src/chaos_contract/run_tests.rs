@@ -340,6 +340,11 @@ fn stale_gives_each_reason_in_its_order() {
     let mut outside = Object::new();
     outside.insert(Text::from("k.py"), digest(b"k.py"));
     outside.insert(Text::from("../a\0b"), digest(b""));
+    let mut built = Object::new();
+    let harness = crate::judges::digest("chaos_harness").expect("the build hashes the harness");
+    built.insert(Text::from("chaos-run-scenario"), string(harness));
+    let mut rebuilt = built.clone();
+    rebuilt.insert(Text::from("chaos-run-scenario"), digest(b"h.py"));
     let cases = [
         (
             with(fresh.clone(), "scenario", string("t")),
@@ -366,6 +371,14 @@ fn stale_gives_each_reason_in_its_order() {
             Some("../a\0b differs from the file that produced it"),
         ),
         (with(fresh.clone(), "judge", Value::Object(wider)), None),
+        (
+            with(fresh.clone(), "harness", Value::Object(built.clone())),
+            None,
+        ),
+        (
+            with(fresh.clone(), "harness", Value::Object(rebuilt)),
+            Some("chaos-run-scenario differs from the build that produced it"),
+        ),
         (fresh, None),
     ];
     for (receipt, expected) in cases {

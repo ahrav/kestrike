@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::project::yaml_list;
 use crate::chaos_contract::reads::{Refusal, git, load, memory, parsed};
+use crate::chaos_contract::tools::{PACKAGE, digest_of, library};
 use crate::chaos_contract::values::{as_dict, as_list, get, inside, row_id, rows_by_id, under};
 use crate::chaos_judges::core::row_digest;
 use crate::environ::Environ;
@@ -417,13 +418,25 @@ impl Checker {
             for (stem, receipt) in run.receipts.iter() {
                 for kind in ["judge", "harness"] {
                     for (path, digest) in as_dict(get(receipt, kind)).iter() {
-                        let Some(frozen) = blobs.get(path) else {
+                        let built = library(path);
+                        let frozen = blobs.get(path);
+                        if built.is_none() && frozen.is_none() {
                             unfrozen.insert((path.clone(), kind));
                             continue;
-                        };
-                        let known = match digests.get(path) {
-                            Some(known) => known.clone(),
-                            None => {
+                        }
+                        let known = match (digests.get(path), built, frozen) {
+                            (Some(known), _, _) => known.clone(),
+                            (None, Some(library), _) => {
+                                let Some(known) = frozen_build(environ, root, &blobs, library)?
+                                else {
+                                    unfrozen.insert((path.clone(), kind));
+                                    continue;
+                                };
+                                digests.insert(path.clone(), known.clone());
+                                known
+                            }
+                            (None, None, None) => continue,
+                            (None, None, Some(frozen)) => {
                                 let id = os(&frozen.id)?;
                                 let words =
                                     [OsStr::new("cat-file"), OsStr::new("blob"), id.as_os_str()];
@@ -465,6 +478,33 @@ impl Checker {
         }
         Ok(())
     }
+}
+
+/// `frozen_build` computes the build digest of `library` from the freeze's blobs of its hashed files,
+/// and gives `None` where the freeze holds no blob of one of those files.
+fn frozen_build(
+    environ: &Environ,
+    root: &Path,
+    blobs: &BTreeMap<Text, Listed>,
+    library: &str,
+) -> Result<Option<Value>, Refusal> {
+    let mut read = BTreeMap::new();
+    for path in crate::judges::files(library).unwrap_or_default() {
+        let named = Text::from(format!("{PACKAGE}/{path}"));
+        let Some(frozen) = blobs.get(&named) else {
+            return Ok(None);
+        };
+        let id = os(&frozen.id)?;
+        let words = [OsStr::new("cat-file"), OsStr::new("blob"), id.as_os_str()];
+        match git(environ, root, &words)? {
+            Ok(data) => read.insert(named.to_string(), data),
+            Err(_) => return Ok(Some(Value::Null)),
+        };
+    }
+    let built = digest_of(library, |path| read.remove(path));
+    Ok(Some(built.map_or(Value::Null, |built| {
+        Value::String(Text::from(built))
+    })))
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
 include!(concat!(env!("OUT_DIR"), "/judges.rs"));
 
 /// The judges' names, in ascending order of their bytes.
-pub const NAMES: [&str; 9] = {
+pub const NAMES: [&str; 10] = {
     let mut names = [""; JUDGES.len()];
     let mut at = 0;
     while at < names.len() {

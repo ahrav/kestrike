@@ -14,6 +14,7 @@ pub mod scenarios;
 pub mod status;
 #[cfg(test)]
 mod support_tests;
+pub mod tools;
 pub mod values;
 
 pub use checker::{Arguments, Checker};

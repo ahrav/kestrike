@@ -165,6 +165,8 @@ pub enum ParseError {
     Repeated(Text),
     /// The document nests past [`NESTING`] or past the reader's own limit.
     Deep,
+    /// The reader failed to reserve memory; `Display` writes an empty string.
+    Memory(json::Unfit),
 }
 
 impl ParseError {
@@ -173,6 +175,7 @@ impl ParseError {
             Self::Unicode(_) => "UnicodeDecodeError",
             Self::Syntax(_) => "JSONDecodeError",
             Self::Repeated(_) | Self::Digits(_) | Self::Deep => "ValueError",
+            Self::Memory(_) => "MemoryError",
         }
     }
 }
@@ -188,6 +191,7 @@ impl std::fmt::Display for ParseError {
                 write!(f, "the member {} stands twice in one object", shown.repr())
             }
             Self::Deep => f.write_str("the document nests deeper than the parser reads"),
+            Self::Memory(_) => Ok(()),
         }
     }
 }
@@ -203,10 +207,12 @@ impl std::error::Error for ParseError {}
 /// error, an integer past [`json::MAX_INTEGER_DIGITS`] digits, nesting past its own limit, or a member
 /// named twice in an object that has closed, in the order it meets them. The bound [`NESTING`] is
 /// checked last, on a document the reader took whole.
+/// A failed memory reservation of the reader is [`ParseError::Memory`].
 pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
     let text =
         std::str::from_utf8(data).map_err(|error| ParseError::Unicode(error.valid_up_to()))?;
-    let value = json::parse_unique(text).map_err(|error| match error {
+    let read = json::try_parse_unique(text).map_err(ParseError::Memory)?;
+    let value = read.map_err(|error| match error {
         UniqueError::Syntax(error) if error.reason() == json::DEPTH_REASON => ParseError::Deep,
         UniqueError::Syntax(error) if error.reason() == json::DIGITS_REASON => {
             ParseError::Digits(error)

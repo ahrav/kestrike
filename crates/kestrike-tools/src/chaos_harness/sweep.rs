@@ -18,7 +18,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::chaos_judges::core::values::{member, object};
-use crate::chaos_judges::core::{distinct, finite, parse, row_digest, without_wall_clock};
+use crate::chaos_judges::core::{distinct, finite, row_digest, without_wall_clock};
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::host_stop_controller::os_error_class;
@@ -28,7 +28,8 @@ use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
 use super::files::{
-    RunError, absent, create_new, hashed, open_regular, read_json, sha256, text_of, write_new,
+    RunError, absent, create_new, hashed, open_regular, parsed, read_json, sha256, text_of,
+    write_new,
 };
 use super::listing::{Line, parse_listing};
 use super::settings::Settings;
@@ -171,10 +172,10 @@ pub fn stage(source: &Path, target: &Path, digest: &str) -> Result<(), Fault> {
 }
 
 /// `copy_line` returns one complete line of `suspects.jsonl` with wall-clock members removed and
-/// sorted member names. If [`parse`] refuses the input, `copy_line` returns the input bytes followed
+/// sorted member names. If [`parsed`] refuses the input, `copy_line` returns the input bytes followed
 /// by a line feed.
 pub fn copy_line(line: &[u8]) -> Vec<u8> {
-    let mut copy = match parse(line) {
+    let mut copy = match parsed(line) {
         Ok(value) => json::line_sorted(&without_wall_clock(&value)).into_bytes(),
         Err(_) => line.to_vec(),
     };

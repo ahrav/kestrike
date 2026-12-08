@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::run::{Reading, Run};
+use crate::chaos_contract::tools::{directory, library};
 use crate::chaos_contract::values::{Rows, as_dict, as_list, get, is_string, row_id, text, under};
 use crate::json::{Integer, Object, Text, Value};
 use crate::python::{equal, repr_3_9, str_3_9, str_of};
@@ -62,7 +63,8 @@ impl Checker {
                 named.sort();
                 named.dedup();
                 for path in named {
-                    if !under(&path, &self.frozen) {
+                    let held = library(&path).map_or_else(|| path.clone(), directory);
+                    if !under(&held, &self.frozen) {
                         let detail = text!(
                             "a receipt names this file as its ",
                             kind,

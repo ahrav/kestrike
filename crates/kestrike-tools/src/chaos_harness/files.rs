@@ -1,6 +1,7 @@
 //! The harness opens each record it reads once, without following a link at the last name and
 //! without blocking, and checks the opened file's kind. It creates each file it writes exclusively.
 
+use std::alloc::{Layout, handle_alloc_error};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -11,7 +12,7 @@ use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
-use crate::chaos_judges::core::{ReadError, parse, read_regular};
+use crate::chaos_judges::core::{ParseError, ReadError, parse, read_regular};
 use crate::chaos_replay::opened_at;
 use crate::fixtures::close;
 use crate::json::{Text, Value};
@@ -108,6 +109,18 @@ pub fn open_regular(
 
 /// # Errors
 ///
+/// `parsed` returns [`parse`]'s result unless the reader fails to reserve memory. On reservation
+/// failure, `parsed` calls the allocation error handler.
+pub fn parsed(data: &[u8]) -> Result<Value, ParseError> {
+    match parse(data) {
+        Err(ParseError::Memory(unfit)) => {
+            let layout = Layout::from_size_align(unfit.bytes(), 1).unwrap_or(Layout::new::<u8>());
+            handle_alloc_error(layout)
+        }
+        parsed => parsed,
+    }
+}
+
 /// `read_bounded` refuses an absent, linked, special or unreadable file and one of more than
 /// `bound` bytes.
 pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, RunError> {
@@ -126,7 +139,7 @@ pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, RunError> {
 /// The errors of [`read_bounded`], and `cannot read <path>: <class>: <words>` with the first 200
 /// code points of the parse error's words.
 pub fn read_json(path: &Path, bound: u64) -> Result<Value, RunError> {
-    parse(&read_bounded(path, bound)?).map_err(|error| {
+    parsed(&read_bounded(path, bound)?).map_err(|error| {
         let words: String = error.to_string().chars().take(200).collect();
         RunError(text!(
             "cannot read ",

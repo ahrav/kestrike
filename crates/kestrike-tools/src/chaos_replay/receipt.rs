@@ -116,6 +116,7 @@ pub(super) struct Judging<'a> {
     pub(super) interrupt: &'a Interrupt,
     pub(super) limit: Duration,
     pub(super) ledger: &'a Ledger,
+    pub(super) program: &'a Path,
 }
 
 #[cfg(test)]
@@ -387,17 +388,17 @@ pub(super) fn replay(
         return Err(text!("a ", python::type_name(judge), " serves as a judge").into());
     };
     let words = judge.split();
-    let [file, word] = words.as_slice() else {
+    let [tool, word] = words.as_slice() else {
         return Err(text!("the judge ", judge.repr(), " is not two words").into());
     };
     judging.top.stands().map_err(Failed::Scratch)?;
     judging
         .top
         .below(receipt.parent().unwrap_or(Path::new("")))?;
+    let here = Text::from(".");
     let words = [
-        &Text::from("-I"),
-        &Text::from("-B"),
-        file,
+        &here,
+        tool,
         word,
         &Text::from("--evidence"),
         &evidence,
@@ -412,7 +413,7 @@ pub(super) fn replay(
         })
         .collect::<Result<Vec<_>, Text>>()?;
     judging.interrupt.check().map_err(Failed::Interrupted)?;
-    let output = started(judging, &arguments)?;
+    let output = started(judging, judging.program, &arguments)?;
     let code = python::returncode(output.status);
     let stdout = decoded(output.stdout, "standard output")?;
     let stderr = decoded(output.stderr, "standard error")?;
@@ -481,17 +482,26 @@ pub(super) fn replay(
     Ok(lines)
 }
 
-pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<Output, Failed> {
+pub(super) fn started(
+    judging: &Judging<'_>,
+    program: &Path,
+    arguments: &[OsString],
+) -> Result<Output, Failed> {
     #[cfg(test)]
     LIMITS.with_borrow_mut(|limits| limits.push(judging.limit));
     let null = File::options()
         .read(true)
         .write(true)
         .open("/dev/null")
-        .map_err(|error| text!("python3 cannot be started: /dev/null: ", error.to_string()))?;
+        .map_err(|error| {
+            text!(
+                "the judge cannot be started: /dev/null: ",
+                error.to_string()
+            )
+        })?;
     environ::check(judging.environ)
-        .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
-    let mut command = Command::new("python3");
+        .map_err(|error| text!("the judge cannot be started: ", error.to_string()))?;
+    let mut command = Command::new(program);
     command
         .args(arguments)
         .env_clear()
@@ -500,7 +510,7 @@ pub(super) fn started(judging: &Judging<'_>, arguments: &[OsString]) -> Result<O
         .stderr(Stdio::piped());
     environ::give(&mut command, judging.environ);
     let child = spawned_in(command, &judging.top.held.borrow())
-        .map_err(|error| text!("python3 cannot be started: ", error.to_string()))?;
+        .map_err(|error| text!("the judge cannot be started: ", error.to_string()))?;
     match process::captured_within(child, judging.limit, judging.interrupt) {
         Err(stop) => Err(Failed::Interrupted(stop)),
         Ok(Err(error)) => {

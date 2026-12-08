@@ -90,8 +90,9 @@ fn write_lists() -> Result<(), String> {
 }
 
 /// The judges in ascending order of their names' bytes, which is the order of `OUT_DIR/judges.rs`.
-const JUDGES: [&str; 9] = [
+const JUDGES: [&str; 10] = [
     "acceptance",
+    "chaos_harness",
     "chaos_judges",
     "hardware_lane",
     "hit_gate",

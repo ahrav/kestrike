@@ -11,6 +11,7 @@ use regex::Regex;
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::reads::Refusal;
+use crate::chaos_contract::tools::library;
 use crate::chaos_contract::values::{
     Parameters, Table, as_dict, as_list, get, inside, is_string, names, number, one_of, row_id,
     text,
@@ -50,13 +51,14 @@ impl Checker {
             );
             return Ok(());
         };
-        if !inside(&Value::String(script.clone())) {
+        let tool = library(script).is_some();
+        if !tool && !inside(&Value::String(script.clone())) {
             let detail = text!(
                 script.repr(),
                 " must be a path inside the repository with no `..`"
             );
             self.add(row, "bad-judge-path", detail);
-        } else if given(&self.args.root).is_some() {
+        } else if !tool && given(&self.args.root).is_some() {
             let path = self
                 .root
                 .as_ref()

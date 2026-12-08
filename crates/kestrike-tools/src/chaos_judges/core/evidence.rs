@@ -69,6 +69,9 @@ fn refused(name: &str, error: &ReadError) -> Verdict {
 }
 
 fn unparsed(name: &str, error: &ParseError) -> Verdict {
+    if let ParseError::Memory(_) = error {
+        return fault("MemoryError: ");
+    }
     unreadable(name, error.class(), &Text::from(error.to_string()))
 }
 

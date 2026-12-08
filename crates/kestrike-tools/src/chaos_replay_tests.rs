@@ -34,7 +34,7 @@ const PYTHON: &str = r#"#!/bin/sh
   printf 'mode %s\n' "$(/usr/bin/stat -c %a "$PWD")"
   printf 'group %s\n' "$(/usr/bin/cut -d ' ' -f 5 /proc/$$/stat)"
 } >> "$REPLAY_LOG"
-shift 2
+shift
 exec /bin/sh "$@"
 "#;
 
@@ -121,6 +121,7 @@ impl Tree {
             &self.under(),
             &self.environ(),
             interrupt,
+            Path::new("python3"),
             limit,
         )
         .map(|lines| lines.iter().map(ToString::to_string).collect())
@@ -565,6 +566,7 @@ fn the_judge_starts_with_its_isolating_options_in_the_scratch_tree_on_the_null_d
         &tree.under(),
         &environ,
         &Interrupt::new(),
+        Path::new("python3"),
         JUDGE_WAIT,
     );
     assert_eq!(lines, Ok(Vec::new()));
@@ -578,7 +580,7 @@ fn the_judge_starts_with_its_isolating_options_in_the_scratch_tree_on_the_null_d
     assert_eq!(
         field("argv "),
         format!(
-            "<-I> <-B> <chaos/judge.sh> <{ROW}> <--evidence> <chaos/runs/{RUN}> <--receipt> <chaos/receipts/{RUN}/{ROW}.json>"
+            "<.> <chaos/judge.sh> <{ROW}> <--evidence> <chaos/runs/{RUN}> <--receipt> <chaos/receipts/{RUN}/{ROW}.json>"
         )
     );
     assert_eq!(field("stdin "), "/dev/null");
@@ -645,7 +647,7 @@ fn a_judge_file_or_run_id_outside_the_copy_and_a_judge_word_that_starts_with_a_h
     );
     assert!(
         tree.log().contains(&format!(
-            "<-I> <-B> <{}> <{ROW}> <--evidence> <chaos/runs/../../x>",
+            "<.> <{}> <{ROW}> <--evidence> <chaos/runs/../../x>",
             outside.display()
         )),
         "{}",
@@ -656,7 +658,7 @@ fn a_judge_file_or_run_id_outside_the_copy_and_a_judge_word_that_starts_with_a_h
     tree.ledger(&format!(r#"{{"id": "{ROW}", "judge": "-c {ROW}"}}"#));
     let _ = lines_of(&tree);
     assert!(
-        tree.log().contains(&format!("argv <-I> <-B> <-c> <{ROW}>")),
+        tree.log().contains(&format!("argv <.> <-c> <{ROW}>")),
         "{}",
         tree.log()
     );
@@ -670,7 +672,7 @@ fn a_python3_that_cannot_be_started_makes_the_receipt_unreplayable() {
     assert_eq!(
         lines_of(&tree),
         [path_of(
-            " cannot be replayed: python3 cannot be started: No such file or directory (os error 2)"
+            " cannot be replayed: the judge cannot be started: No such file or directory (os error 2)"
         )]
     );
 }
@@ -704,7 +706,7 @@ fn a_python3_without_an_interpreter_line_makes_the_receipt_unreplayable_and_no_s
             assert_eq!(
                 lines,
                 [path_of(
-                    " cannot be replayed: python3 cannot be started: Exec format error (os error 8)"
+                    " cannot be replayed: the judge cannot be started: Exec format error (os error 8)"
                 )]
             );
         }
@@ -742,8 +744,9 @@ fn a_relative_entry_of_the_judge_s_path_is_read_against_the_held_top() {
             interrupt: &interrupt,
             limit: JUDGE_WAIT,
             ledger: &ledger,
+            program: Path::new("python3"),
         };
-        let started = receipt::started(&judging, &[]).map_err(in_words);
+        let started = receipt::started(&judging, Path::new("python3"), &[]).map_err(in_words);
         let arm = format!("replaced {replaced}, in the held top {in_held}");
         if in_held {
             let output = started.unwrap_or_else(|error| panic!("{arm}: {error}"));
@@ -759,7 +762,7 @@ fn a_relative_entry_of_the_judge_s_path_is_read_against_the_held_top() {
             assert_eq!(
                 started.map(|output| output.status),
                 Err(
-                    "refused: python3 cannot be started: No such file or directory (os error 2)"
+                    "refused: the judge cannot be started: No such file or directory (os error 2)"
                         .to_owned()
                 ),
                 "{arm}"
@@ -1154,6 +1157,7 @@ fn the_replay_hands_each_judge_the_harness_wait() {
         &tree.under(),
         &tree.environ(),
         &Interrupt::new(),
+        Path::new("python3"),
     );
     assert_eq!(lines, Ok(Vec::new()));
     assert_eq!(LIMITS.with_borrow(Clone::clone), [JUDGE_WAIT]);
@@ -1305,7 +1309,13 @@ fn every_return_removes_the_scratch_tree_that_stood_while_the_judge_ran() {
 fn a_scratch_parent_that_is_missing_stops_the_replay_with_its_sentence() {
     let tree = Tree::new("replay-parent");
     let missing = tree.path("missing");
-    let stopped = replay(&tree.root(), &missing, &tree.environ(), &Interrupt::new());
+    let stopped = replay(
+        &tree.root(),
+        &missing,
+        &tree.environ(),
+        &Interrupt::new(),
+        Path::new("python3"),
+    );
     let Err(Stopped::Scratch(sentence)) = stopped else {
         panic!("{stopped:?}");
     };
@@ -1320,7 +1330,13 @@ fn a_scratch_parent_that_is_missing_stops_the_replay_with_its_sentence() {
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
     assert_eq!(
-        replay(&tree.root(), &missing, &tree.environ(), &interrupt),
+        replay(
+            &tree.root(),
+            &missing,
+            &tree.environ(),
+            &interrupt,
+            Path::new("python3")
+        ),
         Err(Stopped::Interrupted(Interrupted(libc::SIGTERM))),
         "the recorded signal decides beside a parent that cannot be made"
     );
@@ -1344,6 +1360,7 @@ fn an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_e
             Path::new(&under),
             &tree.environ(),
             &Interrupt::new(),
+            Path::new("python3"),
         );
         let log = tree.log();
         let judged_here = log
@@ -1662,6 +1679,7 @@ fn an_environment_name_that_holds_an_equals_sign_starts_no_judge() {
             &tree.under(),
             &environ,
             &Interrupt::new(),
+            Path::new("python3"),
             JUDGE_WAIT,
         )
         .expect("lines");
@@ -1669,7 +1687,7 @@ fn an_environment_name_that_holds_an_equals_sign_starts_no_judge() {
             assert_eq!(
                 lines.iter().map(ToString::to_string).collect::<Vec<_>>(),
                 [path_of(
-                    " cannot be replayed: python3 cannot be started: illegal environment variable name"
+                    " cannot be replayed: the judge cannot be started: illegal environment variable name"
                 )]
             );
             assert_eq!(tree.calls(), 0);
@@ -1756,7 +1774,13 @@ fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_
     symlink(&inside, &alias).expect("linked");
     let watches = [Watch::of(&inside), Watch::of(&tree.root().join("chaos"))];
     for under in [inside.clone(), tree.root().join("chaos"), alias] {
-        let stopped = replay(&tree.root(), &under, &tree.environ(), &Interrupt::new());
+        let stopped = replay(
+            &tree.root(),
+            &under,
+            &tree.environ(),
+            &Interrupt::new(),
+            Path::new("python3"),
+        );
         let Err(Stopped::Scratch(sentence)) = stopped else {
             panic!("{} gives {stopped:?}", under.display());
         };
@@ -1889,6 +1913,7 @@ fn removed_then(tree: &Tree, plant: Option<&str>) -> Result<Vec<String>, Stopped
         &tree.under(),
         &environ,
         &Interrupt::new(),
+        Path::new("python3"),
         JUDGE_WAIT,
     )
     .map(|lines| lines.iter().map(ToString::to_string).collect())
@@ -1984,6 +2009,7 @@ fn judged_under(tree: &Tree, plant: Option<&str>) -> (PathBuf, String) {
         interrupt: &interrupt,
         limit: JUDGE_WAIT,
         ledger: &ledger,
+        program: Path::new("python3"),
     };
     let stored = json::parse(&held()).expect("the receipt parses");
     let result = match receipt::replay(&judging, Path::new(&path_of("")), &stored) {
@@ -2116,7 +2142,13 @@ fn a_scratch_top_that_cannot_be_opened_at_the_descriptor_limit_is_removed() {
         let lowest = fs::File::open("/dev/null").expect("the null device opens");
         let ceiling = libc::rlim_t::try_from(lowest.as_raw_fd()).expect("a descriptor") + 1;
         let found = (arm == "limited").then(|| descriptor_limit(ceiling));
-        let result = replay(&root, &under, &environ, &Interrupt::new());
+        let result = replay(
+            &root,
+            &under,
+            &environ,
+            &Interrupt::new(),
+            Path::new("python3"),
+        );
         if let Some(found) = found {
             descriptor_limit(found);
         }
@@ -2347,6 +2379,7 @@ fn another_entry_at_the_scratch_name_ahead_of_a_judge_s_start_stops_the_replay_w
             interrupt: &interrupt,
             limit: JUDGE_WAIT,
             ledger: &ledger,
+            program: Path::new("python3"),
         };
         let stored = json::parse(&held()).expect("the receipt parses");
         let replayed = receipt::replay(&judging, Path::new(&path_of("")), &stored)
@@ -2564,9 +2597,10 @@ fn a_judge_starts_in_the_held_top_where_another_directory_took_its_name() {
             interrupt: &interrupt,
             limit: JUDGE_WAIT,
             ledger: &ledger,
+            program: Path::new("python3"),
         };
-        let arguments = ["-I", "-B", "judge.sh"].map(OsString::from);
-        let output = receipt::started(&judging, &arguments)
+        let arguments = [".", "judge.sh"].map(OsString::from);
+        let output = receipt::started(&judging, Path::new("python3"), &arguments)
             .map_err(in_words)
             .expect("the judge runs");
         assert!(output.status.success(), "{replaced}: {output:?}");

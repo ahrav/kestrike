@@ -14,14 +14,14 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::chaos_judges::core::values::{held, member, object, string};
-use crate::chaos_judges::core::{BROKEN, Code, HELD, INCOMPLETE, INVALID, parse, row_digest};
+use crate::chaos_judges::core::{BROKEN, Code, HELD, INCOMPLETE, INVALID, row_digest};
 use crate::environ::{self, Environ};
 use crate::json::{Object, Text, Value};
 use crate::process;
 use crate::python;
 use crate::text::text;
 
-use super::files::{create_new, read_bounded, sha256, text_of, write_new};
+use super::files::{create_new, parsed, read_bounded, sha256, text_of, write_new};
 use super::settings::{Judge, Judged};
 use super::sweep::Fault;
 
@@ -119,7 +119,7 @@ fn key_text<'a>(object: &'a Object, name: &str) -> Option<&'a Text> {
 /// colons and `Z`, and compare lexicographically greater than or equal to `started`. For
 /// [`Code::Broken`], `rule` must be `Some`, and `detail` must contain the rule text.
 pub fn receipt_accepted(data: &[u8], expected: &Object, rule: Option<&Text>, code: Code) -> bool {
-    let Ok(receipt) = parse(data) else {
+    let Ok(receipt) = parsed(data) else {
         return false;
     };
     let (key, run) = (member(&receipt, "key"), member(&receipt, "run"));

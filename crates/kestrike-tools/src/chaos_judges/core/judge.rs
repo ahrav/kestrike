@@ -29,7 +29,9 @@ use super::evidence::Evidence;
 use super::read::entry_of;
 use super::receipt::{Judged, KEY, Start, class_of, receipt_directory, receipt_for, stamp_now};
 use super::values::{cut, fault, held, named, object, shown, string};
-use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ReadError, Verdict, parse, read_regular};
+use super::{
+    Code, INCOMPLETE, INVALID, LEDGER_BYTES, ParseError, ReadError, Verdict, parse, read_regular,
+};
 
 /// The ledger section a judge's row stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,8 +136,10 @@ pub fn rows_of(
         };
         unreadable(class, &error.sentence())
     })?;
-    let ledger =
-        parse(&data).map_err(|error| unreadable(error.class(), &Text::from(error.to_string())))?;
+    let ledger = parse(&data).map_err(|error| match error {
+        ParseError::Memory(_) => fault("MemoryError: "),
+        error => unreadable(error.class(), &Text::from(error.to_string())),
+    })?;
     let type_error = |words: &str| unreadable("TypeError", &Text::from(words));
     let key_error = |name: &str| unreadable("KeyError", &Text::from(format!("'{name}'")));
     let Value::Object(ledger) = ledger else {

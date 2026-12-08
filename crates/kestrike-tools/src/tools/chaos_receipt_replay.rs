@@ -30,12 +30,20 @@ mod replayed {
                 install_handlers().map_err(|error| format!("the signal handlers: {error}"))
             })
             .and_then(|()| {
-                refuse_ignored_sigchld().map(|()| {
+                refuse_ignored_sigchld().and_then(|()| {
+                    let program = started_as()
+                        .map_err(|error| format!("this program cannot be named: {error}"))?;
                     let under = std::env::var_os("TMPDIR")
                         .filter(|value| !value.is_empty())
                         .unwrap_or_else(|| OsString::from("/tmp"));
                     let environ: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-                    replay(Path::new("."), Path::new(&under), &environ, &INTERRUPT)
+                    Ok(replay(
+                        Path::new("."),
+                        Path::new(&under),
+                        &environ,
+                        &INTERRUPT,
+                        &program,
+                    ))
                 })
             });
         if let Some(signal) = INTERRUPT.recorded() {
@@ -60,6 +68,17 @@ mod replayed {
             Some(signal) => exit_of(signal),
             None if written => code,
             None => 1,
+        }
+    }
+
+    /// `started_as` names the program each judge starts as: the first argument of this process where
+    /// it holds a slash, made absolute against the working directory, and otherwise
+    /// `std::env::current_exe`.
+    fn started_as() -> io::Result<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt as _;
+        match std::env::args_os().next() {
+            Some(first) if first.as_bytes().contains(&b'/') => std::path::absolute(first),
+            _ => std::env::current_exe(),
         }
     }
 

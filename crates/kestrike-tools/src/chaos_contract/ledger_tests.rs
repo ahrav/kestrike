@@ -135,6 +135,25 @@ fn judge_tests_the_pure_form_of_the_script_under_the_root_through_links() {
 }
 
 #[test]
+fn judge_takes_a_chaos_tool_s_name_for_its_command_and_tests_any_other_word_as_a_script() {
+    let scratch = Scratch::new("chaos-contract-ledger");
+    let root = Text::from(scratch.0.to_str().expect("a UTF-8 path"));
+    let mut checker = checker(r#"{"invariants": [{"id": "a"}]}"#, Some(root));
+    for word in ["chaos-judge-invariant", "chaos-judge-invariants"] {
+        checker
+            .judge(
+                Some(&Text::from("a")),
+                &Value::String(Text::from(format!("{word} a"))),
+            )
+            .expect("no refusal");
+    }
+    assert_eq!(
+        findings(&checker),
+        ["a: missing-judge-script: chaos-judge-invariants does not exist under --root"]
+    );
+}
+
+#[test]
 fn judge_takes_a_root_no_file_name_encodes_as_naming_no_script() {
     let root = Text::from_code_points([0x2f, 0xd800]).expect("a lone surrogate");
     let mut checker = checker(r#"{"invariants": [{"id": "a"}]}"#, Some(root));

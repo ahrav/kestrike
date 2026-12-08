@@ -41,8 +41,9 @@ pub fn replay(
     under: &Path,
     environ: &[(OsString, OsString)],
     interrupt: &Interrupt,
+    program: &Path,
 ) -> Result<Vec<Text>, Stopped> {
-    replay_within(root, under, environ, interrupt, JUDGE_WAIT)
+    replay_within(root, under, environ, interrupt, program, JUDGE_WAIT)
 }
 
 pub(super) fn replay_within(
@@ -50,6 +51,7 @@ pub(super) fn replay_within(
     under: &Path,
     environ: &[(OsString, OsString)],
     interrupt: &Interrupt,
+    program: &Path,
     limit: Duration,
 ) -> Result<Vec<Text>, Stopped> {
     interrupt.check().map_err(Stopped::Interrupted)?;
@@ -95,7 +97,7 @@ pub(super) fn replay_within(
         Ok(top) => top,
         Err(unheld) => return Err(unopened(&scratch, &unheld, interrupt)),
     };
-    let judged = judged(root, &top, &scratch, environ, interrupt, limit);
+    let judged = judged(root, &top, &scratch, environ, interrupt, program, limit);
     let shown = Text::from_os(scratch.as_os_str());
     let removed = top.found().and_then(|found| {
         if found {
@@ -169,6 +171,7 @@ fn judged(
     scratch: &Path,
     environ: &[(OsString, OsString)],
     interrupt: &Interrupt,
+    program: &Path,
     limit: Duration,
 ) -> Result<Result<Vec<Text>, Text>, Stopped> {
     let mut refusals = Vec::new();
@@ -191,6 +194,7 @@ fn judged(
         interrupt,
         limit,
         ledger: &ledger,
+        program,
     };
     for receipt in receipts {
         if run_of(&receipt) == "fences" {

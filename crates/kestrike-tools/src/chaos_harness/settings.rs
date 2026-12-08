@@ -3,14 +3,14 @@
 
 use std::path::Path;
 
+use crate::chaos_judges::core::LEDGER_BYTES;
 use crate::chaos_judges::core::rows::{COUNT_PREFIX, LOAD_KEYS, is_count_key, is_name};
 use crate::chaos_judges::core::values::{object, string, whole};
-use crate::chaos_judges::core::{LEDGER_BYTES, parse};
 use crate::json::{Integer, Object, Text, Value};
 use crate::python;
 use crate::text::{strip_str, text};
 
-use super::files::read_bounded;
+use super::files::{parsed, read_bounded};
 
 /// A judge tool the harness may start, with the digest a receipt of that judge names.
 #[derive(Clone, Copy, Debug)]
@@ -187,8 +187,8 @@ impl Settings {
         let path = top.join("chaos").join("ledger.json");
         let data = read_bounded(&path, LEDGER_BYTES)
             .map_err(|error| unread(("RunError", error.words().clone())))?;
-        let parsed =
-            parse(&data).map_err(|error| unread((error.class(), Text::from(error.to_string()))))?;
+        let parsed = parsed(&data)
+            .map_err(|error| unread((error.class(), Text::from(error.to_string()))))?;
         let Value::Object(ledger) = parsed else {
             return Err(unread((
                 "TypeError",
