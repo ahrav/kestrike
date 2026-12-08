@@ -1,9 +1,9 @@
 #![cfg(target_os = "linux")]
-//! The aggregate reads each artifact and judges each lane again in a child of its own image, so
-//! these rows run the built tools binary as the launcher starts it: the binary, the checkout's
-//! top, the tool's name and the row's arguments. `aggregate_children_recorded.json` holds the
-//! frozen script's result on each row, in the form of the recorded files beside the library's
-//! replay.
+//! `admit` and `credit` start the census, and the aggregate reads each artifact and judges each
+//! lane again, in a child of the verifier's own image. These rows run the built tools binary as
+//! the launcher starts it: the binary, the checkout's top, the tool's name and the row's
+//! arguments. Each recorded file holds the frozen script's result on each row of one command, in
+//! the form of the recorded files beside the library's replay.
 //!
 //! The rows hold the script's rules as they stood when it was frozen. A change that departs from
 //! one of those rules by intent removes the rows that rule decides in the same change and names
@@ -74,6 +74,30 @@ impl Seam for CommandLine {
             run.stderr.into_bytes(),
         )
     }
+}
+
+const ADMIT: &str = include_str!("admit_replay_recorded.json");
+
+#[test]
+fn admit_replays_its_recorded_rows_through_the_command_line() {
+    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(51));
+}
+
+#[test]
+fn an_altered_admit_verdict_fails_the_command_line_replay() {
+    control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
+}
+
+const CREDIT: &str = include_str!("credit_replay_recorded.json");
+
+#[test]
+fn credit_replays_its_recorded_rows_through_the_command_line() {
+    assert_eq!(replayed(&CommandLine, "credit", &document(CREDIT)), Ok(70));
+}
+
+#[test]
+fn an_altered_credit_verdict_fails_the_command_line_replay() {
+    control(&CommandLine, "credit", CREDIT, "import-stale-digest");
 }
 
 const CHILDREN: &str = include_str!("aggregate_children_recorded.json");
