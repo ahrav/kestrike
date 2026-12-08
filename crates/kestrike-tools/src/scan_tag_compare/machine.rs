@@ -220,6 +220,9 @@ impl Machine {
                 out
             }
         };
+        if new.len() as i128 > LONGEST {
+            return Err(End::range());
+        }
         self.regs.insert(name.clone(), new);
         self.pointer.remove(&name);
         Ok(())
