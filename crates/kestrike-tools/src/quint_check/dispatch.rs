@@ -92,11 +92,19 @@ pub struct Family {
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[
+    ("allowance", &super::allowance::FAMILY),
+    ("board", &super::board::FAMILY),
     ("burst", &super::burst::FAMILY),
+    ("capture", &super::capture::FAMILY),
+    ("claims", &super::claims::FAMILY),
+    ("custody", &super::custody::FAMILY),
+    ("escrow", &super::escrow::FAMILY),
     ("gate", &super::gate::FAMILY),
     ("grace", &super::grace::FAMILY),
     ("lookup", &super::lookup::FAMILY),
     ("loss", &super::loss::LOSS),
+    ("marklog", &super::marklog::FAMILY),
+    ("mempool", &super::mempool::FAMILY),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
     ("session", &super::session::FAMILY),
@@ -116,6 +124,15 @@ impl LoadedCases<'_> {
         &self.cases
     }
 
+    /// `model` returns the normalized witness text this load read for the group that holds `family`, or
+    /// `None` where no registered group holds `family` or its group names no witness model.
+    pub fn model(&self, family: &str) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|(group, _)| group.contains(&family))
+            .map(|(_, text)| text.as_str())
+    }
+
     /// Uses the case owner's witness text from this load, even if the source has since changed.
     pub fn command(
         &self,
@@ -124,16 +141,12 @@ impl LoadedCases<'_> {
         directory: &Path,
         port: Option<u16>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let model = self
-            .models
-            .iter()
-            .find(|(group, _)| group.contains(&case.fields().family.as_str()));
         self.dispatch.command(
             case,
             quint,
             directory,
             port,
-            model.map(|(_, text)| text.as_str()),
+            self.model(&case.fields().family),
         )
     }
 }
@@ -277,6 +290,10 @@ impl Dispatch {
                     .transpose()?;
                 loaded.push((group, name, family, model));
             }
+        }
+        let session = loaded.iter().find(|(_, name, _, _)| *name == "session");
+        if let Some((_, _, _, Some(text))) = session {
+            super::model_actions(text)?;
         }
         let mut cases = Vec::new();
         let mut models = Vec::new();

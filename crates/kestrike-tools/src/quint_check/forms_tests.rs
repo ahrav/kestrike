@@ -1,13 +1,16 @@
 //! Shared declarations bind the selected property, action count and scheduler to the same case.
 
+use super::case_tests::{array, object, text};
+use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::{Case, CaseFields, Command, Expected, forms::*, recorded_tests};
 use crate::fixtures::case::{grouped, module, turned};
 use crate::json::Integer;
 use crate::paths::tests::Scratch;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn family_templates_declare_the_exact_cases_in_recipe_order() {
@@ -381,4 +384,150 @@ fn model_witnesses_lists_the_text_s_witnesses_and_refuses_no_text() {
         model_witnesses("f", None).err().unwrap().to_string(),
         "f: the cases need the model's text"
     );
+}
+
+#[test]
+fn framed_imports_the_model_with_the_given_bindings_behind_the_mutations() {
+    let dir = Scratch::new("forms-framed");
+    fs::write(dir.0.join("f.qnt"), "val a = 1\r\n").unwrap();
+    let mut f = declared("f-run");
+    f.extra = "  val x = 1\n".into();
+    f.recipe = vec!["a".into(), "b".into(), "a".into()];
+    f.mutations = vec![("a = 1".into(), "a = 2".into())];
+    f.settings.insert("BOUND".into(), "3".into());
+    let case = Case::try_from(f).unwrap();
+    let bindings = "BOUND = 3, VOLUME = 315";
+    let extra = format!("  val x = 1\n{}", grouped(Some(&["a", "b", "a"])));
+    assert_eq!(
+        framed(&case, &dir.0, "f", bindings, grouped).unwrap(),
+        [
+            ("f.qnt".into(), "val a = 2\n".into()),
+            ("case.qnt".into(), module("fCase", "f", bindings, &extra)),
+        ]
+    );
+    assert_eq!(
+        instance(&case, &dir.0, "f", "9", grouped).unwrap(),
+        framed(&case, &dir.0, "f", "BOUND = 3", grouped).unwrap()
+    );
+}
+
+#[test]
+fn bindings_keep_the_constants_order_with_settings_in_place_and_unknown_settings_behind() {
+    let mut f = declared("f-run");
+    f.settings.insert("NEW".into(), "7".into());
+    f.settings.insert("LIMIT".into(), "1".into());
+    let case = Case::try_from(f).unwrap();
+    let constants = [("BOUND", "8"), ("LIMIT", "2"), ("LEASES", "3")];
+    assert_eq!(
+        bindings(&constants, &case),
+        "BOUND = 8, LIMIT = 1, LEASES = 3, NEW = 7"
+    );
+    assert_eq!(setting(&case, "LIMIT", "2"), "1");
+    assert_eq!(setting(&case, "BOUND", "8"), "8");
+    assert_eq!(bindings(&[], &safety("f").unwrap()), "");
+}
+
+#[test]
+fn settled_inserts_in_place_or_behind() {
+    let mutant = mutant("f", "f-mutant-I".into(), "I", &[&["a"]], ("x", "y"), None).unwrap();
+    let joined = settled(mutant, &[("VOLUME", "315"), ("BOUND", "4")]).unwrap();
+    assert_eq!(
+        joined.fields().settings.entries(),
+        [
+            ("BOUND".to_string(), "4".to_string()),
+            ("VOLUME".into(), "315".into())
+        ]
+    );
+    let mut f = declared("f-typecheck");
+    f.command = Command::Typecheck;
+    let typecheck = Case::try_from(f).unwrap();
+    assert_eq!(settled(typecheck.clone(), &[]).unwrap(), typecheck);
+}
+
+pub(super) fn checkout_quint() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
+}
+
+pub(super) fn probe_unbound_replay(name: &str) {
+    let quint = checkout_quint();
+    let safety = safety(name).unwrap();
+    let entry = super::DISPATCH.family_checks(&safety).unwrap();
+    assert!(matches!(entry.binds_traces, super::Traces::None), "{name}");
+    let wanted = super::DISPATCH.inputs(&safety, &quint).unwrap();
+    let named = |case: &str, command| {
+        let mut f = safety.fields().clone();
+        f.name = case.into();
+        f.command = command;
+        Case::try_from(f).unwrap()
+    };
+    let replay = named(&format!("{name}-replay"), Command::Replay);
+    let reserved = named(DETECT_WITNESS_REPLAY, Command::Tlc);
+    for case in [&replay, &reserved] {
+        let got = super::DISPATCH.inputs(case, &quint).unwrap();
+        assert_eq!(got, wanted, "{name}");
+    }
+    let dir = Scratch::new("unbound-replay");
+    let model = dir.0.join(format!("{name}.qnt"));
+    let refused = || {
+        let error = super::DISPATCH.inputs(&replay, &dir.0).unwrap_err();
+        let error = error.to_string();
+        let prefix = format!("{}: ", model.display());
+        assert!(error.starts_with(&prefix), "{name}: {error}");
+    };
+    refused();
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&model)
+        .unwrap()
+        .write_all(b"module m {\xff}\n")
+        .unwrap();
+    refused();
+    fs::write(
+        &model,
+        format!("module {name} {{\r\n  val probe = 1\r\n}}\r\n"),
+    )
+    .unwrap();
+    let text = format!("module {name} {{\n  val probe = 1\n}}\n");
+    assert_eq!(
+        super::DISPATCH.inputs(&replay, &dir.0).unwrap(),
+        [(format!("{name}.qnt"), text), wanted[1].clone()],
+        "{name}"
+    );
+}
+
+pub(super) fn probe_unbound_argv(document: &str, name: &str) {
+    let entry = super::DISPATCH
+        .family_checks(&safety(name).unwrap())
+        .unwrap();
+    let inputs = recorded_tests::rows(document, "inputs").unwrap();
+    let loaded = super::DISPATCH.load_cases(&checkout_quint()).unwrap();
+    let cases: Vec<_> = loaded
+        .cases()
+        .iter()
+        .filter(|c| c.fields().family == name)
+        .collect();
+    assert_eq!(cases.len(), inputs.len(), "{name}");
+    let (program, directory) = (OsStr::new("/opt/q"), Path::new("/run/x"));
+    for (case, row) in cases.into_iter().zip(&inputs) {
+        let n = &case.fields().name;
+        assert_eq!(text(object(row).get("name").unwrap()), n, "{name}");
+        let recorded = array(object(row).get("argv").unwrap());
+        for (port, endpoint) in [(Some(4242), "127.0.0.1:4242"), (None, "127.0.0.1:None")] {
+            let wanted: Vec<OsString> = recorded
+                .iter()
+                .enumerate()
+                .map(|(at, word)| match (at, text(word)) {
+                    (0, _) => "/opt/q".into(),
+                    (_, "/evidence/tlc.json") => "/run/x/tlc.json".into(),
+                    (_, "127.0.0.1:9999") => endpoint.into(),
+                    (_, word) => word.into(),
+                })
+                .collect();
+            let through = loaded.command(case, program, directory, port).unwrap();
+            assert_eq!(through, wanted, "{n}");
+            let own = (entry.argv)(case, program, directory, port, None).unwrap();
+            assert_eq!(own, wanted, "{n}");
+        }
+    }
 }
