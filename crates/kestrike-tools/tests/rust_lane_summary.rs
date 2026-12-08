@@ -768,3 +768,22 @@ fn the_loom_summary_reads_the_sources_of_the_modules_own_crate() {
         "expected one source for Loom kept_model, found 2",
     );
 }
+
+#[test]
+fn a_summary_whose_inventory_read_fails_is_red_with_the_launcher_s_reason() {
+    let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
+    write(
+        &root.join("scripts/tool.sh"),
+        "echo 'the launcher failed' >&2\nexit 127\n",
+    );
+    evidence_dir(&lane);
+    let step = started(&lane, &root, &["workspace"]);
+    assert_ne!(step.code, Some(0), "{step:?}");
+    let shown = format!("{}{}", step.stdout, lane.read("summary.md"));
+    assert!(shown.contains("### workspace: red"), "{step:?}");
+    assert!(
+        shown.contains("- reason: the declared inventory was not read: the launcher failed"),
+        "{step:?}"
+    );
+}
