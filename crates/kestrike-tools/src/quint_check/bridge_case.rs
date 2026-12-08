@@ -1,0 +1,210 @@
+//! An interpreter invocation gets a fresh directory for its reply, separate from the case evidence.
+
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use super::super::End;
+use super::super::run::{CASE_SECONDS, KILL_GRACE, Runner};
+use super::{IMPORT, LISTING, response, unlisted};
+use crate::json::{self, Integer, Value};
+use crate::process::{self, GroupStop, Leader, POLL, exit_code};
+use crate::temp_dir::make_temp_dir;
+
+const ROSTER: &str = "\
+json.dump({'cases': [[c.name, c.family, c.deadline] for c in check.cases()]}, sys.stdout)
+";
+
+pub(in crate::quint_check) struct LegacyCase {
+    pub(in crate::quint_check) name: String,
+    pub(in crate::quint_check) family: String,
+    seconds: u64,
+}
+
+pub(in crate::quint_check) fn roster(top: &Path) -> Result<Vec<LegacyCase>, String> {
+    let (tag, Value::Array(rows)) = response(top, ROSTER)? else {
+        return Err(unlisted());
+    };
+    if tag != "cases" {
+        return Err(unlisted());
+    }
+    rows.into_iter()
+        .map(|row| {
+            let Value::Array(row) = row else {
+                return Err(unlisted());
+            };
+            let [Value::String(name), Value::String(family), deadline] = row.as_slice() else {
+                return Err(unlisted());
+            };
+            let name = name
+                .to_str()
+                .filter(|name| crate::paths::single(OsStr::new(name)))
+                .ok_or_else(unlisted)?;
+            let family = family.to_str().ok_or_else(unlisted)?;
+            let seconds = match deadline {
+                Value::Null => CASE_SECONDS,
+                Value::Integer(n) => match n.to_string().parse::<u64>().map_err(|_| unlisted())? {
+                    0 => CASE_SECONDS,
+                    seconds => seconds,
+                },
+                _ => return Err(unlisted()),
+            };
+            Ok(LegacyCase {
+                name: name.into(),
+                family: family.into(),
+                seconds,
+            })
+        })
+        .collect()
+}
+
+const ONE: &str = "\
+output, quint, workers, name, reply = sys.argv[2:]
+case, = (case for case in check.cases() if case.name == name)
+try:
+    result = {'passed': check.run_case(case, source, pathlib.Path(output), quint, int(workers))}
+except check.Incomplete as error:
+    result = {'incomplete': str(error)}
+except SystemExit as error:
+    result = {'stopped': error.code}
+except Exception as error:
+    result = {'failed': str(error)}
+with open(reply, 'x', encoding='utf-8') as file:
+    json.dump(result, file)
+";
+
+impl LegacyCase {
+    pub(in crate::quint_check) fn run(
+        &self,
+        runner: &Runner<'_>,
+        source: &Path,
+        output: &Path,
+        quint: &OsStr,
+        workers: &Integer,
+    ) -> End {
+        if let Some(signal) = runner.interrupt.recorded() {
+            return End::Stopped(signal_exit(signal));
+        }
+        self.started(runner, source, output, quint, workers)
+            .unwrap_or_else(|error| End::Failed(format!("{}: bridge: {error}", self.name)))
+    }
+
+    fn started(
+        &self,
+        runner: &Runner<'_>,
+        source: &Path,
+        output: &Path,
+        quint: &OsStr,
+        workers: &Integer,
+    ) -> Result<End, String> {
+        let private = make_temp_dir(".quint-bridge-", output).map_err(|e| e.to_string())?;
+        let reply = private.join("response.json");
+        let end = self.exchange(runner, source, output, quint, workers, &reply);
+        let cleared = fs::remove_dir_all(&private);
+        let end = end?;
+        cleared.map_err(|e| format!("{}: {e}", private.display()))?;
+        Ok(end)
+    }
+    fn exchange(
+        &self,
+        runner: &Runner<'_>,
+        source: &Path,
+        output: &Path,
+        quint: &OsStr,
+        workers: &Integer,
+        reply: &Path,
+    ) -> Result<End, String> {
+        let bound = Duration::from_secs(self.seconds).saturating_add(LISTING);
+        let cutoff = Instant::now()
+            .checked_add(bound)
+            .ok_or_else(|| "deadline is too large".to_owned())?;
+        let mut child = process::spawned(OsStr::new("python3"), runner.environ, &mut |command| {
+            process::session(command);
+            command
+                .args(["-I", "-B", "-c", &format!("{IMPORT}{ONE}")])
+                .arg(source.join("check.py"))
+                .arg(output)
+                .arg(quint)
+                .arg(workers.to_string())
+                .arg(&self.name)
+                .arg(reply);
+            Ok(())
+        })
+        .map_err(|e| format!("python3 cannot be started: {e}"))?;
+        let waited = process::leader_left_by(child.id(), Some(cutoff), POLL, &|| {
+            runner.interrupt.recorded().is_some()
+        });
+        if !matches!(waited, Ok(Leader::Exited)) {
+            let stop = GroupStop::new(
+                KILL_GRACE + Duration::from_secs(2),
+                None,
+                Some(KILL_GRACE),
+                POLL,
+            );
+            process::stop_group(&mut child, &stop)
+                .map_err(|e| format!("python3 could not be stopped: {e}"))?;
+            waited.map_err(|e| format!("python3 could not be watched: {e}"))?;
+            return Ok(match runner.interrupt.recorded() {
+                Some(signal) => End::Stopped(signal_exit(signal)),
+                None => End::Incomplete(format!(
+                    "{}: bridge took more than {} seconds",
+                    self.name,
+                    bound.as_secs()
+                )),
+            });
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("python3 could not be reaped: {e}"))?;
+        if !status.success() {
+            if let Some(signal) = runner.interrupt.recorded() {
+                return Ok(End::Stopped(signal_exit(signal)));
+            }
+            return Err(format!("python3 ended with exit {}", exit_code(status)));
+        }
+        self.read(reply)
+    }
+
+    fn read(&self, path: &Path) -> Result<End, String> {
+        const MAX_REPLY: u64 = 1 << 20;
+        let failed = |e: io::Error| format!("{}: {e}", path.display());
+        let mut contents = String::new();
+        File::open(path)
+            .map_err(failed)?
+            .take(MAX_REPLY + 1)
+            .read_to_string(&mut contents)
+            .map_err(failed)?;
+        if contents.len() as u64 > MAX_REPLY {
+            return Err("response is too large".into());
+        }
+        let bad = || "invalid reply from python3".to_owned();
+        let Value::Object(value) = json::parse_unique(&contents).map_err(|_| bad())? else {
+            return Err(bad());
+        };
+        let mut members = value.into_members();
+        match (members.next(), members.next()) {
+            (Some((key, Value::Object(value))), None)
+                if key == "passed"
+                    && matches!(value.get("case"), Some(Value::String(name)) if name.to_str() == Some(self.name.as_str())) =>
+            {
+                Ok(End::Passed(Value::Object(value)))
+            }
+            (Some((key, Value::String(reason))), None) if key == "incomplete" => {
+                Ok(End::Incomplete(reason.to_str().ok_or_else(bad)?.to_owned()))
+            }
+            (Some((key, Value::String(reason))), None) if key == "failed" => {
+                Ok(End::Failed(reason.to_str().ok_or_else(bad)?.to_owned()))
+            }
+            (Some((key, Value::Integer(code))), None) if key == "stopped" => {
+                Ok(End::Stopped(code.to_string().parse().map_err(|_| bad())?))
+            }
+            _ => Err(bad()),
+        }
+    }
+}
+
+fn signal_exit(signal: i32) -> u8 {
+    u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
+}

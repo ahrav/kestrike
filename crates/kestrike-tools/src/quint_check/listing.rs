@@ -79,15 +79,18 @@ pub fn run(top: &Path) -> u8 {
 }
 
 fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
-    let script = match bridge::made(top).map_err(Unlisted::Failed)? {
-        bridge::Made::Cases(cases) => cases,
-        bridge::Made::Refused(sentence) => return Err(Unlisted::Refused(sentence)),
-    };
-    let script = script
+    let script = if super::run_table::all_native() {
+        Vec::new()
+    } else {
+        match bridge::made(top).map_err(Unlisted::Failed)? {
+            bridge::Made::Cases(cases) => cases,
+            bridge::Made::Refused(sentence) => return Err(Unlisted::Refused(sentence)),
+        }
         .into_iter()
         .map(checked)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(Unlisted::Failed)?;
+        .map_err(Unlisted::Failed)?
+    };
     let mut library = Vec::new();
     if !RUN_TABLE.is_empty() {
         let source = top.join("quint");
@@ -226,21 +229,18 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
 }
 
 /// `group` indexes the [`ORDER`] group containing `family`.
-struct Ranked {
+struct Ranked<T> {
     group: usize,
     family: String,
-    case: Value,
+    case: T,
 }
 
 /// `ranked` requires each case's [`ORDER`] group to match or follow the preceding case's group.
-fn ranked(cases: Vec<Value>) -> Result<Vec<Ranked>, String> {
+fn ranked<T>(cases: Vec<T>, key: impl Fn(&T) -> (&str, &str)) -> Result<Vec<Ranked<T>>, String> {
     let mut last = 0;
     let mut ranked = Vec::with_capacity(cases.len());
     for case in cases {
-        let Value::Object(members) = &case else {
-            return Err("a listed case is no object".into());
-        };
-        let (name, family) = (text_of(members, "name"), text_of(members, "family"));
+        let (name, family) = key(&case);
         let Some(group) = ORDER.iter().position(|group| group.contains(&family)) else {
             return Err(format!(
                 "the case {name:?} names the family {family:?}, which no group of the runner's order holds"
@@ -269,12 +269,28 @@ fn merged(
     library: Vec<Value>,
     registered: &[&str],
 ) -> Result<Vec<Value>, String> {
-    let mut script = ranked(script)?
+    merged_by(script, library, registered, listed_key)
+}
+
+fn listed_key(case: &Value) -> (&str, &str) {
+    match case {
+        Value::Object(members) => (text_of(members, "name"), text_of(members, "family")),
+        _ => ("", ""),
+    }
+}
+
+pub(super) fn merged_by<T>(
+    script: Vec<T>,
+    library: Vec<T>,
+    registered: &[&str],
+    key: impl Copy + Fn(&T) -> (&str, &str),
+) -> Result<Vec<T>, String> {
+    let mut script = ranked(script, key)?
         .into_iter()
         .filter(|case| !registered.contains(&case.family.as_str()))
         .peekable();
     let mut listed = Vec::new();
-    for case in ranked(library)? {
+    for case in ranked(library, key)? {
         if !registered.contains(&case.family.as_str()) {
             return Err(format!(
                 "the library lists a case of the family {}, which the run table leaves out",

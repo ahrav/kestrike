@@ -69,18 +69,17 @@ fn start(command: Command, dir: &Path, workers: &str) -> Child {
     let mut searched = dir.join("bin").into_os_string();
     searched.push(":");
     searched.push(std::env::var_os("PATH").unwrap_or_default());
-    started(command, dir, workers, &searched)
+    started(command, dir, workers, &searched, &["typecheck"])
 }
 
-/// `started` runs `command` in `dir` with `PATH` set to `path`, as the leader of a new process group,
-/// with `--workers` set to `workers` and `--case` set to `typecheck`.
-fn started(mut command: Command, dir: &Path, workers: &str, path: &OsStr) -> Child {
+fn started(mut command: Command, dir: &Path, workers: &str, path: &OsStr, cases: &[&str]) -> Child {
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
     command
         .arg("--quint")
         .arg(dir.join("quint"))
-        .args(["--workers", workers, "--case", "typecheck", "--output"])
+        .args(["--workers", workers, "--output"])
         .arg(dir.join("out"))
+        .args(cases.iter().flat_map(|name| ["--case", *name]))
         .current_dir(dir)
         .env("PATH", path)
         .process_group(0)
@@ -234,21 +233,31 @@ fn a_passed_run_ends_0_with_the_script_s_streams_and_output() {
 #[test]
 fn a_refused_argument_ends_2_with_the_script_s_usage_and_no_output() {
     let (tool, script) = both(PASSES, "0", |_, _| ());
-    assert_eq!(tool, script);
-    assert_eq!(tool.code, Some(2));
-    assert!(
-        tool.err.ends_with("error: --workers must be positive\n"),
-        "{tool:?}"
-    );
-    assert!(tool.files.is_empty(), "{tool:?}");
-    assert!(!tool.made, "{tool:?}");
+    for run in [tool, script] {
+        assert_eq!(run.code, Some(2));
+        assert!(run.err.starts_with("usage: "), "{run:?}");
+        assert!(
+            run.err.ends_with("error: --workers must be positive\n"),
+            "{run:?}"
+        );
+        assert!(
+            run.out.is_empty() && run.files.is_empty() && !run.made,
+            "{run:?}"
+        );
+    }
 }
 
 /// The child's `PATH` contains only the Java stand-in, so starting `python3` fails.
 #[test]
 fn a_start_with_no_python3_ends_2_with_one_line_and_no_output() {
     let dir = scratch(PASSES);
-    let child = started(tool(&tree()), &dir.0, "1", dir.0.join("bin").as_os_str());
+    let child = started(
+        tool(&tree()),
+        &dir.0,
+        "1",
+        dir.0.join("bin").as_os_str(),
+        &["overlap-typecheck"],
+    );
     let tool = ended(child, &dir.0);
     assert_eq!(tool.code, Some(2), "{tool:?}");
     assert_eq!(tool.out, "");
@@ -264,33 +273,34 @@ fn a_start_with_no_python3_ends_2_with_one_line_and_no_output() {
 #[test]
 fn the_runner_takes_the_tool_s_process_directory_and_words() {
     let dir = scratch(PASSES);
-    let recorder = "#!/bin/sh\nprintf '%s\\n' \"$$\" \"$PWD\" \"$@\" > ran\nexit 7\n";
+    let recorder =
+        "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$1\" \"$2\" \"$3\" \"$5\" \"$#\" > ran\nexit 7\n";
     executable(&dir.0.join("bin/python3"), recorder);
     std::os::unix::fs::symlink(tree(), dir.0.join("-top")).expect("the link is made");
-    let child = start(tool(Path::new("-top")), &dir.0, "1");
-    let pid = child.id();
-    let tool = ended(child, &dir.0);
-    assert_eq!(tool.code, Some(7), "{tool:?}");
-    let place = dir.0.display();
-    let words = format!(
-        "{pid}\n{place}\n./-top/quint/check.py\n--quint\n{place}/quint\n--workers\n1\n--case\ntypecheck\n--output\n{place}/out\n"
+    let child = started(
+        tool(Path::new("-top")),
+        &dir.0,
+        "1",
+        dir.0.join("bin").as_os_str(),
+        &["overlap-typecheck"],
     );
+    let tool = ended(child, &dir.0);
+    assert_eq!(tool.code, Some(2), "{tool:?}");
+    assert!(!tool.made && tool.out.is_empty());
+    assert_eq!(
+        tool.err,
+        "quint-check: error: the script's cases end with exit 7\n"
+    );
+    let words = format!("{}\n-I\n-B\n-c\n-top/quint/check.py\n5\n", dir.0.display());
     let ran = fs::read_to_string(dir.0.join("ran")).expect("the stand-in ran");
     assert_eq!(ran, words);
 }
 
-/// For each run, the test sends SIGTERM to its child once the stand-in's `started` marker shows that
-/// the stand-in runs, `/proc/<pid>/wchan` reads `do_wait`, reads `0` or fails, and the child's second
-/// word is the script; the child stands unreaped until [`ended`] waits for it. A SIGTERM that the
-/// script takes ahead of its wait for the case leaves the case's timer running until its deadline.
 #[test]
 fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
     let (tool, script) = both(HANGS, "1", |child, dir| {
         let deadline = Instant::now() + WITHIN;
-        let waiting = format!("/proc/{}/wchan", child.id());
-        while !dir.join("started").exists()
-            || fs::read_to_string(&waiting).is_ok_and(|place| place != "do_wait" && place != "0")
-        {
+        while !dir.join("started").exists() {
             if let Some(status) = child.try_wait().expect("the run is waited on") {
                 panic!("the run ended before the stand-in started: {status}");
             }
@@ -302,9 +312,16 @@ fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
         }
         let line = fs::read(format!("/proc/{}/cmdline", child.id())).expect("the line reads");
         let script = tree().join("quint/check.py");
-        let script = script.as_os_str().as_encoded_bytes();
+        let mut words = line.split(|byte| *byte == 0);
+        let executable = words.next();
+        let top_or_script = words.next();
         assert!(
-            line.split(|byte| *byte == 0).nth(1) == Some(script),
+            if executable == Some(BINARY.as_bytes()) {
+                top_or_script == Some(tree().as_os_str().as_encoded_bytes())
+                    && words.next() == Some(b"quint-check")
+            } else {
+                top_or_script == Some(script.as_os_str().as_encoded_bytes())
+            },
             "{}",
             String::from_utf8_lossy(&line)
         );
@@ -317,4 +334,72 @@ fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
     let record = &tool.files["out/results.json"];
     let named = r#""failure": {"case": "typecheck", "reason": "typecheck: the runner stopped on a signal (exit 143)"}"#;
     assert!(record.contains(named), "{record}");
+}
+
+#[test]
+fn a_registered_case_starts_with_no_python() {
+    let dir = scratch("#!/bin/sh\n[ \"$1\" != --version ] || echo 0.33.0\nexit 0\n");
+    std::os::unix::fs::symlink("/usr/bin/git", dir.0.join("bin/git")).unwrap();
+    let child = started(
+        tool(&tree()),
+        &dir.0,
+        "1",
+        dir.0.join("bin").as_os_str(),
+        &["read-typecheck"],
+    );
+    let run = ended(child, &dir.0);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(run.err.is_empty(), "{run:?}");
+    assert!(
+        run.out
+            .contains("RUN  read-typecheck\nPASS read-typecheck\n"),
+        "{run:?}"
+    );
+    assert!(run.files.contains_key("out/read-typecheck/quint.log"));
+    assert!(run.files["out/results.json"].contains(r#""complete": true"#));
+}
+
+#[test]
+fn a_mixed_selection_runs_the_native_and_bridge_cases_in_roster_order() {
+    let dir = scratch(PASSES);
+    executable(
+        &dir.0.join("bin/python3"),
+        r#"#!/bin/sh
+if [ "$#" -gt 5 ]; then printf '%s\n' "$9" >> bridged; fi
+PATH="$ORIGINAL_PATH" exec python3 "$@"
+"#,
+    );
+    let original = std::env::var_os("PATH").unwrap_or_default();
+    let mut path = dir.0.join("bin").into_os_string();
+    path.push(":");
+    path.push(&original);
+    let mut command = tool(&tree());
+    command.env("ORIGINAL_PATH", original);
+    let child = started(
+        command,
+        &dir.0,
+        "1",
+        &path,
+        &["overlap-typecheck", "read-typecheck"],
+    );
+    let run = ended(child, &dir.0);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(run.err.is_empty(), "{run:?}");
+    assert!(run.out.contains("RUN  read-typecheck\nPASS read-typecheck\nRUN  overlap-typecheck\nPASS overlap-typecheck\n"), "{run:?}");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("bridged")).unwrap(),
+        "overlap-typecheck\n"
+    );
+    for name in ["read-typecheck", "overlap-typecheck"] {
+        assert!(
+            run.files.contains_key(&format!("out/{name}/quint.log")),
+            "{run:?}"
+        );
+        assert!(run.files["out/results.json"].contains(&format!(r#""case": "{name}""#)));
+    }
+    assert!(
+        run.files
+            .keys()
+            .all(|path| !path.contains(".quint-bridge-"))
+    );
 }

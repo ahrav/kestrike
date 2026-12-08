@@ -218,13 +218,66 @@ const STATED: &[(&str, &str)] = &[
     ("lasso-missing-state", "the trace holds no state 2"),
 ];
 
+const DISPATCH_REFUSALS: &[&str] = &[
+    "after-pass",
+    "binder-replay",
+    "binder-safety",
+    "binder-typecheck",
+    "core-replay-actions",
+    "core-replay-exit",
+    "core-replay-report",
+    "core-replay-test",
+    "core-replay-traces",
+    "creation-replay",
+    "detect-replay",
+    "detect-safety",
+    "detect-typecheck",
+    "detect-witness-replay",
+    "drifted-trace",
+    "extent-safety",
+    "extent-typecheck",
+    "keyops-replay",
+    "keyops-safety",
+    "keyops-typecheck",
+    "loss-replay",
+    "malformed-trace",
+    "mint-safety",
+    "mint-typecheck",
+    "missing-trace",
+    "mutant-recipe-pass",
+    "overlap-L-H1",
+    "overlap-typecheck",
+    "pool-safety",
+    "pool-typecheck",
+    "recipe-pass",
+    "route-replay",
+    "route-safety",
+    "route-typecheck",
+    "short-trace",
+    "standbys-replay",
+    "standbys-safety",
+    "standbys-typecheck",
+    "suffix-safety",
+    "suffix-typecheck",
+    "tenure-replay",
+    "tenure-safety",
+    "tenure-typecheck",
+    "tlc-recipe",
+    "unreadable-trace",
+    "violation-after",
+    "violation-bound",
+    "violation-recipe",
+    "visit-safety",
+    "visit-typecheck",
+];
+
 #[test]
 fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_difference() {
     let top = super::top();
     check_provenance(DOCUMENT, &top).unwrap();
     let source = top.join("quint");
     let loaded = DISPATCH.load_cases(&source).unwrap();
-    let (mut whole, mut refused, mut stated) = (0, 0, Vec::new());
+    let (mut whole, mut refused, mut stated) = (0, Vec::new(), Vec::new());
     for value in read_rows(DOCUMENT).unwrap() {
         let row = object(&value);
         let label = text(row.get("label").unwrap()).to_owned();
@@ -240,21 +293,26 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
             stated.push(label);
             continue;
         }
-        let dispatch = DISPATCH.inputs(&case, &source).map_err(|r| r.to_string());
-        match (compare_end(row, end.clone()), dispatch) {
-            (Ok(()), _) => {
-                compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
-                whole += 1;
-            }
-            (Err(_), Err(sentence)) => {
-                assert_eq!(end, End::Failed(sentence), "{label}");
-                assert!(evidence.made && evidence.files.is_empty(), "{label}");
-                assert_eq!(evidence.stdout, "", "{label}");
-                refused += 1;
-            }
-            (Err(error), Ok(_)) => panic!("{label}: {error}"),
+        if DISPATCH_REFUSALS.contains(&label.as_str()) {
+            let refusal = DISPATCH.inputs(&case, &source).expect_err(&label);
+            assert_eq!(end, End::Failed(refusal.to_string()), "{label}");
+            assert!(evidence.made && evidence.files.is_empty(), "{label}");
+            assert!(
+                evidence.stdout.is_empty() && evidence.stderr.is_empty(),
+                "{label}"
+            );
+            refused.push(label);
+        } else {
+            compare_end(row, end).unwrap_or_else(|error| panic!("{label}: {error}"));
+            compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
+            whole += 1;
         }
     }
-    assert_eq!(stated.len(), STATED.len());
-    assert_eq!((whole, refused), (104, 60));
+    refused.sort_unstable();
+    assert_eq!(refused, DISPATCH_REFUSALS);
+    stated.sort_unstable();
+    let mut named = STATED.iter().map(|&(label, _)| label).collect::<Vec<_>>();
+    named.sort_unstable();
+    assert_eq!(stated, named);
+    assert_eq!(whole + refused.len() + stated.len(), 170);
 }

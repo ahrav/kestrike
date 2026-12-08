@@ -385,27 +385,26 @@ of its removed rules leave with the cut, and the rows of the staying items stay 
 `scripts/judge-kani.py`, `scripts/judge-quint.py`, `scripts/judge-tlc.py` and the links child load; its
 commands are the tool `judge-verus`, a start of the file exits 1 with one line that names the tool, and
 its self-test is deleted. The file leaves with the last of those loaders.
-The tool `quint-check` is startable while `quint/check.py` stands: while the run table, `RUN_TABLE` of
-`crates/kestrike-tools/src/quint_check/run_table.rs`, the list of families whose cases the tool runs through
-`run_case`, is empty (the declarations of `DISPATCH` move no case off the bridge), its run is the bridge, `run` of
-`crates/kestrike-tools/src/quint_check/bridge.rs`, which replaces the tool's process with `python3
-quint/check.py` and the tool's operands, so the script runs as the process the caller started, in the
-caller's directory and environment, takes its signals and gives its exit; the output directory and every
-byte under it are the script's. The `quint` lane starts the runner
-through it, and the Quint judge credits a run recorded under that command alone. The first change that
-registers a family in the run table replaces the bridge by the per-case choice, and the change that deletes
-`quint/check.py` deletes the bridge, as the entry of 2026-12-08 in `docs/DECISIONS.md` states.
+The `quint` lane starts `quint-check`, and the Quint judge credits results recorded under that command.
+`RUN_TABLE` of `crates/kestrike-tools/src/quint_check/run_table.rs` selects which families run in Rust.
+With a nonempty table, the tool parses the arguments, selects cases in runner order and writes one
+`results.json`. An explicit selection of native cases needs no interpreter. Other selections start the
+interpreter to list legacy names. Each selected legacy case runs in an interpreter child with the caller's
+progress streams. Its private reply gives the case result or failure to the Rust recorder. Rust reports
+argument faults in its own usage format. An empty table sends the invocation to the bridge unchanged.
+`quint/check.py` and the modules it loads stay until every family runs natively. The last change deletes
+the scripts and the bridge together.
 The command `bash scripts/tool.sh quint-check cases` prints one JSON array of every case in the runner's order,
 each an object of the fields of the script's `Case` in their order with null for an unset field, then the case's
 input texts `inputs` and a join case's projection module `module`: a family of
 the run table from the Rust library, every other case from one start of the script's `cases()` by `made` of
 `crates/kestrike-tools/src/quint_check/bridge.rs`; a case the script refuses ends it with the script's
 sentence and exit 2.
-The cases of `crates/kestrike-tools/tests/quint_check.rs` run the tool and the host's `python3` on the
-committed `quint/check.py` side by side under `sh` stand-ins for Quint and Java, and those of
-`crates/kestrike-tools/tests/quint_cases.rs` hold the listing of `quint-check cases` equal to the script's
-`cases()`; both fail on a host without the interpreter, and the change that deletes `quint/check.py` deletes
-those runs.
+The cases of `crates/kestrike-tools/tests/quint_check.rs` compare the tool and the committed runner under
+`sh` stand-ins for Quint and Java. A native-only selection runs with no interpreter on `PATH`. A mixed
+selection records which case ran through the interpreter and checks the order and evidence of both cases.
+`crates/kestrike-tools/tests/quint_cases.rs` holds the listing of `quint-check cases` equal to the script's
+`cases()`. The tests that start Python leave with the script.
 `scripts/reproduce-test.py` stays unchanged until the change that cuts the script's
 command (issue #1869), and a new starter starts the tool `reproduce-test`. Its self-test left `main`
 ahead of it, as the entry of 2026-12-08 on self-tests in `docs/DECISIONS.md` states. The recorders of
