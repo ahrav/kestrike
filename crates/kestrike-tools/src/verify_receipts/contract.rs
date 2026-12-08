@@ -14,7 +14,7 @@ use super::fault::Fault;
 use super::records::records_of;
 use super::register::{Files, register_rows, strict_json};
 use super::report::Refusal;
-use super::shared::{Crash, READ_LIMIT, system};
+use super::shared::{Crash, READ_LIMIT};
 use crate::environ::{Environ, remove};
 use crate::json::{Object, Text, Value};
 use crate::text::{strip_str, text};
@@ -169,7 +169,7 @@ fn git_read(top: &Path, environ: &Environ, args: &[&OsStr]) -> Result<Option<Vec
             "git ",
             word,
             " cannot run: ",
-            system(&error, Some("'git'"))
+            Fault::system(Path::new("git"), &error).reason()
         ))
     })?;
     Ok(done.status.success().then_some(done.stdout))
