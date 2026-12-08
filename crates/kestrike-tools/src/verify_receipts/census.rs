@@ -114,8 +114,8 @@ fn document(starts: &Starts, catalog: &Value, inventory: &Value) -> Result<Objec
             ran
         });
     let handed = terminations.end();
-    let ended = ran?;
     handed.map_err(|error| crash(format!("{SHOWN} cannot be followed: {error}")))?;
+    let ended = ran?;
     let code = ended.code();
     let parsed = std::str::from_utf8(ended.stdout())
         .ok()
