@@ -145,6 +145,14 @@ pub fn text(value: &Value) -> bool {
     matches!(value, Value::String(text) if nonblank(text))
 }
 
+pub fn is_string(value: &Value, wanted: &str) -> bool {
+    matches!(value, Value::String(found) if *found == wanted)
+}
+
+pub fn one_of(value: &Value, words: &[&str]) -> bool {
+    words.iter().any(|word| is_string(value, word))
+}
+
 fn nonblank(text: &Text) -> bool {
     text.code_points().any(|code| !is_space(code))
 }
@@ -252,6 +260,29 @@ impl Rows {
     }
 }
 
+impl FromIterator<(Text, Object)> for Rows {
+    /// A pair whose id already stands replaces the stored object in place.
+    fn from_iter<T: IntoIterator<Item = (Text, Object)>>(pairs: T) -> Self {
+        let mut rows = Self::default();
+        for (id, content) in pairs {
+            rows.put(id, content);
+        }
+        rows
+    }
+}
+
+impl Rows {
+    fn put(&mut self, id: Text, content: Object) {
+        match self.places.get(&id) {
+            Some(&at) => self.rows[at].1 = content,
+            None => {
+                self.places.insert(id.clone(), self.rows.len());
+                self.rows.push((id, content));
+            }
+        }
+    }
+}
+
 /// `rows_by_id` indexes the objects of the array `section` by their string `id` member. The copy of a
 /// row recurses to the nesting depth of that row; [`parse`] limits the values it returns to [`NESTING`]
 /// levels.
@@ -265,13 +296,7 @@ pub fn rows_by_id(section: &Value) -> Rows {
             continue;
         };
         let content = as_dict(row).clone();
-        match rows.places.get(id) {
-            Some(&at) => rows.rows[at].1 = content,
-            None => {
-                rows.places.insert(id.clone(), rows.rows.len());
-                rows.rows.push((id.clone(), content));
-            }
-        }
+        rows.put(id.clone(), content);
     }
     rows
 }

@@ -38,8 +38,11 @@ pub struct Checker {
     /// A scenario's id and its summary, in the order the summaries are written.
     pub(super) summaries: Vec<(Text, Text)>,
     pub(super) frozen: Vec<Text>,
+    /// The runs the receipts give, in the order they are read.
     pub(super) runs: Vec<Run>,
+    /// One read of each file for the life of the check.
     pub(super) files: Files,
+    /// The clock [`Checker::stamp`] reads.
     pub(super) clock: Clock,
 }
 

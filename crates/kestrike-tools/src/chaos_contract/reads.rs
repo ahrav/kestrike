@@ -32,24 +32,37 @@ pub const EVIDENCE_BOUND: u64 = EVIDENCE_BYTES;
 
 /// The one line a check that ends early prints on standard error before it exits 2.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal(Text);
+pub struct Refusal {
+    line: Text,
+    /// [`Refusal::failed`] keeps its `words` so a caller can print them under a lead of its own.
+    raised: Option<Text>,
+}
 
 impl Refusal {
     pub fn fatal(message: Text) -> Self {
-        Self(text!("validate_contract: ", message))
+        Self {
+            line: text!("validate_contract: ", message),
+            raised: None,
+        }
     }
 
     /// `failed` is the refusal of an unclassified failure, which leaves the contract's verdict
     /// undecided.
     pub fn failed(words: Text) -> Self {
-        Self::fatal(text!(
+        let mut refusal = Self::fatal(text!(
             "the check itself failed and decided nothing: ",
             words
-        ))
+        ));
+        refusal.raised = Some(words);
+        refusal
     }
 
     pub fn line(&self) -> &Text {
-        &self.0
+        &self.line
+    }
+
+    pub fn raised(&self) -> Option<&Text> {
+        self.raised.as_ref()
     }
 }
 

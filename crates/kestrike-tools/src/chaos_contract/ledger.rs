@@ -11,7 +11,8 @@ use regex::Regex;
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::values::{
-    Parameters, Table, as_dict, as_list, get, inside, names, number, row_id, text,
+    Parameters, Table, as_dict, as_list, get, inside, is_string, names, number, one_of, row_id,
+    text,
 };
 use crate::classes::compiled;
 use crate::json::{Integer, Text, Value};
@@ -30,14 +31,6 @@ const SECTIONS: [(&str, &str); 3] = [
     ("invariants", "no-invariants"),
     ("scenarios", "no-scenarios"),
 ];
-
-fn is_string(value: &Value, wanted: &str) -> bool {
-    matches!(value, Value::String(found) if *found == wanted)
-}
-
-fn one_of(value: &Value, words: &[&str]) -> bool {
-    words.iter().any(|word| is_string(value, word))
-}
 
 impl Checker {
     /// # Errors

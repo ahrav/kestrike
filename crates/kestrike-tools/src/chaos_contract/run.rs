@@ -5,7 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::reads::Refusal;
-use crate::chaos_contract::values::{as_dict, as_list, digests, get, inside, names, text};
+use crate::chaos_contract::scenarios::judge_words;
+use crate::chaos_contract::values::{
+    Rows, as_dict, as_list, digests, get, inside, is_string, names, one_of, text,
+};
 use crate::chaos_judges::core::{row_digest, stamp};
 use crate::json::{Object, Text, Value};
 use crate::python::{equal, repr, str_of};
@@ -15,7 +18,13 @@ use crate::text::text;
 pub type Clock = fn() -> i64;
 
 pub fn system_clock() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
+    since_epoch(SystemTime::now())
+}
+
+/// `since_epoch` gives the whole seconds from the Unix epoch to `now`, rounded down on both sides of
+/// the epoch.
+fn since_epoch(now: SystemTime) -> i64 {
+    match now.duration_since(UNIX_EPOCH) {
         Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
         Err(before) => {
             let before = before.duration();
@@ -29,8 +38,12 @@ pub fn system_clock() -> i64 {
     }
 }
 
-/// `seconds` converts `time` to seconds since the Unix epoch; the caller has checked its form with
-/// [`stamp`].
+/// 9999-12-31T00:00:00Z: from this second on, one day more passes the calendar's last year.
+const LAST_DAY: i64 = 253_402_214_400;
+
+/// `seconds` converts `time` to seconds since the Unix epoch in the proleptic Gregorian calendar, by
+/// eras of 400 years that start on 1 March (Hinnant, *chrono-Compatible Low-Level Date Algorithms*,
+/// `days_from_civil`); the caller has checked its form with [`stamp`].
 fn seconds(time: &str) -> i64 {
     let field =
         |range: std::ops::Range<usize>| -> i64 { time[range].parse().expect("padded digits") };
@@ -44,13 +57,14 @@ fn seconds(time: &str) -> i64 {
     days * 86_400 + field(11..13) * 3_600 + field(14..16) * 60 + field(17..19)
 }
 
-/// One run: the members its first receipt gives, and its receipts by the stem of their files, in the
-/// order given.
+/// One run: the members its first receipt gives, and its receipts by the stem of their files.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
     pub(super) id: Text,
-    pub(super) receipts: Vec<(Text, Object)>,
+    /// A stem given twice keeps its first place and its last receipt.
+    pub(super) receipts: Rows,
     pub(super) usable: bool,
+    /// The identity of the run's history of operations, which [`Checker::run_of`] leaves empty.
     pub(super) records: Text,
     pub(super) evidence: Value,
     pub(super) scenario: Value,
@@ -65,15 +79,33 @@ impl Run {
         &self.id
     }
 
+    /// `usable` holds where [`Checker::run_of`] found the receipts agreeing, formed and fresh; a later
+    /// check of the run's evidence can clear it.
     pub fn usable(&self) -> bool {
         self.usable
     }
 
     pub fn receipt(&self, stem: &Text) -> Option<&Object> {
-        self.receipts
-            .iter()
-            .find(|(name, _)| name == stem)
-            .map(|(_, receipt)| receipt)
+        self.receipts.get(stem)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    Incomplete,
+    Broken,
+    Held,
+    Undecided,
+}
+
+impl Reading {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Incomplete => "incomplete",
+            Self::Broken => "broken",
+            Self::Held => "held",
+            Self::Undecided => "none",
+        }
     }
 }
 
@@ -87,8 +119,21 @@ const SHARED: [&str; 7] = [
     "started",
 ];
 
-fn is_string(value: &Value, wanted: &str) -> bool {
-    matches!(value, Value::String(found) if *found == wanted)
+/// `digested` is the second malformed-run test: each receipt's judge, harness and evidence maps are
+/// digests, the evidence names `run.json`, and it names a second file or every outcome is
+/// `incomplete`.
+fn digested(run: &Run) -> bool {
+    let evidence = as_dict(&run.evidence);
+    run.receipts.iter().all(|(_, receipt)| {
+        ["judge", "harness", "evidence"]
+            .iter()
+            .all(|kind| digests(get(receipt, kind)))
+    }) && evidence.get("run.json").is_some()
+        && (evidence.len() >= 2
+            || run
+                .receipts
+                .iter()
+                .all(|(_, receipt)| is_string(get(receipt, "outcome"), "incomplete")))
 }
 
 impl Checker {
@@ -99,42 +144,68 @@ impl Checker {
 
     /// `stamp` holds for a padded time at most 86,400 seconds ahead of the clock, read once at each call
     /// whose value passed the form.
-    pub fn stamp(&self, value: &Value) -> bool {
-        let Value::String(time) = value else {
-            return false;
-        };
-        let Some(time) = time.to_str().filter(|_| stamp(value)) else {
-            return false;
-        };
-        seconds(time) <= (self.clock)().saturating_add(86_400)
-    }
-
-    /// `run_of` builds the run `name` from its receipts and adds at most one finding of its receipts'
-    /// agreement and form; a run that passes both is usable unless a receipt is stale.
     ///
     /// # Errors
     ///
-    /// `run_of` stops and returns the first [`Refusal`] from [`Checker::stale`].
-    pub fn run_of(&mut self, name: &Text, receipts: Vec<(Text, Object)>) -> Result<Run, Refusal> {
-        let first = receipts
-            .first()
-            .map(|(_, receipt)| receipt.clone())
-            .unwrap_or_default();
-        let member = |key: &str| get(&first, key).clone();
-        let mut run = Run {
-            id: name.clone(),
-            usable: true,
-            records: Text::new(),
-            evidence: member("evidence"),
-            scenario: member("scenario"),
-            mode: member("mode"),
-            defect: member("defect"),
-            system_build: member("system_build"),
-            started: member("started"),
-            receipts,
+    /// A clock reading at or past [`LAST_DAY`] ends the check with `OverflowError`.
+    pub fn stamp(&self, value: &Value) -> Result<bool, Refusal> {
+        let Value::String(time) = value else {
+            return Ok(false);
         };
+        let Some(time) = time.to_str().filter(|_| stamp(value)) else {
+            return Ok(false);
+        };
+        let now = (self.clock)();
+        if now >= LAST_DAY {
+            return Err(Refusal::failed(Text::from(
+                "OverflowError: date value out of range",
+            )));
+        }
+        Ok(seconds(time) <= now.saturating_add(86_400))
+    }
+
+    /// `formed` is the first malformed-run test, its terms read in order up to the first that fails.
+    ///
+    /// # Errors
+    ///
+    /// As [`Checker::stamp`].
+    fn formed(&self, run: &Run) -> Result<bool, Refusal> {
+        let leading = one_of(&run.mode, &["live", "control"])
+            && text(&run.scenario)
+            && text(&run.system_build);
+        if !leading || !self.stamp(&run.started)? {
+            return Ok(false);
+        }
+        let (Value::String(defect), Value::String(started)) = (&run.defect, &run.started) else {
+            return Ok(false);
+        };
+        if is_string(&run.mode, "live") && !defect.is_empty() {
+            return Ok(false);
+        }
+        for (_, receipt) in run.receipts.iter() {
+            let judged = get(receipt, "judged");
+            if !self.stamp(judged)? {
+                return Ok(false);
+            }
+            if !matches!(judged, Value::String(judged) if judged >= started) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// # Errors
+    ///
+    /// `run_of` stops and returns the first [`Refusal`] from [`Checker::stamp`] and [`Checker::stale`].
+    pub fn run_of(&mut self, name: &Text, receipts: Vec<(Text, Object)>) -> Result<Run, Refusal> {
+        let receipts: Rows = receipts.into_iter().collect();
+        let empty = Object::new();
+        let first = receipts
+            .iter()
+            .next()
+            .map_or(&empty, |(_, receipt)| receipt);
         let mut problem = None;
-        for (stem, receipt) in &run.receipts {
+        for (stem, receipt) in receipts.iter() {
             let (row, run_id) = (get(receipt, "row"), get(receipt, "run_id"));
             if !equal(row, &Value::String(stem.clone()))
                 || !equal(run_id, &Value::String(name.clone()))
@@ -149,7 +220,7 @@ impl Checker {
                 ));
             } else if SHARED
                 .iter()
-                .any(|key| !equal(get(receipt, key), get(&first, key)))
+                .any(|key| !equal(get(receipt, key), get(first, key)))
             {
                 problem = Some(text!(
                     "receipt ",
@@ -158,48 +229,39 @@ impl Checker {
                 ));
             }
         }
-        let started = match &run.started {
-            Value::String(started) => Some(started.clone()),
-            _ => None,
+        let member = |key: &str| get(first, key).clone();
+        let (evidence, scenario, mode) = (member("evidence"), member("scenario"), member("mode"));
+        let (defect, system_build, started) =
+            (member("defect"), member("system_build"), member("started"));
+        let mut run = Run {
+            id: name.clone(),
+            receipts,
+            usable: true,
+            records: Text::new(),
+            evidence,
+            scenario,
+            mode,
+            defect,
+            system_build,
+            started,
         };
-        let formed = one_of(&run.mode, &["live", "control"])
-            && text(&run.scenario)
-            && text(&run.system_build)
-            && self.stamp(&run.started)
-            && matches!(&run.defect, Value::String(defect) if !(is_string(&run.mode, "live") && !defect.is_empty()))
-            && run.receipts.iter().all(|(_, receipt)| {
-                let judged = get(receipt, "judged");
-                self.stamp(judged)
-                    && matches!((judged, &started), (Value::String(judged), Some(started)) if judged >= started)
-            });
-        let evidence = as_dict(&run.evidence);
-        let digested = run.receipts.iter().all(|(_, receipt)| {
-            ["judge", "harness", "evidence"]
-                .iter()
-                .all(|kind| digests(get(receipt, kind)))
-        }) && evidence.get("run.json").is_some()
-            && (evidence.len() >= 2
-                || run
-                    .receipts
-                    .iter()
-                    .all(|(_, receipt)| is_string(get(receipt, "outcome"), "incomplete")));
         if run.receipts.is_empty() {
             let detail = "the run has a receipt directory and no receipt; judge its evidence";
             self.add(Some(name), "incomplete-receipts", Text::from(detail));
         } else if let Some(problem) = problem {
             self.add(Some(name), "inconsistent-receipts", problem);
-        } else if !formed {
+        } else if !self.formed(&run)? {
             let detail = "the receipts need mode live or control, no seeded defect for a live run, a scenario, a build, and a \
                           start time before each judgement, each time written as 2026-11-20T22:58:00Z and no later than this clock";
             self.add(Some(name), "malformed-run", Text::from(detail));
-        } else if !digested {
+        } else if !digested(&run) {
             let detail = "each receipt needs the SHA-256 digests of its judge files, of the harness files and of the evidence \
                           files, run.json among them and a record file beside it for any verdict but incomplete, so that the \
                           verdict is bound to the code and the records that produced it";
             self.add(Some(name), "malformed-run", Text::from(detail));
         } else {
-            for (stem, receipt) in run.receipts.clone() {
-                if let Some(reason) = self.stale(&stem, &receipt)? {
+            for (stem, receipt) in run.receipts.iter() {
+                if let Some(reason) = self.stale(stem, receipt)? {
                     self.add(Some(name), "stale-receipt", text!(stem, ": ", reason));
                     run.usable = false;
                 }
@@ -213,42 +275,29 @@ impl Checker {
     /// `stale` gives the first reason that `receipt`, filed under `stem`, no longer describes the ledger
     /// and the tree: its rows, its scenario's members, its command, its judge map and, with a root, the
     /// digest of each file its judge and harness maps name.
-    ///
-    /// # Errors
-    ///
-    /// `stale` returns `Err` if a mapped path contains a NUL or an unencodable surrogate, or if a mapped
-    /// file exceeds [`EVIDENCE_BOUND`](crate::chaos_contract::EVIDENCE_BOUND).
     pub fn stale(&mut self, stem: &Text, receipt: &Object) -> Result<Option<Text>, Refusal> {
         let named = str_of(get(receipt, "scenario"));
-        let scenario = self.scenarios.get(&named).cloned();
+        let scenario = self.scenarios.get(&named);
         let row = self
             .scenarios
             .get(stem)
-            .or_else(|| self.invariants.get(stem))
-            .cloned();
+            .or_else(|| self.invariants.get(stem));
         let (Some(scenario), Some(row)) = (scenario, row) else {
             return Ok(Some(Text::from("its row or scenario is not in the ledger")));
         };
         let mut expected = Object::new();
-        expected.insert(stem.clone(), Value::String(Text::from(row_digest(&row))));
-        expected.insert(named, Value::String(Text::from(row_digest(&scenario))));
+        expected.insert(stem.clone(), Value::String(Text::from(row_digest(row))));
+        expected.insert(named, Value::String(Text::from(row_digest(scenario))));
         if !equal(get(receipt, "rows"), &Value::Object(expected)) {
             return Ok(Some(Text::from(
                 "the row or its scenario changed since the judgement",
             )));
         }
-        let own = matches!(get(&scenario, "id"), Value::String(id) if id == stem);
-        if !own && !names(get(&scenario, "invariants")).contains(&stem) {
+        let own = matches!(get(scenario, "id"), Value::String(id) if id == stem);
+        if !own && !names(get(scenario, "invariants")).contains(&stem) {
             return Ok(Some(Text::from("its scenario does not judge this row")));
         }
-        let words = row
-            .get("judge")
-            .map(str_of)
-            .unwrap_or_default()
-            .split()
-            .into_iter()
-            .map(Value::String)
-            .collect();
+        let words = judge_words(row).into_iter().map(Value::String).collect();
         if !equal(get(receipt, "command"), &Value::Array(words)) {
             return Ok(Some(Text::from(
                 "it was judged by another command than the row's judge",
@@ -266,19 +315,22 @@ impl Checker {
                 "its judge digests leave out the script that judged it",
             )));
         }
-        let Some(root) = self.root.clone() else {
+        if !self.args.root.as_ref().is_some_and(|root| !root.is_empty()) {
             return Ok(None);
-        };
+        }
         for kind in ["judge", "harness"] {
             for (path, digest) in as_dict(get(receipt, kind)).iter() {
                 let differs = if inside(&Value::String(path.clone())) {
-                    let Some(name) = path.to_os() else {
+                    let (Some(root), Some(name)) = (self.root.as_ref(), path.to_os()) else {
                         return Err(Refusal::failed(Text::from(
                             "UnicodeEncodeError: the path holds a surrogate that no file name encodes",
                         )));
                     };
-                    let found = self.files.sha256_file(&root.join(name))?;
-                    !matches!((found, digest), (Some(found), Value::String(digest)) if *digest == found.as_str())
+                    let found = match self.files.sha256_file(&root.join(name))? {
+                        Some(found) => Value::String(Text::from(found)),
+                        None => Value::Null,
+                    };
+                    !equal(&found, digest)
                 } else {
                     true
                 };
@@ -290,31 +342,32 @@ impl Checker {
         Ok(None)
     }
 
-    /// `verdict` reads one run of the scenario `row`: `incomplete` where a receipt of the scenario or of
-    /// a listed invariant is missing, then `broken`, `held` or `none`.
-    pub fn verdict(row: &Object, run: &Run) -> &'static str {
+    /// `verdict` reads one run of the scenario `row` from its receipts, whether or not the run is
+    /// usable: incomplete where a receipt of the scenario or of a listed invariant is missing, then
+    /// broken, held or undecided.
+    pub fn verdict(row: &Object, run: &Run) -> Reading {
         let listed = names(get(row, "invariants"));
         let Some(scenario) = (match get(row, "id") {
             Value::String(id) => run.receipt(id),
             _ => None,
         }) else {
-            return "incomplete";
+            return Reading::Incomplete;
         };
         let Some(outcomes) = listed
             .iter()
             .map(|name| run.receipt(name).map(|receipt| get(receipt, "outcome")))
             .collect::<Option<Vec<&Value>>>()
         else {
-            return "incomplete";
+            return Reading::Incomplete;
         };
         if outcomes.iter().any(|outcome| is_string(outcome, "broken")) {
-            "broken"
+            Reading::Broken
         } else if is_string(get(scenario, "outcome"), "held")
             && outcomes.iter().all(|outcome| is_string(outcome, "held"))
         {
-            "held"
+            Reading::Held
         } else {
-            "none"
+            Reading::Undecided
         }
     }
 }
@@ -322,7 +375,3 @@ impl Checker {
 #[cfg(test)]
 #[path = "run_tests.rs"]
 mod tests;
-
-fn one_of(value: &Value, words: &[&str]) -> bool {
-    words.iter().any(|word| is_string(value, word))
-}

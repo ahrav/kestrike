@@ -2,10 +2,12 @@
 //! the ledger leaves out. Each method adds its findings through [`Checker::add`] in the order it reads
 //! the ledger.
 
+use std::collections::HashSet;
+
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::values::{
-    Parameters, Table, as_dict, as_list, get, names, number, positive, text,
+    Parameters, Table, as_dict, as_list, get, is_string, names, number, one_of, positive, text,
 };
 use crate::json::{Integer, Object, Text, Value};
 use crate::python::{equal, less, repr, str_of};
@@ -20,7 +22,9 @@ pub const REASONS: [&str; 5] = [
     "out-of-envelope",
     "owner-declined",
 ];
-/// The members a derived scenario holds of its own; it equals its parent in every other member.
+/// A derived scenario may differ from its parent in these fields: `id`, `parent`, `text`, `source`
+/// and `status` are its own, and `judge`, `fault` and `invariants` meet rules of their own in
+/// [`Checker::derived`].
 pub const DERIVED_OWN: [&str; 8] = [
     "id",
     "parent",
@@ -32,17 +36,9 @@ pub const DERIVED_OWN: [&str; 8] = [
     "invariants",
 ];
 
-fn is_string(value: &Value, wanted: &str) -> bool {
-    matches!(value, Value::String(found) if *found == wanted)
-}
-
-fn one_of(value: &Value, words: &[&str]) -> bool {
-    words.iter().any(|word| is_string(value, word))
-}
-
 /// `judge_words` cuts Python's `str` of the member `judge` at white space, the empty text standing for
 /// an absent member.
-fn judge_words(row: &Object) -> Vec<Text> {
+pub(super) fn judge_words(row: &Object) -> Vec<Text> {
     row.get("judge").map(str_of).unwrap_or_default().split()
 }
 
@@ -176,7 +172,7 @@ impl Checker {
     pub fn derived(&mut self, ident: &Text, row: &Object) {
         let parent_id = get(row, "parent");
         let parent = match parent_id {
-            Value::String(parent_id) => self.scenarios.get(parent_id).cloned(),
+            Value::String(parent_id) => self.scenarios.get(parent_id),
             _ => None,
         };
         let Some(parent) = parent.filter(|parent| parent.get("parent").is_none()) else {
@@ -193,10 +189,10 @@ impl Checker {
         shared.sort_unstable();
         let mut reasons: Vec<Text> = shared
             .into_iter()
-            .filter(|key| !equal(get(row, key), get(&parent, key)))
+            .filter(|key| !equal(get(row, key), get(parent, key)))
             .map(|key| text!("another ", key))
             .collect();
-        let mut words = judge_words(&parent);
+        let mut words = judge_words(parent);
         if words.is_empty() {
             words.push(Text::new());
         }
@@ -216,13 +212,13 @@ impl Checker {
             reasons.push(Text::from("another judge command"));
         }
         for key in ["kind", "target"] {
-            let (mine, theirs) = (as_dict(get(row, "fault")), as_dict(get(&parent, "fault")));
+            let (mine, theirs) = (as_dict(get(row, "fault")), as_dict(get(parent, "fault")));
             if !equal(get(mine, key), get(theirs, key)) {
                 reasons.push(text!("another fault ", key));
             }
         }
-        let held = names(get(row, "invariants"));
-        if !names(get(&parent, "invariants"))
+        let held: HashSet<&Text> = names(get(row, "invariants")).into_iter().collect();
+        if !names(get(parent, "invariants"))
             .iter()
             .all(|name| held.contains(name))
         {
@@ -270,3 +266,7 @@ impl Checker {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "scenarios_tests.rs"]
+mod tests;
