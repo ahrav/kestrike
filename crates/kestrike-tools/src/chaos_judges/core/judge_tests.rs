@@ -834,6 +834,21 @@ fn the_usage_block_wraps_as_the_script_s_parser_wraps_it() {
     }
 }
 
+/// One harness writes `restored` for every scenario, so the scenario rows of the checkout's ledger
+/// hold one restoration text.
+#[test]
+fn the_contract_s_scenario_rows_state_one_restoration() {
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let first = Text::from("ks-upload-no-fault");
+    let (_, scenarios) = rows_of(&top, Section::Scenarios, &first).expect("the ledger reads");
+    assert!(scenarios.len() >= 2, "{} scenario rows", scenarios.len());
+    let texts: std::collections::BTreeSet<String> = scenarios
+        .iter()
+        .map(|row| crate::json::line(row.get("restoration").expect("a restoration")))
+        .collect();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+}
+
 /// A plant, the receipt the judge is started with, and the exit, the standard output and the
 /// standard error the script gave.
 type Plant<'a> = (
