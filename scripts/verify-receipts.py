@@ -405,6 +405,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from functools import cache, partial
@@ -585,14 +586,34 @@ def load_script(name, path):
     return module
 
 
+def scan_tool_binary():
+    """Build the tools binary once, into a fresh directory of this process's own, and return its path; a failed build is
+    a `Crash` with the launcher's last line."""
+    built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
+    done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare", "limits"],
+                          stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    binary = next(built.glob("*/debug/kestrike-tools"), None)
+    if done.returncode or binary is None:
+        raise Crash(f"the tools binary is not built: {(done.stderr.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
+    return binary
+
+
+# The bounds of one start, far above a judgment's measured cost: under a second and about 10 KB of output.
+SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(1 << 20))
+
+
 def scan_tool_document(tool, words, accepted=(0,)):
-    """Return the exit and the one JSON document of `bash scripts/tool.sh TOOL WORDS` run here on /dev/null, or `Crash`."""
+    """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
+    process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`."""
     done, last = None, ""
     try:
-        done = subprocess.run(["bash", str(ROOT / "scripts/tool.sh"), tool, *words], stdin=subprocess.DEVNULL, capture_output=True, check=False)
-        last = (done.stderr.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
-        if done.returncode in accepted:
-            return done.returncode, json.loads(done.stdout.decode("utf-8"))
+        with subprocess.Popen([str(scan_tool_binary()), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
+            out, err = done.stdout.read(), done.stderr.read()
+            done.wait()
+        last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+        if done.returncode in accepted and not err:
+            return done.returncode, json.loads(out.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         raise Crash(f"{tool} gave no JSON document: {error}; {last}") from error
     raise Crash(f"{tool} exited {done.returncode}: {last}")
