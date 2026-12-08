@@ -671,7 +671,9 @@
 //! The tool's build from the checked checkout's sources binds the revision. A lane's `judge_sha256`
 //! names `verify-receipts.py` alone, and the receipt lists that script among the owning judges;
 //! the check of the checkout's tracked files binds the checkers that `verify-receipts.py` loads in
-//! its own process to the revision. The receipt is a recommendation, and its reader is the named
+//! its own process to the revision. The GenMC judgment and the Kani judge's configuration check,
+//! which `verify-receipts.py` starts as `judge-genmc`, run the shared binary under `target/tools`,
+//! which the tracked-file check leaves unbound. The receipt is a recommendation, and its reader is the named
 //! human who authorizes each writable wave in a separate artifact.
 //!
 //! # `digest`

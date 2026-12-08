@@ -27,8 +27,8 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     crate::genmc::command::run(top, args)
 }
 
-/// `run` returns the exit of [`crate::genmc::command::run`], which refuses `identity` and `judge` on
-/// a host other than Linux.
+/// `run` returns the exit of [`crate::genmc::command::run`], which refuses `identity`, `judge`,
+/// `derive` and `declared-sources` on a host other than Linux.
 #[cfg(not(target_os = "linux"))]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     crate::genmc::command::run(top, args)
