@@ -1,7 +1,8 @@
 //! The validator's reads: [`Files`] reads each path once for the life of a check, under
 //! [`EVIDENCE_BOUND`], and answers its digests and its mode from that read; its JSON object comes from
-//! that read or, after a digest ask, from a second read whose SHA-256 equals the first's. [`load`]
-//! follows links and reads under [`LEDGER_BOUND`]; [`git`] refuses an embedded NUL before it attempts
+//! that read or, after a digest ask, from a second read whose SHA-256 equals the first's.
+//! [`Files::bytes`] reopens a path whose first read gave a SHA-256. [`load`] and [`read_text`]
+//! follow links and read under [`LEDGER_BOUND`]; [`git`] refuses an embedded NUL before it attempts
 //! to start one Git child.
 
 use std::collections::HashMap;
@@ -20,10 +21,10 @@ use crate::chaos_judges::core::{EVIDENCE_BYTES, LEDGER_BYTES, NESTING, ParseErro
 use crate::environ::Environ;
 use crate::git;
 use crate::json::{self, Object, Text, Unfit, Value};
-use crate::paths::pure_os;
+use crate::paths::{self, pure_os};
 use crate::python::hexdigest;
 use crate::red_green::tree;
-use crate::text::text;
+use crate::text::{newlines, text};
 
 /// The bound on the ledger, a frozen ledger, the project file and a claim file.
 pub const LEDGER_BOUND: u64 = LEDGER_BYTES;
@@ -68,6 +69,26 @@ impl Refusal {
 
 fn embedded_nul() -> Refusal {
     Refusal::failed(Text::from("ValueError: embedded null byte"))
+}
+
+/// `resolved` resolves `path` as [`paths::resolve`] does.
+///
+/// # Errors
+///
+/// `resolved` returns a `decided nothing` refusal. It reports `ValueError` for an embedded NUL,
+/// `OSError` for a resolver error with an OS error code, and `RuntimeError` for other resolver errors.
+pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(embedded_nul());
+    }
+    paths::resolve(path).map_err(|error: io::Error| {
+        let class = if error.raw_os_error().is_some() {
+            "OSError: "
+        } else {
+            "RuntimeError: "
+        };
+        Refusal::failed(text!(class, error.to_string()))
+    })
 }
 
 pub(super) fn memory(unfit: Unfit) -> Refusal {
@@ -164,27 +185,31 @@ fn contents(file: File, bound: u64) -> io::Result<Contents> {
 }
 
 /// `read` opens `path` once, refuses a link at the last name at the open, and reads a regular file of
-/// at most `bound` bytes. A failed open, status call or read gives the entry of [`unopened`].
+/// at most `bound` bytes. A failed open, status call or read gives the entry of [`unopened`]. The
+/// second member holds the bytes of a regular file.
 ///
 /// # Errors
 ///
 /// A regular file past `bound` ends the check.
-fn read(path: &Path, bound: u64, parse: bool) -> Result<Entry, Refusal> {
+fn read(path: &Path, bound: u64, parse: bool) -> Result<(Entry, Option<Vec<u8>>), Refusal> {
     Ok(
         match open(path, false).and_then(|file| contents(file, bound)) {
-            Ok(Contents::Bytes(status, data)) => Entry {
-                mode: file_mode(&status),
-                sha256: Some(hexdigest(&data)),
-                blobs: Some(blobs(&data)),
-                object: if parse {
-                    Parse::Done(object_of(&data)?)
-                } else {
-                    Parse::Unasked
+            Ok(Contents::Bytes(status, data)) => (
+                Entry {
+                    mode: file_mode(&status),
+                    sha256: Some(hexdigest(&data)),
+                    blobs: Some(blobs(&data)),
+                    object: if parse {
+                        Parse::Done(object_of(&data)?)
+                    } else {
+                        Parse::Unasked
+                    },
                 },
-            },
+                Some(data),
+            ),
             Ok(Contents::Large) => return Err(large(Text::from_os(path.as_os_str()), bound)),
-            Ok(Contents::Irregular) => bare(""),
-            Err(_) => unopened(path),
+            Ok(Contents::Irregular) => (bare(""), None),
+            Err(_) => (unopened(path), None),
         },
     )
 }
@@ -253,9 +278,32 @@ impl Files {
         }
         self.entries
             .entry(pure(path.as_os_str()))
-            .or_insert_with_key(|name| read(name, EVIDENCE_BOUND, false))
+            .or_insert_with_key(|name| read(name, EVIDENCE_BOUND, false).map(|(entry, _)| entry))
             .as_ref()
             .map_err(Refusal::clone)
+    }
+
+    /// `sha256_kept` gives the SHA-256 of [`Files::sha256_file`] with the bytes it was taken from where
+    /// this call makes the path's first read, and with the bytes of [`Files::bytes`] where an earlier
+    /// ask made that read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Files::sha256_file`].
+    pub fn sha256_kept(
+        &mut self,
+        path: &Path,
+    ) -> Result<(Option<String>, Option<Vec<u8>>), Refusal> {
+        let name = pure(path.as_os_str());
+        if path.as_os_str().as_bytes().contains(&0) || self.entries.contains_key(&name) {
+            return Ok((self.sha256_file(path)?, self.bytes(path)?));
+        }
+        let (entry, data) = match read(&name, EVIDENCE_BOUND, false) {
+            Ok((entry, data)) => (Ok(entry), data),
+            Err(refusal) => (Err(refusal), None),
+        };
+        let entry = self.entries.entry(name).or_insert(entry);
+        Ok((entry.as_ref().map_err(Refusal::clone)?.sha256.clone(), data))
     }
 
     /// `sha256_file` returns the SHA-256 of the bytes of a regular file at the final path component,
@@ -295,12 +343,12 @@ impl Files {
         })
     }
 
-    /// `bytes` gives the bytes of a second read of `path` where that read finds a regular file whose
-    /// SHA-256 equals the first read's.
+    /// `bytes` gives the bytes of a second read of `path` where that read finds a regular file of at
+    /// most [`EVIDENCE_BOUND`] bytes whose SHA-256 equals the first read's.
     ///
     /// # Errors
     ///
-    /// As [`Files::sha256_file`].
+    /// As [`Files::sha256_file`], for the first read.
     pub fn bytes(&mut self, path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
         let Some(first) = self.entry(path)?.sha256.clone() else {
             return Ok(None);
@@ -309,9 +357,6 @@ impl Files {
         Ok(
             match open(&name, false).and_then(|file| contents(file, EVIDENCE_BOUND)) {
                 Ok(Contents::Bytes(_, data)) if hexdigest(&data) == first => Some(data),
-                Ok(Contents::Large) => {
-                    return Err(large(Text::from_os(name.as_os_str()), EVIDENCE_BOUND));
-                }
                 _ => None,
             },
         )
@@ -333,11 +378,13 @@ impl Files {
         let name = pure(path.as_os_str());
         let entry = match self.entries.entry(name.clone()) {
             Slot::Occupied(found) => found.into_mut(),
-            Slot::Vacant(slot) => slot.insert(read(&name, EVIDENCE_BOUND, true)),
+            Slot::Vacant(slot) => {
+                slot.insert(read(&name, EVIDENCE_BOUND, true).map(|(entry, _)| entry))
+            }
         };
         let entry = entry.as_mut().map_err(|refusal| refusal.clone())?;
         if matches!(entry.object, Parse::Unasked) {
-            let again = read(&name, EVIDENCE_BOUND, true)?;
+            let (again, _) = read(&name, EVIDENCE_BOUND, true)?;
             entry.object = if again.sha256 == entry.sha256 {
                 again.object
             } else {
@@ -381,7 +428,8 @@ pub fn load(path: &Text) -> Result<(Object, String), Refusal> {
     }
 }
 
-/// `read_text` reads `path` as [`load`] does and decodes its bytes as strict UTF-8.
+/// `read_text` reads `path` as [`load`] does, decodes its bytes as strict UTF-8, and reads `\r\n` and
+/// `\r` as `\n`.
 ///
 /// # Errors
 ///
@@ -391,7 +439,7 @@ pub fn read_text(path: &Text) -> Result<Text, Refusal> {
     let cannot = |words: Text| Refusal::fatal(text!("cannot read ", path, ": ", words));
     let data = bounded(path, cannot)?;
     match String::from_utf8(data) {
-        Ok(decoded) => Ok(Text::from(decoded)),
+        Ok(decoded) => Ok(Text::from(newlines(decoded))),
         Err(error) => {
             let error = ParseError::Unicode(error.utf8_error().valid_up_to());
             Err(cannot(text!(error.class(), ": ", error.to_string())))
@@ -419,19 +467,20 @@ fn bounded(path: &Text, cannot: impl Fn(Text) -> Refusal) -> Result<Vec<u8>, Ref
     }
 }
 
-/// `regular` reads `path` as [`Files`] reads it, under [`EVIDENCE_BOUND`], and gives the words of a
-/// failed open or read, of an entry that is no regular file and of a file past the bound.
-pub(super) fn regular(path: &Path) -> Result<Vec<u8>, Text> {
-    let system = |error: io::Error| text!("OSError: ", error.to_string());
+/// `regular` reads `path` as [`Files`] reads it, under [`EVIDENCE_BOUND`].
+///
+/// # Errors
+///
+/// `regular` returns the size-limit refusal for a file larger than [`EVIDENCE_BOUND`], and the
+/// `decided nothing` refusal for an open or read error or a non-regular file.
+pub(super) fn regular(path: &Path) -> Result<Vec<u8>, Refusal> {
+    let system = |error: io::Error| Refusal::failed(text!("OSError: ", error.to_string()));
     let file = open(path, false).map_err(system)?;
     match contents(file, EVIDENCE_BOUND).map_err(system)? {
-        Contents::Irregular => Err(Text::from("OSError: the path names no regular file")),
-        Contents::Large => Err(text!(
-            path,
-            " holds more than ",
-            EVIDENCE_BOUND.to_string(),
-            " bytes"
-        )),
+        Contents::Irregular => Err(Refusal::failed(Text::from(
+            "OSError: the path names no regular file",
+        ))),
+        Contents::Large => Err(large(Text::from_os(path.as_os_str()), EVIDENCE_BOUND)),
         Contents::Bytes(_, data) => Ok(data),
     }
 }

@@ -395,6 +395,14 @@ pub fn str_of(value: &Value) -> Text {
     }
 }
 
+/// Python 3.9's `str`, which escapes the code points of [`UNASSIGNED`] inside a list or an object.
+pub fn str_3_9(value: &Value) -> Text {
+    match value {
+        Value::String(text) => text.clone(),
+        _ => Text::from(repr_3_9(value)),
+    }
+}
+
 /// `iterated` is the members a Python iteration over the JSON value `value` gives: an array's elements,
 /// borrowed, an object's keys as strings, or a string's code points as strings of one each; `None` for a
 /// number, a boolean or null, which Python cannot iterate.
