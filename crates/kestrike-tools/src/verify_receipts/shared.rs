@@ -4,14 +4,16 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::{Component, Path, PathBuf};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
-use crate::python;
+use crate::{paths, python};
 
 pub const READ_LIMIT: u64 = 1 << 30;
 
@@ -96,18 +98,12 @@ pub(super) fn depth(value: &Value) -> usize {
     1 + inner.unwrap_or(0)
 }
 
-/// `spelled` drops every `.` component and every empty one, a trailing slash included, and spells
-/// an empty result as `.`, as Python's `pathlib` spells a path before it opens it.
+/// `spelled` is `path` in the form of [`paths::pure_bytes`], the form in which Python's `pathlib`
+/// opens a path.
 pub(super) fn spelled(path: &Path) -> PathBuf {
-    let parts: PathBuf = path
-        .components()
-        .filter(|part| !matches!(part, Component::CurDir))
-        .collect();
-    if parts.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        parts
-    }
+    PathBuf::from(OsString::from_vec(paths::pure_bytes(
+        path.as_os_str().as_bytes(),
+    )))
 }
 
 /// `read_json` opens the [`spelled`] form of `path` with [`File::open`], which follows links, reads
@@ -119,7 +115,8 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
 /// fails, the file holds more than [`READ_LIMIT`] bytes, the UTF-8 decoding or the JSON parse fails,
 /// or the value nests deeper than [`READ_DEPTH`] levels. The reason ends in `: <repr of the spelled
 /// path>` when [`File::open`] fails or the read returns `EISDIR`. A failed close replaces a failed
-/// read other than `EISDIR`.
+/// read other than `EISDIR`. The sentence's head writes `path` as given, so a caller whose path
+/// stands for a `pathlib` path passes its [`spelled`] form.
 pub fn read_json(path: &Path) -> Result<Value, Crash> {
     let shown = Text::from_os(path.as_os_str());
     let crash = |reason: &str| {
@@ -206,14 +203,16 @@ pub fn dict_of(value: &Value) -> Cow<'_, Object> {
 pub fn same_json(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Object(left), Value::Object(right)) => {
+            if left.len() != right.len() {
+                return false;
+            }
             let names: HashMap<&Text, &Value> =
                 right.iter().map(|(name, member)| (name, member)).collect();
-            left.len() == right.len()
-                && left.iter().all(|(name, member)| {
-                    names
-                        .get(name)
-                        .is_some_and(|other| same_json(member, other))
-                })
+            left.iter().all(|(name, member)| {
+                names
+                    .get(name)
+                    .is_some_and(|other| same_json(member, other))
+            })
         }
         (Value::Array(left), Value::Array(right)) => {
             left.len() == right.len() && left.iter().zip(right).all(|(a, b)| same_json(a, b))

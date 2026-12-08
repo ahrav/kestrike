@@ -111,7 +111,7 @@ fn a_file_that_cannot_be_read_is_a_crash_that_names_it() {
     let scratch = Scratch::new("read-json");
     fs::write(scratch.0.join("target.json"), "{\"x\": 1}").unwrap();
     let rows = recorded_rows("read_json");
-    assert_eq!(rows.len(), 31);
+    assert_eq!(rows.len(), 32);
     assert_eq!(READ_DEPTH, 256);
     let mut deep = Vec::new();
     for row in rows {
@@ -278,7 +278,8 @@ fn a_relative_path_is_spelled_as_pathlib_spells_it() {
         ("a/./b/", "a/b"),
         ("none//x/", "none/x"),
         ("target.json/.", "target.json"),
-        ("//x", "/x"),
+        ("//x", "//x"),
+        ("///x", "/x"),
     ] {
         let spelled = super::shared::spelled(Path::new(given));
         assert_eq!(spelled, Path::new(opened), "{given:?}");
