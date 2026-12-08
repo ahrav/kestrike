@@ -2,16 +2,17 @@
 //! apply setting overrides in the constants' declaration order.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::dispatch::Module;
-use super::forms::read_model;
 use super::{Case, Command, DISPATCH, Family, InputTexts, Refusal, session_argv, session_cases};
 use crate::json::{Object, Value};
-use crate::{classes, fixtures, python};
+use crate::{classes, fixtures, python, text::newlines};
 
 const CONSTANTS: &[(&str, &str)] = &[
     ("CLIENTS", r#"Set("c1", "c2")"#),
@@ -34,6 +35,15 @@ pub(super) const FAMILY: Family = Family {
     argv: session_argv::command,
     binds_traces: false,
 };
+
+fn read(path: &Path) -> Result<String, Refusal> {
+    let failed = |e| Refusal(format!("{}: {e}", path.display()));
+    let mut file = File::open(path).map_err(failed)?;
+    let mut text = String::new();
+    let read = file.read_to_string(&mut text);
+    fixtures::close(file).map_err(failed)?;
+    read.map(|_| newlines(text)).map_err(failed)
+}
 
 fn instance(case: &Case) -> Result<String, Refusal> {
     let bindings = DISPATCH
@@ -109,11 +119,11 @@ fn replay_instance(text: String) -> Result<String, Refusal> {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let model = apply_mutations(case, read_model(&source.join("session.qnt"))?)?;
+    let model = apply_mutations(case, read(&source.join("session.qnt"))?)?;
     let second = if case.fields().command == Command::Replay {
         (
             "replay.qnt",
-            replay_instance(read_model(&source.join("replay.qnt"))?)?,
+            replay_instance(read(&source.join("replay.qnt"))?)?,
         )
     } else {
         ("case.qnt", instance(case)?)

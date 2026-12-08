@@ -2,11 +2,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 use super::case::property_repr;
 use super::{Case, Command, Refusal, Settings, forms};
+use crate::text::newlines;
 
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
@@ -258,7 +259,15 @@ impl Dispatch {
                 let model = family
                     .module
                     .witness_model
-                    .map(|file| forms::read_model_closing(&source.join(file), &mut close))
+                    .map(|file| {
+                        let path = source.join(file);
+                        let failed = |e| Refusal(format!("{}: {e}", path.display()));
+                        let mut file = File::open(&path).map_err(failed)?;
+                        let mut text = String::new();
+                        let read = file.read_to_string(&mut text);
+                        close(file).map_err(failed)?;
+                        read.map(|_| newlines(text)).map_err(failed)
+                    })
                     .transpose()?;
                 loaded.push((group, name, family, model));
             }

@@ -321,12 +321,9 @@ fn recorded_inputs_commands_and_mutations_give_the_first_refusal() {
                     .map(|result| assert_eq!(result, argv))
                     .err()
             }
-            "mutation" => {
-                let f = c.fields();
-                forms::mutate(&f.name, text(get("model")).into(), &f.mutations)
-                    .map(|result| assert_eq!(result, text(get("output"))))
-                    .err()
-            }
+            "mutation" => forms::mutate(&c, text(get("model")).into())
+                .map(|result| assert_eq!(result, text(get("output"))))
+                .err(),
             s => panic!("unexpected operation {s}"),
         };
         let script = text(get("result"));
