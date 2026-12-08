@@ -1,0 +1,9 @@
+//! The chaos harness: the credential fence's probe and the checked file opens the harness shares.
+
+pub mod files;
+pub mod reach;
+
+pub use files::{
+    RunError, TAIL_BYTES, create_new, open_at, open_regular, read_bounded, read_json, replace_file,
+    sha256, text_of, write_new,
+};

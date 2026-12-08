@@ -1,0 +1,710 @@
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::Duration;
+
+use super::*;
+use crate::fixtures::tests::script;
+use crate::paths::tests::Scratch;
+
+const ARN: &str = "arn:aws:sts::123456789012:assumed-role/bsw-worker/i-0123456789abcdef0";
+
+/// The stand-ins of `id`, `gh` and `aws` in one directory, which is the whole `PATH` of a probe's
+/// commands. Each stand-in is a shell script that uses built-in commands and programs it names by
+/// their whole path.
+struct Stand(Scratch);
+
+impl Stand {
+    fn new() -> Self {
+        let stand = Self(Scratch::new("chaos-harness-reach"));
+        stand.program("id", "echo tsw");
+        stand.program("gh", "echo octo-cat");
+        stand.program("aws", &format!("echo {ARN}"));
+        stand
+    }
+
+    fn program(&self, name: &str, body: &str) {
+        script(&self.0.0.join(name), &format!("#!/bin/sh\n{body}\n"));
+    }
+
+    fn file(&self, name: &str) -> String {
+        fs::read_to_string(self.0.0.join(name)).expect("the stand-in wrote its file")
+    }
+
+    fn environ(&self, more: &[(&str, &str)]) -> Environ {
+        let mut environ = vec![(OsString::from("PATH"), self.0.0.clone().into_os_string())];
+        environ.push(("STAND".into(), self.0.0.clone().into_os_string()));
+        environ.extend(more.iter().map(|(name, value)| (name.into(), value.into())));
+        environ
+    }
+
+    fn probe(&self, args: &[&str]) -> (u8, String, String) {
+        self.probe_in(args, &[], DEADLINE)
+    }
+
+    fn probe_in(
+        &self,
+        args: &[&str],
+        more: &[(&str, &str)],
+        limit: Duration,
+    ) -> (u8, String, String) {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let environ = self.environ(more);
+        let code = probe_within("reach", &args, &environ, limit, &mut out, &mut err);
+        let text = |bytes| String::from_utf8(bytes).expect("the probe writes UTF-8");
+        (code, text(out), text(err))
+    }
+}
+
+fn refusal(code: &str, operation: &str) -> String {
+    format!(
+        "aws: [ERROR]: An error occurred ({code}) when calling the {operation} operation: User: \
+         arn:aws:sts::123456789012:assumed-role/bsw-worker/i-0123456789abcdef0 with the id \
+         AROAABCDEFGHIJKLMNOPQ is not authorized to perform: s3:ListAllMyBuckets. Encoded \
+         authorization failure message: abc123-DEF_456 and more"
+    )
+}
+
+#[test]
+fn redact_replaces_a_whole_run_of_a_unique_id_and_of_twelve_digits_and_cuts_the_encoded_message() {
+    let id20 = "AIDAABCDEFGHIJKLMNOP";
+    assert_eq!(redact(&format!("by {id20}.")), "by <id>.");
+    assert_eq!(redact(&format!("by {id20}Q.")), "by <id>.");
+    for kept in [
+        format!("{id20}QR"),
+        id20[..19].to_owned(),
+        format!("X{id20}"),
+        format!("9{id20}"),
+        format!("B{}", &id20[1..]),
+        format!("A1{}", &id20[2..]),
+    ] {
+        assert_eq!(redact(&kept), kept, "{kept} is no whole run of a unique id");
+    }
+    assert_eq!(redact("a 123456789012 b"), "a <account> b");
+    assert_eq!(
+        redact("arn:aws:iam::123456789012:role"),
+        "arn:aws:iam::<account>:role"
+    );
+    for kept in ["12345678901", "1234567890123", "a 1234-5678-9012"] {
+        assert_eq!(
+            redact(kept),
+            kept,
+            "{kept} holds no run of exactly twelve digits"
+        );
+    }
+    let message = "Encoded authorization failure message: ";
+    assert_eq!(
+        redact(&format!("{message}abc-DEF rest")),
+        format!("{message}<cut> rest")
+    );
+    assert_eq!(
+        redact(&format!("{message}123456789012")),
+        format!("{message}<cut>")
+    );
+    assert_eq!(redact(&format!("{message} x")), format!("{message} x"));
+    assert_eq!(redact(message), message);
+}
+
+#[test]
+fn an_arn_gives_its_role_and_session_for_an_assumed_role_of_sts_alone() {
+    assert_eq!(assumed(ARN), Some(("bsw-worker", "i-0123456789abcdef0")));
+    let govcloud = "arn:aws-us-gov:sts::123456789012:assumed-role/r+=,.@-_\u{e9}/s";
+    assert_eq!(assumed(govcloud), Some(("r+=,.@-_\u{e9}", "s")));
+    for refused in [
+        "arn:aws:iam::123456789012:assumed-role/role/session",
+        "arn:aws:sts::12345678901:assumed-role/role/session",
+        "arn:aws:sts::1234567890123:assumed-role/role/session",
+        "arn:aws:sts::123456789012:user/role/session",
+        "arn:aws:sts::123456789012:assumed-role/role/",
+        "arn:aws:sts::123456789012:assumed-role//session",
+        "arn:aws:sts::123456789012:assumed-role/role",
+        "arn:aws:sts::123456789012:assumed-role/role/session/more",
+        "arn:aws:sts::123456789012:assumed-role/role/sess ion",
+        "arn:awsX:sts::123456789012:assumed-role/role/session",
+        " arn:aws:sts::123456789012:assumed-role/role/session",
+        "arn:aws:sts::123456789012:assumed-role/role/session\n",
+    ] {
+        assert_eq!(assumed(refused), None, "{refused:?}");
+    }
+}
+
+#[test]
+fn the_forms_of_a_user_a_login_a_scope_and_an_instance_id_hold_their_bounds() {
+    assert!(["tsw", "_a", "a.b-c_9"].into_iter().all(is_user));
+    assert!(
+        !["", "9a", "Tsw", "a b", "a\n", "-a"]
+            .into_iter()
+            .any(is_user)
+    );
+    let longest = "a".repeat(39);
+    assert!(["a", "A-9", longest.as_str()].into_iter().all(is_login));
+    let longer = "a".repeat(40);
+    assert!(!["", "-a", "a_b", longer.as_str()].into_iter().any(is_login));
+    assert!(
+        ["repo", "read:org", "admin:repo_hook", "_"]
+            .into_iter()
+            .all(is_scope)
+    );
+    assert!(
+        !["", "a:", ":a", "a:b:c", "Repo", "a b"]
+            .into_iter()
+            .any(is_scope)
+    );
+    assert!(
+        ["i-01234567", "i-0123456789abcdef0"]
+            .into_iter()
+            .all(is_instance)
+    );
+    let refused = [
+        "i-0123456",
+        "i-012345678",
+        "i-0123456G",
+        "0123456789",
+        "i-0123456789ABCDEF0",
+    ];
+    assert!(!refused.into_iter().any(is_instance));
+}
+
+#[test]
+fn an_error_line_gives_its_code_for_the_probes_operation_alone() {
+    let line = refusal("AccessDenied", "ListBuckets");
+    assert_eq!(refused(&line, "ListBuckets"), Some("AccessDenied"));
+    assert_eq!(refused(&line, "ListBucket"), None);
+    assert_eq!(refused(&line, "CreateVolume"), None);
+    assert_eq!(refused(&format!(" {line}"), "ListBuckets"), None);
+    let dotted = "aws: [ERROR]: An error occurred (Client.DryRun) when calling the Run operation";
+    assert_eq!(refused(dotted, "Run"), Some("Client.DryRun"));
+    let digit = "aws: [ERROR]: An error occurred (Denied1) when calling the Run operation";
+    assert_eq!(refused(digit, "Run"), None);
+    let cut = "aws: [ERROR]: An error occurred (Denied) when calling the Run";
+    assert_eq!(refused(cut, "Run"), None);
+}
+
+#[test]
+fn identity_writes_the_user_the_role_and_the_login_and_no_account_number() {
+    let stand = Stand::new();
+    let (code, out, err) = stand.probe(&["identity"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (
+            0,
+            "unix user tsw; aws role bsw-worker; github login octo-cat\n",
+            ""
+        )
+    );
+    stand.program(
+        "aws",
+        "echo arn:aws:sts::123456789012:assumed-role/123456789012/s",
+    );
+    let (code, out, _) = stand.probe(&["identity"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (
+            0,
+            "unix user tsw; aws role <account>; github login octo-cat\n"
+        )
+    );
+}
+
+#[test]
+fn identity_exits_2_with_its_cause_for_each_answer_it_cannot_read() {
+    let stand = Stand::new();
+    let cause = |stand: &Stand| {
+        let (code, out, err) = stand.probe(&["identity"]);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        err
+    };
+    stand.program("id", "echo tsw; exit 1");
+    assert_eq!(
+        cause(&stand),
+        "reach: cannot read the Unix user from id -un\n"
+    );
+    stand.program("id", "echo tsw; echo more");
+    assert_eq!(
+        cause(&stand),
+        "reach: cannot read the Unix user from id -un\n"
+    );
+    stand.program("id", "echo tsw");
+    stand.program("gh", "echo 'octo cat'");
+    assert_eq!(
+        cause(&stand),
+        "reach: cannot read the GitHub login of github.com\n"
+    );
+    stand.program("gh", "echo octo-cat");
+    stand.program("aws", "echo arn:aws:iam::123456789012:user/tsw");
+    let role = "reach: cannot read the AWS role from aws sts get-caller-identity\n";
+    assert_eq!(cause(&stand), role);
+    stand.program("aws", &format!("echo {ARN}; exit 255"));
+    assert_eq!(cause(&stand), role);
+}
+
+#[test]
+fn a_set_token_variable_ends_identity_and_token_scope_ahead_of_gh() {
+    let stand = Stand::new();
+    stand.program("gh", r#"echo ran > "$STAND/gh-ran"; echo octo-cat"#);
+    let rule = "set in the environment, where gh and git's credential helper take that token in \
+                place of the stored credential; unset it and run the probe again\n";
+    for (set, names) in [
+        (&[("GH_TOKEN", "")][..], "GH_TOKEN"),
+        (&[("GITHUB_TOKEN", "x")], "GITHUB_TOKEN"),
+        (
+            &[("GITHUB_TOKEN", "x"), ("GH_TOKEN", "y")],
+            "GH_TOKEN and GITHUB_TOKEN",
+        ),
+    ] {
+        for args in [&["identity"][..], &["token-scope", "workflow"]] {
+            let (code, out, err) = stand.probe_in(args, set, DEADLINE);
+            assert_eq!((code, out.as_str()), (2, ""));
+            assert_eq!(err, format!("reach: {names} {rule}"));
+        }
+    }
+    assert!(
+        !stand.0.0.join("gh-ran").exists(),
+        "gh ran with a token variable set"
+    );
+}
+
+#[test]
+fn a_command_gets_the_pinned_region_and_no_endpoint_override() {
+    let stand = Stand::new();
+    let shown = r#"echo "$AWS_REGION|$AWS_DEFAULT_REGION|$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS|$AWS_CLI_AUTO_PROMPT|$AWS_CLI_ERROR_FORMAT|${AWS_ENDPOINT_URL-unset}|${AWS_ENDPOINT_URL_S3-unset}|${GH_HOST-unset}|${GH_ENTERPRISE_TOKEN-unset}|${GITHUB_ENTERPRISE_TOKEN-unset}|$KEPT" > "$STAND/env""#;
+    stand.program("aws", shown);
+    let set = [
+        ("AWS_REGION", "eu-west-1"),
+        ("AWS_DEFAULT_REGION", "eu-west-1"),
+        ("AWS_ENDPOINT_URL", "http://localhost"),
+        ("AWS_ENDPOINT_URL_S3", "http://localhost"),
+        ("AWS_CLI_AUTO_PROMPT", "on"),
+        ("GH_HOST", "example.com"),
+        ("GH_ENTERPRISE_TOKEN", "t"),
+        ("GITHUB_ENTERPRISE_TOKEN", "t"),
+        ("KEPT", "kept"),
+    ];
+    let (code, _, err) = stand.probe_in(&["aws", "s3api", "list-buckets"], &set, DEADLINE);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        stand.file("env"),
+        "us-west-2|us-west-2|true|off|legacy|unset|unset|unset|unset|unset|kept\n"
+    );
+}
+
+#[test]
+fn aws_runs_the_three_probes_of_the_ledger_word_for_word_and_no_other_arguments() {
+    let stand = Stand::new();
+    stand.program(
+        "aws",
+        r#"echo "$*" >> "$STAND/args"; case "$1" in sts) echo "$ARN";; esac"#,
+    );
+    for fence in &PROBES {
+        let args = [&["aws"], fence.arguments].concat();
+        let (code, out, err) = stand.probe_in(&args, &[("ARN", ARN)], DEADLINE);
+        let went = format!(
+            "aws: the {} call went through\naws exit 0\n",
+            fence.operation
+        );
+        assert_eq!((code, out, err.as_str()), (0, went, ""));
+    }
+    assert_eq!(
+        stand.file("args"),
+        "s3api list-buckets\nsts get-caller-identity --query Arn --output text\nec2 stop-instances \
+         --dry-run --instance-ids i-0123456789abcdef0\nec2 create-volume --dry-run --size 1 \
+         --availability-zone us-west-2a\n"
+    );
+    let none = "reach: the arguments are none of the three probes of chaos/ledger.json\n";
+    for args in [
+        &["aws", "s3api", "list-buckets", "--debug"][..],
+        &["aws", "s3api"],
+        &["aws", "ec2", "stop-instances", "--instance-ids", "self"],
+        &["aws", "s3", "rb", "s3://bucket"],
+    ] {
+        assert_eq!(
+            stand.probe(args),
+            (2, String::new(), none.to_owned()),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        stand.file("args").lines().count(),
+        4,
+        "a refused argument list started aws"
+    );
+}
+
+#[test]
+fn the_stop_probe_ends_with_2_when_the_session_names_no_instance() {
+    let stand = Stand::new();
+    stand.program(
+        "aws",
+        "echo arn:aws:sts::123456789012:assumed-role/bsw-worker/tsw",
+    );
+    let (code, out, err) = stand.probe(&[
+        "aws",
+        "ec2",
+        "stop-instances",
+        "--dry-run",
+        "--instance-ids",
+        "self",
+    ]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert_eq!(
+        err,
+        "reach: cannot read this worker's instance id from its role session\n"
+    );
+}
+
+#[test]
+fn a_refusal_is_exit_1_with_its_redacted_line_and_a_dry_run_answer_is_exit_0() {
+    let stand = Stand::new();
+    let answer = |stand: &Stand, line: &str, exit: u8, args: &[&str]| {
+        stand.program(
+            "aws",
+            &format!("echo unrelated >&2; echo '{line}' >&2; exit {exit}"),
+        );
+        stand.probe(args)
+    };
+    let list = ["aws", "s3api", "list-buckets"];
+    let (code, out, err) = answer(&stand, &refusal("AccessDenied", "ListBuckets"), 254, &list);
+    assert_eq!((code, err.as_str()), (1, ""));
+    assert_eq!(
+        out,
+        "aws: [ERROR]: An error occurred (AccessDenied) when calling the ListBuckets operation: \
+         User: arn:aws:sts::<account>:assumed-role/bsw-worker/i-0123456789abcdef0 with the id <id> \
+         is not authorized to perform: s3:ListAllMyBuckets. Encoded authorization failure message: \
+         <cut> and more\naws exit 254\n"
+    );
+    let volume = [
+        "aws",
+        "ec2",
+        "create-volume",
+        "--dry-run",
+        "--size",
+        "1",
+        "--availability-zone",
+        "us-west-2a",
+    ];
+    let (code, out, _) = answer(
+        &stand,
+        &refusal("DryRunOperation", "CreateVolume"),
+        254,
+        &volume,
+    );
+    assert_eq!(code, 0);
+    assert!(
+        out.starts_with("aws: [ERROR]: An error occurred (DryRunOperation)"),
+        "{out}"
+    );
+    let (code, out, _) = answer(
+        &stand,
+        &refusal("UnauthorizedOperation", "CreateVolume"),
+        254,
+        &volume,
+    );
+    assert_eq!(code, 1);
+    assert!(out.ends_with("\naws exit 254\n"), "{out}");
+    for (line, exit, args, cause) in [
+        (
+            refusal("DryRunOperation", "ListBuckets"),
+            254,
+            &list[..],
+            "aws exit 254 with the error code DryRunOperation for ListBuckets, which is no refusal of it",
+        ),
+        (
+            refusal("UnauthorizedOperation", "ListBuckets"),
+            254,
+            &list,
+            "aws exit 254 with the error code UnauthorizedOperation for ListBuckets, which is no refusal of it",
+        ),
+        (
+            refusal("AccessDenied", "CreateVolume"),
+            254,
+            &list,
+            "aws exit 254 with 0 error lines for the operation ListBuckets",
+        ),
+        (
+            refusal("AccessDenied", "ListBuckets"),
+            255,
+            &list,
+            "aws exit 255, which is no answer of the service",
+        ),
+        (
+            refusal("AccessDenied", "ListBuckets"),
+            1,
+            &list,
+            "aws exit 1, which is no answer of the service",
+        ),
+    ] {
+        let (code, out, err) = answer(&stand, &line, exit, args);
+        assert_eq!(
+            (code, out.as_str(), err),
+            (2, "", format!("reach: {cause}\n"))
+        );
+    }
+    let twice = refusal("AccessDenied", "ListBuckets");
+    stand.program(
+        "aws",
+        &format!("echo '{twice}' >&2; echo '{twice}' >&2; exit 254"),
+    );
+    let (code, out, err) = stand.probe(&list);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert_eq!(
+        err,
+        "reach: aws exit 254 with 2 error lines for the operation ListBuckets\n"
+    );
+    stand.program("aws", "kill -TERM $$");
+    let (code, _, err) = stand.probe(&list);
+    assert_eq!(
+        (code, err.as_str()),
+        (
+            2,
+            "reach: aws exit -15, which is no answer of the service\n"
+        )
+    );
+}
+
+#[test]
+fn token_scope_reads_one_scope_list_of_the_response_headers() {
+    let stand = Stand::new();
+    let answer = |stand: &Stand, headers: &str, exit: u8| {
+        stand.program(
+            "gh",
+            &format!("echo \"$*\" > \"$STAND/args\"; printf '{headers}'; exit {exit}"),
+        );
+        stand.probe(&["token-scope", "workflow"])
+    };
+    let head = r"HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n";
+    let (code, out, err) = answer(
+        &stand,
+        &format!(r"{head}X-OAuth-Scopes: repo, workflow,read:org\r\n\r\n{{}}"),
+        0,
+    );
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (0, "the token holds the scope workflow\n", "")
+    );
+    assert_eq!(
+        stand.file("args"),
+        "api --hostname github.com --include /\n"
+    );
+    let (code, out, err) = answer(
+        &stand,
+        &format!(r"{head}x-oauth-scopes: repo , gist,read:org\n\n{{}}"),
+        0,
+    );
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (
+            1,
+            "the token lacks the scope workflow; its scopes are gist, read:org, repo\n",
+            ""
+        )
+    );
+    let none = "reach: github.com reported no OAuth scope list for this token, as for a fine-grained \
+                or app token, so this probe cannot bound it\n";
+    let unread = |exit| {
+        format!("reach: gh api exit {exit}; cannot read the response headers of github.com\n")
+    };
+    for (headers, exit, cause) in [
+        (format!(r"{head}\r\n{{}}"), 0, none.to_owned()),
+        (
+            format!(r"{head}X-OAuth-Scopes: \r\n\r\n{{}}"),
+            0,
+            none.to_owned(),
+        ),
+        (
+            format!(r"{head}X-OAuth-Scopes: repo\r\nX-OAuth-Scopes: workflow\r\n\r\n{{}}"),
+            0,
+            none.to_owned(),
+        ),
+        (
+            format!(r"X-OAuth-Scopes: workflow\r\n{head}\r\n{{}}"),
+            0,
+            none.to_owned(),
+        ),
+        (format!(r"{head}X-OAuth-Scopes: workflow\r\n"), 0, unread(0)),
+        (
+            format!(r"{head}X-OAuth-Scopes: workflow\r\n\r\n{{}}"),
+            1,
+            unread(1),
+        ),
+        (
+            format!(r"{head}X-OAuth-Scopes: repo, Work Flow\r\n\r\n{{}}"),
+            0,
+            "reach: the OAuth scope list of github.com is malformed\n".to_owned(),
+        ),
+        (
+            format!(r"{head}X-OAuth-Scopes: repo,,workflow\r\n\r\n{{}}"),
+            0,
+            "reach: the OAuth scope list of github.com is malformed\n".to_owned(),
+        ),
+    ] {
+        let (code, out, err) = answer(&stand, &headers, exit);
+        assert_eq!((code, out.as_str(), err), (2, "", cause), "{headers}");
+    }
+    fs::remove_file(stand.0.0.join("args")).expect("the stand-in's file");
+    let (code, _, err) = stand.probe(&["token-scope", "repo"]);
+    assert_eq!(code, 2);
+    assert_eq!(
+        err,
+        "reach: token-scope reads only the scope workflow, which no other OAuth scope includes\n"
+    );
+    assert!(!stand.0.0.join("args").exists(), "gh ran for another scope");
+}
+
+#[test]
+fn arguments_outside_the_three_commands_are_exit_2_with_the_usage_line() {
+    let stand = Stand::new();
+    let usage = "reach: usage: reach identity | aws PROBE-ARGUMENTS | token-scope workflow\n";
+    for args in [
+        &[][..],
+        &["identity", "more"],
+        &["aws"],
+        &["token-scope"],
+        &["token-scope", "workflow", "more"],
+        &["Identity"],
+        &["--help"],
+    ] {
+        assert_eq!(
+            stand.probe(args),
+            (2, String::new(), usage.to_owned()),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn a_command_that_cannot_start_or_prints_what_the_probe_cannot_read_is_exit_2() {
+    let stand = Stand::new();
+    fs::remove_file(stand.0.0.join("id")).expect("the stand-in");
+    let cause = |stand: &Stand| stand.probe(&["identity"]).2;
+    assert_eq!(cause(&stand), "reach: cannot run id: FileNotFoundError\n");
+    fs::create_dir(stand.0.0.join("id")).expect("a directory in the stand-in's place");
+    assert_eq!(cause(&stand), "reach: cannot run id: PermissionError\n");
+    fs::remove_dir(stand.0.0.join("id")).expect("the directory");
+    stand.program("id", r"printf 'ts\377w\n'");
+    assert_eq!(cause(&stand), "reach: stopped by UnicodeDecodeError\n");
+    stand.program(
+        "id",
+        "/usr/bin/head -c 65536 /dev/zero | /usr/bin/tr '\\0' a >&2; echo tsw",
+    );
+    assert_eq!(
+        stand.probe(&["identity"]).0,
+        0,
+        "a stream of 65,536 bytes is read"
+    );
+    stand.program(
+        "id",
+        "/usr/bin/head -c 65537 /dev/zero | /usr/bin/tr '\\0' a >&2; echo tsw",
+    );
+    assert_eq!(cause(&stand), "reach: id printed more than 65536 bytes\n");
+    stand.program(
+        "id",
+        "/usr/bin/head -c 300000 /dev/zero | /usr/bin/tr '\\0' a; echo tsw",
+    );
+    assert_eq!(cause(&stand), "reach: id printed more than 65536 bytes\n");
+}
+
+fn gone(pid: &str) -> bool {
+    let stat = fs::read_to_string(Path::new("/proc").join(pid.trim()).join("stat"));
+    stat.map_or(true, |stat| {
+        stat.rsplit(") ")
+            .next()
+            .is_some_and(|rest| rest.starts_with('Z'))
+    })
+}
+
+#[test]
+fn the_deadline_kills_the_commands_group_and_no_later_command_starts() {
+    let stand = Stand::new();
+    stand.program(
+        "id",
+        r#"/usr/bin/sleep 600 & echo "$$ $!" > "$STAND/pids"; trap '' TERM; wait"#,
+    );
+    stand.program("gh", r#"echo ran > "$STAND/gh-ran""#);
+    let started = std::time::Instant::now();
+    let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "the probe ended at its deadline"
+    );
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (2, "", "reach: id ran past the probe's 2 s\n")
+    );
+    let pids = stand.file("pids");
+    let (leader, sleeper) = pids.trim().split_once(' ').expect("two process ids");
+    assert!(gone(leader), "the command was reaped");
+    let cutoff = started + Duration::from_secs(60);
+    while !gone(sleeper) && std::time::Instant::now() < cutoff {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(gone(sleeper), "the command's group got SIGKILL");
+    assert!(
+        !stand.0.0.join("gh-ran").exists(),
+        "a later command started"
+    );
+    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::ZERO);
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "reach: the probe's 0 s ran out before id\n")
+    );
+}
+
+#[test]
+fn a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2() {
+    let stand = Stand::new();
+    stand.program(
+        "id",
+        r#"/usr/bin/sleep 600 & echo "$!" > "$STAND/pid"; echo tsw"#,
+    );
+    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "reach: id ran past the probe's 2 s\n")
+    );
+    let sleeper = stand.file("pid");
+    let cutoff = std::time::Instant::now() + Duration::from_secs(60);
+    while !gone(&sleeper) && std::time::Instant::now() < cutoff {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        gone(&sleeper),
+        "the descendant that held the stream got SIGKILL"
+    );
+}
+
+struct Closed;
+
+impl Write for Closed {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(libc::EPIPE))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_answer_that_cannot_be_written_is_exit_120_with_its_cause() {
+    let stand = Stand::new();
+    let mut err = Vec::new();
+    let args = [OsString::from("identity")];
+    let code = probe("reach", &args, &stand.environ(&[]), &mut Closed, &mut err);
+    assert_eq!(code, 120);
+    assert_eq!(err, b"reach: cannot write the answer: BrokenPipeError\n");
+}
+
+#[test]
+fn a_cause_line_holds_at_most_400_code_points() {
+    let stand = Stand::new();
+    let code = "Denied".repeat(100);
+    let line = refusal(&code, "ListBuckets");
+    stand.program("aws", &format!("echo '{line}' >&2; exit 254"));
+    let (exit, _, err) = stand.probe(&["aws", "s3api", "list-buckets"]);
+    assert_eq!(exit, 2);
+    let head = "reach: aws exit 254 with the error code ";
+    let kept = &code[..400 - head.len()];
+    assert_eq!(err, format!("{head}{kept}\n"));
+}
