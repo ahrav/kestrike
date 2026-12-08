@@ -4,4 +4,6 @@
 
 mod credit;
 pub(crate) mod fixture;
+mod logs;
 mod refusals;
+mod words;
