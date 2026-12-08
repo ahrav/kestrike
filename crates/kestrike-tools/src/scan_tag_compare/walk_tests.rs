@@ -115,18 +115,25 @@ fn a_listing_with_a_lone_surrogate_is_refused_by_the_walk() {
 #[test]
 fn an_aarch64_dup_past_the_list_bound_is_refused_with_the_range_sentence() {
     let range = Some("an integer outside the range the tool computes on");
-    for (lanes, refused) in [
-        ("18446744073709551616", true),
-        ("65537", true),
-        ("65536", false),
+    for (instruction, lanes, refused) in [
+        ("dup", "18446744073709551616", true),
+        ("dup", "65537", true),
+        ("dup", "65536", false),
+        ("orr", "65537", true),
+        ("orr", "65536", false),
     ] {
-        let listing = Text::from(format!(" 0:      \tdup\tv0.{lanes}b, w8\n 4:      \tret\n"));
+        let operand = if instruction == "dup" { "w8" } else { "#0x1" };
+        let listing = Text::from(format!(
+            " 0:      \t{instruction}\tv0.{lanes}b, {operand}\n 4:      \tret\n"
+        ));
         let judged = judge_extent("aarch64", &listing, &Rc::from(Vec::new()));
         let sentence = judged.as_ref().map_err(reason).err();
-        assert_eq!(
-            sentence.as_deref() == range,
-            refused,
-            "{lanes}: {sentence:?}"
-        );
+        if refused {
+            assert_eq!(sentence.as_deref(), range, "{instruction} {lanes}");
+        } else if instruction == "dup" {
+            assert!(judged.is_ok(), "{instruction} {lanes}: {sentence:?}");
+        } else {
+            assert_eq!(sentence.as_deref(), Some("list index out of range"));
+        }
     }
 }
