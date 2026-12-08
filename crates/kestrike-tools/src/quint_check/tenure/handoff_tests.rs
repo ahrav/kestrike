@@ -7,7 +7,7 @@ use super::*;
 use crate::json::{Integer, Value};
 use crate::quint_check::case_tests::{array, fields, object, text};
 use crate::quint_check::recorded_tests;
-use crate::quint_check::{Case, Refusal};
+use crate::quint_check::{Case, CaseFields, Refusal};
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("handoff_recorded.json");
@@ -45,7 +45,12 @@ fn named(name: &str, value: Value) -> Value {
 }
 
 fn compare(ours: &[Value], recorded: &[Value]) {
-    let name = |row: &Value| crate::python::repr(&array(row)[0]);
+    let name = |row: &Value| {
+        let [name, ..] = array(row) else {
+            panic!("a recorded row starts with its name: {row:?}")
+        };
+        crate::python::repr(name)
+    };
     let names = |rows: &[Value]| rows.iter().map(name).collect::<Vec<_>>();
     assert_eq!(names(ours), names(recorded), "names in order");
     for (ours, recorded) in ours.iter().zip(recorded) {
@@ -77,7 +82,7 @@ fn the_handoff_values_and_builders_equal_their_rows() {
     assert_eq!(HANDOFF_INIT, RECLAIM_INIT);
 
     let rows = member("builders");
-    assert_eq!(rows.len(), 4);
+    let mut calls = Vec::new();
     for row in &rows {
         let [name, argument, value] = array(row) else {
             panic!("a builder row is its name, its argument and its value: {row:?}")
@@ -89,7 +94,15 @@ fn the_handoff_values_and_builders_equal_their_rows() {
             other => panic!("no builder {other}"),
         };
         assert_eq!(list(&built), *value, "{row:?}");
+        calls.push((text(name), p));
     }
+    let asked = [
+        ("target", 2),
+        ("target", 3),
+        ("own_restart", 2),
+        ("own_restart", 4),
+    ];
+    assert_eq!(calls, asked);
 }
 
 #[test]
@@ -157,17 +170,18 @@ fn names(cases: &[Case]) -> Vec<&str> {
 
 #[test]
 fn the_72_handoff_cases_equal_their_rows_with_every_field() {
-    let recorded: Vec<Case> = member("cases")
+    let recorded: Vec<CaseFields> = member("cases")
         .iter()
         .map(|row| {
             assert_eq!(object(row).len(), 16, "{row:?}");
-            Case::try_from(fields(row)).unwrap()
+            fields(row)
         })
         .collect();
     let cases = handoff().unwrap();
-    assert_eq!(names(&cases), names(&recorded), "names in order");
+    let recorded_names: Vec<&str> = recorded.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names(&cases), recorded_names, "names in order");
     for (ours, recorded) in cases.iter().zip(&recorded) {
-        assert_eq!(ours.fields(), recorded.fields(), "{}", ours.fields().name);
+        assert_eq!(ours.fields(), recorded, "{}", recorded.name);
     }
     let roots = HANDOFF_ROOTS
         .iter()
@@ -256,13 +270,75 @@ fn a_missing_named_row_or_an_overflowing_bound_is_refused_with_no_case() {
         refusal(&wide, &HANDOFF_REACHES, runs, reclaim, model),
         "tenure-handoff-serving: its bound overflows"
     );
-    let all = handoff_cases(
-        roots,
-        &HANDOFF_REACHES,
-        runs,
-        &*HANDOFF_MUTANTS,
-        reclaim,
-        model,
+    let mut wider = roots.to_vec();
+    wider[1].2 = usize::MAX;
+    assert_eq!(
+        refusal(&wider, &HANDOFF_REACHES, runs, reclaim, model),
+        "tenure-handoff-draining: its bound overflows"
     );
-    assert_eq!(all.unwrap().len(), 72);
+    assert_eq!(handoff().unwrap().len(), 72);
+}
+
+#[test]
+fn handoff_cases_builds_from_the_tables_it_is_given() {
+    let ended = "handoffTargetAttachEndsBeforeCommit";
+    let edit = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+    let roots: Vec<HandoffRoot> = vec![("made", vec!["a".into()], 2, vec![edit("root", "edit")])];
+    let reaches = [("made", "witnessMade")];
+    let runs: Vec<HandoffRun> = vec![(ended, vec!["b".into()], "done", vec![edit("run", "edit")])];
+    let mutants: Vec<HandoffMutant> = vec![(
+        "made-mutant",
+        "Made",
+        vec!["c".into(), "d".into()],
+        vec![edit("mutant", "edit")],
+    )];
+    let cases = handoff_cases(
+        &roots,
+        &reaches,
+        &runs,
+        &mutants,
+        &*RECLAIM_MUTANTS,
+        &MUTANTS,
+    )
+    .unwrap();
+    let f: Vec<&CaseFields> = cases.iter().map(Case::fields).collect();
+    assert_eq!(
+        names(&cases),
+        [
+            "tenure-handoff-made",
+            "tenure-handoff-reach-witnessMade",
+            "tenure-run-handoffTargetAttachEndsBeforeCommit",
+            "tenure-run-handoffTargetAttachEndsBeforeCommit-reached",
+            "tenure-run-handoffTargetAttachEndsBeforeCommit-skips-own-attach",
+            "tenure-mutant-made-mutant",
+            "tenure-mutant-handoff-target-serves-on-read",
+        ]
+    );
+    let bound = |f: &CaseFields| f.settings.entries().to_vec();
+    assert_eq!(bound(f[0]), [("BOUND".to_owned(), "3".to_owned())]);
+    assert_eq!(
+        (f[0].mutations.clone(), f[1].mutations.clone()),
+        (roots[0].3.clone(), roots[0].3.clone())
+    );
+    assert_eq!(f[1].after, Some(Integer::from(2u64)));
+    assert_eq!(
+        (f[2].recipe.clone(), f[2].mutations.clone()),
+        (runs[0].1.clone(), runs[0].3.clone())
+    );
+    let reads = RECLAIM_MUTANTS
+        .iter()
+        .find(|m| m.0 == "reclaim-restart-reads-ended-own-attach")
+        .unwrap();
+    assert_eq!(
+        (f[4].recipe.clone(), f[4].mutations.clone()),
+        (runs[0].1.clone(), reads.3.clone())
+    );
+    assert!(
+        f[4].extra
+            .ends_with("  val targetEnd = turn == 1 implies (done)\n")
+    );
+    assert_eq!(
+        (f[5].mutations.clone(), f[5].trace.clone()),
+        (mutants[0].3.clone(), Some(Integer::from(3u64)))
+    );
 }

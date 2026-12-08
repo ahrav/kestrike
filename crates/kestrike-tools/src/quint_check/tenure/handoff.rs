@@ -8,19 +8,9 @@ use crate::json::Integer;
 use crate::quint_check::{Case, CaseFields, Depth, Expected, Refusal};
 
 /// A run's name, its recipe, the end its last state must satisfy, and its model edits in order.
-pub type HandoffRun = (
-    &'static str,
-    Vec<String>,
-    &'static str,
-    Vec<(String, String)>,
-);
+pub type HandoffRun = ReclaimRun;
 /// A mutant's name, the invariant its check must violate, its recipe, and its model edits in order.
-pub type HandoffMutant = (
-    &'static str,
-    &'static str,
-    Vec<String>,
-    Vec<(String, String)>,
-);
+pub type HandoffMutant = ReclaimMutant;
 /// A root's name, its prefix, the turns its search runs past the prefix, and its model edits in order.
 pub type HandoffRoot = (&'static str, Vec<String>, usize, Vec<(String, String)>);
 
@@ -39,6 +29,7 @@ pub static ISSUED: LazyLock<Vec<String>> =
 pub static TRANSFERRED: LazyLock<Vec<String>> =
     LazyLock::new(|| [&ISSUED[..], &acts(&["decideAny", "transferReply(1)"])].concat());
 
+/// Host h2 restarts as model process `p`.
 pub fn target(p: u64) -> Vec<String> {
     let report = [
         r#"restartRecords("h2")"#.into(),
@@ -229,6 +220,8 @@ pub static HANDOFF_MUTANTS: LazyLock<[HandoffMutant; 19]> = LazyLock::new(|| {
     let applied = |new: &str| vec![(TRANSFER_APPLIED.to_owned(), new.to_owned())];
     let decided = || [&ISSUED[..], &acts(&["decideAny"])].concat();
     let transfer_holds = "pure def transferHolds(r: Req, s: Shard): bool = s.standby == r.to and bumpHolds(r, s)";
+    // The crate's constant tables must contain a matching row for each lookup below; a missing one stops the
+    // table build with a panic.
     let on_read = MUTANTS.iter().find(|m| m.name() == "target-activates-on-read");
     let on_read = on_read.expect("handoff-target-preempts-on-read: the model mutants hold no target-activates-on-read");
     let ignores_e = position("transfer-ignores-e", &UNKNOWN_UNCOMMITTED, "decideOf(1)");
@@ -396,28 +389,26 @@ fn found<'t, T>(
     row.ok_or_else(|| Refusal(format!("{case}: the {what} hold no row {name}")))
 }
 
-fn searched(root: &HandoffRoot, f: CaseFields) -> Result<CaseFields, Refusal> {
+fn searched(
+    root: &HandoffRoot,
+    case: String,
+    invariant: &str,
+    suffix: String,
+) -> Result<(CaseFields, usize), Refusal> {
     let (_, prefix, turns, mutations) = root;
     let bound = prefix
         .len()
         .checked_add(*turns)
         .filter(|&bound| bound < usize::MAX);
-    let bound = bound.ok_or_else(|| Refusal(format!("{}: its bound overflows", f.name)))?;
-    let mut f = CaseFields {
-        step: Some("prefixed".into()),
-        mutations: mutations.clone(),
-        extra: format!(
-            "{HANDOFF_INIT}{}{}",
-            prefixed(prefix, Some("handoffStep")),
-            f.extra
-        ),
-        ..f
-    };
+    let bound = bound.ok_or_else(|| Refusal(format!("{case}: its bound overflows")))?;
+    let extra = format!(
+        "{HANDOFF_INIT}{}{suffix}",
+        prefixed(prefix, Some("handoffStep"))
+    );
+    let mut f = declared(case, invariant, mutations.clone(), extra);
+    f.step = Some("prefixed".into());
     f.settings.insert("BOUND".into(), bound.to_string());
-    if f.expected == Expected::Ok {
-        f.depth = Some(Depth::from(Integer::from(bound + 1)));
-    }
-    Ok(f)
+    Ok((f, bound))
 }
 
 /// If a named row is missing, `handoff_cases` returns a `Refusal` naming the case, table, and row.
@@ -431,22 +422,19 @@ pub fn handoff_cases(
 ) -> Result<Vec<Case>, Refusal> {
     let mut cases = Vec::new();
     for root in roots {
-        let f = declared(
-            format!("tenure-handoff-{}", root.0),
-            "safety",
-            Vec::new(),
-            String::new(),
-        );
-        cases.push(Case::try_from(searched(root, f)?)?);
+        let case = format!("tenure-handoff-{}", root.0);
+        let (mut f, bound) = searched(root, case, "safety", String::new())?;
+        f.depth = Some(Depth::from(Integer::from(bound + 1)));
+        cases.push(Case::try_from(f)?);
     }
-    for &(name, witness) in reaches {
+    for &(root_name, witness) in reaches {
         let case = format!("tenure-handoff-reach-{witness}");
-        let root = found(roots, |root| root.0, &case, "handoff roots", name)?;
+        let root = found(roots, |row| row.0, &case, "handoff roots", root_name)?;
         let unreached = format!("  val unreached = not({witness})\n");
-        let mut f = declared(case, "unreached", Vec::new(), unreached);
+        let (mut f, _) = searched(root, case, "unreached", unreached)?;
         f.expected = Expected::Violation;
         f.after = Some(Integer::from(root.1.len() + 1));
-        cases.push(Case::try_from(searched(root, f)?)?);
+        cases.push(Case::try_from(f)?);
     }
     for (name, recipe, end, mutations) in runs {
         let len = recipe.len();
@@ -468,20 +456,20 @@ pub fn handoff_cases(
         );
         cases.push(violated(directed(reached, recipe), len + 1)?);
     }
-    let name = "tenure-run-handoffTargetAttachEndsBeforeCommit-skips-own-attach";
-    let run = "handoffTargetAttachEndsBeforeCommit";
-    let (_, recipe, end, _) = found(runs, |run| run.0, name, "handoff runs", run)?;
+    let control_case = "tenure-run-handoffTargetAttachEndsBeforeCommit-skips-own-attach";
+    let ended_run = "handoffTargetAttachEndsBeforeCommit";
+    let (_, recipe, end, _) = found(runs, |row| row.0, control_case, "handoff runs", ended_run)?;
     let reads = "reclaim-restart-reads-ended-own-attach";
     let (.., edits) = found(
         reclaim_mutants,
-        |mutant| mutant.0,
-        name,
+        |row| row.0,
+        control_case,
         "reclaim mutants",
         reads,
     )?;
     let len = recipe.len();
     let extra = format!("{HANDOFF_INIT}  val targetEnd = turn == {len} implies ({end})\n");
-    let control = declared(name, "targetEnd", edits.clone(), extra);
+    let control = declared(control_case, "targetEnd", edits.clone(), extra);
     cases.push(violated(directed(control, recipe), len + 1)?);
     for (name, invariant, recipe, mutations) in mutants {
         let f = declared(
@@ -492,14 +480,14 @@ pub fn handoff_cases(
         );
         cases.push(violated(directed(f, recipe), recipe.len() + 1)?);
     }
-    let name = "tenure-mutant-handoff-target-serves-on-read";
-    let on_read = "target-activates-on-read";
+    let serves_case = "tenure-mutant-handoff-target-serves-on-read";
+    let on_read_key = "target-activates-on-read";
     let on_read = found(
         model_mutants,
-        |mutant| mutant.name(),
-        name,
+        |row| row.name(),
+        serves_case,
         "model mutants",
-        on_read,
+        on_read_key,
     )?;
     let confirmed = CONFIRMED.replace("rec.e == q.n + 1))\n", "rec.e == q.n))\n");
     let mutations = vec![
@@ -507,7 +495,12 @@ pub fn handoff_cases(
         edit(ON_READ),
         (CONFIRMED.into(), confirmed),
     ];
-    let f = declared(name, "OwnBumpBeforeFB", mutations, HANDOFF_INIT.into());
+    let f = declared(
+        serves_case,
+        "OwnBumpBeforeFB",
+        mutations,
+        HANDOFF_INIT.into(),
+    );
     cases.push(violated(
         directed(f, &TARGET_ON_READ),
         TARGET_ON_READ.len() + 1,
