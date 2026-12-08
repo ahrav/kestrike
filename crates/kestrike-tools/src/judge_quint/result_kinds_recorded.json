@@ -1,10 +1,10 @@
 {
  "recorded": {
-  "commit": "3119b877cf1c18cea887f5de3b287270aeb876c1",
+  "commit": "759c05a778523ecfcf5025da2c8973fb3d191f8a",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/result_kinds_recorded.json",
   "blobs": {
-   "scripts/judge-quint.py": "a8146c45a0b67fafc84893ae8436b2342a7c36ad",
+   "scripts/judge-quint.py": "d164e8dad5f53d4e82312f165f5180e7f86c562b",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json": "9c83ec07b773354c16ef2400451f057bbe251772",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ba.itf.json": "b85a32f775a524f483a0c72f8a80c819637d84a2",
    "crates/kestrike/src/failover/detect_route_fixtures/gray.itf.json": "218222744b3ed4c13a8636614a05ff8bb5385423",
@@ -990,7 +990,7 @@
     }
    },
    "facts": null,
-   "line": 586,
+   "line": 606,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -1028,7 +1028,7 @@
     }
    },
    "facts": null,
-   "line": 586,
+   "line": 606,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -1061,7 +1061,7 @@
     }
    },
    "facts": null,
-   "line": 587,
+   "line": 607,
    "raised": {
     "class": "ValueError",
     "type": "ValueError",
@@ -1094,7 +1094,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 585,
+   "line": 605,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -1130,7 +1130,7 @@
     }
    },
    "facts": null,
-   "line": 585,
+   "line": 605,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -1160,7 +1160,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 582,
+   "line": 602,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1229,7 +1229,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 566,
+   "line": 586,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -1361,7 +1361,7 @@
    "facts": {
     "actions": 36
    },
-   "line": 588,
+   "line": 608,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -1392,7 +1392,7 @@
    "facts": {
     "traces": 2
    },
-   "line": 588,
+   "line": 608,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -1422,7 +1422,7 @@
    "runner": {},
    "faults": {},
    "facts": {},
-   "line": 588,
+   "line": 608,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -1558,7 +1558,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1605,7 +1605,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1652,7 +1652,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1699,7 +1699,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1746,7 +1746,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1793,7 +1793,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1896,7 +1896,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1943,7 +1943,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -1990,7 +1990,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2037,7 +2037,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2084,7 +2084,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2131,7 +2131,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2251,7 +2251,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2298,7 +2298,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2345,7 +2345,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2392,7 +2392,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2439,7 +2439,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2486,7 +2486,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2752,7 +2752,7 @@
      "stabilize": 3
     }
    },
-   "line": 592,
+   "line": 612,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -2803,7 +2803,7 @@
      "stabilize": 3
     }
    },
-   "line": 592,
+   "line": 612,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -2852,7 +2852,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2899,7 +2899,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2946,7 +2946,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -2992,7 +2992,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -3247,7 +3247,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -3281,7 +3281,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -3317,7 +3317,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 593,
+   "line": 613,
    "raised": {
     "class": "AttributeError",
     "type": "AttributeError",
@@ -3353,7 +3353,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 593,
+   "line": 613,
    "raised": {
     "class": "AttributeError",
     "type": "AttributeError",
@@ -3389,7 +3389,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 593,
+   "line": 613,
    "raised": {
     "class": "AttributeError",
     "type": "AttributeError",
@@ -3425,7 +3425,7 @@
     "actions": 2050,
     "longest": 41
    },
-   "line": 593,
+   "line": 613,
    "raised": {
     "class": "AttributeError",
     "type": "AttributeError",
@@ -3474,7 +3474,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -3521,7 +3521,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -3557,7 +3557,7 @@
     "traces": 60,
     "longest": 41
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -3593,7 +3593,7 @@
     "traces": 60,
     "longest": 41
    },
-   "line": 592,
+   "line": 612,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -3870,7 +3870,7 @@
      "stabilize": 3
     }
    },
-   "line": 594,
+   "line": 614,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4016,7 +4016,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 604,
+   "line": 624,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -4083,7 +4083,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4150,7 +4150,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4217,7 +4217,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4284,7 +4284,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4428,7 +4428,7 @@
      "average": 41.0
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4494,7 +4494,7 @@
      "average": 41.0
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4531,7 +4531,7 @@
      "average": 41.0
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4568,7 +4568,7 @@
      "average": 41.0
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4636,7 +4636,7 @@
      "average": 41.0
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -4899,7 +4899,7 @@
      "average": 41.0
     }
    },
-   "line": 599,
+   "line": 619,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -4941,7 +4941,7 @@
      "average": 41.0
     }
    },
-   "line": 599,
+   "line": 619,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -4980,7 +4980,7 @@
      "average": 41.0
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -5010,7 +5010,7 @@
    },
    "faults": {},
    "facts": null,
-   "line": 599,
+   "line": 619,
    "raised": {
     "class": "ValueError",
     "type": "ValueError",
@@ -5283,7 +5283,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 604,
+   "line": 624,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -5350,7 +5350,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 604,
+   "line": 624,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -5417,7 +5417,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 604,
+   "line": 624,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -5484,7 +5484,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 604,
+   "line": 624,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -5551,7 +5551,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 604,
+   "line": 624,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -5618,7 +5618,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 604,
+   "line": 624,
    "raised": {
     "class": "Refusal",
     "code": 2,
@@ -6020,7 +6020,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 602,
+   "line": 622,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -6082,7 +6082,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 602,
+   "line": 622,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -6146,7 +6146,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 602,
+   "line": 622,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -6211,7 +6211,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 602,
+   "line": 622,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -6276,7 +6276,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 602,
+   "line": 622,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -6341,7 +6341,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 602,
+   "line": 622,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -6410,7 +6410,7 @@
      "witnessStaleHello": 1
     }
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -6473,7 +6473,7 @@
    "facts": {
     "traces": 400
    },
-   "line": 600,
+   "line": 620,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -6626,7 +6626,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 610,
+   "line": 630,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -6668,7 +6668,7 @@
     ],
     "depth": 5
    },
-   "line": 610,
+   "line": 630,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -6787,7 +6787,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 610,
+   "line": 630,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -6815,7 +6815,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 609,
+   "line": 629,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -6924,7 +6924,7 @@
    "facts": {
     "depth": 5
    },
-   "line": 608,
+   "line": 628,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -6961,7 +6961,7 @@
     ],
     "depth": 5
    },
-   "line": 608,
+   "line": 628,
    "raised": {
     "class": "IndexError",
     "type": "IndexError",
@@ -6998,7 +6998,7 @@
     },
     "depth": 5
    },
-   "line": 608,
+   "line": 628,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
@@ -7031,7 +7031,7 @@
     "states": "ab",
     "depth": 5
    },
-   "line": 610,
+   "line": 630,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7107,7 +7107,7 @@
     "states": "a",
     "depth": 5
    },
-   "line": 608,
+   "line": 628,
    "raised": {
     "class": "IndexError",
     "type": "IndexError",
@@ -7140,7 +7140,7 @@
     "states": 7,
     "depth": 5
    },
-   "line": 608,
+   "line": 628,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -7176,7 +7176,7 @@
     "states": null,
     "depth": 5
    },
-   "line": 608,
+   "line": 628,
    "raised": {
     "class": "TypeError",
     "type": "TypeError",
@@ -7347,7 +7347,7 @@
     ],
     "depth": 5
    },
-   "line": 614,
+   "line": 634,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7384,7 +7384,7 @@
     ],
     "depth": 5
    },
-   "line": 614,
+   "line": 634,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7421,7 +7421,7 @@
     ],
     "depth": 5
    },
-   "line": 614,
+   "line": 634,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7454,7 +7454,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 617,
+   "line": 637,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7488,7 +7488,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 617,
+   "line": 637,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7610,7 +7610,7 @@
     "depth": 5,
     "trace": 4
    },
-   "line": 617,
+   "line": 637,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7648,7 +7648,7 @@
     "depth": 5,
     "trace": 4
    },
-   "line": 617,
+   "line": 637,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7686,7 +7686,7 @@
     "depth": 5,
     "trace": 4
    },
-   "line": 617,
+   "line": 637,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7769,7 +7769,7 @@
    "runner": {},
    "faults": {},
    "facts": null,
-   "line": 610,
+   "line": 630,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7811,7 +7811,7 @@
     ],
     "depth": 5
    },
-   "line": 614,
+   "line": 634,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7849,7 +7849,7 @@
     ],
     "depth": 5
    },
-   "line": 614,
+   "line": 634,
    "raised": {
     "class": "Refusal",
     "code": 1,
@@ -7881,7 +7881,7 @@
    "facts": {
     "depth": 5
    },
-   "line": 608,
+   "line": 628,
    "raised": {
     "class": "KeyError",
     "type": "KeyError",
