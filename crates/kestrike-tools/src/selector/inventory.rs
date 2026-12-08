@@ -63,8 +63,8 @@ const FLEET_SCENARIOS: &str = "fleet-scenarios";
 /// The sanitized lane's entry.
 const ASAN: &str = "asan";
 
-/// The entries that select exact ignored tests of one target of one crate.
-const SCOPED: [&str; 1] = ["qemu"];
+/// Each cfg that selects exact ignored tests of one target of one crate, with the entry it judges.
+const SCOPED: [(&str, &str); 1] = [("qemu", "qemu")];
 
 const TIERS: [&str; 2] = ["pr", "nightly"];
 const LACKS: &str = "it lacks the baseline and the loom, ordinary and miri cfgs";
@@ -525,7 +525,7 @@ pub fn check_inventory(inventory: &Value) -> Result<Option<Text>, Error> {
     if !swept {
         return problem(Text::from(SWEEP));
     }
-    for entry in SCOPED {
+    for (_, entry) in SCOPED {
         if scoped(top.get(entry)).is_none() {
             return problem(text!("the ", entry, SCOPED_NEEDS));
         }
@@ -612,7 +612,7 @@ fn ignores_then_lanes(
         let declare = " declare ignores; the registry declares every ignore";
         return Ok(Some(text!(Text::join(", ", &ignoring), declare)));
     }
-    for entry in SCOPED {
+    for (_, entry) in SCOPED {
         let Some((_, owner, target)) = scoped(top.get(entry)) else {
             return Ok(Some(text!("the ", entry, SCOPED_NEEDS)));
         };
@@ -1122,7 +1122,7 @@ fn sanitized_and_lanes(
     copied.insert("ignored", asan_ignored.value());
     copied.insert("required", Value::Object(required));
     declared.insert(ASAN, Value::Object(copied));
-    for entry in SCOPED {
+    for (_, entry) in SCOPED {
         let place = text!("the ", entry, " entry");
         let scoped = map(top.get(entry), &place)?;
         let tests = strings(scoped.get("tests"), text!(place, "'s tests"))?;
