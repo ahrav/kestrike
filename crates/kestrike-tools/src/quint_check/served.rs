@@ -43,9 +43,10 @@ def answer(request):
     global cases
     if cases is None:
         spec.loader.exec_module(runner)
-        cases = {}
+        listed = {}
         for case in runner.cases():
-            cases.setdefault(case.name, case)
+            listed.setdefault(case.name, case)
+        cases = listed
     word = request["word"]
     if word == "properties":
         return properties(request["model"])
