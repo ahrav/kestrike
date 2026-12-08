@@ -90,7 +90,7 @@ const SCHEDULE: [Opt; 8] = [
         names: &["--permille"],
         kind: Kind::Value {
             required: false,
-            check: integer_check,
+            check: share_argument,
         },
     },
 ];
@@ -109,6 +109,14 @@ const fn value(names: &'static [&'static str], required: bool) -> Opt {
             required,
             check: any,
         },
+    }
+}
+
+fn share_argument(value: &Text) -> Result<(), String> {
+    if *value == "--" {
+        Ok(())
+    } else {
+        integer_check(value)
     }
 }
 
@@ -233,26 +241,40 @@ fn scheduled(
     let given = |name: &str| Text::from_os(values.get(name).unwrap_or_default());
     let q = qualification(document)?;
     check(document, ids)?;
-    let (workload, phase) = (given("--workload"), given("--phase"));
+    let cell_text = |name| {
+        let value = given(name);
+        (value != "--").then_some(value)
+    };
+    let (workload, phase) = (cell_text("--workload"), cell_text("--phase"));
     let share = match values.get("--permille") {
-        Some(spelled) => {
-            integer(&Text::from_os(spelled)).map_err(|error| Refusal::fault(Text::from(error)))?
-        }
-        None => Integer::from(0_u64),
+        Some(spelled) if spelled == "--" => None,
+        Some(spelled) => Some(
+            integer(&Text::from_os(spelled)).map_err(|error| Refusal::fault(Text::from(error)))?,
+        ),
+        None => Some(Integer::from(0_u64)),
     };
     let declared = declared_cells(q)?;
-    if !declared.iter().any(|(name, at, permille)| {
-        *name == workload && *at == phase && Integer::from(*permille) == share
-    }) {
-        return Err(Refusal::refused(text!(
+    let no_cell = || {
+        let show = |value: Option<&Text>| value.map_or_else(|| "[]".to_owned(), Text::repr);
+        Refusal::refused(text!(
             "the qualification declares no cell (",
-            workload.repr(),
+            show(workload.as_ref()),
             ", ",
-            phase.repr(),
+            show(phase.as_ref()),
             ", ",
-            share.to_string(),
+            share
+                .as_ref()
+                .map_or_else(|| "[]".to_owned(), ToString::to_string),
             ")"
-        )));
+        ))
+    };
+    let (Some(workload), Some(phase), Some(share)) = (&workload, &phase, &share) else {
+        return Err(no_cell());
+    };
+    if !declared.iter().any(|(name, at, permille)| {
+        name == workload && at == phase && Integer::from(*permille) == *share
+    }) {
+        return Err(no_cell());
     }
     let (main, candidate) = (given("--main"), given("--candidate"));
     if main == "--"
@@ -296,7 +318,7 @@ fn scheduled(
     let digits = Text::from(share.to_string());
     let positions = schedule(
         &Text::from(seed.to_string()),
-        [&workload, &phase, &digits],
+        [workload, phase, &digits],
         counts,
     )
     .ok_or_else(|| {
