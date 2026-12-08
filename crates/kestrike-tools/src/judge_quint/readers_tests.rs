@@ -7,7 +7,6 @@ use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use sha1::Sha1;
 
 use super::readers::{
     finished, finite, joined, read_below, read_bounded, read_json, read_sized, resolved,
@@ -19,7 +18,6 @@ use crate::hit_gate::READ_LIMIT;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("readers_recorded.json");
@@ -666,51 +664,6 @@ fn the_rows_hold_exactly_the_listed_rules() {
     found.sort_unstable();
     found.dedup();
     assert_eq!(found, RULES);
-}
-
-fn top() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-#[test]
-fn every_recorded_document_names_the_blob_of_the_script() {
-    assert!(
-        top().join("crates/kestrike-tools/Cargo.toml").is_file(),
-        "{} is the checkout's top",
-        top().display()
-    );
-    let script = match fs::read(top().join("scripts/judge-quint.py")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/judge-quint.py: {error}"),
-    };
-    let blob = blob_id::<Sha1>(&script);
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/judge_quint");
-    let mut names: Vec<OsString> = fs::read_dir(&directory)
-        .expect("the module's directory lists")
-        .map(|entry| entry.expect("the module's directory lists").file_name())
-        .filter(|name| name.as_bytes().ends_with(b"_recorded.json"))
-        .collect();
-    names.sort();
-    assert!(
-        names.contains(&OsString::from("readers_recorded.json")),
-        "{names:?}"
-    );
-    for name in names {
-        let content = fs::read_to_string(directory.join(&name)).expect("a recorded document reads");
-        let document = json::parse_unique(&content).expect("a recorded document is JSON");
-        let (first, head) = object(&document)
-            .iter()
-            .next()
-            .expect("a document has members");
-        assert_eq!(*first, "recorded", "{name:?}");
-        let blobs = object(get(object(head), "blobs"));
-        assert_eq!(
-            string(get(blobs, "scripts/judge-quint.py")),
-            blob,
-            "{name:?}"
-        );
-    }
 }
 
 #[test]

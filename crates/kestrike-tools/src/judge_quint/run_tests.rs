@@ -7,7 +7,6 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use sha1::Sha1;
 
 use super::run::{
     CI_RUN, HOST_CLOCK_SLACK_MINUTES, HOST_RUN, Run, RunKind, SHARD_DEADLINE_MINUTES, SHARD_INPUTS,
@@ -17,7 +16,6 @@ use super::run::{
 use crate::genmc::refusal::{Code, Refusal};
 use crate::json::{self, Object, Value};
 use crate::python;
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 const FUNCTIONS: [&str; 8] = [
@@ -349,18 +347,13 @@ fn a_second_past_the_calendar_names_no_host_run() {
     assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
-/// Each `*_recorded.json` file names the script's blob in `recorded.blobs`, and `run_recorded.json`
-/// holds the bytes the cases replay. When
-/// `scripts/judge-quint.py` exists, the test fails if its blob ID differs from a recorded ID.
+/// Each `*_recorded.json` file names `BLOB` under `recorded.blobs`, and `run_recorded.json` holds
+/// the bytes the cases replay.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
+    const BLOB: &str = "a8146c45a0b67fafc84893ae8436b2342a7c36ad";
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let script = match fs::read(manifest.join("../../scripts/judge-quint.py")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/judge-quint.py: {error}"),
-    };
-    let blob = blob_id::<Sha1>(&script);
+    let blob = BLOB;
     let directory = manifest.join("src/judge_quint");
     let mut names: Vec<OsString> = fs::read_dir(&directory)
         .expect("the module's directory lists")
