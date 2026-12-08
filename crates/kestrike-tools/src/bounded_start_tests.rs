@@ -774,8 +774,9 @@ fn a_reader_left_by_the_join_stops_a_clean_end_and_follows_every_other_reason() 
 
 #[test]
 fn a_count_of_two_gibibytes_or_more_keeps_its_value() {
-    assert_eq!(unsigned(libc::c_int::MIN), 1 << 31);
-    assert_eq!(unsigned(-1), (1 << 32) - 1);
+    let wide = |count: u32| usize::try_from(count).expect("a `usize` of Linux holds 32 bits");
+    assert_eq!(unsigned(libc::c_int::MIN), wide(1 << 31));
+    assert_eq!(unsigned(-1), wide(u32::MAX));
     assert_eq!(unsigned(3), 3);
 }
 

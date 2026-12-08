@@ -1663,26 +1663,36 @@ impl Identity {
         let Some(descriptor) = &self.0 else {
             return Err(io::Error::from_raw_os_error(libc::ESRCH));
         };
-        // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
-        // a zero word in the place of its `siginfo_t` pointer, which it reads as absent.
-        // `descriptor` stays open across the call. The arguments are six long words for musl's
-        // `syscall`; the kernel's `pidfd_send_signal` reads the first four.
-        let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                Word::from(descriptor.as_raw_fd()),
-                Word::from(libc::SIGKILL),
-                ZERO,
-                ZERO,
-                ZERO,
-                ZERO,
-            )
-        };
-        if sent == 0 {
-            return Ok(());
-        }
-        Err(io::Error::last_os_error())
+        killed_through(descriptor)
     }
+}
+
+/// `killed_through` sends SIGKILL with `pidfd_send_signal` to the process that `descriptor`, a
+/// process descriptor, names, whatever process its id names by then.
+///
+/// # Errors
+///
+/// The `pidfd_send_signal` error, including `ESRCH` after the process is reaped.
+pub(crate) fn killed_through(descriptor: &OwnedFd) -> io::Result<()> {
+    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
+    // a zero word in the place of its `siginfo_t` pointer, which it reads as absent.
+    // `descriptor` stays open across the call. The arguments are six long words for musl's
+    // `syscall`; the kernel's `pidfd_send_signal` reads the first four.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            Word::from(descriptor.as_raw_fd()),
+            Word::from(libc::SIGKILL),
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
+    if sent == 0 {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
 }
 
 /// When leader identity acquisition fails, `unstopped` preserves `error.kind()`. The message

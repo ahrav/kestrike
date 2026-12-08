@@ -63,7 +63,8 @@ pub const REAP: Duration = Duration::from_secs(10);
 /// clock reads then.
 pub const DRAIN: Duration = Duration::from_secs(10);
 
-/// The longest wait for the readers' threads to end once the capture is cancelled. A reader ends
+/// The longest wait of the join for the readers' threads to end. The join follows the group stop,
+/// and its wait counts from its own start. A reader ends
 /// once the call it is in returns and it reads [`Shared::stopped`]; a read, a count or a close
 /// that the kernel holds returns when the pipe's lock is free. A reader that has finished when
 /// the join looks is joined whatever the clock reads then.
@@ -319,21 +320,25 @@ fn asked(kind: libc::idtype_t, id: libc::id_t) -> io::Result<Held> {
     answer
 }
 
-/// `probed` polls `child` by PID until the wait reports that `child` has exited, with pauses
-/// doubling from 50 microseconds up to [`SLEEP`]. It then opens a process descriptor for `child`
-/// and uses it for the same wait that the stop makes first on the leader's descriptor: `waitid`
-/// with `WEXITED | WNOWAIT | WNOHANG`. `probed` succeeds when the descriptor wait reports the
-/// exit. The caller reaps `child`.
+/// `probed` opens a process descriptor for `child`, then polls `child` by PID until the wait
+/// reports that `child` has exited, with pauses doubling from 50 microseconds up to [`SLEEP`]. It
+/// then uses the descriptor for the same wait that the stop makes first on the leader's
+/// descriptor: `waitid` with `WEXITED | WNOWAIT | WNOHANG`. `probed` succeeds when the descriptor
+/// wait reports the exit. The caller reaps `child`.
 ///
 /// # Errors
 ///
-/// `probed` returns `Err` naming the failed step if the PID wait fails or finds `child` reaped; if
-/// `child` is still running at or after `patience` (in which case `probed` attempts `SIGKILL`); if
-/// opening the descriptor fails; or if the descriptor wait fails, returns `ECHILD`, or reports a
-/// running child. A wait that returns `EINTR` [`TRIES`] times in a row is a failed wait.
+/// `probed` returns `Err` naming the failed step if opening the descriptor fails; if the PID wait
+/// fails or finds `child` reaped; if `child` is still running at or after `patience` (in which
+/// case `probed` attempts `SIGKILL` through the descriptor); or if the descriptor wait fails,
+/// returns `ECHILD`, or reports a running child. A wait that returns `EINTR` [`TRIES`] times in a
+/// row is a failed wait.
 fn probed(child: libc::pid_t, patience: Duration) -> Result<(), String> {
     const UNSTOPPABLE: &str = "so no stop could signal the tool";
     let id = child.unsigned_abs();
+    let descriptor = process::pidfd(id).map_err(|error| {
+        format!("a process descriptor cannot be opened, {UNSTOPPABLE}: {error}")
+    })?;
     let begun = Instant::now();
     let mut pause = Duration::from_micros(50);
     loop {
@@ -342,13 +347,9 @@ fn probed(child: libc::pid_t, patience: Duration) -> Result<(), String> {
             Ok(Held::Gone) => return Err("another waiter reaped the probe's child".to_owned()),
             Ok(Held::Running) if begun.elapsed() < patience => {}
             Ok(Held::Running) => {
-                // SAFETY: `kill` takes the id and the signal by value. `child` is a child of this
-                // process. The wait reports its state before `kill`; the PID identifies `child`
-                // at signal time only if it remains unreaped, as it does while the caller is its
-                // only waiter.
-                let killed = match unsafe { libc::kill(child, libc::SIGKILL) } {
-                    0 => String::new(),
-                    _ => format!("; SIGKILL to it failed: {}", io::Error::last_os_error()),
+                let killed = match process::killed_through(&descriptor) {
+                    Ok(()) => String::new(),
+                    Err(error) => format!("; SIGKILL to it failed: {error}"),
                 };
                 let seconds = patience.as_secs();
                 return Err(format!(
@@ -360,9 +361,6 @@ fn probed(child: libc::pid_t, patience: Duration) -> Result<(), String> {
         thread::sleep(pause);
         pause = (pause * 2).min(SLEEP);
     }
-    let descriptor = process::pidfd(id).map_err(|error| {
-        format!("a process descriptor cannot be opened, {UNSTOPPABLE}: {error}")
-    })?;
     let through = "waitid on a process descriptor";
     let id = libc::id_t::try_from(descriptor.as_raw_fd()).expect("an open descriptor");
     match asked(libc::P_PIDFD, id) {
@@ -828,7 +826,9 @@ impl Reader {
     }
 
     /// `counted` sets `due` to the count of [`queued`] while `due` is `None`, and keeps a count it
-    /// has set. The count bounds the bytes `reads` keeps after the leader's exit; a writer that
+    /// has set. [`Reader::watch`] calls `counted` ahead of [`writerless`], so a byte that a writer
+    /// adds between the count and the poll is a byte past the count. The count bounds the bytes
+    /// `reads` keeps after the leader's exit; a writer that
     /// came and left ahead of the count is beyond its reach.
     fn counted(&mut self) -> Result<(), String> {
         if self.due.is_none() {
