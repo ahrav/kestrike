@@ -394,12 +394,17 @@ fn a_walk_that_fills_the_descriptor_table_counts_and_kills_every_group_it_opened
     let refused = root.restore(&BTreeMap::new(), &mut counted);
     soft_descriptors(replaced);
     let words = refused.expect_err("a walk past the table").to_string();
+    let unlisted = words.strip_prefix("cannot list the group ");
+    let unlisted =
+        unlisted.and_then(|rest| rest.strip_suffix(": Too many open files (os error 24)"));
+    let unlisted = unlisted.unwrap_or_else(|| panic!("the first error is a listing's: {words}"));
+    let last = format!("root/sweep/{unlisted}");
     assert!(
-        words.starts_with("cannot list the group pen-") && words.ends_with("(os error 24)"),
-        "the first error is the first group the full table leaves unlisted: {words}"
+        counted.contains(&tree.inode(&last)) && tree.killed(&last),
+        "{unlisted}: the group the full table left unlisted is counted and killed"
     );
     assert!(
-        !counted.is_empty() && counted.len() < pens.len(),
+        counted.len() > 1 && counted.len() < pens.len(),
         "the table ends the walk between its first and its last group: {}",
         counted.len()
     );
@@ -420,7 +425,7 @@ fn a_walk_ends_a_branch_at_its_depth_bound_with_an_error_and_kills_the_group_at_
         return;
     }
     let (_, table) = soft_descriptors(libc::rlim_t::MAX);
-    let needed = libc::rlim_t::try_from(3 * DEPTH).expect("a count of descriptors");
+    let needed = libc::rlim_t::try_from(DEPTH + 64).expect("a count of descriptors");
     assert!(
         table >= needed,
         "the walk holds a descriptor for each group down to its bound: the hard limit {table} is \
