@@ -3435,8 +3435,8 @@ require:
   bind it: the judge's recorder records rows whose reads a mode of 0 denies
   on a file, a listing and a search, so a process with `CAP_DAC_OVERRIDE` or
   `CAP_DAC_READ_SEARCH`, root among them, records other results. Every
-  recorder refuses another interpreter
-  release; the recorder of the archive also refuses another `zipfile.py` than
+  recorder refuses another interpreter release; the archive recorder also
+  refuses another `zipfile.py` than
   the one its text names by digest and another zlib than 1.2.11. Once every
   recorder has run, the outputs take the documents' places; a recorder
   refuses a checkout that holds a change,
