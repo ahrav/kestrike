@@ -2535,7 +2535,7 @@ EOF
 # rule.
 PLANTS_RUNNER_FILES=(crates/kestrike-tools/src/plants/ crates/kestrike-tools/src/plants_tests.rs
   crates/kestrike-tools/src/tools/plant_runner/ crates/kestrike-tools/tests/plant_runner/
-  scripts/reproduce-test.py)
+  scripts/reproduce-test.py scripts/select-tests.py)
 # The files whose change makes the whole plant store due: the runner's, and the checkout's lock. Every tree the
 # runner reruns a proof or builds an archive in is a worktree of the head and holds the head's lock, and the runner
 # gives no verdict in a tree with another, so a change of the lock changes the dependencies of every plant's run,
