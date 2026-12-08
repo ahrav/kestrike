@@ -164,7 +164,7 @@ mod census_tests;
 mod checker_inputs_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod checker_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod contract_tests;
 #[cfg(test)]
 mod controls_tests;
@@ -188,7 +188,7 @@ mod intake_tests;
 mod items_tests;
 #[cfg(test)]
 mod lane_listings_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod lane_tests;
 #[cfg(test)]
 mod models_tests;

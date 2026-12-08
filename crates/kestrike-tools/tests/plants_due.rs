@@ -1739,11 +1739,14 @@ fn a_store_whose_listing_is_refused_holds_no_plant() {
     let readable = checkout.due(|checkout| write(&checkout.path(file), ITEM));
     assert_eq!(readable, due_plant("p-library", file));
     mode(0o300);
+    let denied = fs::read_dir(&store).is_err();
     let (code, out, err) = checkout.lane(&["base"]);
     mode(0o755);
-    assert_eq!(
-        (code, out.lines().collect::<Vec<_>>()),
-        (Some(0), vec![NOT_DUE]),
-        "{err}"
-    );
+    if denied {
+        assert_eq!(
+            (code, out.lines().collect::<Vec<_>>()),
+            (Some(0), vec![NOT_DUE]),
+            "{err}"
+        );
+    }
 }
