@@ -7,7 +7,9 @@
 //! the `cargo` and test executable of each proof rerun, which are this test executable started again in
 //! a role ([`standins`]); a case that installs
 //! the signal handlers or adopts orphaned processes starts this test executable again for itself. A
-//! case of the lane's judge starts `plant-runner judge` on what such a run left ([`judged`]). Each
+//! case of the lane's judge starts `plant-runner judge` on what such a run left ([`judged`]). A case
+//! of the targets' roots starts `plant-runner roots` on a tree of its own, and through it the host's
+//! `cargo` ([`roots`]). Each
 //! case preserves the test process's
 //! directory, environment, umask, and signal dispositions. The fixture runs Git commands as child
 //! processes.
@@ -40,6 +42,7 @@ mod planted;
 mod plants;
 mod proofs;
 pub(crate) mod repository;
+pub(crate) mod roots;
 mod scores;
 mod seeded;
 mod signals;

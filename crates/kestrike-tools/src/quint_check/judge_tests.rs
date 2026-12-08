@@ -1,0 +1,685 @@
+//! These cases check the judgment against rows recorded from the runner. Each row records a case, the
+//! dispatch's three values, a log and a status, and the facts or the class and sentence the runner gave.
+//! A rule's case holds the rows of the runner's cases and states that read the rule, and
+//! `every_row_has_one_rule` checks that each row belongs to exactly one rule.
+
+use super::*;
+use crate::quint_check::case_tests::{array, fields, object, text};
+use crate::quint_check::{
+    CaseFields, DISPATCH, Declaration, Depth, Family, Trace, Traces, recorded_tests,
+};
+use crate::red_green::tree::blob_id;
+
+const DOCUMENT: &str = include_str!("judge_recorded.json");
+const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
+const MODEL: &[u8] = include_bytes!("../../../../quint/session.qnt");
+
+fn member(name: &str) -> Vec<Value> {
+    recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(SCRIPT), name).unwrap()
+}
+
+static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| member("rows"));
+static MODELS: LazyLock<Vec<Value>> = LazyLock::new(|| member("models"));
+static RUNNER: LazyLock<Object> = LazyLock::new(|| {
+    let [runner] = &member("runner")[..] else {
+        panic!("one runner row")
+    };
+    object(runner).clone()
+});
+
+fn texts(v: &Value) -> Vec<String> {
+    array(v).iter().map(|v| text(v).to_owned()).collect()
+}
+
+fn recorded_session() -> SessionModel {
+    SessionModel {
+        actions: texts(RUNNER.get("replay_actions").unwrap()),
+        witnesses: texts(RUNNER.get("witnesses").unwrap()),
+    }
+}
+
+fn get<'v>(row: &'v Value, key: &str) -> &'v Value {
+    object(row)
+        .get(key)
+        .unwrap_or_else(|| panic!("row member {key}"))
+}
+
+fn source(row: &Value) -> &str {
+    text(get(row, "source"))
+}
+
+fn refusal(v: &Value) -> Refusal {
+    let recorded = object(v);
+    assert!(
+        matches!(recorded.get("composed"), Some(Value::Bool(_))),
+        "{v:?}"
+    );
+    text(recorded.get("class").unwrap());
+    Refusal(text(recorded.get("sentence").unwrap()).to_owned())
+}
+
+type Dispatched = (
+    Result<bool, Refusal>,
+    Result<Option<Vec<Integer>>, Refusal>,
+    Option<String>,
+);
+
+/// A recorded `BOUND` refusal maps to `None` only beside a family refusal, which the judgment returns
+/// first.
+fn dispatched(row: &Value) -> Dispatched {
+    let steps = match get(row, "steps") {
+        Value::Null => Ok(None),
+        Value::Array(steps) => Ok(Some(
+            steps
+                .iter()
+                .map(|step| match step {
+                    Value::Integer(n) => n.clone(),
+                    other => panic!("a step count: {other:?}"),
+                })
+                .collect(),
+        )),
+        other => Err(refusal(other)),
+    };
+    let session = match get(row, "session") {
+        Value::Bool(session) => Ok(*session),
+        other => Err(refusal(other)),
+    };
+    let bound = match get(row, "bound") {
+        Value::Null => None,
+        Value::String(bound) => Some(bound.to_str().unwrap().to_owned()),
+        refused @ Value::Object(_) if session.is_err() => {
+            refusal(refused);
+            None
+        }
+        other => panic!("{}: a bound {other:?}", source(row)),
+    };
+    (session, steps, bound)
+}
+
+fn recorded_verdict(row: &Value, case: &Case, session: &SessionModel) -> Result<Object, Refused> {
+    let (family, steps, bound) = dispatched(row);
+    let (log, status) = (text(get(row, "log")), get(row, "status"));
+    verdict(case, log, status, family, steps, bound.as_deref(), session)
+}
+
+fn case(row: &Value) -> Case {
+    let declared = get(row, "case");
+    assert_eq!(object(declared).len(), 16, "{}", source(row));
+    Case::try_from(fields(declared)).unwrap()
+}
+
+fn class(refused: &Refused) -> (&'static str, &str) {
+    match refused {
+        Refused::Mismatch(sentence) => ("mismatch", sentence),
+        Refused::Incomplete(sentence) => ("incomplete", sentence),
+        Refused::Value(sentence) => ("value", sentence),
+        Refused::Key(sentence) => ("key", sentence),
+    }
+}
+
+fn named(row: &Value, name: &str) -> bool {
+    let at = source(row);
+    at == name || at.ends_with(&format!(".test_{name}"))
+}
+
+fn rule_rows<'r>(rows: &'r [Value], rule: &str) -> Vec<&'r Value> {
+    let (_, names) = RULES.iter().find(|(name, _)| *name == rule).unwrap();
+    names
+        .iter()
+        .flat_map(|name| {
+            let found: Vec<_> = rows.iter().filter(|row| named(row, name)).collect();
+            assert!(!found.is_empty(), "{rule}: no row of {name}");
+            found
+        })
+        .collect()
+}
+
+fn hold_row(row: &Value) {
+    let at = source(row);
+    let judged = recorded_verdict(row, &case(row), &recorded_session());
+    match (object(row).get("facts"), judged) {
+        (Some(facts), Ok(judged)) => assert_eq!(&Value::Object(judged), facts, "{at}"),
+        (None, Err(refused)) => {
+            let want = object(get(row, "refused"));
+            let (kind, sentence) = class(&refused);
+            let recorded = text(want.get("sentence").unwrap());
+            assert_eq!(kind, text(want.get("class").unwrap()), "{at}: {sentence}");
+            match want.get("composed") {
+                Some(Value::Bool(true)) => assert_eq!(sentence, recorded, "{at}"),
+                Some(Value::Bool(false)) if kind == "key" => {
+                    assert_eq!(
+                        sentence,
+                        format!("the trace holds no state {recorded}"),
+                        "{at}"
+                    );
+                }
+                Some(Value::Bool(false)) => assert!(!sentence.is_empty(), "{at}"),
+                other => panic!("{at}: composed {other:?}"),
+            }
+        }
+        (want, judged) => panic!("{at}: recorded {want:?}, judged {judged:?}"),
+    }
+}
+
+fn hold(rule: &str) {
+    for row in rule_rows(&ROWS, rule) {
+        hold_row(row);
+    }
+}
+
+/// Each rule is declared once, so its `RULES` entry and its test stand or go together; the test calls
+/// `hold`, or the checker named after `by`, with the rule's name.
+macro_rules! rules {
+    ($($rule:ident $(by $check:ident)? => [$($source:literal),* $(,)?],)*) => {
+        /// Each `RULES` entry pairs the rule's name with its row sources: a runner case by its name
+        /// less `test_`, a state by its label behind `state::`.
+        const RULES: &[(&str, &[&str])] = &[$((stringify!($rule), &[$($source),*])),*];
+        $(
+            #[test]
+            fn $rule() {
+                let check: fn(&str) = rules!(@check $($check)?);
+                check(stringify!($rule));
+            }
+        )*
+    };
+    (@check) => { hold };
+    (@check $check:ident) => { $check };
+}
+
+rules! {
+    status_and_family_refuse_first => [
+        "every_dispatcher_refuses_an_undeclared_family",
+        "only_the_session_family_takes_a_session_replay_or_simulation_verdict",
+        "state::status-before-family",
+    ],
+    a_bound_replay_reports_its_counts => [
+        "core_replay_refuses_shortened_or_inflated_action_counts",
+        "core_replay_refuses_incomplete_raw_logs",
+        "state::core-pass",
+        "state::core-status-1",
+        "state::core-wrong-traces-long-actions",
+    ],
+    the_connect_replay_reaches_every_action => [
+        "a_connect_replay_needs_its_report_line_and_a_passing_test",
+        "state::per-action-underscore",
+        "state::per-action-arabic",
+        "state::per-action-repeat",
+        "state::per-action-repeat-first",
+        "state::connect-floor",
+        "state::connect-floor-61",
+        "state::connect-missing-action",
+        "state::connect-zero-action",
+        "state::connect-status-1",
+    ],
+    model_actions_take_the_step_blocks_words by hold_models => [
+        "the_replay_actions_are_the_models_init_and_step_actions",
+        "state::actions-none",
+        "state::actions-nested",
+        "state::actions-blank-nondet",
+        "state::actions-first-block",
+    ],
+    a_simulation_is_whole => [
+        "the_declared_traces_at_full_length_pass",
+        "fewer_traces_than_declared_are_refused",
+        "a_trace_that_ends_early_is_refused",
+        "traces_without_a_step_are_refused",
+        "a_simulation_needs_every_witness_line_and_its_lengths",
+        "state::average-arabic",
+        "state::average-trailing",
+        "state::sim-status-1",
+        "state::sim-no-ok",
+        "state::sim-no-lengths",
+        "state::sim-foreign-witness",
+        "state::sim-short-40",
+    ],
+    a_tlc_case_ends_as_declared => [
+        "a_passing_case_needs_a_completed_check",
+        "a_violation_needs_its_own_property_and_a_nonzero_exit",
+        "a_tlc_case_needs_its_declared_outcome_as_the_one_terminal_line",
+        "a_join_check_short_of_its_bound_is_refused",
+        "a_passing_check_with_states_left_on_its_queue_is_refused",
+        "state::no-explored-state",
+        "state::recipe-end",
+        "state::recipe-short",
+        "state::recipe-depth-2",
+        "state::depth-none",
+        "state::tlc-status-1",
+        "state::tlc-no-ok",
+        "state::tlc-no-states",
+        "state::tlc-two-summaries",
+        "state::tlc-final-queue",
+        "state::violation-no-marker",
+    ],
+    a_violation_is_ordered_and_bounded => [
+        "a_violation_at_another_step_than_declared_is_refused",
+        "a_recipe_mutant_short_of_its_recipes_last_action_is_refused_until_it_declares_that_length",
+        "a_recipe_mutant_trace_with_an_extra_malformed_state_header_is_refused",
+        "a_recipe_case_without_a_mutation_may_violate_before_its_recipes_last_action",
+        "a_trace_whose_states_are_not_numbered_one_to_n_in_order_is_refused",
+        "a_non_ascii_duplicate_state_header_is_refused",
+        "a_join_violation_inside_its_prefix_or_past_its_bound_is_refused",
+        "a_join_violation_with_malformed_state_labels_is_refused",
+        "a_violation_without_a_declared_length_needs_ordered_labels",
+        "an_after_threshold_without_a_bound_is_a_lower_limit_alone",
+        "a_standbys_violation_outside_its_declared_length_is_refused",
+        "a_reached_run_trace_holds_the_whole_recipe_and_a_witness_trace_stays_inside_the_bound",
+        "a_reached_run_trace_holds_the_whole_recipe",
+        "each_recipe_mutant_pins_its_recipe_and_must_violate_its_statement_at_the_last_action",
+        "a_handoff_root_short_of_its_bound_or_a_witness_inside_its_prefix_is_refused",
+        "the_arm_root_short_of_its_bound_or_a_violation_inside_its_prefix_is_refused",
+        "a_reclaim_reach_violation_inside_its_prefix_or_past_its_bound_is_refused",
+        "state::arabic-header-invariant",
+        "state::unassigned-label",
+        "state::initial-state",
+        "state::bound-spaces",
+        "state::bound-spaces-past",
+        "state::bound-underscore",
+        "state::bound-underscore-past",
+        "state::temporal-after-unordered",
+        "state::temporal-trace-unordered",
+        "state::bound-nines-pass",
+    ],
+    a_lasso_is_one_loop => [
+        "the_broken_variant_needs_a_loop_with_a_mismatch_under_a_foreign_pending_handshake",
+        "state::lasso-on-a-pass",
+        "state::back-twice",
+        "state::lasso-conjunct-end",
+        "state::lasso-blank-end",
+    ],
+    a_typecheck_passes_on_a_whole_exit_without_an_error_word => [
+        "a_typecheck_error_log_or_a_non_integer_exit_status_is_refused",
+        "state::typecheck-later-letter",
+        "state::typecheck-upper",
+        "state::typecheck-joined",
+        "state::typecheck-edge",
+    ],
+    each_command_judges_ok_and_violation => [
+        "state::typecheck-ok",
+        "state::typecheck-violation",
+        "state::replay-ok",
+        "state::replay-violation",
+        "state::simulate-ok",
+        "state::simulate-violation",
+        "state::tlc-ok",
+        "state::tlc-violation",
+    ],
+    each_status_outside_a_whole_exit_refuses => [
+        "state::status-0",
+        "state::status-1",
+        "state::status-255",
+        "state::status-256",
+        "state::status--9",
+        "state::status-124",
+        "state::status-130",
+        "state::status-137",
+        "state::status-143",
+        "state::status-False",
+        "state::status-0.0",
+        "state::status-nan",
+    ],
+    a_repeated_header_keeps_its_last_block => [
+        "state::repeated-header",
+        "state::lasso-repeat-last",
+        "state::lasso-repeat-first",
+    ],
+    a_temporal_violation_takes_unordered_labels => [
+        "state::temporal-unordered",
+        "state::empty-invariant",
+        "state::arabic-header-temporal",
+    ],
+    a_back_state_above_the_largest_block_refuses => [
+        "state::back-one-above",
+        "state::back-two-above",
+    ],
+    a_witness_line_given_twice_keeps_its_last_counts => [
+        "state::witness-twice-hit",
+        "state::witness-twice-total",
+    ],
+    a_malformed_per_action_pair_is_a_value_end => [
+        "state::per-action-triple",
+        "state::per-action-bare",
+        "state::per-action-word",
+        "state::per-action-empty",
+    ],
+    an_average_that_reads_as_no_float_is_a_value_end => [
+        "state::average-dots",
+        "state::average-dot",
+    ],
+    a_number_past_the_digit_limit_is_a_value_end => [
+        "state::long-distinct",
+        "state::long-generated",
+        "state::long-header",
+        "state::back-long",
+        "state::sim-long-hit",
+        "state::sim-long-min",
+        "state::sim-long-max",
+        "state::connect-long-traces",
+        "state::connect-long-count",
+        "state::core-long-actions",
+        "state::core-long-traces",
+        "state::tlc-long-depth",
+        "state::bound-nines-limit",
+    ],
+    a_loop_over_a_state_without_a_block_is_a_key_end => ["state::lasso-missing-block"],
+    a_bound_that_int_refuses_is_a_value_end => ["state::bound-set", "state::bound-set-past"],
+    a_pending_replay_refuses_with_the_binding by hold_pending => ["state::pending"],
+}
+
+fn declares(text: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        let rest = line
+            .strip_prefix("  action ")
+            .and_then(|rest| rest.strip_prefix(name));
+        rest.is_some_and(|rest| !rest.chars().next().is_some_and(python::is_word))
+    })
+}
+
+fn hold_models(rule: &str) {
+    let rows = rule_rows(&MODELS, rule);
+    for row in &rows {
+        let judged = model_actions(text(get(row, "text")));
+        match object(row).get("actions") {
+            Some(actions) => assert_eq!(judged.unwrap(), texts(actions), "{}", source(row)),
+            None => assert_eq!(judged.unwrap_err().0, text(get(row, "refused"))),
+        }
+    }
+    let original = rows.iter().find(|row| {
+        named(
+            row,
+            "the_replay_actions_are_the_models_init_and_step_actions",
+        )
+    });
+    let original = SessionModel::new(text(get(original.unwrap(), "text"))).unwrap();
+    assert_eq!(original, recorded_session());
+    let text = crate::text::newlines(String::from_utf8(MODEL.to_vec()).unwrap());
+    let live = SessionModel::new(&text).unwrap();
+    assert_eq!(live.actions.first().map(String::as_str), Some("init"));
+    let distinct: std::collections::BTreeSet<_> = live.actions.iter().collect();
+    assert_eq!(distinct.len(), live.actions.len(), "{:?}", live.actions);
+    for name in &live.actions {
+        assert!(declares(&text, name), "{name}");
+    }
+    let blobs: std::collections::BTreeMap<_, _> = recorded_tests::blobs(DOCUMENT)
+        .unwrap()
+        .into_iter()
+        .collect();
+    if blob_id::<sha1::Sha1>(MODEL) == blobs["quint/session.qnt"] {
+        assert_eq!(live, recorded_session());
+    }
+}
+
+#[test]
+fn a_model_line_declares_its_action_by_the_whole_word() {
+    let text = "  action stabilize = all {\n  action stable2 = x\n";
+    assert!(declares(text, "stabilize"));
+    assert!(!declares(text, "stable"));
+    assert!(!declares(text, "stabilize_"));
+}
+
+#[test]
+fn the_runner_counts_are_the_recorded_ones() {
+    let count = |key| text(RUNNER.get(key).unwrap()).to_owned();
+    assert_eq!(
+        (count("samples"), count("steps")),
+        (SAMPLES.into(), STEPS.into())
+    );
+    assert_eq!(
+        RUNNER.get("replay_traces"),
+        Some(&Value::Integer(REPLAY_TRACES.into()))
+    );
+}
+
+#[test]
+fn every_row_has_one_rule() {
+    assert_eq!((ROWS.len(), MODELS.len()), (415, 6));
+    for row in ROWS.iter().chain(MODELS.iter()) {
+        let rules: Vec<_> = RULES
+            .iter()
+            .filter(|(_, names)| names.iter().any(|name| named(row, name)))
+            .map(|(rule, _)| rule)
+            .collect();
+        assert_eq!(rules.len(), 1, "{}: {rules:?}", source(row));
+    }
+}
+
+#[test]
+fn a_changed_runner_blob_fails_the_rows() {
+    let mut changed = SCRIPT.to_vec();
+    changed.push(b'\n');
+    let refused = recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(&changed), "rows");
+    assert!(refused.unwrap_err().starts_with("recorded.blob is "));
+    let blobs: Vec<_> = recorded_tests::blobs(DOCUMENT).unwrap();
+    for path in [
+        "quint/session.qnt",
+        "scripts/test-quint-check.py",
+        "scripts/test-judge-quint.py",
+    ] {
+        assert!(blobs.iter().any(|(name, _)| name == path), "{path}");
+    }
+}
+
+const MADE: Family = Family {
+    constants: &[("BOUND", "4")],
+    module: &super::super::dispatch::Module {
+        witness_model: None,
+        cases: |_| Ok(Vec::new()),
+    },
+    inputs: |_, _| Ok(Vec::new()),
+    argv: |_, _, _, _, _| Ok(Vec::new()),
+    binds_traces: Traces::Pending,
+};
+const PLAIN: Family = Family {
+    binds_traces: Traces::None,
+    ..MADE
+};
+const BOUND: Family = Family {
+    binds_traces: Traces::Bound(|_| {
+        let steps = |n: u64| {
+            let mut metadata = Object::new();
+            metadata.insert("steps", Value::Integer(Integer::from(n)));
+            metadata
+        };
+        let traces =
+            [("one", 20), ("two", 17)].map(|(name, n)| Trace::new(name, "made.qnt", steps(n)));
+        let other = Trace::new("three", "other.qnt", steps(5));
+        Declaration::new(
+            "traces",
+            "meta",
+            traces
+                .into_iter()
+                .chain([other])
+                .collect::<Result<_, _>>()?,
+        )
+    }),
+    ..MADE
+};
+const TABLE: Dispatch = Dispatch(&[("made", &MADE)]);
+
+fn hold_pending(rule: &str) {
+    let [row] = &rule_rows(&ROWS, rule)[..] else {
+        panic!("one pending row")
+    };
+    let recorded = object(get(row, "refused"));
+    assert_eq!(
+        (
+            text(recorded.get("class").unwrap()),
+            text(recorded.get("sentence").unwrap())
+        ),
+        ("value", "stray: family made has no replay verdict")
+    );
+    let status = get(row, "status");
+    let judged = judge(
+        &TABLE,
+        &case(row),
+        text(get(row, "log")),
+        status,
+        &recorded_session(),
+    );
+    assert_eq!(
+        class(&judged.unwrap_err()),
+        ("value", "stray: the made replay requires committed traces")
+    );
+}
+
+#[test]
+fn judge_takes_the_dispatch_values_of_its_case() {
+    let session = recorded_session();
+    let mut judged = 0;
+    for row in ROWS.iter() {
+        let case = case(row);
+        if case.fields().family != "session" || named(row, "state::pending") {
+            continue;
+        }
+        let (log, status) = (text(get(row, "log")), get(row, "status"));
+        assert_eq!(
+            judge(&DISPATCH, &case, log, status, &session),
+            recorded_verdict(row, &case, &session),
+            "{}",
+            source(row)
+        );
+        judged += 1;
+    }
+    assert!(judged > 50, "{judged}");
+    let violation = "1 states generated, 1 distinct states found, 0 states left on queue\nError: Invariant q_inv is violated.\n[violation] Found an issue\nState 1: a\nState 2: b\nState 3: c\n";
+    let made = |family: &str, after| {
+        Case::try_from(CaseFields {
+            family: family.into(),
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            after: Some(Integer::from(after as u64)),
+            ..CaseFields::new("stray")
+        })
+        .unwrap()
+    };
+    let status = Value::Integer(Integer::from(1u64));
+    let facts = judge(&TABLE, &made("made", 2), violation, &status, &session).unwrap();
+    assert_eq!(
+        facts.get("trace"),
+        Some(&Value::Integer(Integer::from(3u64)))
+    );
+    let past = violation.replace(
+        "State 3: c\n",
+        "State 3: c\nState 4: d\nState 5: e\nState 6: f\n",
+    );
+    let refused = judge(&TABLE, &made("made", 2), &past, &status, &session).unwrap_err();
+    assert!(
+        class(&refused).1.ends_with("with 2 < N <= 5"),
+        "{refused:?}"
+    );
+    for (family, sentence) in [
+        ("nope", "stray: unknown family nope"),
+        ("tenure", "stray: family tenure is not registered"),
+    ] {
+        let refused = judge(&TABLE, &made(family, 2), violation, &status, &session).unwrap_err();
+        assert_eq!(class(&refused), ("value", sentence));
+    }
+}
+
+fn command_case(command: Command) -> Case {
+    Case::try_from(CaseFields {
+        family: "made".into(),
+        command,
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap()
+}
+
+#[test]
+fn judge_gives_a_family_other_than_the_session_no_connect_or_simulation_verdict() {
+    const PLAIN_TABLE: Dispatch = Dispatch(&[("made", &PLAIN)]);
+    let (session, zero) = (recorded_session(), Value::Integer(Integer::from(0u64)));
+    for (command, verdict) in [(Command::Replay, "replay"), (Command::Simulate, "simulate")] {
+        let refused = judge(&PLAIN_TABLE, &command_case(command), "", &zero, &session);
+        let sentence = format!("stray: family made has no {verdict} verdict");
+        assert_eq!(class(&refused.unwrap_err()), ("value", sentence.as_str()));
+    }
+}
+
+#[test]
+fn judge_holds_a_bound_replay_to_the_dispatchs_declared_steps() {
+    const BOUND_TABLE: Dispatch = Dispatch(&[("made", &BOUND)]);
+    let (session, zero) = (recorded_session(), Value::Integer(Integer::from(0u64)));
+    let log = |traces, actions| {
+        format!(
+            "core replay: traces={traces} actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
+        )
+    };
+    let case = command_case(Command::Replay);
+    let facts = judge(&BOUND_TABLE, &case, &log(2, 37), &zero, &session).unwrap();
+    let counts =
+        [("traces", 2u64), ("actions", 37)].map(|(key, n)| (key, Value::Integer(n.into())));
+    assert_eq!(facts, members(counts));
+    for (traces, actions) in [(2, 36), (3, 42), (1, 20)] {
+        let refused = judge(&BOUND_TABLE, &case, &log(traces, actions), &zero, &session);
+        assert_eq!(
+            class(&refused.unwrap_err()),
+            (
+                "mismatch",
+                "stray: core replay failed or reported no agreement"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_declared_depth_past_the_digit_limit_is_a_value_end() {
+    let nines = Integer::from_digits(false, &"9".repeat(crate::json::MAX_INTEGER_DIGITS)).unwrap();
+    let passing = "[ok] No violation found\nModel checking completed. No error has been found.\n10 states generated, 7 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5.\n";
+    let zero = Value::Integer(Integer::from(0u64));
+    for (depth, class_of) in [
+        (Depth::after(&nines), "value"),
+        (Depth::from(Integer::from(9u64)), "mismatch"),
+    ] {
+        let case = Case::try_from(CaseFields {
+            invariant: Some("safety".into()),
+            depth: Some(depth),
+            ..CaseFields::new("stray")
+        })
+        .unwrap();
+        let refused = verdict(
+            &case,
+            passing,
+            &zero,
+            Ok(false),
+            Ok(None),
+            None,
+            &recorded_session(),
+        );
+        assert_eq!(class(&refused.unwrap_err()).0, class_of);
+    }
+}
+
+#[test]
+fn a_status_nested_past_the_reader_depth_is_a_mismatch() {
+    let nested = |levels: usize| {
+        let mut status = Value::Null;
+        for _ in 0..levels {
+            status = Value::Array(vec![status]);
+        }
+        status
+    };
+    let case = command_case(Command::Typecheck);
+    let session = recorded_session();
+    for (levels, sentence) in [
+        (
+            crate::json::MAX_DEPTH + 1,
+            "stray: exit status nests past 1000 levels".to_owned(),
+        ),
+        (
+            2,
+            "stray: exit status [[None]] is not an integer".to_owned(),
+        ),
+    ] {
+        let status = nested(levels);
+        let refused = verdict(&case, "", &status, Ok(false), Ok(None), None, &session);
+        assert_eq!(
+            class(&refused.unwrap_err()),
+            ("mismatch", sentence.as_str())
+        );
+        let mut status = status;
+        while let Value::Array(mut items) = status {
+            status = items.pop().unwrap_or(Value::Null);
+        }
+    }
+}

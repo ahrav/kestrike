@@ -550,7 +550,7 @@ impl Fixture {
         write(&scratch.join("gitconfig"), "");
         let mut path = standins.clone().into_os_string();
         path.push(":");
-        path.push(std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin")));
+        path.push(super::repository::host_path());
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(name, _)| {
                 let name = name.to_string_lossy();
