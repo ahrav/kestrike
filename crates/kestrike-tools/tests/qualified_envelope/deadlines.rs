@@ -24,7 +24,7 @@ fn assigned(name: &str) -> String {
 
 fn line<'a>(content: &'a str, prefix: &str) -> &'a str {
     content
-        .lines()
+        .split(['\r', '\n'])
         .find_map(|s| s.strip_prefix(prefix))
         .unwrap()
 }
@@ -39,7 +39,7 @@ fn lineage(record: &str) -> String {
         "Archive",
     ];
     if record
-        .lines()
+        .split(['\r', '\n'])
         .filter_map(|s| s.split_once(": "))
         .any(|(k, _)| names.contains(&k))
     {
@@ -47,6 +47,16 @@ fn lineage(record: &str) -> String {
     } else {
         "unrecorded".into()
     }
+}
+
+#[test]
+fn carriage_returns_separate_record_fields_without_changing_the_digest() {
+    let record = "Target: test\rSource: release\rOutput: output\r";
+    assert_eq!(line(record, "Output: "), "output");
+    assert_eq!(
+        lineage(record),
+        kestrike_tools::python::hexdigest(record.as_bytes())
+    );
 }
 
 fn written(cmd: &mut Command) -> Value {
@@ -114,17 +124,10 @@ fn the_committed_asan_measurement_supports_the_lane_scripts_deadlines() {
         .env("GITHUB_RUN_ATTEMPT", "2");
     let envelope = written(&mut cmd);
     budgets(&envelope, &measured, "ASAN", ["build", "run"]);
-    for (e, run, attempt) in [
-        (envelope, "77", "2"),
-        (
-            written(
-                cmd.env_remove("GITHUB_RUN_ID")
-                    .env_remove("GITHUB_RUN_ATTEMPT"),
-            ),
-            "local",
-            "local",
-        ),
-    ] {
+    cmd.env_remove("GITHUB_RUN_ID")
+        .env_remove("GITHUB_RUN_ATTEMPT");
+    let local = written(&mut cmd);
+    for (e, run, attempt) in [(envelope, "77", "2"), (local, "local", "local")] {
         assert_eq!(member(&e, &["run"]), &Value::String(run.into()));
         assert_eq!(member(&e, &["attempt"]), &Value::String(attempt.into()));
     }
