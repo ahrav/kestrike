@@ -791,17 +791,22 @@ pub(super) fn receipt(
     machine: &Value,
     environ: &Environ,
 ) -> Result<Object, Stop> {
+    let status = |path: &Path| {
+        crate::ownership::status(path)
+            .map_err(|unread| refusal(os_error(unread.error(), unread.path())))
+    };
+    let is_file = |path: &Path| Ok::<_, Stop>(status(path)?.is_some_and(|found| found.is_file()));
     let mut inputs = Object::new();
     for name in EVIDENCE {
         let path = evidence.join(name);
-        if path.is_file() {
+        if is_file(&path)? {
             inputs.insert(name, Value::String(sha256_file(&path)?.into()));
         }
     }
     for name in COMMITTED {
         inputs.insert(name, Value::String(sha256_file(&top.join(name))?.into()));
     }
-    if top.join(BARRIER_SCRIPT).is_file() {
+    if is_file(&top.join(BARRIER_SCRIPT))? {
         let digest = sha256_file(&top.join(BARRIER_SCRIPT))?;
         inputs.insert(BARRIER_SCRIPT, Value::String(digest.into()));
     }
@@ -812,7 +817,7 @@ pub(super) fn receipt(
         judges.insert(name, Value::String(digest.into()));
     }
     let pins = evidence.join("pins.txt");
-    let provenance = if pins.exists() {
+    let provenance = if status(&pins)?.is_some() {
         let text = read_text(&pins).map_err(|unread| refusal(unread.sentence()))?;
         Text::from(text.as_str())
             .strip()

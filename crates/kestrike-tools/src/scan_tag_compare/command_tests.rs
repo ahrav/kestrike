@@ -420,6 +420,39 @@ fn derive_prints_the_judgment_a_judge_writes_and_writes_no_file() {
 }
 
 #[test]
+fn derive_refuses_an_evidence_file_whose_status_is_denied() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let scratch = Scratch::new("tag-derive-denied");
+    let top = top(&scratch, &declaration());
+    let made = extents("aarch64", "aarch64-decision", "aarch64-early-return");
+    let evidence = evidence(&scratch, &made, &identity());
+    let closed = scratch.0.join("closed");
+    fs::DirBuilder::new().mode(0o700).create(&closed).unwrap();
+    fs::remove_file(evidence.join("pins.txt")).unwrap();
+    symlink(closed.join("pins.txt"), evidence.join("pins.txt")).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let derived = ran(
+        &top,
+        &[&"derive", &"--evidence", &evidence, &"--revision", &"abc"],
+        &[],
+    );
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((derived.code, derived.out.as_str()), (2, ""));
+    assert!(
+        derived
+            .err
+            .starts_with("scan-tag-compare: refused: [Errno 13] Permission denied: '")
+            && derived.err.ends_with("/pins.txt'\n"),
+        "{}",
+        derived.err
+    );
+}
+
+#[test]
 fn derive_refuses_an_unreadable_committed_input_and_faults_on_extents_that_are_no_object() {
     let scratch = Scratch::new("tag-derive-ends");
     let top = top(&scratch, &declaration());
