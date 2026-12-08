@@ -1209,11 +1209,9 @@ class JudgeKani(unittest.TestCase):
                 self.assertEqual(receipt["executed"], [])
 
     def test_a_start_that_ends_neither_clean_nor_in_the_tools_refusal_is_refused_with_its_exit(self):
-        line = "bounded-start: the limit of 300 seconds passed\n"
-        with mock.patch.object(judge_kani, "TOOL", ["sh", "-c", f"printf '{line}' >&2; exit 125", "tool.sh"]), self.assertRaises(judge_kani.Refusal) as refused:
+        with mock.patch.object(judge_kani, "TOOL", ["sh", "-c", "printf 'bounded-start: the limit passed\\n' >&2; exit 125", "tool.sh"]), self.assertRaises(judge_kani.Refusal) as refused:
             judge_kani.check_config(self.evidence)
-        self.assertEqual(refused.exception.code, judge_kani.TOOL_FAILURE)
-        self.assertTrue(str(refused.exception).endswith(f" ended with exit 125 and standard error {line!r}"), refused.exception)
+        self.assertEqual((refused.exception.code, str(refused.exception).partition(" ended with ")[2]), (judge_kani.TOOL_FAILURE, "exit 125 and standard error 'bounded-start: the limit passed\\n'"))
 
     def test_the_committed_configuration_is_admitted_and_guarded(self):
         # No enabled job builds for aarch64, so this check watches the config file and the guard together.

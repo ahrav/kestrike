@@ -176,13 +176,8 @@ failures. A run that is no timeout must be marked complete. Each batch is then j
 list as the profile's: one refused batch refuses the profile, its reason
 names the batch, and the refusal credits no harness. Cargo shapes Kani's build from its configuration files as well
 as its environment, and Kani forces `-C overflow-checks=on` and takes debug
-assertions from the cargo profile, so the recorded configuration is refused under the GenMC judge's rule: a
-`profile`, `target`, `unstable`, `patch` or `source` table, a `build` key that
-names the compiler, a wrapper, flags, the target, the target directory or the build directory, or a
-`CASE*`, `RUST*` or `CARGO*` `[env]` entry, with the GenMC judge's one
-allowance: a `target` table equal to the repository's `.cargo/config.toml`
-table, which adds `-C target-feature=+lse` as `rustflags` and `rustdocflags`
-for aarch64 and nothing else. The judge also refuses an
+assertions from the cargo profile, so the recorded configuration is refused under the rule of `judge-genmc config`,
+which admits a `target` table equal to the repository's `.cargo/config.toml` table alone among the shaping entries. The judge also refuses an
 `alias.kani` or `KANI*` `[env]` entry, which redirects `cargo kani` from the
 identified bundle. Every tracked `.rs` file of the
 compiled packages is read as UTF-8 with each CRLF as LF, and a file whose text
@@ -387,12 +382,9 @@ TOOL, TOOL_SECONDS = ["bash", str(ROOT / "scripts/tool.sh")], 300
 
 
 def check_config(evidence):
-    """Refuse the recorded cargo configuration unless `judge-genmc config` passes it: exit 0 with both streams empty.
-    Exit 2 with standard output empty and one `judge-genmc: ` line is the tool's refusal, whose words are the reason;
-    every other end is refused with the command, its exit and its standard error. `bounded-start` ends its tool once
-    its standard input closes, so the judge holds that pipe's write end until `communicate` has read both streams."""
-    command = [*TOOL, "bounded-start", "--seconds", str(TOOL_SECONDS), "--bytes", "65536", "--", "judge-genmc", "config",
-               "--evidence", str(evidence)]
+    """Refuse the recorded cargo configuration unless `judge-genmc config` exits 0 with both streams empty; its exit 2 with one `judge-genmc: `
+    line alone is its refusal. `bounded-start` ends its tool once its standard input closes, so the judge holds that pipe's write end."""
+    command = [*TOOL, "bounded-start", "--seconds", str(TOOL_SECONDS), "--bytes", "65536", "--", "judge-genmc", "config", "--evidence", str(evidence)]
     read, write = os.pipe()
     try:
         child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -401,12 +393,11 @@ def check_config(evidence):
         os.close(read)
         os.close(write)
     words = err.decode("utf-8", "replace")
-    if child.returncode == 0 and not out and not err:
-        return
     if child.returncode == 2 and not out and words.startswith("judge-genmc: ") and words.find("\n") == len(words) - 1:
         raise Refusal(TOOL_FAILURE, words[len("judge-genmc: "):-1])
-    end = f"signal {-child.returncode}" if child.returncode < 0 else f"exit {child.returncode}"
-    raise Refusal(TOOL_FAILURE, f"{' '.join(command)} ended with {end} and standard error {words!r}")
+    if child.returncode or out or err:
+        end = f"signal {-child.returncode}" if child.returncode < 0 else f"exit {child.returncode}"
+        raise Refusal(TOOL_FAILURE, f"{' '.join(command)} ended with {end} and standard error {words!r}")
 
 
 def declaration(path=EXPECTED, comparison=True):
