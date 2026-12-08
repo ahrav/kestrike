@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::os::fd::OwnedFd;
@@ -8,6 +9,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::links::{Outcome, check};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
+use kestrike_tools::tla_check::{Case, cases, completes, violation};
 
 pub(crate) const REGISTRY: &str = "verification/models/links.json";
 pub(super) const MODEL: &str = "tla/Lifecycle.tla";
@@ -37,6 +39,68 @@ fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
         Value::Object(object) => object.get(key).unwrap_or_else(|| panic!("no member {key}")),
         _ => panic!("{key} of a value that is no object"),
     }
+}
+
+#[test]
+fn runner_definitions_and_identifiers_match_the_recorded_answers() {
+    use kestrike_tools::tla_check::{definitions, identifiers};
+
+    fn read(value: &Value) -> &str {
+        match value {
+            Value::String(text) => text.to_str().expect("a Unicode string"),
+            _ => panic!("a recorded string"),
+        }
+    }
+    let mut counts = (0, 0);
+    for name in [
+        "Lifecycle",
+        "Identity",
+        "Recovery",
+        "fresh",
+        "bounds",
+        "never-ends",
+        "removed",
+        "no-next",
+        "edges",
+        "disjunct-0",
+        "disjunct-1",
+        "disjunct-2",
+        "disjunct-3",
+        "disjunct-4",
+        "disjunct-5",
+        "braces",
+        "step-only",
+    ] {
+        for entry in &record(name)[1..] {
+            let request = member(entry, "request");
+            let expected = member(member(entry, "answer"), "ok");
+            match read(member(request, "ask")) {
+                "definitions" => {
+                    let found = definitions(read(member(request, "text"))).expect("a module");
+                    if let Some(next) = found.get("Next") {
+                        assert_eq!(string(&next.body), *member(expected, "next"), "{name}");
+                        let found = found.ordered().iter().map(|d| string(&d.name)).collect();
+                        assert_eq!(Value::Array(found), *member(expected, "names"), "{name}");
+                    } else {
+                        assert_eq!(Value::Null, *member(expected, "next"), "{name}");
+                    }
+                    counts.0 += 1;
+                }
+                "identifiers" => {
+                    let Value::Array(texts) = member(request, "texts") else {
+                        panic!("a list of texts");
+                    };
+                    let lists = texts
+                        .iter()
+                        .map(|text| Value::Array(identifiers(read(text)).map(string).collect()));
+                    assert_eq!(Value::Array(lists.collect()), *expected, "{name}");
+                    counts.1 += 1;
+                }
+                ask => panic!("unexpected request {ask} in {name}"),
+            }
+        }
+    }
+    assert_eq!(counts, (17, 15));
 }
 
 pub(crate) fn string(text: &str) -> Value {
@@ -91,6 +155,7 @@ pub(crate) struct Tree {
     pub(crate) root: PathBuf,
     load: String,
     exchanges: Vec<(String, String)>,
+    pub(super) runner_cases: Vec<Case>,
     pub(crate) env: Vec<(OsString, OsString)>,
 }
 
@@ -106,6 +171,87 @@ fn line(number: usize, entry: &Value) -> String {
         }
     }
     json::line(&Value::Object(object))
+}
+
+pub(crate) fn declared_lifecycle(cited: &str, quote: &str) -> (String, String) {
+    use std::fmt::Write;
+
+    let actions: BTreeSet<_> = cases()
+        .into_iter()
+        .filter(|case| case.target == "Lifecycle.tla" && completes(case).expect("a declared exit"))
+        .flat_map(|case| case.coverage)
+        .collect();
+    fn fields<const N: usize>(items: [(&str, Value); N]) -> Object {
+        let mut object = Object::new();
+        for (name, value) in items {
+            object.insert(name, value);
+        }
+        object
+    }
+
+    let mut module = "---- MODULE Lifecycle ----\n".to_owned();
+    let mut rows = Vec::new();
+    for action in &actions {
+        writeln!(module, "{action} == TRUE").expect("a definition is written");
+        let mut row = fields([
+            ("model", string(MODEL)),
+            ("kind", string("action")),
+            ("name", string(action)),
+            ("note", string("fixture")),
+        ]);
+        if action == "CAbandon" {
+            let anchor = fields([("path", string(cited)), ("quote", string(quote))]);
+            row.insert("anchors", Value::Array(vec![Value::Object(anchor)]));
+        } else {
+            row.insert("abstraction", string("fixture"));
+        }
+        rows.push(Value::Object(row));
+    }
+    writeln!(
+        module,
+        "Next == {}\n====",
+        actions.into_iter().collect::<Vec<_>>().join(" \\/ ")
+    )
+    .expect("Next is written");
+    let models = json::parse_unique(r#"[{"path":"tla/Lifecycle.tla","kinds":["action"]}]"#)
+        .expect("one enrolled model");
+    let registry = fields([("models", models), ("rows", Value::Array(rows))]);
+    (module, json::line(&Value::Object(registry)))
+}
+
+fn made_cases(runner: &str, target: &str) -> Vec<Case> {
+    let request = record(runner)[1..]
+        .iter()
+        .find(|entry| *member(member(entry, "request"), "name") == string(target))
+        .expect("the fixture names the model");
+    let Value::Array(rows) = member(member(request, "answer"), "ok") else {
+        panic!("the fixture holds case coverage");
+    };
+    let mut cases = Vec::new();
+    for (n, row) in rows.iter().enumerate() {
+        if let Value::Array(coverage) = row {
+            let actions: Vec<_> = coverage
+                .iter()
+                .map(|value| match value {
+                    Value::String(text) => text.to_str().expect("a Unicode name"),
+                    _ => panic!("a coverage name"),
+                })
+                .collect();
+            cases.push(Case::new(
+                &format!("case-{n}"),
+                "Base.cfg",
+                "Base.tla",
+                target,
+                &actions,
+            ));
+        }
+    }
+    if runner == "runner-violation" && target == "Lifecycle.tla" {
+        let mut case = Case::new("violates", "Base.cfg", "Base.tla", target, &["Ghost"]);
+        case.expected = violation("Planted");
+        cases.push(case);
+    }
+    cases
 }
 
 impl Tree {
@@ -127,8 +273,26 @@ impl Tree {
             root,
             load: "{\"n\": 0, \"ok\": null}".to_owned(),
             exchanges: Vec::new(),
+            runner_cases: ALL
+                .into_iter()
+                .flat_map(|name| made_cases("runner", &format!("{name}.tla")))
+                .collect(),
             env,
         }
+    }
+
+    pub(crate) fn declared(label: &str) -> Self {
+        let mut tree = Self::new(label);
+        let (model, registry) = declared_lifecycle("crates/planted/item.rs", "fn braces(");
+        fs::write(tree.path(MODEL), model).expect("the model is written");
+        fs::write(tree.path(REGISTRY), registry).expect("the registry is written");
+        tree.file("file-item");
+        tree
+    }
+
+    pub(crate) fn extra_citation(&mut self) {
+        self.file("file-pipe");
+        super::anchors::add_anchor(self, "docs/pipe.rs", "one", None);
     }
 
     pub(crate) fn path(&self, relative: &str) -> PathBuf {
@@ -172,52 +336,23 @@ impl Tree {
         self.load = line(0, member(&record(name)[0], "load"));
     }
 
-    pub(super) fn exchange(&mut self, name: &str, asks: &[&str]) {
-        for entry in &record(name)[1..] {
-            let request = member(entry, "request");
-            if asks
-                .iter()
-                .any(|ask| *member(request, "ask") == string(ask))
-            {
-                let number = self.exchanges.len() + 1;
-                let answered = (line(number, request), line(number, member(entry, "answer")));
-                self.exchanges.push(answered);
-            }
-        }
-    }
-
-    pub(super) fn model(&mut self, name: &str) {
-        self.exchange(name, &["definitions", "identifiers"]);
-    }
-
     pub(super) fn cases(&mut self, runner: &str, name: &str) {
-        let entry = record(runner)[1..]
-            .iter()
-            .find(|entry| *member(member(entry, "request"), "name") == string(name))
-            .unwrap_or_else(|| panic!("{runner} answers no cases of {name}"));
-        let number = self.exchanges.len() + 1;
-        let answered = (
-            line(number, member(entry, "request")),
-            line(number, member(entry, "answer")),
-        );
-        self.exchanges.push(answered);
+        self.runner_cases.retain(|case| case.target != name);
+        self.runner_cases.extend(made_cases(runner, name));
     }
 
     pub(crate) fn models(&mut self, runner: &str, names: &[&str]) {
         for name in names {
-            self.model(name);
             self.cases(runner, &format!("{name}.tla"));
         }
     }
 
-    pub(super) fn raw(&mut self, record_name: &str, ask: &str, answer: &str) {
-        let entry = record(record_name)[1..]
-            .iter()
-            .find(|entry| *member(member(entry, "request"), "ask") == string(ask))
-            .unwrap_or_else(|| panic!("{record_name} asks no {ask}"));
-        let number = self.exchanges.len() + 1;
-        let request = line(number, member(entry, "request"));
-        self.exchanges.push((request, answer.to_owned()));
+    pub(super) fn replace_last_answer(&mut self, answer: &str) {
+        self.exchanges.last_mut().expect("a cited-file exchange").1 = answer.to_owned();
+    }
+
+    pub(super) fn replace_load(&mut self, answer: &str) {
+        self.load = answer.to_owned();
     }
 
     /// `file` writes the planted text of the record `name` at its request's resolved path under the
@@ -350,7 +485,9 @@ impl Tree {
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(64 << 20)
-                .spawn_scoped(scope, || check(&self.root, &self.env, null(), stop))
+                .spawn_scoped(scope, || {
+                    check(&self.root, &self.env, null(), &self.runner_cases, stop)
+                })
                 .expect("the check's thread starts")
                 .join()
                 .expect("the check returns")

@@ -2,37 +2,12 @@ use std::fs;
 
 use kestrike_tools::links::Outcome;
 
+use super::anchors::add_anchor;
 use super::support::{ALL, MODEL, Scratch, Tree, ended, lines, object, string};
 
-#[test]
-fn a_failed_step_of_identifiers_ends_the_check_with_its_class() {
-    let mut tree = Tree::new("findall");
-    tree.exchange("identifiers-raise", &["definitions", "identifiers"]);
-    assert_eq!(
-        tree.check(),
-        ended("the check stopped on RuntimeError: planted findall")
-    );
-    tree.asked();
-}
-
-#[test]
-fn a_result_of_another_type_ends_the_check_as_a_type_error() {
-    let mut tree = Tree::new("number");
-    tree.exchange("definitions-number", &["definitions"]);
-    assert_eq!(
-        tree.check(),
-        ended("the check stopped on TypeError: definitions of tla/check.py gives a int")
-    );
-    tree.asked();
-    let mut tree = Tree::new("groups");
-    tree.exchange("identifiers-groups", &["definitions", "identifiers"]);
-    assert_eq!(
-        tree.check(),
-        ended(
-            "the check stopped on TypeError: findall of IDENTIFIER of tla/check.py gives a tuple"
-        )
-    );
-    tree.asked();
+fn cited_file(tree: &mut Tree) {
+    tree.file("file-item");
+    add_anchor(tree, "crates/planted/item.rs", "fn braces(", None);
 }
 
 #[test]
@@ -54,11 +29,13 @@ fn no_python3_on_the_path_ends_the_check_at_the_start() {
 }
 
 #[test]
-fn answers_closed_between_two_requests_of_a_model_end_the_check() {
+fn answers_closed_between_two_cited_files_end_the_check() {
     let mut tree = Tree::new("closed");
     tree.env.push(("LINKS_CLOSE_AFTER".into(), "1".into()));
     tree.env.push(("LINKS_EXIT".into(), "7".into()));
-    tree.model("Lifecycle");
+    cited_file(&mut tree);
+    tree.file("file-pipe");
+    add_anchor(&tree, "docs/pipe.rs", "one", None);
     assert_eq!(
         tree.check(),
         ended(
@@ -101,10 +78,9 @@ fn a_model_path_with_a_nul_reads_as_outside_the_tree() {
 
 #[test]
 fn a_model_without_next_before_one_that_is_no_utf8_gives_the_second_line_alone() {
-    let mut tree = Tree::new("two-faults");
+    let tree = Tree::new("two-faults");
     tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
     fs::write(tree.path("tla/Identity.tla"), b"\xff").expect("the model is written");
-    tree.model("no-next");
     assert_eq!(
         tree.check(),
         ended("tla/Identity.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
@@ -113,13 +89,13 @@ fn a_model_without_next_before_one_that_is_no_utf8_gives_the_second_line_alone()
 }
 
 #[test]
-fn a_runner_that_does_not_load_beside_a_model_that_is_no_utf8_gives_the_load_line_alone() {
+fn a_judge_that_does_not_load_beside_a_model_that_is_no_utf8_gives_the_load_line_alone() {
     let mut tree = Tree::new("load-first");
     fs::write(tree.path(MODEL), b"\xff").expect("the model is written");
-    tree.load("load-runner");
+    tree.load("load-judge");
     assert_eq!(
         tree.check(),
-        ended("tla/check.py cannot be loaded: invalid syntax (check.py, line 1)")
+        ended("scripts/judge-verus.py cannot be loaded: invalid syntax (judge-verus.py, line 1)")
     );
     tree.asked();
 }
@@ -166,7 +142,7 @@ fn stopped_before(tree: &Tree, request: usize) {
     assert_eq!(
         calls,
         request + 1,
-        "the probe is asked before the start and each request"
+        "the probe is asked before the start, each library step and each cited-file request"
     );
     let (pid, started) = held.expect("the probe said stop");
     assert_ne!(start_time(pid), Some(started), "the closed child is reaped");
@@ -177,10 +153,9 @@ fn stopped_before(tree: &Tree, request: usize) {
 }
 
 #[test]
-fn a_probe_that_says_stop_behind_the_first_request_closes_and_reaps_the_child() {
-    let mut tree = Tree::new("stop");
-    tree.exchange("Lifecycle", &["definitions"]);
-    stopped_before(&tree, 2);
+fn a_probe_that_says_stop_before_the_first_library_step_closes_and_reaps_the_child() {
+    let tree = Tree::new("stop");
+    stopped_before(&tree, 1);
     tree.asked();
 }
 
@@ -188,22 +163,19 @@ fn a_probe_that_says_stop_behind_the_first_request_closes_and_reaps_the_child() 
 fn a_stopped_check_whose_child_exits_other_than_0_is_still_stopped() {
     let mut tree = Tree::new("stop-exit");
     tree.env.push(("LINKS_EXIT".into(), "3".into()));
-    tree.exchange("Lifecycle", &["definitions"]);
-    stopped_before(&tree, 2);
+    stopped_before(&tree, 1);
     tree.asked();
 }
 
 #[test]
-fn a_probe_that_says_stop_before_each_request_sends_the_requests_before_it_alone() {
+fn a_probe_that_says_stop_before_each_library_step_sends_no_cited_file_request() {
     let mut full = Tree::new("stop-each-control");
-    full.models("runner", &ALL);
-    let expected = full.expected();
-    assert_eq!(expected.len(), 9);
-    for request in 1..=expected.len() {
+    cited_file(&mut full);
+    for probe in 1..=10 {
         let mut tree = Tree::new("stop-each");
-        tree.models("runner", &ALL);
-        stopped_before(&tree, request);
-        assert_eq!(tree.requests(), expected[..request - 1], "{request}");
+        cited_file(&mut tree);
+        stopped_before(&tree, probe);
+        assert!(tree.requests().is_empty(), "{probe}");
     }
     assert_eq!(full.check(), lines(&[]));
     full.asked();
@@ -265,8 +237,8 @@ fn an_answer_that_is_no_json_or_of_another_number_ends_the_check_in_place_of_the
         let mut tree = Tree::new("raw");
         tree.env.push(("LINKS_HOLD".into(), "1".into()));
         tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
-        tree.model("no-next");
-        tree.raw("Identity", "definitions", answer);
+        cited_file(&mut tree);
+        tree.replace_last_answer(answer);
         assert_eq!(
             tree.check(),
             ended(&format!(
@@ -292,41 +264,14 @@ fn a_probe_that_says_stop_before_the_start_starts_no_child() {
 }
 
 #[test]
-fn errors_whose_rendering_raised_and_errors_behind_definitions_end_at_the_outer_line() {
+fn a_judge_load_error_whose_rendering_raised_ends_at_the_outer_line() {
     let mut tree = Tree::new("unrendered");
-    tree.load("load-unprintable");
+    tree.replace_load("{\"n\": 0, \"failed\": {\"file\": \"scripts/judge-verus.py\", \"kind\": \"rendering\", \"class\": \"ValueError\", \"text\": \"unprintable\"}}");
     assert_eq!(
         tree.check(),
         ended("the check stopped on ValueError: unprintable")
     );
     tree.asked();
-    for (record, asks, line) in [
-        (
-            "definitions-short",
-            &["definitions"][..],
-            "the check stopped on IndexError: tuple index out of range",
-        ),
-        (
-            "definitions-unprintable",
-            &["definitions"][..],
-            "the check stopped on ValueError: unprintable",
-        ),
-        (
-            "identifiers-exit",
-            &["definitions", "identifiers"][..],
-            "the check stopped on SystemExit: 4",
-        ),
-        (
-            "cases-unprintable",
-            &["definitions", "identifiers", "cases"][..],
-            "the check stopped on ValueError: unprintable",
-        ),
-    ] {
-        let mut tree = Tree::new("outer");
-        tree.exchange(record, asks);
-        assert_eq!(tree.check(), ended(line), "{record}");
-        tree.asked();
-    }
 }
 
 #[test]
@@ -356,5 +301,5 @@ fn the_probe_is_asked_before_the_start_and_before_each_request() {
     });
     assert_eq!(outcome, lines(&[]));
     tree.asked();
-    assert_eq!(calls, 1 + tree.requests().len());
+    assert_eq!(calls, 1 + 3 * ALL.len());
 }

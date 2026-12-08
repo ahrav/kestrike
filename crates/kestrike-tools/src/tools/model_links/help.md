@@ -70,14 +70,14 @@ These end the check with exit 2 and one line: a root that cannot be resolved or 
 a looping link; a registry that cannot
 be read or does not match this shape; a registry that does not enroll `tla/Lifecycle.tla` for action
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
-comment that never closes; a failed load of the runner or the judge; a runner or judge whose
-functions raise or exit; a `python3` that cannot be started or fails; and a start with SIGCHLD
-ignored. Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
+comment that never closes; a model the runner refuses to parse or a case with an unknown outcome;
+a judge whose load or cited-file request fails; a `python3` that cannot be started or fails; and a
+start with SIGCHLD ignored. Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
 at a looping link counts as outside it. The tool reads
-the registry, a trusted input, at its fixed path under the root through any link; `tla/check.py` and
-`scripts/judge-verus.py` are trusted inputs, executed at their fixed
-paths under the root by one `python3 -I -B` child found on `PATH`, and the judge loads
-`scripts/judge-rc11.py` beside its own resolved file. The check's result depends on no network,
+the registry, a trusted input, at its fixed path under the root through any link. The tool's compiled
+runner parses the models and supplies the cases. The child executes `scripts/judge-verus.py` from the
+trusted root with `python3 -I -B` found on `PATH`; the judge loads `scripts/judge-rc11.py` beside its
+own resolved file. The check's result depends on no network,
 evidence directory or clock; the tool reads the monotonic clock to bound the grace after the child's
 input ends, and a wait for an answer or for the child's exit has no bound.
 

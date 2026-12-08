@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 use super::{BINARY, PASS, REFUSED, refusing, text};
 use crate::chaos_receipt_replay::streams::{polling, sleeps_and_wakes, watchable};
-use crate::links::support::{ALL, Tree};
+use crate::links::support::Tree;
 use crate::pre_push_checks::push::{Run, Tool, finished, subreaper, waited};
 use crate::process_support::{Pinned, Stat, marker, records};
 
@@ -103,11 +103,11 @@ impl Fed {
 /// names the pinned process, the tool as its parent and the tool's group.
 fn fed(verdict: Verdict, at: Held, errors: Stdio) -> Fed {
     subreaper();
-    let mut tree = Tree::new("tool-signal");
+    let mut tree = Tree::declared("tool-signal");
+    tree.extra_citation();
     if verdict == Verdict::Refuses {
         refusing(&tree);
     }
-    tree.models("runner", &ALL);
     let mut rest = fifo(&tree);
     let asked = match at {
         Held::First => 1,
@@ -340,8 +340,7 @@ fn a_start_with_sigchld_ignored_is_refused_before_the_child_starts() {
         ("--default-signal=CHLD", false),
         ("--ignore-signal=CHLD", true),
     ] {
-        let mut tree = Tree::new("tool-sigchld");
-        tree.models("runner", &ALL);
+        let tree = Tree::declared("tool-sigchld");
         tree.write_answers();
         let output = Command::new("/usr/bin/env")
             .arg(disposition)

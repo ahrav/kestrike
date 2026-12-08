@@ -504,17 +504,13 @@ fn two_anchors_on_one_path_ask_the_judge_once() {
     let (tree, _) = planted("once", "file-item", "fn braces(", None);
     add_anchor(&tree, PLANTED, "fn other(", None);
     holds(&tree, &[]);
-    assert_eq!(
-        tree.requests().len(),
-        10,
-        "nine model requests and one file request"
-    );
+    assert_eq!(tree.requests().len(), 1);
     let (mut control, _) = planted("once-control", "file-item", "fn braces(", None);
     control.file("file-again");
     symlink("item.rs", control.path("crates/planted/again.rs")).expect("the link is made");
     add_anchor(&control, "crates/planted/again.rs", "fn other(", None);
     holds(&control, &[]);
-    assert_eq!(control.requests().len(), 11);
+    assert_eq!(control.requests().len(), 2);
 }
 
 fn stopped_at(tree: &Tree, calls: usize) -> Outcome {
@@ -525,13 +521,11 @@ fn stopped_at(tree: &Tree, calls: usize) -> Outcome {
     })
 }
 
-/// The check calls the probe at its start and before each request, so probe call 11 precedes the
-/// file request. When call 11 returns `false`, in the control, the check sends the file request.
 #[test]
 fn a_probe_that_says_stop_ahead_of_a_file_request_stops_the_check_before_it() {
     let (tree, _) = planted("stop", "file-item", "fn braces(", None);
     assert_eq!(stopped_at(&tree, 10), Outcome::Stopped);
-    assert_eq!(tree.requests(), tree.expected()[..9]);
+    assert!(tree.requests().is_empty());
     let (control, _) = planted("stop-control", "file-item", "fn braces(", None);
     assert_eq!(stopped_at(&control, 11), lines(&[]));
     control.asked();
@@ -547,7 +541,7 @@ fn a_cited_file_that_is_no_rust_file_is_read_by_the_check() {
     add_anchor(&tree, "docs/lines.txt", "one\ntwo", None);
     add_anchor(&tree, "docs/lines.txt", "two\nthree", None);
     holds(&tree, &[]);
-    assert_eq!(tree.requests().len(), 9, "the nine model requests alone");
+    assert!(tree.requests().is_empty());
     let mut control = Tree::new("text-control");
     control.models("runner", &ALL);
     control.file("file-lines");
@@ -559,7 +553,7 @@ fn a_cited_file_that_is_no_rust_file_is_read_by_the_check() {
             "{at}: the quote 'two\\nthree' occurs 0 times in docs/lines.rs"
         )],
     );
-    assert_eq!(control.requests().len(), 10);
+    assert_eq!(control.requests().len(), 1);
 }
 
 #[test]
@@ -608,7 +602,7 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
     control.file("file-pipe");
     add_anchor(&control, "docs/pipe.rs", "one", None);
     holds(&control, &[]);
-    assert_eq!(control.requests().len(), 10);
+    assert_eq!(control.requests().len(), 1);
     let mut control = Tree::new("fifo-text-control");
     control.models("runner", &ALL);
     fs::write(control.path("docs/pipe.txt"), "one\n").expect("the file is written");
@@ -825,7 +819,7 @@ fn a_text_citation_of_a_rust_file_is_read_by_the_check() {
             "{at}: a digest needs a Rust item, and crates/planted/link.inc is no Rust file"
         )],
     );
-    assert_eq!(tree.requests().len(), 9, "the nine model requests alone");
+    assert!(tree.requests().is_empty());
 }
 
 /// `docs/item.rs` and `crates/planted/item.rs` share a basename, and `crates/planted/again.rs` links
@@ -857,7 +851,7 @@ fn two_cited_paths_each_take_their_own_answer() {
             &format!("{link}: the quote 'one' occurs 0 times in {again}"),
         ],
     );
-    assert_eq!(tree.requests().len(), 13);
+    assert_eq!(tree.requests().len(), 4);
 }
 
 /// The ending anchor stands between a refused anchor and an anchor on another Rust path; in the
@@ -881,10 +875,10 @@ fn an_ending_anchor_drops_the_refusals_before_it_and_asks_nothing_behind_it() {
         if ends {
             let line = format!("{middle}: the literals of {PLANTED} cannot be masked: planted");
             assert_eq!(tree.check(), ended(&line));
-            assert_eq!(tree.requests(), tree.expected()[..10]);
+            assert_eq!(tree.requests(), tree.expected()[..1]);
         } else {
             holds(&tree, &[&refused]);
-            assert_eq!(tree.requests().len(), 11);
+            assert_eq!(tree.requests().len(), 2);
         }
     }
 }
@@ -999,11 +993,7 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         ))
     );
     control.asked();
-    assert_eq!(
-        control.requests().len(),
-        10,
-        "the control asks for the Rust file"
-    );
+    assert_eq!(control.requests().len(), 1);
 }
 
 #[test]
@@ -1109,7 +1099,7 @@ fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
     tree.file("file-bytes-name");
     cite(&tree, &["crates/planted/", ".rs"], 0xdcff, "fn bytes(");
     holds(&tree, &[]);
-    assert_eq!(tree.requests().len(), 10);
+    assert_eq!(tree.requests().len(), 1);
 }
 
 #[test]

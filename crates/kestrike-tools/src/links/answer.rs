@@ -25,21 +25,7 @@ pub enum Failed {
     Rendering { class: Text, text: Text },
     /// The step met a value of another type than the check reads; `class` names that type.
     Type { class: Text },
-    /// When the question raises an exception while reading a `definitions` result, `class` holds the
-    /// exception's class name and `text` holds its text, rendered as [`Failed`] states.
-    Reading { class: Text, text: Text },
 }
-
-/// The runner returns the body of `Next` when the model defines `Next`, or `None` otherwise.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Definitions {
-    pub names: Vec<Text>,
-    pub next: Option<Text>,
-}
-
-/// One case of the runner's `cases()`: its `coverage` where the case counts for the model, `None`
-/// where it does not.
-pub type Row = Option<Vec<Text>>;
 
 /// The step of a cited file that failed: the read of its comment-blanked text or the mask of its
 /// literals.
@@ -121,7 +107,6 @@ pub(super) fn raised(mut failed: Object) -> Option<Failed> {
         "exception" => Some(Failed::Exception { class, text }),
         "exit" => Some(Failed::Exit { class, text }),
         "rendering" => Some(Failed::Rendering { class, text }),
-        "reading" => Some(Failed::Reading { class, text }),
         _ => None,
     }
 }
@@ -132,19 +117,6 @@ pub(super) fn string(value: Value) -> Option<Text> {
         Value::String(text) => Some(text),
         _ => None,
     }
-}
-
-/// `list` is the items of the array `value`, each read by `item`.
-pub(super) fn list<T>(value: Value, item: impl FnMut(Value) -> Option<T>) -> Option<Vec<T>> {
-    match value {
-        Value::Array(items) => items.into_iter().map(item).collect(),
-        _ => None,
-    }
-}
-
-/// `strings` is the list of texts `value` holds.
-pub(super) fn strings(value: Value) -> Option<Vec<Text>> {
-    list(value, string)
 }
 
 /// `members` is the values of `keys` in the object `value`, which holds those members and no other.

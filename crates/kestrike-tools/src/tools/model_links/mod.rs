@@ -1,9 +1,4 @@
 #![doc = include_str!("help.md")]
-//!
-//! # Trust
-//!
-//! `run` acts with the authority of the user who starts it and trusts the root it checks: the child
-//! executes that root's `tla/check.py` and `scripts/judge-verus.py`.
 
 pub const NAME: &str = "model-links";
 

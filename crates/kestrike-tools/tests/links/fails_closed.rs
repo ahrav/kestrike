@@ -123,32 +123,14 @@ fn fails_closed() {
         fs::write(tree.path(MODEL), b"\xff\xfe").expect("the model is written");
         ended("tla/Lifecycle.tla cannot be read: invalid utf-8 sequence of 1 bytes from index 0")
     });
-    child_row("load-runner", |tree| {
-        tree.load("load-runner");
-        ended("tla/check.py cannot be loaded: invalid syntax (check.py, line 1)")
-    });
-    child_row("attribute", |tree| {
-        tree.exchange("definitions-attribute", &["definitions"]);
+    child_row("no-header", |tree| {
+        fs::write(tree.path(MODEL), "Next == A\n").expect("the model is written");
         ended(
-            "the definition reader of tla/check.py refuses the model: module 'model_links_runner' has no \
-             attribute 'definitions'",
+            "the definition reader of tla/check.py refuses the model: module line 'Next == A' precedes the module header",
         )
-    });
-    child_row("cases-raise", |tree| {
-        tree.exchange("cases-raises", &["definitions", "identifiers", "cases"]);
-        ended("tla/check.py cannot list its cases: planted")
-    });
-    child_row("cases-exit", |tree| {
-        tree.exchange("cases-exit", &["definitions", "identifiers", "cases"]);
-        ended("tla/check.py cannot list its cases: 0")
-    });
-    child_row("definitions-exit", |tree| {
-        tree.exchange("definitions-exit", &["definitions"]);
-        ended("the definition reader of tla/check.py refuses the model: ")
     });
     child_row("no-next", |tree| {
         tree.edit(MODEL, "\nNext ==\n", "\nStep ==\n");
-        tree.model("no-next");
         tree.models("runner", &ALL[1..]);
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     });
@@ -228,10 +210,10 @@ fn each_shape_rule_of_the_registry_ends_the_check_alone() {
     first_anchor(&tree, "CAbandon", |anchor| {
         anchor.insert("digest", string(&digest))
     });
-    tree.load("load-runner");
+    tree.load("load-judge");
     assert_eq!(
         tree.check(),
-        ended("tla/check.py cannot be loaded: invalid syntax (check.py, line 1)")
+        ended("scripts/judge-verus.py cannot be loaded: invalid syntax (judge-verus.py, line 1)")
     );
     assert!(
         tree.started(),
