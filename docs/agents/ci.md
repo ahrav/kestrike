@@ -4351,7 +4351,10 @@ pull request that cites a mutation report, follow
   with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
   a reviewed registry edit citing the
   still-open ticket. The validator reports a row lacking these, or expired, as
-  a `policy gap`; report it without blocking the pull request. The nightly
+  a `policy gap`, and checks of the recipe only that its text is nonempty;
+  report a gap without blocking the pull request. The quarantine lane checks
+  the recipe's opening words, its target and its id, and a recipe it cannot
+  use turns the lane red. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
 - The selection judge asks a host of either architecture for the same rows:

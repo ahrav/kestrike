@@ -2433,7 +2433,7 @@ quarantine() {
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
   python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, platform, shlex, subprocess, sys
+import importlib.util, json, os, platform, shlex, signal, subprocess, sys
 from datetime import date
 from pathlib import Path
 
@@ -2514,10 +2514,10 @@ for row in rows:
     say(f"- `{row['id']}`: running `{shlex.join(recipe)}`; a lane timeout leaves this as the last line")
     argv = [*command, "--artifacts", str(evidence / "reproduce"),
             "--run-id", run_id, "--lane", "quarantine"]
-    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False)
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False, preexec_fn=lambda: [signal.signal(number, signal.SIG_DFL) for number in (signal.SIGINT, signal.SIGTERM)])
     with (evidence / "reproduce.log").open("a") as log:
         log.write(result.stdout + result.stderr)
-    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ")]
+    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ") and result.returncode != 127]
     where = Path(found[0]).relative_to(evidence) if found else "no artifact"
     output = result.stdout.strip().splitlines()
     verdict = output[-1] if output else f"exit {result.returncode}"

@@ -51,10 +51,15 @@ exit 2 with the usage and `reproduce-test: error: MESSAGE` on standard error.
 SIGINT, SIGTERM and SIGHUP are recorded from the start, and SIGXFSZ is
 ignored, so a write past the file size limit fails and ends the run as
 rejected input. A signal stops the child that runs, its whole process group,
-by SIGTERM and then SIGKILL; a signal that lands between two children takes
-effect before the next step. Either ends the run with exit 5 and
-`interruption: interrupted by signal N`, except that a group that cannot be
-stopped ends the run as rejected input with the stop's words. The three signals are ignored once
+by SIGTERM and then SIGKILL, each followed by a wait of up to 10 seconds, then
+by SIGKILL to the child itself and a wait of up to 10 seconds more for its
+end; a signal that lands between two children takes effect before the next
+step. Either ends the run with exit 5 and
+`interruption: interrupted by signal N`, also where the child outlives those
+waits and still runs, unreaped, when the command exits; a watchdog expiry
+ends with exit 6 in that case too. A group that cannot be stopped, and a
+child that outlives the waits with no signal and no expiry, end the run as
+rejected input with the stop's words. The three signals are ignored once
 the run reaches its ending. The command trusts `--artifacts`, each directory
 above it and the Cargo program: it creates and writes the run's entries
 there with the invoking user's authority.
