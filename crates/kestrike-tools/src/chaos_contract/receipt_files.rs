@@ -8,15 +8,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::chaos_contract::Checker;
-use crate::chaos_contract::project::resolved;
-use crate::chaos_contract::reads::{Refusal, memory, parsed, regular};
+use crate::chaos_contract::reads::{Refusal, memory, parsed, regular, resolved};
 use crate::chaos_contract::run::Run;
 use crate::chaos_contract::values::{Rows, as_dict, get, is_string, text};
 use crate::chaos_judges::core::row_digest;
 use crate::json::{self, Object, Text, Value};
 use crate::ownership::{self, PathError};
-use crate::python::{equal, hexdigest, str_of};
-use crate::text::text;
+use crate::python::{equal, hex, str_3_9};
+use crate::text::{strip_str, text};
+use sha2::{Digest as _, Sha256};
 
 /// The receipt reader reports errors of these classes as `cannot read receipts under`.
 const CAUGHT: [&str; 6] = [
@@ -75,15 +75,18 @@ fn receipt_of(doc: &Object) -> Object {
     receipt
 }
 
-fn caught(words: &Text) -> bool {
-    let (class, _) = words.partition(b':');
-    CAUGHT.iter().any(|name| class == *name)
+fn caught(words: &Text) -> Option<(Text, Text)> {
+    let (class, said) = words.partition(b':');
+    CAUGHT
+        .iter()
+        .any(|name| class == *name)
+        .then_some((class, said))
 }
 
 impl Checker {
     /// `read_receipts` gives each run directory's run in the order of its name and the fence probes by
     /// stem, and marks duplicate usable live runs unusable, keeping the first run for each operation
-    /// history in `str_of(started)` order.
+    /// history in the order of Python's `str` of `started`.
     ///
     /// # Errors
     ///
@@ -99,9 +102,8 @@ impl Checker {
         };
         let base = resolved(Path::new(&name))?;
         let (mut runs, probes) = self.receipt_tree(&base).map_err(|refusal| {
-            match refusal.raised().filter(|words| caught(words)) {
-                Some(words) => {
-                    let (class, said) = words.partition(b':');
+            match refusal.raised().and_then(caught) {
+                Some((class, said)) => {
                     let said = Text::from_code_points(said.code_points().skip(1).take(200))
                         .expect("the code points of a text");
                     Refusal::fatal(text!(
@@ -117,7 +119,7 @@ impl Checker {
             }
         })?;
         let mut order: Vec<usize> = (0..runs.len()).collect();
-        order.sort_by_cached_key(|&at| str_of(&runs[at].started));
+        order.sort_by_cached_key(|&at| str_3_9(&runs[at].started));
         let mut seen: HashMap<Text, Text> = HashMap::new();
         for at in order {
             let run = &mut runs[at];
@@ -131,12 +133,10 @@ impl Checker {
                     "; one run counts once"
                 );
                 run.usable = false;
-                let id = run.id.clone();
-                self.add(Some(&id), "duplicate-evidence", detail);
+                self.add(Some(&run.id), "duplicate-evidence", detail);
+            } else {
+                seen.insert(run.records.clone(), run.id.clone());
             }
-            let run = &runs[at];
-            seen.entry(run.records.clone())
-                .or_insert_with(|| run.id.clone());
         }
         Ok((runs, probes))
     }
@@ -161,7 +161,7 @@ impl Checker {
                     self.add(Some(&label), "unexpected-receipt-file", Text::from(detail));
                     continue;
                 };
-                let data = regular(&path).map_err(Refusal::failed)?;
+                let data = regular(&path)?;
                 let doc = match parsed(&data).map_err(memory)? {
                     Ok(Value::Object(doc)) => doc,
                     Ok(_) => Object::new(),
@@ -190,17 +190,19 @@ impl Checker {
         Ok((runs, probes))
     }
 
-    /// `evidence` compares each run with the directory of its name under `directory`: the run's
-    /// `run.json` with its scenario row, the directory's files with the run's evidence map, and the
-    /// record's members with the run's. A run that passes takes the SHA-256 of its canonical history as
-    /// its identity; `run-without-receipts` goes to each directory that no run names.
+    /// `evidence` compares each run with the directory of its name under `directory`, the evidence root
+    /// `runs` that its findings name: the run's `run.json` with its scenario row, the directory's files
+    /// with the run's evidence map, and the record's members with the run's. Each run's identity is the
+    /// sorted JSON text of its evidence map, and a run that passes takes the SHA-256 of its canonical
+    /// history in its place where [`history`] gives one; `run-without-receipts` goes to each directory
+    /// that no run names.
     ///
     /// # Errors
     ///
     /// `evidence` propagates listing and status errors and refusals from [`Files`] reads.
     ///
     /// [`Files`]: crate::chaos_contract::Files
-    pub fn evidence(&mut self, directory: &Path, runs: &mut [Run]) -> Result<(), Refusal> {
+    fn evidence(&mut self, directory: &Path, runs: &mut [Run]) -> Result<(), Refusal> {
         let mut present = HashMap::new();
         if is_dir(directory)? && !is_link(directory)? {
             for (name, path) in listing(directory)? {
@@ -226,10 +228,10 @@ impl Checker {
                 .files
                 .read_object(&folder.join("run.json"))?
                 .map(|(record, _)| record);
-            let named = record
+            let scenario = record
                 .as_ref()
                 .map_or(Value::Null, |record| get(record, "scenario").clone());
-            let row = self.scenarios.get(&str_of(&named)).cloned();
+            let row = self.scenarios.get(&str_3_9(&scenario)).cloned();
             if let (Some(record), Some(row)) = (&record, &row) {
                 let digest = get(record, "scenario_row");
                 if !text(digest) {
@@ -239,7 +241,7 @@ impl Checker {
                 } else if !equal(digest, &Value::String(Text::from(row_digest(row)))) {
                     let detail = text!(
                         "the row ",
-                        str_of(get(row, "id")),
+                        str_3_9(get(row, "id")),
                         " differs from the row this run started with; a row that has a run \
                          changes only in status, so restore the row or retire the run with the owner"
                     );
@@ -251,9 +253,16 @@ impl Checker {
                 continue;
             }
             let mut files = Object::new();
+            let mut kept = None;
             for (name, path) in listing(folder)? {
                 if is_link(&path)? || is_file(&path)? {
-                    let digest = self.files.sha256_file(&path)?;
+                    let digest = if name == "history.jsonl" {
+                        let (digest, data) = self.files.sha256_kept(&path)?;
+                        kept = data;
+                        digest
+                    } else {
+                        self.files.sha256_file(&path)?
+                    };
                     files.insert(
                         name,
                         digest.map_or(Value::Null, |digest| Value::String(Text::from(digest))),
@@ -275,7 +284,7 @@ impl Checker {
                 .iter()
                 .next()
                 .map_or(Value::Null, |(_, first)| get(first, "harness").clone());
-            let named = [
+            let members = [
                 ("run_id", Value::String(id.clone())),
                 ("scenario", run.scenario.clone()),
                 ("mode", run.mode.clone()),
@@ -284,7 +293,7 @@ impl Checker {
                 ("started", run.started.clone()),
                 ("harness", harness),
             ];
-            let mut differs: Vec<&str> = named
+            let mut differs: Vec<&str> = members
                 .iter()
                 .filter(|(key, value)| {
                     record
@@ -305,14 +314,14 @@ impl Checker {
                 run.usable = false;
                 continue;
             }
-            if let Some(records) = self.history(&folder.join("history.jsonl"))? {
+            if let Some(records) = history(kept)? {
                 run.records = records;
             }
         }
-        let named: HashSet<&Text> = runs.iter().map(|run| &run.id).collect();
+        let claimed: HashSet<&Text> = runs.iter().map(|run| &run.id).collect();
         let mut left: Vec<&Text> = present
             .keys()
-            .filter(|name| !named.contains(name))
+            .filter(|name| !claimed.contains(name))
             .collect();
         left.sort();
         for name in left {
@@ -321,35 +330,36 @@ impl Checker {
         }
         Ok(())
     }
+}
 
-    /// `history` hashes the history's nonblank lines with SHA-256 after serializing each in the compact
-    /// sorted JSON form, joined by line feeds. `history` returns `None` if `Files::bytes` returns
-    /// `None`, the file contains invalid UTF-8, or a nonblank line contains invalid JSON. It parses each
-    /// nonblank line separately.
-    ///
-    /// # Errors
-    ///
-    /// `history` propagates errors from `Files::bytes` and returns a `Refusal` if the JSON reader fails
-    /// to allocate memory.
-    fn history(&mut self, path: &Path) -> Result<Option<Text>, Refusal> {
-        let Some(data) = self.files.bytes(path)? else {
-            return Ok(None);
-        };
-        let Ok(decoded) = String::from_utf8(data) else {
-            return Ok(None);
-        };
-        let mut canonical = Vec::new();
-        for line in Text::from(decoded).splitlines() {
-            if line.strip().is_empty() {
-                continue;
-            }
-            match parsed(line.as_bytes()).map_err(memory)? {
-                Ok(value) => canonical.push(json::text_sorted(&value)),
-                Err(_) => return Ok(None),
-            }
+/// `history` hashes the nonblank lines of `data` with SHA-256 after serializing each in the compact
+/// sorted JSON form, joined by line feeds. `history` returns `None` for absent `data`, invalid UTF-8,
+/// and any nonblank line the JSON reader rejects, including lines past its nesting or integer bounds.
+///
+/// # Errors
+///
+/// `history` returns a `Refusal` if the JSON reader fails to allocate memory.
+fn history(data: Option<Vec<u8>>) -> Result<Option<Text>, Refusal> {
+    let Some(Ok(decoded)) = data.map(String::from_utf8) else {
+        return Ok(None);
+    };
+    let decoded = Text::from(decoded);
+    let whole = decoded.to_str().unwrap_or_default();
+    let mut digest = Sha256::new();
+    let mut separator: &[u8] = b"";
+    for range in decoded.line_ranges() {
+        let line = &whole[range];
+        if strip_str(line).is_empty() {
+            continue;
         }
-        Ok(Some(Text::from(hexdigest(canonical.join("\n").as_bytes()))))
+        let Ok(value) = json::try_parse(line).map_err(memory)? else {
+            return Ok(None);
+        };
+        digest.update(separator);
+        digest.update(json::text_sorted(&value));
+        separator = b"\n";
     }
+    Ok(Some(Text::from(hex(&digest.finalize()))))
 }
 
 #[cfg(test)]

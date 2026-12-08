@@ -2,16 +2,17 @@
 //! checker renders the readiness claim from the ledger, project file, and summaries.
 
 use std::ffi::OsStr;
-use std::io;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::chaos_contract::Checker;
-use crate::chaos_contract::reads::{Refusal, read_text};
-use crate::chaos_contract::values::{as_dict, as_list, get, inside, number, text, under};
+use crate::chaos_contract::reads::{Refusal, read_text, resolved};
+use crate::chaos_contract::values::{
+    Rows, as_dict, as_list, get, inside, is_string, number, one_of, text, under,
+};
 use crate::json::{Object, Text, Value};
-use crate::paths::{self, parent_os};
-use crate::python::{equal, same, str_of, type_name};
+use crate::paths::{join, parent_os};
+use crate::python::{same, str_3_9, type_name};
 use crate::text::{is_space, text};
 
 /// `PROJECT_LISTS` pairs each project list key with its empty-list finding code.
@@ -25,36 +26,6 @@ pub const PROJECT_LISTS: [(&str, &str); 7] = [
     ("frozen_paths", "no-frozen-paths"),
 ];
 
-/// `resolved` resolves `path` as [`paths::resolve`] does.
-///
-/// # Errors
-///
-/// `resolved` returns a `decided nothing` refusal. It reports `ValueError` for an embedded NUL,
-/// `OSError` for a resolver error with an OS error code, and `RuntimeError` for other resolver errors.
-pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
-    if path.as_os_str().as_bytes().contains(&0) {
-        return Err(Refusal::failed(Text::from(
-            "ValueError: embedded null byte",
-        )));
-    }
-    paths::resolve(path).map_err(|error: io::Error| {
-        let class = if error.raw_os_error().is_some() {
-            "OSError: "
-        } else {
-            "RuntimeError: "
-        };
-        Refusal::failed(text!(class, error.to_string()))
-    })
-}
-
-fn codes(line: &Text) -> Vec<u32> {
-    line.code_points().collect()
-}
-
-fn of(codes: &[u32]) -> Text {
-    Text::from_code_points(codes.iter().copied()).expect("the code points of a text")
-}
-
 /// `yaml_list` reads items under the top-level `key:` in `source`. An item requires leading
 /// whitespace, `-`, whitespace, and nonblank text. After checking for a matching opener or item,
 /// `yaml_list` stops at a nonblank line whose first character is neither an ASCII space nor `#` only
@@ -64,8 +35,10 @@ pub fn yaml_list(source: &Text, key: &str, mut wrapped: Option<&mut Vec<Text>>) 
     let mut items = Vec::new();
     let mut active = false;
     let opener: Vec<u32> = key.chars().map(u32::from).chain([u32::from(':')]).collect();
-    for line in source.splitlines() {
-        let all = codes(&line);
+    for range in source.line_ranges() {
+        let mut line = Text::new();
+        line.push_range(source, range);
+        let all: Vec<u32> = line.code_points().collect();
         let opens =
             all.starts_with(&opener) && all[opener.len()..].iter().all(|&code| is_space(code));
         let lead = all.iter().take_while(|&&code| is_space(code)).count();
@@ -78,7 +51,7 @@ pub fn yaml_list(source: &Text, key: &str, mut wrapped: Option<&mut Vec<Text>>) 
         if opens {
             active = true;
         } else if active && item {
-            items.push(of(&rest[1..]).strip());
+            items.push(line.partition(b'-').1.strip());
         } else if active && !blank && !matches!(all.first(), Some(&0x20 | &0x23)) {
             break;
         } else if active
@@ -95,7 +68,7 @@ pub fn yaml_list(source: &Text, key: &str, mut wrapped: Option<&mut Vec<Text>>) 
 /// `cell` escapes existing backslashes first so the backslashes it inserts before `|` and `#` stay
 /// single.
 pub fn cell(value: &Value) -> Text {
-    let flat = Text::join(" ", &str_of(value).split());
+    let flat = Text::join(" ", &str_3_9(value).split());
     [("\\", "\\\\"), ("|", "\\|"), ("#", "\\#"), ("<", "&lt;")]
         .iter()
         .fold(flat, |flat, (from, to)| {
@@ -142,19 +115,18 @@ impl Checker {
         if frozen.is_empty() {
             return Ok(source);
         }
-        let mut judged: Vec<(Text, Object)> = self.invariants.iter().cloned().collect();
-        for (ident, row) in self.scenarios.iter() {
-            match judged.iter_mut().find(|(name, _)| name == ident) {
-                Some(slot) => slot.1 = row.clone(),
-                None => judged.push((ident.clone(), row.clone())),
-            }
-        }
-        for (ident, row) in &judged {
+        let judged: Rows = self
+            .invariants
+            .iter()
+            .chain(self.scenarios.iter())
+            .cloned()
+            .collect();
+        for (ident, row) in judged.iter() {
             let judge = get(row, "judge");
             if !text(judge) {
                 continue;
             }
-            let script = str_of(judge).split().swap_remove(0);
+            let script = str_3_9(judge).split().swap_remove(0);
             if inside(&Value::String(script.clone())) && !under(&script, &frozen) {
                 let detail = text!(
                     script,
@@ -169,12 +141,7 @@ impl Checker {
             self.add(Some(&label), "project-not-frozen", detail);
         }
         let name = given.to_os().unwrap_or_default();
-        let parent = parent_os(name.as_bytes());
-        let policy = match parent.as_slice() {
-            b"." => b"approval-policy.md".to_vec(),
-            parent if parent.ends_with(b"/") => [parent, b"approval-policy.md"].concat(),
-            parent => [parent, b"/approval-policy.md"].concat(),
-        };
+        let policy = join(&parent_os(name.as_bytes()), b"approval-policy.md");
         let policy = self.relative(&Text::from_os(OsStr::from_bytes(&policy)))?;
         if !policy.is_empty() && !under(&policy, &frozen) {
             let detail = text!(policy, " must be listed under frozen_paths");
@@ -194,14 +161,18 @@ impl Checker {
         if !self.args.root.as_ref().is_some_and(|root| !root.is_empty()) {
             return Ok(Text::new());
         }
-        let (Some(root), Some(name)) = (self.root.as_ref(), path.to_os()) else {
+        let nul = |bytes: &[u8]| bytes.contains(&0);
+        let Some(name) = path.to_os().filter(|name| !nul(name.as_bytes())) else {
             return Ok(Text::new());
         };
-        let nul = |bytes: &[u8]| bytes.contains(&0);
-        if nul(name.as_bytes()) || nul(root.as_os_str().as_bytes()) {
-            return Ok(Text::new());
-        }
         let found = resolved(Path::new(&name))?;
+        let Some(root) = self
+            .root
+            .as_ref()
+            .filter(|root| !nul(root.as_os_str().as_bytes()))
+        else {
+            return Ok(Text::new());
+        };
         let base = resolved(root)?;
         Ok(match found.strip_prefix(&base) {
             Ok(rest) if rest.as_os_str().is_empty() => Text::from("."),
@@ -215,11 +186,15 @@ fn refused(class: &str, words: impl Into<Text>) -> Refusal {
     Refusal::failed(text!(class, ": ", words.into()))
 }
 
+fn member<'a>(object: &'a Object, key: &str) -> Result<&'a Value, Refusal> {
+    object
+        .get(key)
+        .ok_or_else(|| refused("KeyError", Text::from(key).repr()))
+}
+
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, Refusal> {
     match value {
-        Value::Object(object) => object
-            .get(key)
-            .ok_or_else(|| refused("KeyError", Text::from(key).repr())),
+        Value::Object(object) => member(object, key),
         other => Err(refused(
             "TypeError",
             text!("'", type_name(other), "' object is not subscriptable"),
@@ -251,10 +226,16 @@ fn hashable(value: &Value) -> Result<&Value, Refusal> {
 }
 
 /// `claim` renders `READINESS.md` from `doc`, the text of the project file and the summaries of the
-/// status check, one line feed behind each line.
+/// status check, with one line feed after each line. `claim` reads only the members it prints. A
+/// scenario takes the first summary of its id, or `not compared with receipts`.
+///
+/// # Errors
+///
+/// `claim` returns a `decided nothing` refusal with `KeyError` when a member it reads is missing, and
+/// with `TypeError` when a subscripted value is no object and when a section or a row's `invariants` is
+/// no list.
 pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result<Text, Refusal> {
-    let doc = Value::Object(doc.clone());
-    let scenarios: Vec<&Value> = items(field(&doc, "scenarios")?)?.iter().collect();
+    let scenarios: Vec<&Value> = items(member(doc, "scenarios")?)?.iter().collect();
     let empty = Value::Object(Object::new());
     let scenarios: Vec<&Value> = scenarios
         .into_iter()
@@ -267,7 +248,7 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
         })
         .collect();
     let mut invariants: Vec<(&Value, &Value)> = Vec::new();
-    for row in items(field(&doc, "invariants")?)? {
+    for row in items(member(doc, "invariants")?)? {
         let ident = hashable(field(row, "id")?)?;
         match invariants.iter_mut().find(|(name, _)| same(name, ident)) {
             Some(slot) => slot.1 = row,
@@ -275,10 +256,9 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
         }
     }
     let count = |status: &str| -> Result<usize, Refusal> {
-        let wanted = Value::String(Text::from(status));
         let mut found = 0;
         for row in &scenarios {
-            found += usize::from(equal(field(row, "status")?, &wanted));
+            found += usize::from(is_string(field(row, "status")?, status));
         }
         Ok(found)
     };
@@ -289,7 +269,7 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
         count("fixed")?,
     );
     let mut lines: Vec<Text> = vec![
-        text!("# Readiness claim: ", cell(field(&doc, "system")?)),
+        text!("# Readiness claim: ", cell(member(doc, "system")?)),
         Text::new(),
         Text::from(
             "Generated from `chaos/ledger.json`, `chaos/project.yaml` and the receipts. Edit those and render again.",
@@ -320,9 +300,9 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
     for row in &scenarios {
         let load = field(row, "load")?;
         let ident = field(row, "id")?;
-        let mut shown = text!("`", str_of(ident), "`");
+        let mut shown = text!("`", str_3_9(ident), "`");
         if let Some(parent) = as_dict(row).get("parent") {
-            shown = text!(shown, ", derived from `", str_of(parent), "`");
+            shown = text!(shown, ", derived from `", str_3_9(parent), "`");
         }
         let summary = match hashable(ident)? {
             Value::String(ident) => summaries
@@ -334,7 +314,7 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
         .unwrap_or_else(|| Text::from("not compared with receipts"));
         let checked: Vec<Text> = items(field(row, "invariants")?)?
             .iter()
-            .map(|name| text!("`", str_of(name), "`"))
+            .map(|name| text!("`", str_3_9(name), "`"))
             .collect();
         lines.push(text!(
             "| ",
@@ -342,11 +322,11 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
             " | ",
             cell(field(row, "text")?),
             " | ",
-            str_of(field(row, "status")?),
+            str_3_9(field(row, "status")?),
             " | ",
             cell(&Value::String(summary)),
             " | ",
-            str_of(field(load, "multiple")?),
+            str_3_9(field(load, "multiple")?),
             " times ",
             cell(field(load, "reference")?),
             " | ",
@@ -354,7 +334,7 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
             " | ",
             Text::join(", ", &checked),
             " | ",
-            str_of(field(row, "runs_required")?),
+            str_3_9(field(row, "runs_required")?),
             " |"
         ));
     }
@@ -369,7 +349,7 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
         let threshold: Vec<Text> = as_dict(get(as_dict(row), "threshold"))
             .iter()
             .filter(|(_, value)| number(value))
-            .map(|(key, value)| text!(key, " ", str_of(value)))
+            .map(|(key, value)| text!(key, " ", str_3_9(value)))
             .collect();
         let threshold = match threshold.as_slice() {
             [] => Text::from("none"),
@@ -378,25 +358,25 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
         let property = field(row, "property")?;
         lines.push(text!(
             "| `",
-            str_of(field(row, "id")?),
+            str_3_9(field(row, "id")?),
             "` | ",
             cell(field(property, "text")?),
             " | ",
-            str_of(field(row, "kind")?),
+            str_3_9(field(row, "kind")?),
             " | ",
-            str_of(field(property, "agreed")?),
+            str_3_9(field(property, "agreed")?),
             " | ",
             cell(&Value::String(threshold)),
             " | ",
-            str_of(field(field(row, "control")?, "kind")?),
+            str_3_9(field(field(row, "control")?, "kind")?),
             " |"
         ));
     }
     lines.extend([Text::new(), Text::from("## Fences"), Text::new()]);
-    for row in items(field(&doc, "fences")?)? {
+    for row in items(member(doc, "fences")?)? {
         lines.push(text!(
             "- `",
-            str_of(field(row, "id")?),
+            str_3_9(field(row, "id")?),
             "`: ",
             cell(field(row, "text")?),
             " Enforced by: ",
@@ -416,15 +396,11 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
         let item = cell(&Value::String(item));
         lines.push(text!("- Out of scope by the owner's answer: ", item));
     }
-    let (open, broken) = (
-        Value::String(Text::from("open")),
-        Value::String(Text::from("broken")),
-    );
     for row in &scenarios {
         let status = field(row, "status")?;
-        if equal(status, &open) || equal(status, &broken) {
-            let ident = str_of(field(row, "id")?);
-            let status = str_of(status);
+        if one_of(status, &["open", "broken"]) {
+            let ident = str_3_9(field(row, "id")?);
+            let status = str_3_9(status);
             lines.push(text!(
                 "- `",
                 ident,
@@ -434,23 +410,22 @@ pub fn claim(project: &Text, doc: &Object, summaries: &[(Text, Text)]) -> Result
             ));
         }
     }
-    let seeded = Value::String(Text::from("seeded-evidence"));
     for (_, row) in &invariants {
-        if equal(field(field(row, "control")?, "kind")?, &seeded) {
+        if is_string(field(field(row, "control")?, "kind")?, "seeded-evidence") {
             lines.push(text!(
                 "- The control for `",
-                str_of(field(row, "id")?),
+                str_3_9(field(row, "id")?),
                 "` is edited evidence. It shows the judge can report broken. \
                  It does not show that a run can reach the defect."
             ));
         }
     }
-    for entry in as_list(get(as_dict(&doc), "excluded")) {
+    for entry in as_list(get(doc, "excluded")) {
         lines.push(text!(
             "- ",
             cell(field(entry, "property")?),
             " (",
-            str_of(field(entry, "reason")?),
+            str_3_9(field(entry, "reason")?),
             "): ",
             cell(field(entry, "detail")?)
         ));
