@@ -320,3 +320,32 @@ fn a_record_beside_a_non_utf8_basename_is_closed_and_its_close_error_kept() {
     assert!(matches!(appended, Ok(Ok(()))));
     assert_eq!(row, b"bin\texit 3\t9\n");
 }
+
+#[test]
+fn the_parents_of_a_path_are_its_own_prefixes_nearest_first() {
+    use super::hold::parents;
+    type Pairs = &'static [(&'static [u8], &'static [u8])];
+    let rows: [(&[u8], Pairs); 4] = [
+        (b"/", &[]),
+        (b"/a", &[(b"/", b"a")]),
+        (b"//x", &[(b"//", b"x")]),
+        (
+            b"/a/bc/d",
+            &[(b"/a/bc", b"d"), (b"/a", b"bc"), (b"/", b"a")],
+        ),
+    ];
+    for (path, expected) in rows {
+        assert_eq!(parents(path).collect::<Vec<_>>(), expected, "{path:?}");
+    }
+    let names = 15_000;
+    let deep = b"/x".repeat(names);
+    let mut count = 0;
+    for (index, (parent, name)) in parents(&deep).enumerate() {
+        let end = (2 * (names - 1 - index)).max(1);
+        assert_eq!(parent.as_ptr(), deep.as_ptr());
+        assert_eq!(parent, &deep[..end]);
+        assert_eq!(name, b"x");
+        count += 1;
+    }
+    assert_eq!(count, names);
+}

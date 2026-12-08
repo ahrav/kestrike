@@ -114,14 +114,20 @@ fn at(error: &io::Error, path: &OsStr) -> Vec<u8> {
     format!("{}: {}", strerror(error), Text::from_os(path).repr()).into_bytes()
 }
 
-/// `parents` pairs each directory above the absolute `path`, nearest first, with the name of the
-/// entry in it that lies on `path`.
-fn parents(path: &[u8]) -> Vec<(Vec<u8>, &[u8])> {
-    let (root, names) = paths::parts_os(path);
-    (0..names.len())
-        .rev()
-        .map(|kept| (joined(&[root, &names[..kept].join(&b'/')]), names[kept]))
-        .collect()
+/// `parents` yields each directory above the normalized absolute `path`, nearest first, with the
+/// name of the entry in it that lies on `path`, both as slices of `path`.
+pub(super) fn parents(path: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let root = paths::root(path).len();
+    let mut rest = path;
+    std::iter::from_fn(move || {
+        let slash = rest.iter().rposition(|&byte| byte == b'/')?;
+        let name = &rest[slash + 1..];
+        if name.is_empty() {
+            return None;
+        }
+        rest = &path[..slash.max(root)];
+        Some((rest, name))
+    })
 }
 
 fn real(path: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
@@ -149,7 +155,6 @@ fn grounds(
         ]));
     }
     let temporary = real(set(temporary).map_or(b"/tmp", OsStr::as_bytes))?;
-    let above = parents(directory);
     let place = |kind: &[u8], path: &[u8], how: &[u8]| {
         joined(&[
             b"the ",
@@ -161,11 +166,10 @@ fn grounds(
             b" it, where a held process makes no entry",
         ])
     };
-    if above.iter().any(|(parent, _)| *parent == temporary) {
+    if parents(directory).any(|(parent, _)| parent == temporary) {
         return Err(place(b"temporary", &temporary, b"above"));
     }
-    let within =
-        |path: &[u8]| path == directory || parents(path).iter().any(|(p, _)| p == directory);
+    let within = |path: &[u8]| path == directory || parents(path).any(|(p, _)| p == directory);
     if within(&temporary) {
         return Err(place(b"temporary", &temporary, b"in"));
     }
@@ -257,7 +261,7 @@ fn c_path(path: &[u8]) -> Result<CString, Vec<u8>> {
 /// its open gets no rule. One entry's descriptor is open at a time.
 fn rules(ruleset: &OwnedFd, directory: &[u8]) -> Result<(), Vec<u8>> {
     for (above, name) in parents(directory) {
-        let shown = OsStr::from_bytes(&above);
+        let shown = OsStr::from_bytes(above);
         let names = listed(shown).map_err(|error| at(&error, shown))?;
         let parent = fs::File::options()
             .read(true)
