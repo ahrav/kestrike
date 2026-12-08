@@ -52,7 +52,7 @@ const MAKERS: [(&str, &str); 34] = [
     ("src/quint_check/bridge.rs", "made"),
     ("src/quint_check/bridge.rs", "run"),
     ("src/red_green/legs.rs", "run_leg"),
-    ("src/test_run/supervise.rs", "start_leader"),
+    ("src/test_run/supervise.rs", "start_opened"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
