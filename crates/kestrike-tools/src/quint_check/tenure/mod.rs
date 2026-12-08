@@ -1,5 +1,7 @@
 //! The tenure family's case inputs.
 
+mod cases;
+mod family;
 mod handoff;
 mod head;
 mod reclaim;
@@ -19,10 +21,15 @@ mod reclaim_tables_tests;
 mod reclaim_tests;
 #[cfg(test)]
 mod runs_tests;
+#[cfg(test)]
+mod tenure_tests;
 
+pub use cases::*;
 pub use handoff::*;
 pub use head::*;
 pub use reclaim::*;
 pub use reclaim_cases::*;
 pub use reclaim_tables::*;
 pub use runs::*;
+
+pub(super) use family::FAMILY;

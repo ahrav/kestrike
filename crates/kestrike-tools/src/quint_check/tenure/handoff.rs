@@ -26,11 +26,11 @@ pub type HandoffRoot = (&'static str, Vec<String>, usize, Vec<(String, String)>)
 
 pub const HANDOFF_INIT: &str = RECLAIM_INIT;
 
-fn acts(actions: &[&str]) -> Vec<String> {
+pub(super) fn acts(actions: &[&str]) -> Vec<String> {
     actions.iter().map(|&action| action.into()).collect()
 }
 
-fn edit((old, new): Replacement) -> (String, String) {
+pub(super) fn edit((old, new): Replacement) -> (String, String) {
     (old.into(), new.into())
 }
 
@@ -220,7 +220,7 @@ pub static TARGET_ON_READ: LazyLock<Vec<String>> = LazyLock::new(|| [&TRANSFERRE
 pub const TRANSFER_APPLIED: &str =
     r#"else if (r.kind == "transfer") { ...s, owner: r.to, e: r.e + 1, standby: "" }"#;
 
-fn but_last(recipe: &[String]) -> &[String] {
+pub(super) fn but_last(recipe: &[String]) -> &[String] {
     &recipe[..recipe.len().saturating_sub(1)]
 }
 
@@ -385,7 +385,7 @@ pub(super) fn violated(mut f: CaseFields, trace: usize) -> Result<Case, Refusal>
     Case::try_from(f)
 }
 
-fn found<'t, T>(
+pub(super) fn found<'t, T>(
     rows: &'t [T],
     key: impl Fn(&T) -> &str,
     case: &str,

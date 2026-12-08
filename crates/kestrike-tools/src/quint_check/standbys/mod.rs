@@ -2,7 +2,7 @@
 //! uses those builders and fragments.
 
 mod cases;
-mod family;
+pub(super) mod family;
 pub(super) mod reduce;
 pub mod roots;
 mod tables;
