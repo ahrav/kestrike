@@ -7,8 +7,11 @@
 pub mod acceptance;
 pub mod args;
 #[cfg(target_os = "linux")]
+pub mod bounded_start;
+#[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;
+pub mod control_text;
 pub mod cpuinfo;
 pub mod decimal;
 pub mod environ;
