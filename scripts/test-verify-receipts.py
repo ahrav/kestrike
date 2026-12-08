@@ -3101,7 +3101,8 @@ def recorded_judgment(tool, words, accepted=(0,)):
     return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
 
 
-SCAN_TOOL_BINARY, verify.scan_tool_document, verify.scan_tool_binary = verify.scan_tool_binary, recorded_judgment, lambda: None
+scan_tool_document, scan_tool_binary = verify.scan_tool_document, verify.scan_tool_binary
+verify.scan_tool_document, verify.scan_tool_binary = recorded_judgment, lambda: None
 
 
 def barrier_extents(credited=True):
@@ -4944,13 +4945,22 @@ class Aggregate(unittest.TestCase):
 
     def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
         self.fast()
-        SCAN_TOOL_BINARY.cache_clear()
-        self.addCleanup(SCAN_TOOL_BINARY.cache_clear)
-        with mock.patch.object(verify, "scan_tool_binary", SCAN_TOOL_BINARY), mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
                 mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register") as register:
             complete, lanes, _ = self.verdict("schedule")
         self.assertIn("workspace", lanes)
-        self.assertEqual((str(SCAN_TOOL_BINARY()), register.called), ("the tools binary is not built: no room", False))
+        self.assertEqual((str(scan_tool_binary()), register.called), ("the tools binary is not built: no room", False))
+
+    def test_the_scan_tool_s_two_pipes_are_read_together_where_standard_error_fills_first(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\nexec /usr/bin/timeout 30 /bin/sh -c 'head -c 200000 /dev/zero >&2; echo {}'\n")
+        stand_in.chmod(0o700)
+        started = time.monotonic()
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), self.assertRaises(verify.Crash) as raised:
+            scan_tool_document("scan-tag-compare", ["limits"])
+        self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
 
     def test_the_parent_builds_the_tool_for_a_selected_barrier_lane_alone_and_counts_no_link(self):
         def built():
