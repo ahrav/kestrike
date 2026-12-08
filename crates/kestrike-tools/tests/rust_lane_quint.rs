@@ -1,0 +1,579 @@
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::fis_support::absent;
+use crate::fis_support::entry_rejections::root;
+use crate::pre_push_checks::push::{Run, directory, top, which};
+use crate::restart::executable;
+use crate::rust_lane::Lane;
+
+const SCRIPT: &str = "scripts/rust-lane.sh";
+
+/// `quint_prefix` names this cache entry for [`DECLARATION`].
+const PREFIX: &str = "aaaaaaaaaaaa-bbbbbbbbbbbb-cccccccccccc-dddddddddddd-eeeeeeeeeeee";
+
+const DECLARATION: &str = concat!(
+    "{\"java\": {\"sha256\": \"aaaaaaaaaaaa\", \"url\": \"https://example.invalid/jdk\"},\n",
+    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"url\": \"https://example.invalid/node\"},\n",
+    " \"apalache\": {\"sha256\": \"cccccccccccc\", \"url\": \"https://example.invalid/apalache\",\n",
+    "  \"version\": \"0.0.0\"},\n",
+    " \"quint\": {\"sha256\": \"dddddddddddd\", \"url\": \"https://example.invalid/quint\",\n",
+    "  \"install\": \"eeeeeeeeeeee\"},\n",
+    " \"workers\": 1}\n",
+);
+
+/// The lane removes these files of an earlier run before its tools step.
+const EARLIER: [&str; 7] = [
+    "results.json",
+    "quint.exit",
+    "quint.argv",
+    "report.json",
+    "receipt.json",
+    "exit.txt",
+    "failure.txt",
+];
+
+const PYTHON: &str = r#"#!/bin/bash
+case "$1 $2" in
+  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;
+  "scripts/judge-quint.py shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
+  "scripts/judge-quint.py identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/judge-quint.py judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
+esac
+exec "$STUB_PYTHON" "$@"
+"#;
+
+const BASH: &str = r#"#!/bin/bash
+case "$1 $2" in
+  "scripts/tool.sh binder_fixtures") echo tools >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/tool.sh quint-check") echo runner >> "$STUB_CALLS"; exit 0 ;;
+esac
+exec /bin/bash "$@"
+"#;
+
+const CURL: &str = "#!/bin/bash\necho curl >> \"$STUB_CALLS\"\nexit 22\n";
+
+const REACHED: &str = "identity\ntools\nrunner\n";
+
+const EXPORTED: &str = "RUST_LANE_QUINT_EXPORTED";
+
+fn scratch_git(lane: &Lane, mut command: Command) -> Command {
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", lane.path("gitconfig"));
+    command
+}
+
+fn git(lane: &Lane, root: &Path, words: &[&str]) {
+    let mut command = scratch_git(lane, lane.command(which("git")));
+    command.args(words).current_dir(root);
+    let made = lane.run(command);
+    assert_eq!(made.code, Some(0), "{words:?}: {}", made.stderr);
+}
+
+fn rooted(lane: &Lane, installed: bool) -> PathBuf {
+    let root = lane.path("root");
+    directory(&root.join("verification/quint"), 0o700);
+    fs::write(root.join("verification/quint/expected.json"), DECLARATION).expect("the declaration");
+    fs::write(root.join("Cargo.lock"), "# tracked\n").expect("the lock file");
+    fs::write(lane.path("gitconfig"), "").expect("the scratch configuration");
+    git(lane, &root, &["init", "--quiet", "--template="]);
+    executable(&lane.bin().join("python3"), PYTHON);
+    executable(&lane.bin().join("bash"), BASH);
+    executable(&lane.bin().join("curl"), CURL);
+    directory(&lane.path("evidence"), 0o700);
+    if installed {
+        let tools = lane
+            .path("home/.cache/kestrike-quint")
+            .join(PREFIX)
+            .join("npm/node_modules/.bin");
+        directory(&tools, 0o700);
+        executable(&tools.join("quint"), "#!/bin/bash\nexit 0\n");
+    }
+    root
+}
+
+fn quint(lane: &Lane, root: &Path, words: &[&str]) -> Command {
+    let mut command = scratch_git(lane, lane.lane(root, &top().join(SCRIPT), words));
+    command
+        .env("HOME", lane.path("home"))
+        .env("STUB_CALLS", lane.path("calls"))
+        .env("STUB_PYTHON", which("python3"))
+        .env("GITHUB_RUN_ID", "42")
+        .env("GITHUB_RUN_ATTEMPT", "1")
+        .env_remove("QUINT_HOST_RUN");
+    command
+}
+
+fn calls(lane: &Lane) -> String {
+    if absent(&lane.path("calls")) {
+        return String::new();
+    }
+    lane.read("calls")
+}
+
+fn shown(step: &Run) -> String {
+    format!("stdout:\n{}\nstderr:\n{}", step.stdout, step.stderr)
+}
+
+fn written(path: &Path, text: &str) {
+    directory(path.parent().expect("a file has a parent"), 0o700);
+    fs::write(path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn earlier(evidence: &Path) {
+    written(&evidence.join("quint/results.json"), "earlier\n");
+    for name in EARLIER {
+        written(&evidence.join(name), "earlier\n");
+    }
+}
+
+fn cleared(evidence: &Path, shown: &str) {
+    assert!(absent(&evidence.join("quint")), "{shown}");
+    for name in &EARLIER[..6] {
+        assert!(absent(&evidence.join(name)), "{shown}: {name}");
+    }
+}
+
+fn kept(evidence: &Path, shown: &str) {
+    assert_eq!(
+        read(&evidence.join("quint/results.json")),
+        "earlier\n",
+        "{shown}"
+    );
+    for name in &EARLIER[..6] {
+        assert_eq!(read(&evidence.join(name)), "earlier\n", "{shown}: {name}");
+    }
+}
+
+#[test]
+fn a_failed_tools_step_leaves_no_result_of_an_earlier_run() {
+    for words in [&["quint"][..], &["quint", "1"]] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        earlier(&evidence);
+        let step = lane.run(quint(&lane, &root, words));
+        assert_eq!(step.code, Some(1), "{words:?}: {}", shown(&step));
+        assert_eq!(calls(&lane), "curl\n", "{words:?}");
+        cleared(&evidence, &format!("{words:?}"));
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            "fetch failed; see fetch.txt in the evidence\n",
+            "{words:?}"
+        );
+    }
+}
+
+#[test]
+fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
+    let lead = "a Quint run removes the earlier records under EVIDENCE, and";
+    for (arm, words) in [
+        ("link", &["quint"][..]),
+        ("step", &["quint", "1"]),
+        ("top", &["quint"]),
+        ("tracked", &["quint", "1"]),
+        ("alias", &["quint"]),
+        ("named", &["quint", "1"]),
+        ("slash", &["quint"]),
+        ("dot", &["quint", "1"]),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let held = match arm {
+            "top" => root.clone(),
+            "tracked" => root.join("held"),
+            "alias" => root.join("real/held"),
+            "named" => root.join("verification"),
+            _ => lane.path("held"),
+        };
+        earlier(&held);
+        let (named, reason) = match arm {
+            "link" | "slash" | "dot" => {
+                let link = lane.path("link");
+                symlink(&held, &link).expect("the link is made");
+                let reason = format!("{lead} {} is a symbolic link\n", link.display());
+                let ending = match arm {
+                    "slash" => "/",
+                    "dot" => "/.",
+                    _ => "",
+                };
+                (PathBuf::from(format!("{}{ending}", link.display())), reason)
+            }
+            "step" => {
+                let spelled = lane.path("evidence/../held");
+                let reason = format!("{lead} {} holds a .. step\n", spelled.display());
+                (spelled, reason)
+            }
+            "top" => (
+                held.clone(),
+                format!("{lead} {} is the checkout's top\n", held.display()),
+            ),
+            "alias" => {
+                git(&lane, &root, &["add", "real/held/quint.argv"]);
+                symlink("real", root.join("alias")).expect("the link is made");
+                let spelled = root.join("alias/held");
+                let reason = format!(
+                    "{lead} Git tracks real/held/quint.argv under {}\n",
+                    spelled.display()
+                );
+                (spelled, reason)
+            }
+            "named" => {
+                git(&lane, &root, &["add", "verification/quint/expected.json"]);
+                symlink("verification", root.join("v")).expect("the link is made");
+                let link = root.join("v");
+                let reason = format!("{lead} {} is a symbolic link\n", link.display());
+                (PathBuf::from(format!("{}/", link.display())), reason)
+            }
+            _ => {
+                git(&lane, &root, &["add", "held/quint.argv"]);
+                let reason = format!(
+                    "{lead} Git tracks held/quint.argv under {}\n",
+                    held.display()
+                );
+                (held.clone(), reason)
+            }
+        };
+        let mut command = quint(&lane, &root, words);
+        command.env("EVIDENCE", &named);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{arm}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{arm}");
+        assert_eq!(read(&held.join("failure.txt")), reason, "{arm}");
+        kept(&held, arm);
+    }
+}
+
+#[test]
+fn a_run_ends_at_an_evidence_directory_that_holds_shards() {
+    let rows = [
+        (
+            &["quint"][..],
+            false,
+            "a single Quint run judges its own evidence",
+        ),
+        (
+            &["quint"],
+            true,
+            "a single Quint run judges its own evidence",
+        ),
+        (
+            &["quint", "1"],
+            false,
+            "Quint shard 1 writes its own evidence",
+        ),
+        (
+            &["quint", "1"],
+            true,
+            "Quint shard 1 writes its own evidence",
+        ),
+    ];
+    for (words, link, lead) in rows {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        if link {
+            symlink("absent", evidence.join("shards")).expect("the link is made");
+        } else {
+            directory(&evidence.join("shards"), 0o700);
+        }
+        for name in ["report.json", "receipt.json", "exit.txt"] {
+            written(&evidence.join(name), "the join's\n");
+        }
+        let step = lane.run(quint(&lane, &root, words));
+        let row = format!("{words:?} {link}");
+        assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{row}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "{lead}, and {} holds shards; name another evidence directory\n",
+                evidence.display()
+            ),
+            "{row}"
+        );
+        for name in ["report.json", "receipt.json", "exit.txt"] {
+            assert_eq!(read(&evidence.join(name)), "the join's\n", "{row}: {name}");
+        }
+    }
+}
+
+#[test]
+fn every_exit_behind_the_refusals_leaves_no_record_of_an_earlier_run() {
+    for (words, selects, declared) in [
+        (&["quint"][..], "", "{"),
+        (&["quint", "1"], "", "{"),
+        (&["quint", "1"], "refused", DECLARATION),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        earlier(&evidence);
+        written(&root.join("verification/quint/expected.json"), declared);
+        let mut command = quint(&lane, &root, words);
+        command.env("STUB_SELECTS", selects);
+        let step = lane.run(command);
+        let row = format!("{words:?} {selects}");
+        assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{row}");
+        cleared(&evidence, &row);
+        let failure = lane.read("evidence/failure.txt");
+        if selects.is_empty() {
+            assert!(
+                failure.starts_with("rust-lane.sh failed at line "),
+                "{row}: {failure}"
+            );
+        } else {
+            assert_eq!(failure, "could not select Quint shard 1\n", "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_directory_the_lane_cannot_remove_keeps_no_record_beside_it() {
+    if root() {
+        return;
+    }
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let evidence = lane.path("evidence");
+    earlier(&evidence);
+    let held = evidence.join("quint");
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o500)).expect("the mode is set");
+    let step = lane.run(quint(&lane, &root, &["quint"]));
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    assert_eq!(read(&held.join("results.json")), "earlier\n");
+    for name in &EARLIER[..6] {
+        assert!(absent(&evidence.join(name)), "{name}");
+    }
+    let failure = lane.read("evidence/failure.txt");
+    assert!(
+        failure.starts_with("rust-lane.sh failed at line "),
+        "{failure}"
+    );
+    assert!(failure.contains("rm -rf"), "{failure}");
+}
+
+#[test]
+fn a_join_removes_the_failure_of_an_earlier_single_run() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let evidence = lane.path("evidence");
+    directory(&evidence.join("shards"), 0o700);
+    written(&evidence.join("failure.txt"), "earlier\n");
+    let step = lane.run(quint(&lane, &root, &["quint", "join"]));
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), "judge\n");
+    assert!(absent(&evidence.join("failure.txt")));
+    assert_eq!(lane.read("evidence/exit.txt"), "0\n");
+    let link = lane.path("link");
+    symlink(&evidence, &link).expect("the link is made");
+    for ending in ["/", "/."] {
+        let mut command = quint(&lane, &root, &["quint", "join"]);
+        command.env("EVIDENCE", format!("{}{ending}", link.display()));
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{ending}: {}", shown(&step));
+        assert_eq!(calls(&lane), "judge\n", "{ending}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "the Quint join reads EVIDENCE as it is named, and {} is a symbolic link\n",
+                link.display()
+            ),
+            "{ending}"
+        );
+    }
+}
+
+#[test]
+fn the_tools_build_starts_from_sources_the_commit_holds() {
+    let refused = [
+        "crates/kestrike-tools/src/extra.rs",
+        "crates/kept-threads/build.rs",
+        "crates/unit-test-attribute/src/extra.rs",
+        "scripts/tool.sh",
+    ];
+    for path in refused {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&root.join(path), "\n");
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(1), "{path}: {}", shown(&step));
+        assert_eq!(calls(&lane), "identity\n", "{path}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!("the trace writer's sources differ from the commit: ?? {path}\n")
+        );
+    }
+    let passed = [
+        ("crates/kestrike/src/extra.rs", ""),
+        ("crates/kestrike-tools/src/extra.rs", "extra.rs\n"),
+        (".cargo/config.toml", ""),
+    ];
+    for (path, ignore) in passed {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&root.join(path), "\n");
+        written(&root.join(".gitignore"), ignore);
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(0), "{path}: {}", shown(&step));
+        assert_eq!(calls(&lane), REACHED, "{path}");
+        assert_eq!(lane.read("evidence/quint.exit"), "0\n", "{path}");
+    }
+}
+
+fn committed(lane: &Lane, root: &Path) {
+    written(&root.join("scripts/tool.sh"), "one\n");
+    git(lane, root, &["add", "scripts/tool.sh"]);
+    let identity = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+    ];
+    let unsigned = ["-c", "commit.gpgsign=false", "-c", "core.hooksPath="];
+    let commit = ["commit", "--quiet", "-m", "one"];
+    git(
+        lane,
+        root,
+        &[&identity[..], &unsigned[..], &commit[..]].concat(),
+    );
+}
+
+#[test]
+fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    committed(&lane, &root);
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    fs::write(root.join("scripts/tool.sh"), "two\n").expect("the launcher is rewritten");
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), format!("{REACHED}identity\n"));
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the trace writer's sources differ from the commit:  M scripts/tool.sh\n"
+    );
+    let mut outside = quint(&lane, &root, &["quint", "1"]);
+    outside.env("GIT_DIR", lane.path("absent"));
+    let step = lane.run(outside);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), format!("{REACHED}identity\nidentity\n"));
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "git status could not list the trace writer's sources\n"
+    );
+}
+
+#[test]
+fn the_tools_build_ends_at_a_changed_source_whose_index_entry_git_skips() {
+    for (mark, tag) in [("--assume-unchanged", "h"), ("--skip-worktree", "S")] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        committed(&lane, &root);
+        git(&lane, &root, &["update-index", mark, "scripts/tool.sh"]);
+        fs::write(root.join("scripts/tool.sh"), "two\n").expect("the launcher is rewritten");
+        let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+        assert_eq!(step.code, Some(1), "{mark}: {}", shown(&step));
+        assert_eq!(calls(&lane), "identity\n", "{mark}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "the trace writer's sources hold an index entry marked to be skipped: {tag} \
+                 scripts/tool.sh\n"
+            ),
+            "{mark}"
+        );
+    }
+}
+
+#[test]
+fn the_tools_build_ends_at_a_changed_source_a_stale_monitor_passes_over() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    committed(&lane, &root);
+    let monitor = lane.path("monitor");
+    executable(&monitor, "#!/bin/sh\nprintf 'token\\0'\n");
+    let hook = monitor.to_str().expect("a UTF-8 scratch path");
+    git(&lane, &root, &["config", "core.fsmonitor", hook]);
+    git(&lane, &root, &["config", "core.fsmonitorHookVersion", "2"]);
+    git(&lane, &root, &["update-index", "--fsmonitor"]);
+    git(&lane, &root, &["status", "--porcelain"]);
+    fs::write(root.join("scripts/tool.sh"), "two\n").expect("the launcher is rewritten");
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the trace writer's sources differ from the commit:  M scripts/tool.sh\n"
+    );
+}
+
+#[test]
+fn the_tools_build_ends_at_a_root_cargo_config() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    written(&root.join(".cargo/config"), "");
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the tools' build would read .cargo/config, which the Quint identity leaves unbound\n"
+    );
+}
+
+#[test]
+fn the_cases_leave_the_repository_of_an_exported_git_dir_as_it_stands() {
+    if std::env::var_os(EXPORTED).is_some() {
+        return;
+    }
+    let lane = Lane::new();
+    let other = lane.path("other");
+    directory(&other, 0o700);
+    fs::write(lane.path("gitconfig"), "").expect("the scratch configuration");
+    git(&lane, &other, &["init", "--quiet", "--template="]);
+    written(&other.join("staged.txt"), "staged\n");
+    git(&lane, &other, &["add", "staged.txt"]);
+    let state = |file: &str| fs::read(other.join(".git").join(file)).ok();
+    let before = (state("index"), state("HEAD"), state("config"));
+    let own = crate::case_id(module_path!(), "");
+    let mut inner = lane.command(std::env::current_exe().expect("the test executable is known"));
+    inner
+        .args([own.as_str(), "--test-threads=4"])
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env("GIT_INDEX_FILE", other.join(".git/index"))
+        .env(EXPORTED, "1");
+    let ran = lane.run_within(inner, std::time::Duration::from_secs(300));
+    assert_eq!(ran.code, Some(0), "{}", shown(&ran));
+    let first = "a_failed_tools_step_leaves_no_result_of_an_earlier_run ... ok";
+    assert!(
+        ran.stdout.contains(first) && ran.stdout.contains("test result: ok."),
+        "{}",
+        ran.stdout
+    );
+    assert_eq!((state("index"), state("HEAD"), state("config")), before);
+    assert!(
+        absent(&other.join(".git/refs/heads/master"))
+            && absent(&other.join(".git/refs/heads/main"))
+    );
+}

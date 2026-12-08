@@ -12,10 +12,9 @@ fn family_blob() -> String {
 }
 
 fn member(name: &str) -> Vec<Value> {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
     let family = [("quint/standbys_check.py".to_owned(), family_blob())];
     assert_eq!(blobs(RECORDED).unwrap(), family);
-    rows(RECORDED, &blob, name).unwrap()
+    rows(RECORDED, name).unwrap()
 }
 
 fn texts_value<T: AsRef<str>>(items: &[T]) -> Value {

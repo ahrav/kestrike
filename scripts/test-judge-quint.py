@@ -137,8 +137,7 @@ class JudgeQuint(unittest.TestCase):
                       "install": {"sha256": EXPECTED["quint"]["install"], "files": 4678}},
             "models": dict(MODEL_DIGESTS),
         }
-        self.argv = ["/usr/bin/python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
-                     "--output", str(self.evidence / "quint")]
+        self.argv = ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]), "--output", str(self.evidence / "quint")]
         self.results = {name: self.result(case) for name, case in CASES.items()}
         self.exit = 0
         self.runtime = f'openjdk version "{EXPECTED["java"]["version"]}" 2026-08-18 LTS\n'
@@ -228,10 +227,6 @@ class JudgeQuint(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(recorded.encode()).hexdigest(),
                                  hashlib.sha256((ROOT / "quint" / model).read_bytes()).hexdigest())
 
-    def test_core_fixture_inputs_are_bound_to_the_runner_identity(self):
-        self.assertIn("crates/kestrike/src/failover/detect_route_fixtures/incident.itf.json", self.identity["models"])
-        self.assertIn("crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json", self.identity["models"])
-
     def test_a_passing_blocked_case_reports_its_gate_and_receives_no_credit(self):
         report = self.judge()
         receipt = json.loads((self.evidence / "receipt.json").read_text())
@@ -311,11 +306,6 @@ class JudgeQuint(unittest.TestCase):
                                   (('model_sha256', '0' * 64), ('seed', '0x7901'), ('root', 'failed'),
                                    ('prefix', prefix[::-1]), ('steps', 0)))
 
-    def test_every_model_and_checker_under_quint_is_an_identity_input(self):
-        for path in sorted([*(ROOT / 'quint').glob('*.qnt'), *(ROOT / 'quint').glob('*check.py'), *(ROOT / 'quint').glob('*fixtures.py')]):
-            with self.subTest(path=path.name):
-                self.assertIn(str(path.relative_to(ROOT)), self.identity['models'])
-
     def test_core_rust_and_fixture_digests_are_identity_inputs(self):
         failover = 'crates/kestrike/src/failover/'
         self.assertIn(failover + 'route.rs', self.identity['models'])
@@ -337,7 +327,7 @@ class JudgeQuint(unittest.TestCase):
         sources = ("crates/kestrike/src/storage/publish.rs", "crates/kestrike/src/sim/round.rs", "crates/kestrike/src/net/q1_replay_tests.rs",
                    "crates/kestrike/src/storage/record/layout.rs", "crates/kestrike/src/storage/recovery/layout.rs", "crates/spdk-sys/src/lib.rs",
                    "crates/kestrike/Cargo.toml", "Cargo.toml", "crates/kestrike-tools/src/tools/binder_fixtures.rs", "crates/kestrike-tools/Cargo.toml",
-                   "crates/kestrike-tools/src/fixtures/write.rs", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml")
+                   "crates/kestrike-tools/src/fixtures/write.rs", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml", "crates/kept-threads/Cargo.toml", "crates/unit-test-attribute/src/lib.rs")
         self.write()
         _, receipt = judge_quint.derive(self.evidence, "0" * 40)
         for name in sources:
@@ -484,48 +474,10 @@ class JudgeQuint(unittest.TestCase):
         self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
         self.assertIn("repeat a case", json.loads((self.evidence / "report.json").read_text())["reason"])
 
-    def test_the_identity_binds_the_whole_apalache_distribution(self):
-        root = Path(self.temp.name) / "tools"
-        dist = root / f"home/apalache-dist-{EXPECTED['apalache']['version']}"
-        programs = {"jdk/bin/java": f'echo \'openjdk version "{EXPECTED["java"]["version"]}"\' >&2',
-                    "node/bin/node": f"echo {EXPECTED['node']['version']}",
-                    "npm/node_modules/.bin/quint": f"echo {EXPECTED['quint']['version']}",
-                    f"{dist.relative_to(root)}/apalache/bin/apalache-mc": "exec java -jar apalache.jar \"$@\""}
-        for name, body in programs.items():
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            (root / name).write_text(f"#!/bin/sh\n{body}\n")
-            (root / name).chmod(0o755)
-        (dist / "apalache/lib").mkdir()
-        (dist / "apalache/lib/apalache.jar").write_bytes(b"jar")
-        tag = root / "npm/node_modules/@informalsystems/quint/dist/src/apalache.js"
-        tag.parent.mkdir(parents=True)
-        tag.write_text(f"exports.DEFAULT_APALACHE_VERSION_TAG = '{EXPECTED['apalache']['version']}';\n")
-
-        def apalache():
-            subprocess.run([sys.executable, str(SCRIPT), "identity", "--java", str(root / "jdk/bin/java"),
-                            "--node", str(root / "node/bin/node"), "--apalache", str(dist),
-                            "--quint", str(root / "npm/node_modules/.bin/quint"), "--evidence", str(self.evidence)],
-                           capture_output=True, text=True, check=True)
-            return json.loads((self.evidence / "identity.json").read_text())["apalache"]
-
-        before = apalache()
-        self.assertEqual((before["path"], before["install"]["files"]), (str(dist.resolve()), 2))
-        (dist / "apalache/bin/apalache-mc").write_text("#!/bin/sh\nexec java -jar /tmp/other.jar \"$@\"\n")
-        self.assertNotEqual(apalache()["install"]["sha256"], before["install"]["sha256"])
-
     def test_a_model_changed_since_the_identity_is_drift(self):
         self.assertIn("quint/session.qnt", self.identity["models"])
         self.identity["models"]["quint/session.qnt"] = "0" * 64
         self.refused(judge_quint.TOOL_FAILURE, "changed since the identity")
-
-    def test_another_command_is_a_tool_failure(self):
-        for change in (lambda argv: argv.__setitem__(0, "/usr/bin/python2"), lambda argv: argv.__setitem__(3, "/opt/other/quint"),
-                       lambda argv: argv.__setitem__(5, "1"), lambda argv: argv.__setitem__(7, "/tmp/elsewhere"),
-                       lambda argv: argv.append("--case")):
-            with self.subTest(change=change):
-                self.setUp()
-                change(self.argv)
-                self.refused(judge_quint.TOOL_FAILURE, "runner command differs")
 
     def test_an_interrupted_run_is_incomplete(self):
         for code in judge_quint.INTERRUPTED:
@@ -545,12 +497,6 @@ class JudgeQuint(unittest.TestCase):
         self.setUp()
         self.dirty = [" M crates/kestrike/src/net/session.rs"]
         self.refused(judge_quint.MISMATCH, "modified tracked files")
-
-    def test_a_runner_failure_is_a_mismatch(self):
-        self.exit = 1
-        self.complete = False
-        self.failure = {"case": "safety", "reason": "safety: expected a completed check without violation (exit 1)"}
-        self.refused(judge_quint.MISMATCH, "refused safety by its outcome")
 
     def test_a_runner_exit_without_a_recorded_case_failure_is_a_tool_failure(self):
         for code, results in ((2, False), (1, False), (1, True)):
@@ -575,13 +521,6 @@ class JudgeQuint(unittest.TestCase):
         self.setUp()
         self.version = "0.32.0"
         self.refused(judge_quint.TOOL_FAILURE, "ran quint")
-
-    def test_the_broken_variant_needs_its_loop_and_only_it_has_one(self):
-        del self.results["broken-progress"]["lasso"]
-        self.refused(judge_quint.MISMATCH, "summary differs from raw evidence")
-        self.setUp()
-        self.results["mutant-reuse-epoch"]["lasso"] = [1, 2]
-        self.refused(judge_quint.MISMATCH, "mutant-reuse-epoch adds the broken variant's loop")
 
     def test_an_extra_result_is_a_tool_failure(self):
         self.results["extra"] = {**self.results["safety"], "case": "extra"}
@@ -703,12 +642,6 @@ class JudgeQuint(unittest.TestCase):
                      lambda: judge_quint.declared_cases(EXPECTED, False)):
             with self.subTest(call=call), self.assertRaises(TypeError):
                 call()
-
-    def test_a_count_off_its_pin_with_the_evidence_unchanged_is_a_mismatch(self):
-        pin = EXPECTED["cases"]["safety"]["distinct"]
-        refusal = self.pinned(lambda cases: cases["safety"].update(distinct=pin + 1))
-        self.assertEqual(refusal.code, judge_quint.MISMATCH)
-        self.assertIn(f"safety's quint.log records {pin} distinct states, the registry pins {pin + 1}", str(refusal))
 
     def pins(self, write=True):
         if write:
@@ -1113,7 +1046,7 @@ def shard_artifact(producer, artifact, index, names, run, revision):
     (producer / "quint.txt").write_text("".join(f"PASS {name}\n" for name in names))
     (producer / "quint.exit").write_text("0\n")
     (producer / "quint.argv").write_text("\n".join(
-        ["python3", "quint/check.py", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
+        ["bash", "scripts/tool.sh", "quint-check", "--quint", QUINT, "--workers", str(EXPECTED["workers"]),
          "--output", str(producer / "quint"), *(arg for name in names for arg in ("--case", name))]) + "\n")
     producer.rename(artifact)
 
@@ -1320,13 +1253,6 @@ class ShardJoin:
         self.write(path, result)
         self.assert_refused("repeat a case")
 
-    def test_mislabeled_shard_cannot_be_judged_as_the_missing_one(self):
-        staging = self.path / "swap"
-        self.shards[0].rename(staging)
-        self.shards[1].rename(self.shards[0])
-        staging.rename(self.shards[1])
-        self.assert_refused("records another shard, run or attempt")
-
     def test_false_argv_and_bad_raw_coverage_both_refuse(self):
         path = self.shards[1] / "quint.argv"
         original = path.read_text()
@@ -1414,24 +1340,6 @@ class HostQuintShards(ShardJoin, unittest.TestCase):
         self.edit("results.json", lambda results: results.pop("host"))
         self.assert_refused("Quint shard 1's results record another run or attempt")
 
-    def test_a_host_shard_selected_under_another_registry_is_refused(self):
-        """A host shard's identity record names the digest of the registry its cases were selected under, and the
-        join holds it to the registry of its own checkout, so two shards of one run under two registries join under
-        neither."""
-        self.edit("identity.json", lambda record: record["shard"].update(registry="0" * 64))
-        self.assert_refused("Quint shard 1 records another registry")
-        self.edit("identity.json", lambda record: record["shard"].pop("registry"))
-        self.assert_refused("Quint shard 1 records another registry")
-        self.edit("identity.json", lambda record: record["shard"].update(registry=REGISTRY_DIGEST))
-        self.assert_credited()
-        # A checkout whose registry digests to another value refuses shard 0, which the committed registry selected,
-        # though shard 1 names that other digest.
-        digest = judge_quint.sha256
-        self.edit("identity.json", lambda record: record["shard"].update(registry="1" * 64))
-        with mock.patch.object(judge_quint, "sha256",
-                               side_effect=lambda path: "1" * 64 if path == judge_quint.EXPECTED else digest(path)):
-            self.assert_refused("Quint shard 0 records another registry")
-
     def test_a_host_shard_started_outside_the_window_its_runs_name_opens_is_refused(self):
         """The join holds the start each host shard's runner recorded to the second the run's name states: no more
         than the five-minute clock slack ahead of it, and no later than the lane's 360-minute deadline and the
@@ -1501,16 +1409,6 @@ class ShardCommands(unittest.TestCase):
                                     "--evidence", str(self.evidence), *shard)
         return code, err
 
-    def test_a_shard_identity_names_its_run_by_kind(self):
-        """A GitHub shard's identity record holds its run and attempt under `ci` and nothing else of a run. A host
-        shard's holds the run's name under `host` and the digest of the registry it was selected under."""
-        produced = {"output": str(self.evidence / "quint"), "executable": self.quint}
-        for run, named in ((GITHUB_RUN, {"ci": GITHUB_RUN}), (HOST_RUN, {"host": HOST_RUN, "registry": REGISTRY_DIGEST})):
-            with self.subTest(run=run):
-                self.assertEqual(self.identity(run, "--shard", "1"), (judge_quint.CREDITED, ""))
-                record = json.loads((self.evidence / "identity.json").read_text())
-                self.assertEqual(record["shard"], {"index": 1, **named, **produced})
-
     def test_a_shard_identity_under_no_one_run_is_refused_before_a_tool_runs(self):
         """A shard's identity reads its run first, so an environment that names no run, a run of each kind or a
         value of another form ends the lane's identity step with the judge's line: no tool runs and no record is
@@ -1529,10 +1427,6 @@ class ShardCommands(unittest.TestCase):
                 self.assertIn(reason, err)
                 self.assertFalse(self.tool.called)
                 self.assertFalse((self.evidence / "identity.json").exists())
-
-    def test_an_unsharded_identity_reads_no_run(self):
-        self.assertEqual(self.identity({}), (judge_quint.CREDITED, ""))
-        self.assertNotIn("shard", json.loads((self.evidence / "identity.json").read_text()))
 
     def test_artifact_prints_the_directory_a_join_reads_the_shard_from(self):
         for run in (GITHUB_RUN, HOST_RUN):

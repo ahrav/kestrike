@@ -7,26 +7,39 @@
 mod allowance;
 mod binder;
 mod board;
+#[cfg(target_os = "linux")]
+pub mod bridge;
 mod burst;
 mod capture;
 mod case;
 mod claims;
+mod creation;
 mod custody;
 mod detect_route;
 mod dispatch;
 pub mod endbind;
+mod episode;
 mod escrow;
+pub mod fill;
 pub mod forms;
 mod gate;
 mod grace;
+mod identity;
 mod judge;
+#[cfg(target_os = "linux")]
+pub mod listing;
 mod lookup;
 mod loss;
 mod marklog;
 mod mempool;
+mod parked;
 mod projection;
+pub mod put;
 mod reclaim;
 mod register;
+mod report;
+mod run_table;
+mod saturation;
 mod session;
 mod session_argv;
 mod session_cases;
@@ -38,6 +51,8 @@ mod suffix;
 pub mod tenure;
 mod traces;
 mod watchdog;
+mod watermark;
+mod window;
 
 #[cfg(test)]
 mod case_tests;
@@ -59,5 +74,6 @@ pub(crate) use detect_route::{
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
+pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
 pub use traces::{Declaration, Trace, Traces, verify_fixtures};

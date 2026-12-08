@@ -48,6 +48,7 @@ impl fmt::Display for Failure {
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.
+/// With `limit` as `None`, `run` waits until the child exits.
 ///
 /// An ignored SIGCHLD is a Linux startup error.
 /// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.

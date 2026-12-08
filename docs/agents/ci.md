@@ -740,7 +740,7 @@ when the step's test selection or the nightly pin changes.
   constant for `build-failover`: it reads that step's deadline from the
   record, four times its field `build_failover_seconds` rounded up to
   whole minutes
-  (`python3 scripts/qualified-envelope.py minutes asan build-failover`),
+  (`bash scripts/tool.sh qualified-envelope minutes asan build-failover`),
   and with a record that lacks the field it fails ahead of its envelope
   and of any build, naming the field. No other step's minutes stand in for
   a build nobody measured. The field holds 312 s, of a second run on
@@ -787,9 +787,26 @@ when the step's test selection or the nightly pin changes.
   with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
   2023, since the script takes the clang of that distribution alone
   (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
-- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Runner
+- The QEMU lane (`scripts/rust-lane.sh qemu`) is a required heavy lane. Its
+  program is the tool `guest-binder` (`bash scripts/tool.sh guest-binder`),
+  and a qemu receipt names its harness scripts/guest-binder.py in
+  `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
-  lane's header lists them. `verification/qemu/measurement.json` records a
+  lane's header lists them. The provisioned initrd holds the guest's init as
+  `/init`, and the lane appends the library test executable at
+  `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
+  `KESTRIKE_GUEST_*` inputs and the case's exact ID
+  (`KESTRIKE_GUEST_TEST_ID`) on the kernel command line, prints
+  `guest-binder: ready <facts>` once the guest can run the case, runs the case
+  as root by exact ID among the ignored cases with
+  `--test-threads=1 --nocapture`, prints `guest-binder: exit <code>` and powers
+  the guest off; a well-formed `<code>` is an optional `-` and one to three
+  ASCII digits (`EXIT_CODE` of `crates/kestrike-tools/src/guest_binder/console.rs`).
+  The receipt verifier requires `kernel=`, `modules=` and `iommu=` among the
+  ready facts. The binder's deadlines, grace and outcomes stand in
+  `crates/kestrike-tools/src/guest_binder/supervise.rs` and
+  `crates/kestrike-tools/src/guest_binder/outcome.rs`.
+  `verification/qemu/measurement.json` records a
   KVM measurement under the heavy runner's 4-CPU, 12 GiB quota with a guest
   of two CPUs, 2048 MiB, and a 64 MiB backing file; the envelope and receipt
   reject other guest settings. Before changing guest inputs, accelerator, or
@@ -818,10 +835,17 @@ when the step's test selection or the nightly pin changes.
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
-  `scripts/judge-quint.py` state the cases and the credit rule. Its self-tests
+  `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
+  the runner as `bash scripts/tool.sh quint-check`, which replaces its own
+  process with `quint/check.py` and the same operands, so the lane's
+  deadline signals the script as before, and the judge credits a run
+  recorded under that command alone; the first start of the launcher builds
+  the tool inside that deadline. Its self-tests
   run in the fast tier. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
-  worker count. Each job has a 360-minute deadline. The Quint judge credits
+  worker count. In each job the lane step gives the runner a 360-minute
+  deadline inside the step's own 450-minute limit, and the job's limit is 475
+  minutes. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
   The `quint` job runs after every shard result except a skip, so a shard
   that failed a case or passed its deadline yields the lane's refused
@@ -2965,7 +2989,8 @@ require:
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census and its classifier, the TLC and
-  Quint runners, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  Quint runners, a file at or under the Quint runner's library
+  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks;
 - `python3 scripts/judge-verus.py reconcile` for a change under
@@ -4264,7 +4289,9 @@ pull request that cites a mutation report, follow
   starts in. `scripts/rust-lane.sh` anchors a relative value to that
   directory and folds the `..` steps the value starts with against the
   directory's physical path, so `EVIDENCE=../name` names a sibling of the
-  checkout. It hands on every later component as named: a `..` step behind
+  checkout. It strips each trailing `/` and `/.`, so a directory named
+  through a link with either ending is named as the link, and hands on every
+  other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
   of an absolute value. The judges and scans write through
@@ -4273,12 +4300,13 @@ pull request that cites a mutation report, follow
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
   other than the ones a relative value starts with, and a tool's own
-  `--output` or `--evidence` none. A sharded Quint lane,
-  `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
-  the directory's physical path before its judge, `scripts/judge-quint.py`,
-  writes, so there a `..` step and a link at the directory are followed.
-  `rust-lane.sh quint` without a shard and `rust-lane.sh quint join` keep
-  the value the fold left.
+  `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
+  ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
+  holds a `..` step, is the checkout's top or holds a file Git tracks; a
+  sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
+  the directory's physical path for its judge, `scripts/judge-quint.py`.
+  `rust-lane.sh quint join` keeps the value the fold left and ends at an
+  `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as

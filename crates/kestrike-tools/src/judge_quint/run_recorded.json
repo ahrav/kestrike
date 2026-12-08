@@ -1,11 +1,11 @@
 {
  "recorded": {
-  "commit": "66bcd7522cdc5140beefa6523c3603e8396e6bea",
+  "commit": "c710bcdfc450d55175e790e9bc4abe354872d4ba",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > run_recorded.json, run in the top level of a checkout at member commit with record.py the recorder the pull request's body gives; the output is the file crates/kestrike-tools/src/judge_quint/run_recorded.json",
   "method": "each row calls the script's function directly; shard_run under an environment replaced by the row's three values, an absent value unset; host_run_name rows run main(['host-run']) with the module's clock giving the row's second and microsecond and os.urandom giving the row's four bytes; minted returns the second the name states counted from 1970-01-01T00:00:00 UTC; the producer path of the self-test's layout case is fixed at /work/producer/quint and the draws of its minting case at 0000002a and 9f2c61ab",
   "blobs": {
-   "scripts/judge-quint.py": "405b49a1edb88fedceeecfaed389f5a15d47a8cb"
+   "scripts/judge-quint.py": "07981c88102312de164f6b859935a838e2c31e28"
   }
  },
  "constants": {

@@ -42,7 +42,7 @@ the Apalache version Quint launches, the
 digest of the `node_modules` tree that holds Quint and the digests of the
 model and the runner under `quint/`, of the workspace and `kestrike` manifests
 and of every tracked file of `kestrike`, `spdk-sys` and `WRITER`: what the replay
-cases compile and what `binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures` build from.
+cases compile and what the binder replay's trace writer builds from.
 
 `judge` credits only when the identity matches the declaration and the
 committed model, runner and compiled sources, `quint.argv` is the runner with the identified
@@ -160,7 +160,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = ROOT / "verification/quint/expected.json"
 MODELS = ROOT / "quint"
-WRITER = tuple(ROOT / name for name in ("crates/kestrike-tools", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml"))
+WRITER = tuple(ROOT / name for name in ("crates/kestrike-tools", "crates/kept-threads", "crates/unit-test-attribute", "scripts/tool.sh", "Cargo.lock", ".cargo/config.toml", ".github/workflows/agent-checks.yml"))
 CREDITED, MISMATCH, TOOL_FAILURE, INCOMPLETE = 0, 1, 2, 3
 VERDICTS = {CREDITED: "credited", MISMATCH: "outcome mismatch", TOOL_FAILURE: "tool failure", INCOMPLETE: "incomplete"}
 INTERRUPTED = (124, 130, 143)
@@ -230,7 +230,7 @@ def resolved(path):
 
 
 def model_files():
-    """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, the manifests and every tracked file of the local packages the replay cases compile, as the Kani judge lists them, and the build inputs of `binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures` (`WRITER`)."""
+    """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, the manifests of the workspace, `kestrike` and `spdk-sys`, and every file Git tracks under `kestrike`, `spdk-sys` and each path of `WRITER`: the tools crate, its launcher, lock file, Cargo configuration and workflow, and the replay build's path dev-dependencies `kept-threads` and `unit-test-attribute`. An untracked file and a registry crate stand outside the list."""
     kani = load("judge_kani", ROOT / "scripts/judge-kani.py")
     try:
         sources = kani.compiled_sources(WRITER)
@@ -646,7 +646,7 @@ def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, s
     options = []
     if shard is None:
         quint = str(resolved(record["quint"]["path"]))
-        ran = [*argv[:-1], str(resolved(argv[-1]))] if len(argv) == 8 else argv
+        ran = [*argv[:-1], str(resolved(argv[-1]))] if len(argv) == 9 else argv
     else:
         marker = record.get("shard")
         if not isinstance(marker, dict) or type(marker.get("index")) is not int or marker["index"] != shard \
@@ -663,9 +663,9 @@ def judge_cases(evidence, expected, record, revision, check, cases, *, pinned, s
         quint = str(executable)
         options = [arg for name in cases for arg in ("--case", name)]
         ran = argv
-    want = ["quint/check.py", "--quint", record["quint"]["path"], "--workers", str(expected["workers"]),
-            "--output", str(output), *options]
-    if not argv or not Path(argv[0]).name.startswith("python3") or ran[1:] != want:
+    want = ["scripts/tool.sh", "quint-check", "--quint", record["quint"]["path"], "--workers",
+            str(expected["workers"]), "--output", str(output), *options]
+    if not argv or Path(argv[0]).name != "bash" or ran[1:] != want:
         raise Refusal(TOOL_FAILURE, "the lane's runner command differs from its declared Quint argv")
     if exit_code in INTERRUPTED:
         raise Refusal(INCOMPLETE, f"the run was interrupted (exit {exit_code})", "timeout")

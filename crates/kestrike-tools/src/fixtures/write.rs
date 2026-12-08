@@ -22,7 +22,7 @@ use crate::args::Parsed;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
 use crate::python;
-use crate::stream::emit;
+use crate::stream::{catch_file_size_signal, emit};
 
 pub struct Model {
     pub tool: &'static str,
@@ -131,10 +131,6 @@ impl Trace {
         }
     }
 
-    pub fn recipe(&self) -> Option<&[String]> {
-        self.recipe.as_deref()
-    }
-
     /// `max_steps` bounds the run; `steps` specifies the trace length.
     ///
     /// # Panics
@@ -147,6 +143,10 @@ impl Trace {
         );
         self.declared = Some(max_steps);
         self
+    }
+
+    pub fn recipe(&self) -> Option<&[String]> {
+        self.recipe.as_deref()
     }
 }
 
@@ -218,10 +218,12 @@ pub fn write_chosen(
 fn options<T>(tool: &str, parsed: crate::args::Parsed<T>) -> Result<T, u8> {
     match parsed {
         Parsed::Run(options) => Ok(options),
-        Parsed::Help(text) => Err(match emit(io::stdout().as_fd(), &text) {
-            Ok(()) => 0,
-            Err(error) => fail(tool, &format!("standard output: {error}"), 120),
-        }),
+        Parsed::Help(text) => Err(
+            match catch_file_size_signal().and_then(|()| emit(io::stdout().as_fd(), &text)) {
+                Ok(()) => 0,
+                Err(error) => fail(tool, &format!("standard output: {error}"), 120),
+            },
+        ),
         Parsed::Refused { code, text } => Err(report(&text, code)),
     }
 }
@@ -242,7 +244,7 @@ fn fail(tool: &str, message: &str, code: u8) -> u8 {
 
 /// `report` returns `code` once `text` is written to standard error, and 120 when the write fails.
 fn report(text: &str, code: u8) -> u8 {
-    match emit(io::stderr().as_fd(), text) {
+    match catch_file_size_signal().and_then(|()| emit(io::stderr().as_fd(), text)) {
         Ok(()) => code,
         Err(_) => 120,
     }
@@ -260,8 +262,22 @@ pub(crate) fn generate(
     traces: &[Trace],
     rewrite: Rewrite,
 ) -> Result<(), String> {
+    generate_closing(model, top, quint, output, traces, rewrite, close)
+}
+
+pub(crate) fn generate_closing(
+    model: &Model,
+    top: &Path,
+    quint: &OsStr,
+    output: &Path,
+    traces: &[Trace],
+    rewrite: Rewrite,
+    mut close: impl FnMut(File) -> io::Result<()>,
+) -> Result<(), String> {
     let source = top.join("quint").join(format!("{}.qnt", model.name));
-    let bytes = fs::read(&source).map_err(at(&source))?;
+    let bytes = File::open(&source)
+        .and_then(|opened| drained(opened, &mut close))
+        .map_err(at(&source))?;
     let digest = crate::python::hexdigest(&bytes);
     // Every copy holds the model's bytes unchanged. A model that is not UTF-8 fails at the first trace, once
     // its directory exists.
@@ -284,7 +300,12 @@ pub(crate) fn generate(
         ] {
             let path = directory.join(name);
             fits(text.len())
-                .and_then(|()| fs::write(&path, text))
+                .and_then(|()| File::create(&path))
+                .and_then(|mut new| {
+                    let written = new.write_all(text.as_bytes());
+                    let closed = close(new);
+                    written.and(closed)
+                })
                 .map_err(at(&path))?;
         }
         clear(&file).map_err(at(&file))?;
@@ -297,20 +318,7 @@ pub(crate) fn generate(
             model.limit,
         )
         .map_err(|failure| format!("{}: {failure}", trace.name))?;
-        let (data, mode) = read_trace(&file).map_err(|error| match model.style {
-            Style::Kept { .. } => {
-                format!("{}: Quint wrote no readable trace: {error}", trace.name)
-            }
-            Style::Format | Style::Record | Style::FormatRecord | Style::Recipe => {
-                format!("{}: {error}", file.display())
-            }
-        })?;
-        let Value::Object(mut data) = data else {
-            return Err(format!(
-                "{}: the trace is a JSON value other than an object",
-                file.display()
-            ));
-        };
+        let (mut data, mode) = read_trace(&file, trace, model.style, &mut close)?;
         let states = data
             .get("states")
             .ok_or_else(|| format!("{}: the trace has no key 'states'", file.display()))?;
@@ -321,10 +329,19 @@ pub(crate) fn generate(
                 Style::Recipe | Style::Kept { .. } => "recipe",
                 Style::Format | Style::Record | Style::FormatRecord => "the trace",
             };
-            return Err(format!(
-                "{}: {stopped} stopped before its final action",
-                trace.name
-            ));
+            return Err(match (model.style, trace.declared) {
+                (Style::Kept { .. }, _) | (_, None) => {
+                    format!("{}: {stopped} stopped before its final action", trace.name)
+                }
+                (_, Some(_)) => format!(
+                    "{}: the trace holds {} steps, not the {} declared",
+                    trace.name,
+                    count
+                        .checked_sub(1)
+                        .map_or_else(|| "-1".into(), |held| held.to_string()),
+                    trace.steps
+                ),
+            });
         }
         rewrite(&mut data, trace).map_err(at(&file))?;
         // Quint's other `#meta` fields record the time of the run, so the written trace replaces them with
@@ -480,22 +497,56 @@ fn clear(file: &Path) -> io::Result<()> {
     }
 }
 
-/// `read_trace` returns the parsed JSON value and the mode bits selected by `0o777`, both from the same open
-/// file. On failure, `read_trace` returns the failing operation's `Display` text.
-fn read_trace(file: &Path) -> Result<(Value, u32), String> {
-    let text = |error: &dyn fmt::Display| error.to_string();
-    let mut opened = File::open(file).map_err(|e| text(&e))?;
-    let mode = opened
-        .metadata()
-        .map_err(|e| text(&e))?
-        .permissions()
-        .mode()
-        & 0o777;
+/// `drained` calls `close` even if reading fails and returns the read error if both operations fail.
+pub(crate) fn drained(
+    mut opened: File,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    opened.read_to_end(&mut bytes).map_err(|e| text(&e))?;
-    let decoded = String::from_utf8(bytes).map_err(|e| text(&e))?;
-    let value = json::parse(&decoded).map_err(|e| text(&e))?;
-    Ok((value, mode))
+    let read = opened.read_to_end(&mut bytes);
+    let closed = close(opened);
+    read.and(closed).map(|()| bytes)
+}
+
+/// `read_trace` returns the trace at `file` with the permission bits (`0o777`) of the file it read.
+fn read_trace(
+    file: &Path,
+    trace: &Trace,
+    style: Style,
+    close: &mut impl FnMut(File) -> io::Result<()>,
+) -> Result<(Object, u32), String> {
+    let io_error = |error| match style {
+        Style::Kept { .. } => format!("{}: Quint wrote no readable trace: {error}", trace.name),
+        _ => at(file)(error),
+    };
+    let opened = File::open(file).map_err(io_error)?;
+    let mode = match opened.metadata() {
+        Ok(status) => status.permissions().mode() & 0o777,
+        Err(error) => {
+            drop(close(opened));
+            return Err(io_error(error));
+        }
+    };
+    let bytes = drained(opened, close).map_err(io_error)?;
+    let parsed = String::from_utf8(bytes)
+        .map_err(|error| error.to_string())
+        .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));
+    match (parsed, style, trace.declared) {
+        (Ok(Value::Object(data)), _, _) => Ok((data, mode)),
+        (Ok(_), _, _) => Err(format!(
+            "{}: the trace is a JSON value other than an object",
+            file.display()
+        )),
+        (Err(error), Style::Kept { .. }, _) => Err(format!(
+            "{}: Quint wrote no readable trace: {error}",
+            trace.name
+        )),
+        (Err(error), _, None) => Err(format!("{}: {error}", file.display())),
+        (Err(error), _, Some(_)) => Err(format!(
+            "{}: the trace quint wrote is not JSON: {error}",
+            trace.name
+        )),
+    }
 }
 
 /// `replace` creates `staged`, which must be new, writes `text` to it, gives it the permission bits `mode`,

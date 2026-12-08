@@ -1,10 +1,10 @@
 {
  "recorded": {
-  "commit": "a5f95f68c8d0d27ab9ca67fe0bd278dbf6056f7e",
+  "commit": "c710bcdfc450d55175e790e9bc4abe354872d4ba",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/result_recorded.json",
   "blobs": {
-   "scripts/judge-quint.py": "405b49a1edb88fedceeecfaed389f5a15d47a8cb",
+   "scripts/judge-quint.py": "07981c88102312de164f6b859935a838e2c31e28",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json": "9c83ec07b773354c16ef2400451f057bbe251772",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ba.itf.json": "b85a32f775a524f483a0c72f8a80c819637d84a2",
    "crates/kestrike/src/failover/detect_route_fixtures/gray.itf.json": "218222744b3ed4c13a8636614a05ff8bb5385423",
@@ -21,8 +21,8 @@
    "quint/creation_fixtures.py": "6065753fef520ebdcdb62800fa447c7e67889092",
    "quint/custody_check.py": "ef26dbf54343b1038f769933d89d88b35936eb8b",
    "quint/detect.qnt": "87096e5f6ec9f79d4bf68e8a94b140530f4d0e62",
-   "quint/detect_route_check.py": "4571b4ef941722c12c9a1c50514ec695976b6dd0",
-   "quint/detect_witness_fixtures.py": "a613c3304348b533af08cbedb88526e14965f080",
+   "quint/detect_route_check.py": "8d0d38c2a54a18305209921b30ca67308790f417",
+   "quint/detect_witness_fixtures.py": "001ea763e15441107e6c1e4b1f620d97e8dcaee2",
    "quint/episode_check.py": "86452727a1b3b3050a7693f8a48bd89a6dbde364",
    "quint/escrow_check.py": "eeff5a6eef8d4d02218e66cb03224d4695a1bbff",
    "quint/extent.qnt": "49daad43f87c30650a3e9759b28f35811eeec7f5",
