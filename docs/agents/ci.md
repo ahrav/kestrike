@@ -2528,8 +2528,8 @@ Each start of `scripts/verify-receipts.py` that judges the atomic-site census, `
 starts `bash scripts/tool.sh classify-atomics check` of its own checkout through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
 shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
-path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` and `quint` jobs install it
-ahead of their credit step; without it the launcher exits 127 and the verifier reports a crash with the
+path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` job installs it ahead of
+its oracle step and the `quint` job ahead of its credit step, each under `always()`; without it the launcher exits 127 and the verifier reports a crash with the
 launcher's last line. The first start in a checkout builds the tools binary into `target/tools`: from an
 empty `target/tools` on an aarch64 worker of 32 processors that build took 53.1 s, 54.7 s and 55.1 s at two
 Cargo jobs and 37.0 s, 36.7 s and 36.7 s at four; a hosted runner's own time is read once the workflow is

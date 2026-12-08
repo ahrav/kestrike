@@ -750,7 +750,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 55
+    timeout-minutes: 60
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
@@ -761,6 +761,11 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 25m
           bash scripts/rust-lane.sh herdtools
+      - name: Pinned toolchain
+        if: always()
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: RC11 litmus oracle
         run: >-
           exec timeout --kill-after=60s 15m
@@ -768,11 +773,6 @@ jobs:
       - name: Summary
         if: always()
         run: bash scripts/rust-lane.sh summary rc11
-      - name: Pinned toolchain
-        if: always()
-        run: >-
-          exec timeout --kill-after=30s 5m
-          rustup toolchain install "$STABLE" --profile minimal
       - name: Obligation receipt and credit
         if: always()
         run: >-
