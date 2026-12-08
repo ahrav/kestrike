@@ -8,7 +8,8 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, hardware smoke checks, and pinned
+1. Comment policy, script contract tests, hardware smoke checks, the
+   `lane-script` job's install of the pinned stable, and pinned
    stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
