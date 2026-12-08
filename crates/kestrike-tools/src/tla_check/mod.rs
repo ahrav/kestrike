@@ -17,7 +17,7 @@ mod log;
 mod recovery;
 
 #[cfg(test)]
-mod recorded_support;
+pub(crate) mod recorded_support;
 
 pub use archive::{Archive, member};
 pub use case::{
