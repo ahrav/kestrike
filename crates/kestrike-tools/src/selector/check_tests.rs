@@ -1,0 +1,537 @@
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use super::{Loaded, load, problems, put_census_problems};
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+use crate::text::Text;
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout resolves")
+}
+
+/// `Top` is a scratch top whose inventory, registry and catalog are copies of the checkout's, which a
+/// case may edit, and whose `crates` and `verification/plants` are links to the checkout's.
+struct Top {
+    scratch: Scratch,
+}
+
+impl Top {
+    fn new() -> Self {
+        let scratch = Scratch::new("selector-check");
+        for directory in ["scripts", "verification"] {
+            fs::create_dir(scratch.0.join(directory)).expect("the directory is made");
+        }
+        for file in [
+            "scripts/test-inventory.json",
+            "scripts/test-registry.json",
+            "verification/obligations.json",
+        ] {
+            fs::copy(top().join(file), scratch.0.join(file)).expect("the file is copied");
+        }
+        for linked in ["crates", "verification/plants"] {
+            symlink(top().join(linked), scratch.0.join(linked)).expect("the link is made");
+        }
+        Self { scratch }
+    }
+
+    fn edit(&self, file: &str, change: impl FnOnce(&mut Value)) {
+        let path = self.scratch.0.join(file);
+        let mut value =
+            json::parse(&fs::read_to_string(&path).expect("the file reads")).expect("JSON");
+        change(&mut value);
+        fs::write(&path, json::indented_in_order(&value)).expect("the file is written");
+    }
+
+    fn loaded(&self) -> Loaded<'_> {
+        load(&self.scratch.0).unwrap_or_else(|error| panic!("the scratch top loads: {error}"))
+    }
+}
+
+fn rows(registry: &mut Value) -> &mut Vec<Value> {
+    match registry {
+        Value::Object(object) => match object.get_mut("rows") {
+            Some(Value::Array(rows)) => rows,
+            _ => panic!("the registry holds rows"),
+        },
+        _ => panic!("the registry is an object"),
+    }
+}
+
+fn field<'a>(row: &'a Value, key: &str) -> &'a str {
+    match row {
+        Value::Object(object) => match object.get(key) {
+            Some(Value::String(text)) => text.to_str().expect("UTF-8"),
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+fn set(row: &mut Value, key: &str, text: &str) {
+    if let Value::Object(object) = row {
+        object.insert(key, Value::String(Text::from(text)));
+    }
+}
+
+fn shown(found: &[Text]) -> Vec<String> {
+    found.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn the_checkout_holds_every_rule() {
+    assert_eq!(shown(&problems(&top())), Vec::<String>::new());
+}
+
+#[test]
+fn a_registry_the_load_refuses_is_the_one_problem() {
+    let scratch = Top::new();
+    fs::write(scratch.scratch.0.join("scripts/test-registry.json"), "{").expect("written");
+    let found = shown(&problems(&scratch.scratch.0));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("unreadable registry "), "{found:?}");
+}
+
+fn rule(top: &Top, rule: super::Rule) -> Vec<String> {
+    shown(&rule(&top.loaded()).expect("the rule reads its inputs"))
+}
+
+fn first_row<'a>(registry: &'a mut Value, cfg: &str, target: &str) -> &'a mut Value {
+    rows(registry)
+        .iter_mut()
+        .find(|row| field(row, "cfg") == cfg && field(row, "target") == target)
+        .expect("the registry holds such a row")
+}
+
+#[test]
+fn a_registry_cause_that_differs_from_its_source_attribute_is_two_problems() {
+    let scratch = Top::new();
+    let mut id = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let row = first_row(registry, "ordinary", "kestrike");
+        id = field(row, "id").to_owned();
+        let cause = format!("{} edited", field(row, "cause"));
+        set(row, "cause", &cause);
+    });
+    let found = rule(&scratch, super::registry_causes);
+    let name = id.rsplit("::").next().expect("a name");
+    assert!(
+        found.iter().any(
+            |problem| problem.starts_with("ordinary: the registry's cause ")
+                && problem.contains(name)
+        ),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|problem| problem
+            .starts_with("ordinary: the source ignore attribute of ")
+            && problem.contains(name)),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_miri_row_outside_the_interpreter_classes_is_a_problem() {
+    let scratch = Top::new();
+    let mut id = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let row = rows(registry)
+            .iter_mut()
+            .find(|row| {
+                field(row, "cfg") == "miri" && field(row, "class") == "interpreter-exclusion"
+            })
+            .expect("an interpreter exclusion");
+        id = field(row, "id").to_owned();
+        set(row, "class", "hardware-privileged");
+    });
+    let found = rule(&scratch, super::miri_classes);
+    assert_eq!(
+        found,
+        [format!(
+            "the miri row {id} is hardware-privileged, not interpreter-exclusion or brittle-bound"
+        )]
+    );
+}
+
+fn put_row(id: &str, class: &str) -> (String, String, String, String) {
+    (
+        "ordinary".to_owned(),
+        id.to_owned(),
+        class.to_owned(),
+        "kestrike".to_owned(),
+    )
+}
+
+#[test]
+fn the_put_census_names_an_unregistered_ignore_a_bare_ignore_and_a_class_outside_the_quarantine() {
+    let cause = "flaky: the PUT races its own retry";
+    let registry = [put_row(
+        "net::put_tests::a_put_that_flakes",
+        "flaky-quarantine",
+    )];
+    let held = [
+        (
+            "net::put_tests::",
+            format!("#[test]\n#[ignore = \"{cause}\"]\nfn a_put_that_flakes() {{}}\n"),
+        ),
+        ("net::upload_tests::", String::new()),
+    ];
+    assert_eq!(put_census_problems(&registry, &held), Vec::<String>::new());
+    let unregistered = [
+        held[0].clone(),
+        (
+            "net::upload_tests::",
+            format!("#[ignore = \"{cause}\"]\nfn an_upload_that_flakes() {{}}\n"),
+        ),
+    ];
+    assert_eq!(
+        put_census_problems(&registry, &unregistered),
+        [
+            "the registry ['net::put_tests::a_put_that_flakes'] and the source ['net::put_tests::a_put_that_flakes', 'net::upload_tests::an_upload_that_flakes'] disagree"
+        ]
+    );
+    let bare = [
+        held[0].clone(),
+        (
+            "net::upload_tests::",
+            "#[ignore]\nfn an_upload_that_flakes() {}\n".to_owned(),
+        ),
+    ];
+    assert_eq!(
+        put_census_problems(&registry, &bare),
+        ["net::upload_tests:: carries an ignore attribute without cause text on a test fn"]
+    );
+    let replay = "replays a captured trace; run on demand";
+    let outside = [put_row(
+        "net::put_tests::a_put_that_replays",
+        "diagnostic-replay",
+    )];
+    let source = [
+        (
+            "net::put_tests::",
+            format!("#[test]\n#[ignore = \"{replay}\"]\nfn a_put_that_replays() {{}}\n"),
+        ),
+        ("net::upload_tests::", String::new()),
+    ];
+    assert_eq!(
+        put_census_problems(&outside, &source),
+        [
+            "net::put_tests::a_put_that_replays is diagnostic-replay; an ignored PUT or upload test is flaky-quarantine so the nightly job repeats it"
+        ]
+    );
+}
+
+const CELL: &str = "storage::device::spdk::hardware_tests::cell::";
+
+#[test]
+fn a_missing_cell_row_and_swapped_cell_causes_are_problems() {
+    let scratch = Top::new();
+    let measure = format!("{CELL}measure::measure");
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry)
+            .retain(|row| !(field(row, "cfg") == "ordinary" && field(row, "id") == measure));
+    });
+    let found = rule(&scratch, super::cell_rows);
+    assert_eq!(
+        found,
+        [format!(
+            "the cell commands' registry lacks the ordinary row of {measure} in kestrike"
+        )]
+    );
+
+    let scratch = Top::new();
+    let pair = [
+        format!("{CELL}commands::owner"),
+        format!("{CELL}binding::kinds::owner"),
+    ];
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let causes: Vec<String> = pair
+            .iter()
+            .map(|id| {
+                let row = rows(registry)
+                    .iter()
+                    .find(|row| field(row, "id") == id)
+                    .expect("the row");
+                field(row, "cause").to_owned()
+            })
+            .collect();
+        assert_ne!(causes[0], causes[1]);
+        for row in rows(registry).iter_mut() {
+            if let Some(at) = pair.iter().position(|id| field(row, "id") == id) {
+                set(row, "cause", &causes[1 - at]);
+            }
+        }
+    });
+    let found = rule(&scratch, super::cell_rows);
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|problem| problem.ends_with("does not repeat its fn's one ignore cause")),
+        "{found:?}"
+    );
+}
+
+fn records(catalog: &mut Value) -> &mut Vec<Value> {
+    match catalog {
+        Value::Object(object) => match object.get_mut("records") {
+            Some(Value::Array(records)) => records,
+            _ => panic!("the catalog holds records"),
+        },
+        _ => panic!("the catalog is an object"),
+    }
+}
+
+#[test]
+fn a_torn_row_record_of_another_job_is_a_problem() {
+    let scratch = Top::new();
+    scratch.edit("verification/obligations.json", |catalog| {
+        let record = records(catalog)
+            .iter_mut()
+            .find(|record| field(record, "id") == "warm-cycles-expose-no-entry-of-a-torn-row-unit")
+            .expect("the record");
+        set(record, "job", "campaigns");
+    });
+    let found = rule(&scratch, super::torn_row_record);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("the catalog's records that name cycles::torn_row_units"),
+        "{found:?}"
+    );
+}
+
+fn at_mut<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
+    path.iter().fold(value, |value, key| match value {
+        Value::Object(object) => object
+            .get_mut(key)
+            .unwrap_or_else(|| panic!("{key} stands")),
+        other => panic!("{other:?} is no object"),
+    })
+}
+
+fn push_name(value: &mut Value, path: &[&str], name: &str) {
+    match at_mut(value, path) {
+        Value::Array(items) => items.push(Value::String(Text::from(name))),
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+#[test]
+fn a_loom_test_outside_its_module_is_a_problem() {
+    let scratch = Top::new();
+    let stray = "storage::stray_model::a_case";
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &["loom", "credit_model", "tests"], stray);
+    });
+    let found = rule(&scratch, super::loom_keys);
+    assert_eq!(
+        found,
+        [format!(
+            "loom module credit_model declares {stray}, which lies outside the module"
+        )]
+    );
+}
+
+#[test]
+fn a_required_worker_module_with_no_case_is_a_problem() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(
+            inventory,
+            &["ordinary", "kestrike", "required", "sim_worker", "modules"],
+            "nowhere",
+        );
+    });
+    let found = rule(&scratch, super::worker_witnesses);
+    assert_eq!(
+        found,
+        ["the required worker module nowhere names no case of crates/kestrike/src/worker.rs"]
+    );
+}
+
+#[test]
+fn an_asan_entry_with_another_module_is_two_problems() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(
+            inventory,
+            &["asan", "required", "kestrike", "modules"],
+            "nowhere",
+        );
+    });
+    let found = rule(&scratch, super::asan_entry);
+    assert_eq!(
+        found,
+        [
+            "the asan entry's modules of kestrike are other than ['bind', 'native', 'index']",
+            "the asan entry's module nowhere is not declared in crates/kestrike/src/mod.rs",
+        ]
+    );
+}
+
+#[test]
+fn a_native_chain_judge_the_asan_entry_leaves_out_is_a_problem() {
+    let scratch = Top::new();
+    let judge = "native::chain_tests::real::the_real_case_inventory_is_frozen";
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &["asan", "required", "kestrike", "tests"]) {
+            tests.retain(|test| !matches!(test, Value::String(name) if *name == judge));
+        }
+    });
+    let found = rule(&scratch, super::native_chain_judges);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with(", not the four judges"), "{found:?}");
+    assert_eq!(
+        rule(&scratch, super::real_native_chain),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_real_native_chain_case_without_its_asan_row_is_a_problem() {
+    let scratch = Top::new();
+    let text = fs::read_to_string(top().join(super::REAL)).expect("the real cases read");
+    let case = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("run(\"")?.split('"').next())
+        .expect("a real case")
+        .to_owned();
+    let id = format!("native::chain_tests::real::{case}");
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| !(field(row, "cfg") == "asan" && field(row, "id") == id));
+    });
+    let found = rule(&scratch, super::real_native_chain);
+    assert_eq!(
+        found,
+        [format!("the real case {id} has no asan row of kestrike")]
+    );
+}
+
+fn committed_names(path: &[&str]) -> Vec<String> {
+    let text =
+        fs::read_to_string(top().join("scripts/test-inventory.json")).expect("the inventory reads");
+    let inventory = json::parse(&text).expect("JSON");
+    super::names(&inventory, path)
+}
+
+#[test]
+fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
+    let scratch = Top::new();
+    let path = ["ordinary", "kestrike", "required", "net_unit", "tests"];
+    let cited = super::cited(&Top::new().loaded());
+    let dropped = committed_names(&path)
+        .into_iter()
+        .find(|test| cited.contains(test))
+        .expect("a cited net_unit test");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &path) {
+            tests.retain(|test| !matches!(test, Value::String(name) if *name == dropped.as_str()));
+        }
+    });
+    let found = rule(&scratch, super::net_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "the cited test {dropped} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+        )]
+    );
+}
+
+#[test]
+fn an_uncited_test_in_failover_unit_s_entry_is_a_problem() {
+    let scratch = Top::new();
+    let stray = "failover::route_tests::a_case_no_record_cites";
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(
+            inventory,
+            &["ordinary", "kestrike", "required", "failover_unit", "tests"],
+            stray,
+        );
+    });
+    let found = rule(&scratch, super::failover_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "failover_unit's tests in scripts/test-inventory.json hold {stray}, which no record of the workspace job cites"
+        )]
+    );
+}
+
+#[test]
+fn a_plant_that_names_another_target_than_its_proof_s_is_a_problem() {
+    let scratch = Top::new();
+    let store = scratch.scratch.0.join("verification/plants");
+    fs::remove_file(&store).expect("the link goes");
+    for (name, proof, target) in [
+        ("a-net", "net::client::tests::a_case", None),
+        (
+            "b-failover",
+            "failover::route_tests::a_case",
+            Some("failover_unit"),
+        ),
+        ("c-moved", "failover::route_tests::another_case", None),
+    ] {
+        fs::create_dir_all(store.join(name)).expect("the plant's directory is made");
+        let target = target.map_or(String::new(), |target| {
+            format!(", \"target\": \"{target}\"")
+        });
+        let record = format!("{{\"proof\": \"{proof}\"{target}}}\n");
+        fs::write(store.join(name).join("plant.json"), record).expect("the record is written");
+    }
+    let found = rule(&scratch, super::plant_targets);
+    assert_eq!(
+        found,
+        [
+            "the plant c-moved names another test target than the one that builds its proof failover::route_tests::another_case"
+        ]
+    );
+}
+
+#[test]
+fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem() {
+    let scratch = Scratch::new("selector-measure");
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
+    let tracked = [
+        (
+            "crates/kestrike/src/storage/volume/warm.rs".to_owned(),
+            name.clone(),
+        ),
+        (format!("{cell}start-commit-recipe.md"), name.clone()),
+        (
+            "scripts/rust-lane.sh".to_owned(),
+            format!("export {name}=shipped\n"),
+        ),
+        ("docs/unnamed.md".to_owned(), "no name\n".to_owned()),
+    ];
+    for (path, text) in &tracked {
+        let file = scratch.0.join(path);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
+        fs::write(&file, text).expect("the file is written");
+    }
+    fs::write(scratch.0.join("untracked.md"), &name).expect("the file is written");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&scratch.0)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    let mut add = vec!["add", "-f", "--"];
+    add.extend(tracked.iter().map(|(path, _)| path.as_str()));
+    git(&add);
+    let listed = super::tracked(&scratch.0).expect("the listing reads");
+    assert_eq!(listed.len(), 4, "{listed:?}");
+    assert!(!listed.iter().any(|path| path == "untracked.md"));
+}

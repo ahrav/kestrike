@@ -23,16 +23,22 @@ const SCRIPT: &str = "scripts/rust-lane.sh";
 
 const BASELINE: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// The scratch root needs these files because the `loom` summary loads the selector from its working
-/// directory, and the selector reads the inventory and registry in `scripts/` and the obligations in
-/// `verification/`.
-const COPIED: [&str; 5] = [
+/// The scratch root needs these files because the `loom` summary starts `bash scripts/tool.sh select-tests
+/// inventory` from its working directory, and the tool reads the inventory and registry in `scripts/` and the
+/// obligations in `verification/`.
+const COPIED: [&str; 4] = [
     "scripts/rust-lane.sh",
-    "scripts/select-tests.py",
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "verification/obligations.json",
 ];
+
+/// `launcher` returns the shell source for the scratch root's `scripts/tool.sh`: the script execs the binary
+/// Cargo built for the cases, with `root` as its top and its own arguments behind.
+fn launcher(root: &Path) -> String {
+    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
+    format!("exec '{binary}' '{}' \"$@\"\n", root.display())
+}
 
 /// `evidence_dir` panics where `evidence` already stands in the scratch directory, so each case's
 /// evidence files lie in a directory that the case made.
@@ -124,6 +130,7 @@ fn checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
         fs::copy(top().join(name), &destination)
             .unwrap_or_else(|error| panic!("{}: {error}", destination.display()));
     }
+    write(&root.join("scripts/tool.sh"), &launcher(&root));
     for (name, text) in sources {
         let destination = root.join(name);
         made(&destination);
@@ -309,7 +316,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
         &workspace_report("execution mismatch", mismatch, None),
     );
     let failure = evidence.join("failure.txt");
-    let trap = "rust-lane.sh failed at line 246: python3 scripts/select-tests.py run";
+    let trap = "rust-lane.sh failed at line 246: bash scripts/tool.sh select-tests run";
     write(&failure, &format!("{trap}\n"));
     unlink(&lane.path("summary.md"), false);
     let summary = summarized(&lane, top(), &["workspace"]);

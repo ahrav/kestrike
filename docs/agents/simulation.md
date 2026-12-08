@@ -579,7 +579,7 @@ their own `unit_test!`, and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
 not list such a test, and the helper rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
-`scripts/test-select-tests.py` holds each stored plant to the target its
+`bash scripts/tool.sh select-tests check` holds each stored plant to the target its
 proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
@@ -716,11 +716,11 @@ the catalog is kept by hand, so a
 scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line, which
-the self-test's `fleet_scenario_lines` in `scripts/test-select-tests.py`
-states too. A new situation takes its name in `FLEET_SITUATIONS` of that
-script, and a hostile entry takes its name in the exclusion list of the
+`crates/kestrike-tools/src/selector/samples.rs` derives for the row's sample
+lines too. A new situation takes its name in `fleet_situations` of
+`crates/kestrike-tools/src/selector/samples.json`, and a hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
-in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
+in the selector library (`crates/kestrike-tools/src/selector/`): `judge_fleet_scenarios` for the
 `fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
 `judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
 `judge_fleet_scenarios` credits a member line only when it names the
@@ -1070,7 +1070,7 @@ with the checks `AGENTS.md` lists for Rust changes:
 ```sh
 cargo test -p kestrike --test net_unit -- net::world_tests
 cargo test -p kestrike --test sim_worker -- --exact histories::each_history_replays_in_a_fresh_process
-python3 scripts/test-select-tests.py
+bash scripts/tool.sh select-tests check
 python3 scripts/verify-receipts.py admit
 ```
 

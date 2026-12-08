@@ -514,7 +514,7 @@ preflight() {
 listings() {
   step list "${LIST[@]}" -- --list
   step ignored "${LIST[@]}" -- --list --ignored
-  python3 scripts/select-tests.py listing "$@" --list "$EVIDENCE/list.txt" \
+  bash scripts/tool.sh select-tests listing "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" > "$EVIDENCE/selection.json"
 }
 
@@ -550,7 +550,7 @@ judge() {
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi
-  python3 scripts/select-tests.py run "$@" --list "$EVIDENCE/list.txt" \
+  bash scripts/tool.sh select-tests run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
     > "$EVIDENCE/report.json"
 }
@@ -803,17 +803,15 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
 # reuses the workspace lane's target cache when it
 # runs on the same host.
 qualified() {
-  local lane=$1 spec crate target ignored ids selector threads
+  local lane=$1 spec harness crate target ignored ids selector threads
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  mapfile -t spec < <(python3 -c 'import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
-select = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(select)
+  harness=$(bash scripts/tool.sh select-tests harness --module "$lane")
+  mapfile -t spec < <(python3 -c 'import json, sys
 lane = json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]
-print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", "libtest" if select.libtest_lane(lane) else "custom",
-      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane")
+print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", json.loads(sys.argv[2])["harness"],
+      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane" "$harness")
   crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:4}")
   selector=(--test "$target") threads=()
   [ "$target" != "${crate//-/_}" ] || selector=(--lib)
@@ -1279,7 +1277,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     printf '     Running unittests src/lib.rs (%s)\n' "$executable"
     [ -z "$record" ] || [ ! -f "$(dirname "$record")/console.log" ] || cat "$(dirname "$record")/console.log"
   } > "$EVIDENCE/run.txt"
-  python3 scripts/select-tests.py run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
+  bash scripts/tool.sh select-tests run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
     --output "$EVIDENCE/run.txt" --exit "$code" > "$EVIDENCE/report.json"
 }
 
@@ -2422,7 +2420,6 @@ quarantine() {
   target_dir quarantine
   python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
 import importlib.util, json, os, platform, shlex, subprocess, sys
-from datetime import date
 from pathlib import Path
 
 evidence, summary = Path(sys.argv[1]), sys.argv[2]
@@ -2449,15 +2446,16 @@ def recipe_args(recipe):
         return None
 
 
-select = load("select_tests", "scripts/select-tests.py")
 reproduce = load("reproduce_test", "scripts/reproduce-test.py")
+listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "registry"], capture_output=True, text=True, check=False)
 try:
-    registry = select.load_registry(select.REGISTRY, select.load_inventory(select.INVENTORY)["baseline"])
-except select.Refusal as refusal:
+    document = json.loads(listed.stdout) if listed.returncode == 0 and not listed.stderr else None
+    rows = [row for row in document["rows"] if row["class"] == "flaky-quarantine"]
+except (TypeError, ValueError, KeyError):
+    refusal = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[0].removeprefix("select-tests: ")
     say("### Quarantine: red", f"- the registry was refused: {refusal}")
     print(f"::error::the registry was refused: {refusal}")
     sys.exit(1)
-rows = [row for row in registry.values() if row["class"] == "flaky-quarantine"]
 ordinary = {(row["target"], row["id"]) for row in rows if row["cfg"] == "ordinary"}
 twins = [row for row in rows if row["cfg"] != "ordinary" and (row["target"], row["id"]) in ordinary]
 rows = [row for row in rows if row not in twins]
@@ -2473,7 +2471,9 @@ say(f"### Quarantine: {len(rows)} flaky-quarantine row(s) by exact ID",
     "expiry is a reported finding",
     "- results are reports: none closes a ticket or lifts a quarantine, and a pass "
     "or `not reproduced` is not evidence of a fix",
-    *([f"- policy gap: {gap}" for gap in select.policy_gaps(rows, date.today())] or ["- policy gaps: none"]),
+    *([f"- policy gap: {gap['gap']}" for gap in document["policy_gaps"]
+       if any((gap["cfg"], gap["target"], gap["id"]) == (row["cfg"], row["target"], row["id"]) for row in rows)]
+      or ["- policy gaps: none"]),
     *(f"- `{row['id']}` ({row['cfg']}): reproduced through its ordinary row" for row in twins))
 profile_env = {
     "RUSTUP_TOOLCHAIN": os.environ["STABLE"],
@@ -2535,7 +2535,7 @@ EOF
 # rule.
 PLANTS_RUNNER_FILES=(crates/kestrike-tools/src/plants/ crates/kestrike-tools/src/plants_tests.rs
   crates/kestrike-tools/src/tools/plant_runner/ crates/kestrike-tools/tests/plant_runner/
-  scripts/reproduce-test.py scripts/select-tests.py)
+  scripts/reproduce-test.py)
 # The files whose change makes the whole plant store due: the runner's, and the checkout's lock. Every tree the
 # runner reruns a proof or builds an archive in is a worktree of the head and holds the head's lock, and the runner
 # gives no verdict in a tree with another, so a change of the lock changes the dependencies of every plant's run,
@@ -2755,7 +2755,7 @@ PY
 
 report() {
   python3 - "$1" "$EVIDENCE" "${2:-}" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, re, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 
 lane, evidence, module = sys.argv[1:4]
@@ -2913,10 +2913,8 @@ if lane == "quint":
     if pins.exists():
         print(pins.read_text().rstrip())
     sys.exit()
-spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
-select = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(select)
-inventory = select.load_inventory(select.INVENTORY)
+inventory = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "inventory"],
+                                      capture_output=True, text=True, check=True).stdout)
 if lane in ("fuzz", "fuzz-smoke"):
     title = "Frame, campaign and parser fuzz" + (" smoke" if lane == "fuzz-smoke" else "")
     seconds = {row["target"]: row["seconds"] for row in inventory["qualified"][lane]["rows"]}
