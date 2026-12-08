@@ -1,0 +1,132 @@
+//! A judge reads each number it compares a count with from a ledger row, and refuses a row whose load
+//! names a parameter that a sweep ignores.
+
+use crate::json::{Integer, Object, Text};
+use crate::text::{strip_str, text};
+
+use super::values::{held, member, named, natural, object, shown, string, whole};
+use super::{INVALID, Verdict};
+
+pub const COUNT_PREFIX: &str = "count_";
+/// `LOAD_KEYS` lists the scenario's timing, scaling, profile-selection and worker parameters in code
+/// point order.
+pub const LOAD_KEYS: [&str; 5] = ["batch_s", "for_s", "multiple", "reference", "workers"];
+
+pub fn is_name(text: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    text.split('-')
+        .all(|group| !group.is_empty() && group.bytes().all(plain))
+}
+
+pub fn is_count_key(text: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+    !text.is_empty() && text.bytes().all(plain)
+}
+
+pub fn is_decimal(text: &str) -> bool {
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    text == "0" || (digits && !text.starts_with('0'))
+}
+
+pub fn is_digest(text: &Text) -> bool {
+    let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    text.to_str()
+        .is_some_and(|text| text.len() == 64 && text.bytes().all(hex))
+}
+
+/// `minimum` reads `row.<group>.<key>`. Every run meets a floor of 0, so the least floor is 1.
+///
+/// # Errors
+///
+/// `minimum` returns an `INVALID` verdict quoting any value outside the integer range `1..=u64::MAX`.
+pub fn minimum(row: &Object, group: &str, key: &str) -> Result<u64, Verdict> {
+    let value = member(held(row, group), key);
+    natural(value).filter(|&floor| floor >= 1).ok_or_else(|| {
+        let (id, value) = (named(held(row, "id")), shown(value));
+        let rule = ": a minimum is an integer of at least 1";
+        Verdict::new(
+            INVALID,
+            text!(id, ": ", group, ".", key, " is ", value, rule),
+        )
+    })
+}
+
+/// A weighted row names a profile more than once, and `scenario_profiles` keeps every name of
+/// `load.reference` up to its first `;`.
+///
+/// # Errors
+///
+/// `scenario_profiles` returns `INVALID` if `load.reference` is not a string or any name fails
+/// [`is_name`].
+pub fn scenario_profiles(scenario: &Object) -> Result<Vec<String>, Verdict> {
+    let listed = string(member(held(scenario, "load"), "reference"))
+        .map(|reference| reference.partition(b';').0);
+    let names: Option<Vec<String>> = listed.as_ref().and_then(Text::to_str).map(|listed| {
+        let stripped = |name| strip_str(name).to_owned();
+        listed.split(',').map(stripped).collect()
+    });
+    names
+        .filter(|names| names.iter().all(|name| is_name(name)))
+        .ok_or_else(|| {
+            let id = named(held(scenario, "id"));
+            let rule = ": load.reference names no profile set before its first `;`";
+            Verdict::new(INVALID, text!(id, rule))
+        })
+}
+
+pub fn distinct(profiles: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for profile in profiles {
+        if !kept.contains(profile) {
+            kept.push(profile.clone());
+        }
+    }
+    kept
+}
+
+/// `scenario_counts` maps each load parameter `count_<key>` to its value under `<key>`, in the row's
+/// order.
+///
+/// # Errors
+///
+/// `scenario_counts` returns `INVALID` if `load` is not an object or if a parameter outside
+/// [`LOAD_KEYS`] fails any requirement for a count: a `count_` prefix, a suffix satisfying
+/// [`is_count_key`], and a nonnegative integer value.
+pub fn scenario_counts(scenario: &Object) -> Result<Object, Verdict> {
+    let id = || named(held(scenario, "id"));
+    let Some(load) = object(held(scenario, "load")) else {
+        return Err(Verdict::new(INVALID, text!(id(), ": load is no object")));
+    };
+    let mut counts = Object::new();
+    for (name, value) in load.iter() {
+        if LOAD_KEYS.iter().any(|key| *name == *key) {
+            continue;
+        }
+        let key = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(COUNT_PREFIX))
+            .filter(|key| is_count_key(key));
+        let amount = whole(value).filter(|&amount| *amount >= Integer::from(0u64));
+        let (Some(key), Some(_)) = (key, amount) else {
+            let (value, keys) = (shown(value), LOAD_KEYS.join(", "));
+            let rule = " or count_<key> with a whole number of at least 0";
+            let detail = text!(
+                id(),
+                ": load.",
+                name,
+                " is ",
+                value,
+                "; a load parameter is one of ",
+                keys,
+                rule
+            );
+            return Err(Verdict::new(INVALID, detail));
+        };
+        counts.insert(key, value.clone());
+    }
+    Ok(counts)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "rows_tests.rs"]
+mod tests;
