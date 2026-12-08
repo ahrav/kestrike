@@ -52,6 +52,7 @@ case "$1 $2" in
   "scripts/tool.sh binder_fixtures") echo tools >> "$STUB_CALLS"; exit 0 ;;
   "scripts/tool.sh quint-check")
     echo runner >> "$STUB_CALLS"
+    printf 'replay tools override: %s\n' "${KESTRIKE_REPLAY_TOOLS-unset}"
     [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
     exit 0 ;;
 esac
@@ -79,6 +80,24 @@ fn a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record() {
     );
     assert!(lane.path("evidence/quint.argv").is_file());
     assert!(absent(&lane.path("evidence/quint.exit")));
+}
+
+#[test]
+fn quint_runner_receives_no_inherited_replay_tools_override() {
+    for words in [&["quint"][..], &["quint", "1"]] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        let mut command = quint(&lane, &root, words);
+        command.env("KESTRIKE_REPLAY_TOOLS", lane.path("foreign-tools"));
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(0), "{words:?}: {}", shown(&step));
+        assert_eq!(lane.read("evidence/quint.exit"), "0\n", "{words:?}");
+        assert_eq!(
+            lane.read("evidence/quint.txt"),
+            "replay tools override: unset\n",
+            "{words:?}"
+        );
+    }
 }
 
 const EXPORTED: &str = "RUST_LANE_QUINT_EXPORTED";
