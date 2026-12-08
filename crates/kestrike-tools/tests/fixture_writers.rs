@@ -658,6 +658,33 @@ fn each_committed_trace_is_written_byte_for_byte() {
         let scratch = Scratch::new();
         let output = scratch.0.join("out");
         let quint = stand_in(&scratch.0, writer, &output, reply);
+        #[cfg(target_os = "linux")]
+        let result = {
+            let name = "quint-on-path";
+            write_script(
+                &quint.with_file_name(name),
+                r#"#!/bin/sh
+[ "$KESTRIKE_WRITER_PROBE" = 'trace replay' ] || exit 4
+exec "${0%/*}/quint" "$@"
+"#,
+            );
+            let inherited = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+            let path = std::env::join_paths(
+                [scratch.0.join("missing"), scratch.0.clone()]
+                    .into_iter()
+                    .chain(std::env::split_paths(&inherited)),
+            )
+            .expect("the search entries join as PATH");
+            Command::new(BINARY)
+                .arg(top())
+                .args([writer.tool, "--quint", name, "--output"])
+                .arg(&output)
+                .env("PATH", path)
+                .env("KESTRIKE_WRITER_PROBE", "trace replay")
+                .output()
+                .expect("the writer starts")
+        };
+        #[cfg(not(target_os = "linux"))]
         let result = write_traces(writer, &quint, &output);
         assert_eq!(
             result.status.code(),
@@ -1217,9 +1244,8 @@ fn a_reply_of_an_array_exits_1_naming_the_traces_file() {
     }
 }
 
-/// With SIGCHLD ignored the kernel reaps Quint, so the writer cannot read its status: the run exits 1 at
-/// the first trace and leaves Quint's bytes there. With `SIG_DFL` the writer reaches the second recipe and
-/// exits 0.
+/// The writer refuses to launch Quint when `SIGCHLD` is ignored because Linux automatically reaps children on exit.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_ignored_sigchld_ends_the_run_at_the_first_trace() {
     for writer in [&WRITERS[10], &WRITERS[11]] {
@@ -1244,26 +1270,31 @@ fn an_ignored_sigchld_ends_the_run_at_the_first_trace() {
             }
             let result = command.output().expect("the binary starts");
             let first = writer.recipes[0];
+            let trace = output.join(format!("{first}.itf.json"));
+            let second = output.join(writer.recipes[1]);
             if disposition == libc::SIG_DFL {
                 assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
-                assert!(output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+                assert_eq!(
+                    fs::read(&trace).unwrap(),
+                    committed_trace(writer, first).bytes
+                );
+                assert!(second.is_dir(), "{}", writer.tool);
                 continue;
             }
             assert_eq!(result.status.code(), Some(1), "{}", writer.tool);
             assert_eq!(
                 stderr(&result),
                 format!(
-                    "{}: {first}: waiting for Quint failed: {}\n",
-                    writer.tool,
-                    io::Error::from_raw_os_error(libc::ECHILD)
+                    "{}: {first}: Quint did not start: SIGCHLD is ignored, so the child's exit cannot be read\n",
+                    writer.tool
                 )
             );
-            assert_eq!(
-                fs::read(output.join(format!("{first}.itf.json"))).expect("Quint's trace stays"),
-                fs::read(scratch.0.join(format!("replies/{first}.reply")))
-                    .expect("the reply reads")
-            );
-            assert!(!output.join(writer.recipes[1]).exists(), "{}", writer.tool);
+            for path in [trace, second] {
+                assert_eq!(
+                    fs::symlink_metadata(path).unwrap_err().kind(),
+                    io::ErrorKind::NotFound
+                );
+            }
         }
     }
 }

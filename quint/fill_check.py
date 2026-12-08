@@ -81,3 +81,41 @@ def fixtures():
     plans = [(name, recipe, "0x1f10") for name, recipe in FIXTURE_RECIPES.items()] + [
         (name, [], seed) for name, seed in FIXTURE_SEEDS.items()]
     return {name: ("fill.qnt", {"recipe": recipe, "seed": seed, "steps": len(recipe) or STEPS}) for name, recipe, seed in plans}
+
+
+def generate(quint, output):
+    """Write the committed traces: one per directed recipe and one per seed of `step`, each naming the model's digest."""
+    import hashlib
+    import json
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+    source = Path(__file__).resolve().parent
+    digest = hashlib.sha256((source / "fill.qnt").read_bytes()).hexdigest()
+    for name, (_, declared) in fixtures().items():
+        recipe, seed, steps = declared["recipe"], declared["seed"], declared["steps"]
+        case = SimpleNamespace(name=name, mutations=[], extra="", recipe=recipe, settings={"BOUND": str(steps)})
+        directory = output / name
+        directory.mkdir(parents=True)
+        for filename, text in inputs(case, source).items():
+            (directory / filename).write_text(text)
+        trace = output / (name + ".itf.json")
+        subprocess.run([quint, "run", "case.qnt", "--main", "fillCase", "--step", "recipe" if recipe else "step",
+                        "--backend", "typescript", "--mbt", "--invariant", "safety", "--seed", seed, "--max-samples", "1",
+                        "--max-steps", str(steps), "--n-traces", "1", "--out-itf", str(trace)],
+                       cwd=directory, check=True, timeout=60)
+        data = json.loads(trace.read_text())
+        if len(data["states"]) != steps + 1:
+            raise ValueError(f"{name}: the trace stopped before its final action")
+        data["#meta"] = {"fill": {**declared, "model_sha256": digest}}
+        trace.write_text(json.dumps(data, separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description=generate.__doc__)
+    parser.add_argument("--quint", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    generate(args.quint, args.output.resolve())

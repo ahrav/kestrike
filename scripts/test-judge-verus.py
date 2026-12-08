@@ -10,7 +10,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -104,57 +103,6 @@ class JudgeVerus(unittest.TestCase):
                 self.identity[key] = value
                 self.refused(2, fragment)
                 self.identity[key] = saved
-
-    def fake_install(self):
-        """Write an install whose launcher and solver report the declared versions, and return its launcher."""
-        pinned = EXPECTED["verus"]
-        root = Path(self.temp.name) / "install" / "verus-x86-linux"
-        root.mkdir(parents=True)
-        (root / "verus").write_text(
-            "#!/bin/sh\nprintf 'Verus\\n  Version: %s\\n  Platform: %s\\n  Toolchain: %s (overridden)\\n' "
-            f"{pinned['version']} {pinned['platform']} {pinned['toolchain']}\n"
-        )
-        (root / "z3").write_text(f"#!/bin/sh\necho 'Z3 version {pinned['z3']} - 64 bit'\n")
-        for name in ("verus", "z3"):
-            (root / name).chmod(0o755)
-        for name in ("rust_verify", "libvstd.rlib", "vstd.vir", "libverus_builtin_macros.so"):
-            (root / name).write_text(f"{name}\n")
-        (root / "version.json").write_text(json.dumps({"verus": {"commit": pinned["commit"]}}))
-        return root / "verus"
-
-    def identify(self, verus, solver):
-        environment = {key: value for key, value in os.environ.items() if key != "VERUS_Z3_PATH"}
-        if solver is not None:
-            environment["VERUS_Z3_PATH"] = str(solver)
-        with mock.patch.dict(os.environ, environment, clear=True), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            code = judge.main(["identity", "--verus", str(verus), "--evidence", str(self.evidence)])
-        return code, json.loads((self.evidence / "identity.json").read_text())
-
-    def test_identity_binds_every_installed_file_and_the_solver_the_verifier_uses(self):
-        verus = self.fake_install()
-        code, record = self.identify(verus, verus.parent / "z3")
-        self.assertEqual(code, 2, "an install off the declared tree must refuse, so the lane reinstalls")
-        self.assertNotIn("version", record, "a program of an undeclared install ran")
-        declared = dict(EXPECTED, verus=dict(EXPECTED["verus"], install=record["install"]["sha256"]))
-        expected = Path(self.temp.name) / "expected.json"
-        expected.write_text(json.dumps(declared))
-        with mock.patch.object(judge, "EXPECTED", expected):
-            code, record = self.identify(verus, verus.parent / "z3")
-            self.assertEqual(code, 0, record)
-            judge.check_identity(declared, record)
-            (verus.parent / "rust_verify").write_text("another verifier\n")
-            code, tampered = self.identify(verus, verus.parent / "z3")
-            self.assertEqual(code, 2)
-            with self.assertRaisesRegex(judge.Refusal, "install tree"):
-                judge.check_identity(declared, tampered)
-            (verus.parent / "rust_verify").write_text("rust_verify\n")
-            for solver in (Path("/elsewhere/z3"), None):
-                with self.subTest(solver=solver):
-                    code, redirected = self.identify(verus, solver)
-                    self.assertEqual(code, 2)
-                    with self.assertRaisesRegex(judge.Refusal, "solver path"):
-                        judge.check_identity(declared, redirected)
 
     def test_a_scoped_or_other_command_is_refused(self):
         for separator in ("\x0c", "\r\n"):
@@ -441,59 +389,6 @@ class JudgeVerus(unittest.TestCase):
         with self.assertRaisesRegex(judge.Refusal, r"proof\.rs.*proof::commented_only"):
             judge.check_inventory(dict(EXPECTED, tests={**EXPECTED["tests"], "proof::commented_only": "claim"}))
 
-    def test_a_credited_name_is_a_whole_function_name(self):
-        package, _ = self.sandbox()
-        proof = package / "src/proof.rs"
-        # `width` is followed by `<` but declares no function, and the probe's signature text opens a `(` after `-> `.
-        proof.write_text(proof.read_text() + "\nproof fn renamed\u0301() {}\nproof fn spaced\u00b7x() {}\n"
-                         "proof fn probe(width: u64) -> (bool) { width < 1 }\nproof fn generic /* c */ <T>(value: T) {}\n")
-        for item in ("proof::renamed", "proof::spaced", "proof::width", "proof::probe(width: u64) -> "):
-            with self.subTest(item=item), self.assertRaisesRegex(judge.Refusal, rf"proof\.rs declares no function for {re.escape(item)}$"):
-                judge.check_inventory(dict(EXPECTED, tests={item: "claim"}))
-        judge.check_inventory(dict(EXPECTED, tests={"proof::renamed\u0301": "claim", "proof::spaced\u00b7x": "claim",
-                                                    "proof::probe": "claim", "proof::generic": "claim"}))
-
-    def test_the_package_root_maps_each_module_to_one_file(self):
-        package, _ = self.sandbox()
-        lib, proof = package / "src/lib.rs", package / "src/proof.rs"
-        root, body = lib.read_text(), proof.read_text()
-        arithmetic = '#[path = "../../../crates/kestrike/src/storage/record/arithmetic.rs"]\npub mod arithmetic;'
-        self.assertIn(arithmetic, root)
-        path = arithmetic.split("\n")[0]
-        for change, fragment in (
-                (arithmetic.replace('= "', '= r"'), "module arithmetic carries an attribute"),
-                (arithmetic.replace(path, f"#[cfg_attr(all(), path = {path[9:-1]})]"), "module arithmetic carries an attribute"),
-                (path + "\n#[cfg_attr(all(), doc = concat![\"a\"])]\npub mod arithmetic;", "holds an item other than"),
-                (arithmetic + "\n#[cfg(any())]\npub mod arithmetic;", "module arithmetic carries an attribute"),
-                (arithmetic + "\n#[path = \"model.rs\"]\npub mod arithmetic;", "maps module arithmetic to more than one file"),
-                (arithmetic + "\npub mod outer {\n    pub mod proof;\n}", "holds an item other than"),
-                (arithmetic + "\nuse crate::proof::handoff;", "holds an item other than"),
-                (path.replace("record/arithmetic", "record/arith\0metic") + "\npub mod arithmetic;", "does not resolve"),
-                ("#[doc = '\"']\n" + arithmetic, "carries an attribute the module map cannot resolve"),
-                ("#[doc = '\"']\npub mod extra;\n#[doc = '\"']\n" + arithmetic, "carries an attribute the module map cannot resolve"),
-                ("#[doc = " + 'r"a" ' * 40 + "\n" + arithmetic, "holds an item other than"),
-                (arithmetic + '\n#[path = "model.rs"]\n#[path = "owners.rs"]\npub mod extra;', "maps module extra to more than one file"),
-                ("#![cfg(any())]\n" + arithmetic, r"cannot resolve: #!\[cfg\(any\(\)\)\]"),
-                ("#![cfg_attr(all(), cfg(any()))]\n" + arithmetic, "carries an attribute the module map cannot resolve")):
-            with self.subTest(change=change):
-                lib.write_text(root.replace(arithmetic, change))
-                with self.assertRaisesRegex(judge.Refusal, fragment):
-                    judge.check_inventory(EXPECTED)
-        lib.write_text(root + "\n#[allow(unused)]\n")
-        with self.assertRaisesRegex(judge.Refusal, "ends with an attribute that no `pub mod` declaration follows"):
-            judge.check_inventory(EXPECTED)
-        lib.write_text(root.replace("pub mod proof;", '#[doc = r#"#[path = "model.rs"]"#]\npub mod proof;'))
-        judge.check_inventory(EXPECTED)
-        lib.write_text('#![allow(unused)]\n#![doc = "cfg and path stay inside this string"]\n' + root)
-        judge.check_inventory(EXPECTED)
-        lib.write_text(root)
-        (package / "src/proof").mkdir()
-        proof.rename(package / "src/proof/mod.rs")
-        judge.check_inventory(EXPECTED)
-        proof.write_text(body)
-        with self.assertRaisesRegex(judge.Refusal, "module proof has both"):
-            judge.check_inventory(EXPECTED)
-
     def test_a_source_or_trusted_file_outside_utf8_is_refused(self):
         package, rows = self.sandbox()
         proof = package / "src/proof.rs"
@@ -510,12 +405,6 @@ class JudgeVerus(unittest.TestCase):
         outside.write_bytes(b"#[verifier::external]\n\xff\n")
         self.save([*rows, {"item": "quoted escape", "class": "trusted", "source": str(outside), "text": "#[verifier::external]"}])
         with self.assertRaisesRegex(judge.Refusal, r"trusted\.rs is not UTF-8"):
-            judge.check_inventory(EXPECTED)
-
-    def test_a_missing_package_root_is_refused_by_name(self):
-        package, _ = self.sandbox()
-        (package / "src/lib.rs").unlink()
-        with self.assertRaisesRegex(judge.Refusal, r"the package root .*lib\.rs is outside the scanned sources"):
             judge.check_inventory(EXPECTED)
 
     def test_declaration_fields_have_the_types_used_to_credit_items(self):

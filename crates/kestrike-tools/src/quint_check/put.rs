@@ -2,7 +2,7 @@
 
 use super::dispatch::{Family, Module};
 use super::fill::{Mutation, argv, inputs, mutant};
-use super::{Case, CaseFields, Depth, Refusal, forms};
+use super::{Case, CaseFields, Depth, Refusal, Traces, forms};
 use crate::json::Integer;
 
 pub const BOUND: &str = "10";
@@ -91,7 +91,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs: |case, source| inputs("put", BOUND, case, source),
     argv: |case, quint, directory, port, _| argv("put", case, quint, directory, port),
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {

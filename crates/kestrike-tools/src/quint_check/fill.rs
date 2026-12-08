@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::Path;
 
 use super::dispatch::{Family, InputTexts, Module};
-use super::{Case, CaseFields, Command, Expected, Refusal, forms};
+use super::{Case, CaseFields, Command, Expected, Refusal, Traces, forms};
 use crate::fixtures::case;
 use crate::text::newlines;
 
@@ -76,7 +76,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs: |case, source| inputs("fill", BOUND, case, source),
     argv: |case, quint, directory, port, _| argv("fill", case, quint, directory, port),
-    binds_traces: false,
+    binds_traces: Traces::None,
 };
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
