@@ -115,8 +115,11 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// `is_test` returns true when `item` starts with a header that matches `name` in the original
+/// text, including comments and literals, and the leading run of attribute lines holds the line
+/// `#[test]`.
 fn is_test(item: &str, name: &str) -> bool {
-    headers(item, &rust_text::code(item), name)
+    headers(item, item, name)
         .first()
         .is_some_and(|header| header.start == 0)
         && item
@@ -170,15 +173,12 @@ pub fn control_text(top: &Path, test: &str, crate_name: &OsStr) -> Result<String
 pub fn declares_test(top: &Path, test: &str, crate_name: &OsStr) -> Result<bool, PathError> {
     let name = test.rsplit("::").next().unwrap_or(test);
     Ok(module_scopes(top, test, crate_name)?.iter().any(|scope| {
-        direct_items(&scope.text, name).iter().any(|item| {
-            headers(item, &rust_text::code(item), name)
-                .first()
-                .is_some_and(|header| header.start == 0)
-                && item
-                    .split('\n')
-                    .map(|line| line.trim_start_matches([' ', '\t']))
-                    .take_while(|line| line.starts_with("#[") && line.ends_with(']'))
-                    .any(|line| line == "#[test]")
-        })
+        direct_items(&scope.text, name)
+            .iter()
+            .any(|item| is_test(item, name))
     }))
 }
+
+#[cfg(test)]
+#[path = "reader_tests.rs"]
+mod tests;
