@@ -4709,14 +4709,19 @@ class Aggregate(unittest.TestCase):
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
         (path := self.lanes / "evidence-barriers-7-1" / "report.json").write_text(json.dumps({**(report := read_json(path)), "identity": {**report["identity"], "ci": {**report["identity"]["ci"], "GITHUB_RUN_ATTEMPT": "9"}}}))
-        self.assertEqual(self.verdict("schedule")[::2], (True, [{"lane": "evidence-barriers-7-1", "attempt": "9"}]))
+        complete, lanes, other = self.verdict("schedule")
+        self.assertEqual((complete, other, lanes["barriers"]), (True, [{"lane": "evidence-barriers-7-1", "attempt": "9"}],
+                         {"lane": "barriers", "complete": False, "pending": True, "reason": verify.PENDING_JOBS["barriers"]}))
 
     def test_an_unselected_barrier_report_whose_ci_is_no_object_is_refused_beside_healthy_lanes(self):
         self.fast()
         self.heavy("scheduled")
         self.barriers()
         path = self.lanes / "evidence-barriers-7-1"
-        for ci, read in (("7", {"refused": "the receipt's ci is str, not dict", "barrier": True}), (None, {"receipt": {"job": "barriers", "module": None, "ci": {}}, "refusals": None})):
+        for ci, read in (("7", {"refused": "the receipt's ci is str, not dict", "barrier": True}), ("", {"refused": "the receipt's ci is str, not dict", "barrier": True}),
+                         ([], {"refused": "the receipt's ci is list, not dict", "barrier": True}), (0, {"refused": "the receipt's ci is int, not dict", "barrier": True}),
+                         (False, {"refused": "the receipt's ci is bool, not dict", "barrier": True}),
+                         (None, {"receipt": {"job": "barriers", "module": None, "ci": {}}, "refusals": None})):
             (path / "report.json").write_text(json.dumps({**(report := read_json(path / "report.json")), "identity": {**report["identity"], "ci": ci}}))
             self.assertEqual(verify.ingest(path, expected("1"), False), read)
         (path / "report.json").write_text(json.dumps({**report, "identity": {**report["identity"], "ci": "7"}}))
@@ -4731,6 +4736,33 @@ class Aggregate(unittest.TestCase):
         rows = [entry for entry in entries if entry["lane"] == "barriers"]
         self.assertEqual((complete, len(rows)), (False, 1))
         self.assertIn("is left unread: evidence-barriers-7-1: the aggregate's 0 s ran out before the artifact was read", rows[0]["reason"])
+
+    def test_an_unselected_barrier_artifact_with_an_unreadable_report_or_no_report_and_no_receipt_is_the_barriers_row_s_refusal(self):
+        self.fast()
+        self.barriers()
+        path = self.lanes / "evidence-barriers-7-1"
+        (path / "report.json").write_text("{")
+        complete, lanes, _ = self.verdict()
+        self.assertEqual(complete, False)
+        self.assertIn("is left unread: evidence-barriers-7-1: unreadable ", lanes["barriers"]["reason"])
+        for entry in list(path.iterdir()):
+            entry.unlink()
+        complete, lanes, _ = self.verdict()
+        self.assertEqual((complete, lanes["barriers"]["reason"]), (False, "an artifact for barriers, which the pull_request event does not select, is left unread: evidence-barriers-7-1: the barrier lane's artifact holds no report.json and no receipt.json"))
+
+    def test_a_fork_whose_fault_cannot_be_written_ends_by_os_exit(self):
+        class Unwritten(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+        marker = Path(self.tmp.name) / "ended-normally"
+        def call():
+            atexit.register(marker.touch)
+            raise Unwritten()
+        with self.assertRaises(verify.Crash) as raised:
+            verify.contained(call, "an unwritten fault")
+        self.assertEqual(("ended with wait status 256 and no result" in str(raised.exception), marker.exists()), (True, False))
+        subprocess.run([sys.executable, "-c", f"import atexit, pathlib; atexit.register(pathlib.Path({str(marker)!r}).touch)"], check=True)
+        self.assertTrue(marker.exists())
 
     def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
         self.fast()

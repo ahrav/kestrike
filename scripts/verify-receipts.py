@@ -590,7 +590,7 @@ def scan_tool_binary():
         return Crash("the tools binary is built by the aggregate's parent, which built none")
     try:
         built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
-        atexit.register(shutil.rmtree, built, ignore_errors=True)
+        atexit.register(lambda maker=os.getpid(): os.getpid() == maker and shutil.rmtree(built, ignore_errors=True))
         with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
                                                                 "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
             group = done.pid
@@ -3969,18 +3969,19 @@ def contained(call, what, seconds=None):
     reader, writer = os.pipe()
     pid = os.fork()
     if pid == 0:
-        os.close(reader)
-        code, contained.forked = 1, True
+        code = 1
         try:
-            pages = int(Path("/proc/self/statm").read_text().split()[0])
-            hard = resource.getrlimit(resource.RLIMIT_AS)[1]
-            soft = pages * os.sysconf("SC_PAGE_SIZE") + REJUDGE_BYTES
-            resource.setrlimit(resource.RLIMIT_AS, (soft if hard == resource.RLIM_INFINITY else min(soft, hard), hard))
-            payload = json.dumps({"value": call()})
-            code = 0
-        except BaseException as error:
-            payload = json.dumps({"fault": f"{type(error).__name__}: {str(error)[:2000]}"})
-        try:
+            os.close(reader)
+            contained.forked = True
+            try:
+                pages = int(Path("/proc/self/statm").read_text().split()[0])
+                hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+                soft = pages * os.sysconf("SC_PAGE_SIZE") + REJUDGE_BYTES
+                resource.setrlimit(resource.RLIMIT_AS, (soft if hard == resource.RLIM_INFINITY else min(soft, hard), hard))
+                payload = json.dumps({"value": call()})
+                code = 0
+            except BaseException as error:
+                payload = json.dumps({"fault": f"{type(error).__name__}: {str(error)[:2000]}"})
             with os.fdopen(writer, "w", encoding="utf-8") as pipe:
                 pipe.write(payload)
         finally:
@@ -4036,9 +4037,14 @@ def ingest(evidence, expected, selected):
             refusals.append({"code": "unbound-input", "record": None, "reason": "the lane's receipt.json holds null"})
         return {"receipt": receipt, "refusals": refusals}
     if barrier and not selected and (evidence / "report.json").is_file():
-        ci = dict_of(dict_of(read_json(evidence / "report.json")).get("identity")).get("ci")
+        try:
+            ci = dict_of(dict_of(read_json(evidence / "report.json")).get("identity")).get("ci")
+        except Crash as error:
+            return {"refused": str(error), "barrier": True}
         receipt = {"job": "barriers", "module": None, "ci": {} if ci is None else ci}
         return {"refused": gap, "barrier": True} if (gap := receipt_shape_gap(receipt)) is not None else {"receipt": receipt, "refusals": None}
+    if saved is None and barrier and not selected:
+        return {"refused": "the barrier lane's artifact holds no report.json and no receipt.json", "barrier": True}
     if saved is None:
         return {"unread": True}
     if (gap := receipt_shape_gap(saved)) is not None:
