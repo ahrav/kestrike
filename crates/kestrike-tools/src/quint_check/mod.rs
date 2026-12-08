@@ -38,6 +38,9 @@ pub mod put;
 mod reclaim;
 mod register;
 mod report;
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(test), expect(dead_code))]
+mod run;
 mod run_table;
 mod saturation;
 mod session;
