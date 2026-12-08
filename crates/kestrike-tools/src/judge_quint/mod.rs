@@ -1,4 +1,5 @@
-//! This module exports the Quint judge's readers and installation checks only on Linux.
+//! This module exports the Quint judge's run records on every target and its
+//! readers and installation checks only on Linux.
 
 #[cfg(target_os = "linux")]
 mod installation;

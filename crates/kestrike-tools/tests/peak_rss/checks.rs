@@ -72,7 +72,7 @@ fn counts_file_errors_and_pattern_errors_have_distinct_exits() {
     for args in [
         &[][..],
         &["run"],
-        &["holds", "."],
+        &["holds"],
         &["holds", "r", "name", "1"],
         &["check", "r", "name"],
         &["check", "r", "name", "1", "a", "b"],
