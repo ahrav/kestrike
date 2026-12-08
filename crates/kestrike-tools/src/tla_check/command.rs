@@ -399,6 +399,11 @@ fn command(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    if let Some(word @ ("profiles" | "cases" | "properties")) =
+        args.first().and_then(|arg| arg.to_str())
+    {
+        return print_document(top, word, &args[1..], facts.available, out, err);
+    }
     let reader = Reader::new("tla-check", USAGE, HELP, Prefixes::Select, &OPTIONS);
     let parsed = if args.iter().any(|arg| arg.to_str().is_none()) {
         reader.refuse("an argument is not UTF-8".to_owned())
@@ -431,6 +436,35 @@ fn command(
             signal_exit(signal)
         }
         Err(error) => emitted(err, format!("tla-check: {error}\n").as_bytes(), 1),
+    }
+}
+
+fn print_document(
+    top: &Path,
+    word: &str,
+    args: &[OsString],
+    available: &[Case],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let result = match (word, args) {
+        ("profiles", []) => Ok(Value::Array(
+            PROFILES.iter().map(|(name, _)| string(*name)).collect(),
+        )),
+        ("cases", []) => {
+            let mut outcomes = Object::new();
+            for case in available {
+                outcomes.insert(case.name.as_str(), string(case.expected.as_str()));
+            }
+            Ok(Value::Object(outcomes))
+        }
+        ("properties", [name]) => super::properties::document(top, name, available),
+        ("properties", _) => Err("properties needs one .tla file name".to_owned()),
+        _ => Err(format!("{word} takes no arguments")),
+    };
+    match result {
+        Ok(value) => emitted(out, format!("{}\n", json::line(&value)).as_bytes(), 0),
+        Err(error) => emitted(err, format!("tla-check: {error}\n").as_bytes(), 2),
     }
 }
 

@@ -16,6 +16,8 @@ mod identity;
 mod kill;
 mod lifecycle;
 mod log;
+#[cfg(target_os = "linux")]
+mod properties;
 mod recovery;
 #[cfg(target_os = "linux")]
 mod run;
