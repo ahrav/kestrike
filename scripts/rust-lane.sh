@@ -1997,6 +1997,10 @@ quint() {
     tracked=$(git ls-files -- "$EVIDENCE") || fail "git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
     [ -z "$tracked" ] || fail "a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
   fi
+  if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+    [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+    fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+  fi
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
@@ -2005,8 +2009,6 @@ quint() {
     names=$(python3 scripts/judge-quint.py shard --shard "$shard") || fail "could not select Quint shard $shard"
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
-  elif [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
-    fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
   fi
   prefix=$(quint_prefix)
   rm -rf "$EVIDENCE/quint"

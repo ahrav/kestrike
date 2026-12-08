@@ -229,8 +229,28 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
 
 #[test]
 fn a_run_ends_at_an_evidence_directory_that_holds_shards() {
-    let lead = "a single Quint run judges its own evidence";
-    let rows = [(&["quint"][..], false, lead), (&["quint"], true, lead)];
+    let rows = [
+        (
+            &["quint"][..],
+            false,
+            "a single Quint run judges its own evidence",
+        ),
+        (
+            &["quint"],
+            true,
+            "a single Quint run judges its own evidence",
+        ),
+        (
+            &["quint", "1"],
+            false,
+            "Quint shard 1 writes its own evidence",
+        ),
+        (
+            &["quint", "1"],
+            true,
+            "Quint shard 1 writes its own evidence",
+        ),
+    ];
     for (words, link, lead) in rows {
         let lane = Lane::new();
         let root = rooted(&lane, false);
