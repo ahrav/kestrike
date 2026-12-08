@@ -27,6 +27,7 @@ mod group_number;
 mod lock;
 mod records;
 pub(crate) mod scan;
+pub(crate) mod suite;
 mod support;
 pub(crate) mod tree;
 
