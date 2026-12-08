@@ -2001,8 +2001,8 @@ quint() {
   step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  deadline 30m bash scripts/tool.sh binder_fixtures --help > "$EVIDENCE/quint-tools.txt" 2>&1 || fail "the tools binary did not build before the runner; see quint-tools.txt"
   rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"
+  deadline 30m bash scripts/tool.sh binder_fixtures --help > "$EVIDENCE/quint-tools.txt" 2>&1 || fail "the tools binary did not build before the runner; see quint-tools.txt"
   argv=(python3 quint/check.py --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then

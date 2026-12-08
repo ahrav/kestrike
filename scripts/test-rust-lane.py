@@ -510,12 +510,12 @@ class LaneCancellation(unittest.TestCase):
         self.assertIn("|quinttools|quint [0|1|join]|", usage.stderr)
 
     def test_the_judge_holds_a_host_shards_start_to_the_lanes_runner_deadline(self):
-        """The join holds a host shard's start to the minutes the lane gives a shard's runner, which the judge
-        states as a constant of its own: the two are one number."""
-        script = (ROOT / "scripts/rust-lane.sh").read_text()
-        deadlines = re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])
+        """The join uses the lane's runner deadline. The producer clears old output between writing its identity
+        and starting the tools build, so a failed build leaves the new identity without an earlier result."""
+        lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nquint() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertRegex(lane, r'\n  step identity [^\n]*\n(?:    [^\n]*\n)*  rm -rf "\$EVIDENCE/quint" "\$EVIDENCE/results\.json"\n  deadline 30m bash scripts/tool\.sh binder_fixtures --help[^\n]*\n  argv=')
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
-        self.assertEqual(deadlines, ["30", str(judge.SHARD_DEADLINE_MINUTES)])
+        self.assertEqual(re.findall(r"\n  deadline (\d+)m ", lane), ["30", str(judge.SHARD_DEADLINE_MINUTES)])
 
     def test_a_process_that_leaves_between_two_reads_of_it_is_not_listed(self):
         """`tracked` reads three files of a process under /proc, and a process can leave between two of the reads, as
