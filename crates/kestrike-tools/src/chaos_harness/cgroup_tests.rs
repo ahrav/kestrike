@@ -352,16 +352,85 @@ fn a_group_the_walk_cannot_open_is_its_error_behind_the_kill_of_the_others() {
     .expect("the mode");
 }
 
+/// `soft_descriptors` sets the soft limit on open descriptors to `soft`, or to the hard limit where
+/// `soft` is past it, and returns the soft limit it replaced and the one it set.
+fn soft_descriptors(soft: libc::rlim_t) -> (libc::rlim_t, libc::rlim_t) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(read, 0, "the descriptor limit");
+    let replaced = limit.rlim_cur;
+    limit.rlim_cur = soft.min(limit.rlim_max);
+    // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+    assert_eq!(set, 0, "the descriptor limit");
+    (replaced, limit.rlim_cur)
+}
+
 #[test]
-fn a_walk_ends_a_branch_at_its_depth_bound_with_an_error_and_kills_the_group_at_the_bound() {
-    let limits = fs::read_to_string("/proc/self/limits").expect("the limits");
-    let files = limits
-        .lines()
-        .find_map(|line| line.strip_prefix("Max open files"));
-    let soft = files.and_then(|rest| rest.split_whitespace().next()?.parse::<usize>().ok());
-    if soft.is_some_and(|soft| soft < 3 * DEPTH) {
+fn a_walk_that_fills_the_descriptor_table_counts_and_kills_every_group_it_opened() {
+    let name = "a_walk_that_fills_the_descriptor_table_counts_and_kills_every_group_it_opened";
+    if !alone(module_path!(), name) {
         return;
     }
+    let tree = Tree::new();
+    tree.group("root/sweep", 0);
+    let pens: Vec<String> = (10..50)
+        .map(|pen| format!("root/sweep/pen-{pen}"))
+        .collect();
+    for pen in &pens {
+        tree.group(pen, 1);
+    }
+    let root = tree.root().expect("the root");
+    let open = fs::read_dir("/proc/self/fd")
+        .expect("the descriptors")
+        .count();
+    let table = libc::rlim_t::try_from(open + 10).expect("a count of descriptors");
+    let (replaced, _) = soft_descriptors(table);
+    let mut counted = BTreeSet::new();
+    let refused = root.restore(&BTreeMap::new(), &mut counted);
+    soft_descriptors(replaced);
+    let words = refused.expect_err("a walk past the table").to_string();
+    let unlisted = words.strip_prefix("cannot list the group ");
+    let unlisted =
+        unlisted.and_then(|rest| rest.strip_suffix(": Too many open files (os error 24)"));
+    let unlisted = unlisted.unwrap_or_else(|| panic!("the first error is a listing's: {words}"));
+    let last = format!("root/sweep/{unlisted}");
+    assert!(
+        counted.contains(&tree.inode(&last)) && tree.killed(&last),
+        "{unlisted}: the group the full table left unlisted is counted and killed"
+    );
+    assert!(
+        counted.len() > 1 && counted.len() < pens.len(),
+        "the table ends the walk between its first and its last group: {}",
+        counted.len()
+    );
+    for pen in &pens {
+        assert_eq!(
+            tree.killed(pen),
+            counted.contains(&tree.inode(pen)),
+            "{pen}: a group the walk opened is killed with the table full"
+        );
+    }
+}
+
+#[test]
+fn a_walk_ends_a_branch_at_its_depth_bound_with_an_error_and_kills_the_group_at_the_bound() {
+    let name =
+        "a_walk_ends_a_branch_at_its_depth_bound_with_an_error_and_kills_the_group_at_the_bound";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let (_, table) = soft_descriptors(libc::rlim_t::MAX);
+    let needed = libc::rlim_t::try_from(DEPTH + 64).expect("a count of descriptors");
+    assert!(
+        table >= needed,
+        "the walk holds a descriptor for each group down to its bound: the hard limit {table} is \
+         under {needed}"
+    );
     let tree = Tree::new();
     tree.group("root/sweep", 0);
     let root = tree.root().expect("the root");
