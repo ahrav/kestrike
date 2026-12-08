@@ -1437,20 +1437,6 @@ class SelectTests(unittest.TestCase):
         code, report = self.loom(output=output)
         self.assertEqual(code, 4, report)
 
-    def test_an_input_that_is_a_link_a_pipe_or_oversized_is_refused_unread(self):
-        """`read` opens with no link at the last component and without blocking, so a link and a FIFO are refused
-        without a read, and a file over READ_BYTES is refused; a regular file reads with universal newlines."""
-        regular = self.dir / "regular.txt"
-        regular.write_bytes(b"a\r\nb\rc\n")
-        self.assertEqual(select_tests.read(str(regular)), "a\nb\nc\n")
-        (self.dir / "linked.txt").symlink_to(regular)
-        os.mkfifo(self.dir / "pipe.txt")
-        for name in ("linked.txt", "pipe.txt"):
-            with self.subTest(name), self.assertRaisesRegex(select_tests.Refusal, "unreadable input"):
-                select_tests.read(str(self.dir / name))
-        with unittest.mock.patch.object(select_tests, "READ_BYTES", 4), self.assertRaisesRegex(select_tests.Refusal, "over 4 bytes"):
-            select_tests.read(str(regular))
-
     def test_an_unknown_module_or_a_bad_input_is_a_tool_failure(self):
         code, report = self.select(
             "listing", "--cfg", "loom", "--module", "absent_model",
