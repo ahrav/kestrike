@@ -1,12 +1,13 @@
-//! On Linux, [`run`] catches SIGXFSZ, refuses a start with SIGCHLD ignored, and then serves the
-//! barrier scan's commands `limits`, `select`, `identity`, `scan` and `judge`; on another host it
-//! refuses the run with exit 2.
+//! On Linux, [`run`] catches SIGXFSZ, refuses a start where
+//! [`refuse_ignored_sigchld`](crate::process::refuse_ignored_sigchld) returns an error, and then
+//! serves the barrier scan's commands `limits`, `select`, `identity`, `scan` and `judge`; on another
+//! host it refuses the run with exit 2.
 
 pub const NAME: &str = "scan-barriers";
 
-/// `run` writes one line on standard error and returns 2 where SIGXFSZ cannot be caught or SIGCHLD is
-/// ignored, or 120 where that write returns an error. Otherwise it returns the exit of
-/// [`crate::scan_barriers::run`].
+/// `run` writes one line on standard error and returns 2 where SIGXFSZ cannot be caught or
+/// [`refuse_ignored_sigchld`](crate::process::refuse_ignored_sigchld) returns an error, or 120 where
+/// that write returns an error. Otherwise it returns the exit of [`crate::scan_barriers::run`].
 ///
 /// The starter of the tool trusts the directory of each `--output` and `--extents` path with each
 /// directory above it, which [`crate::scan_barriers::write_output`] requires of its caller.

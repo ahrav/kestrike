@@ -11,20 +11,20 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use super::children::os_error;
 use super::declaration::load_declaration;
 use super::identity::identity;
 use super::judge::{CREDITED, LIMITS, MISSING, Malformed, REFUSED, judge};
 use super::refusal::{Class, End, Fault, Refusal};
-use super::scan::{scan, write_output};
+use super::scan::{read_pure, scan, write_output};
 use super::select;
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
+use crate::fixtures;
 use crate::json::{self, DEPTH_REASON, Object, Value};
 use crate::paths::pure_bytes;
 use crate::python;
 use crate::stream::Unbuffered;
-use crate::text::{Text, newlines, push_backslashed, text};
+use crate::text::{Text, newlines, text};
 
 const TOOL: &str = "scan-barriers";
 const STREAM_FAILED: u8 = 120;
@@ -149,15 +149,15 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 }
 
 struct Done {
-    out: String,
+    out: Vec<u8>,
     err: String,
     exit: u8,
 }
 
 impl Done {
-    fn out(out: String, exit: u8) -> Self {
+    fn out(out: impl Into<Vec<u8>>, exit: u8) -> Self {
         Self {
-            out,
+            out: out.into(),
             err: String::new(),
             exit,
         }
@@ -200,31 +200,32 @@ pub(crate) fn command(
     let done = match Commands::new(TOOL, usage(HELP), HELP, &words).parse(args) {
         Parsed::Help(text) => Ok(Done::out(text, 0)),
         Parsed::Refused { code, text } => {
-            return written(err, &text).map_or(STREAM_FAILED, |()| code);
+            return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
         Parsed::Run((at, values)) => commanded(top, words[at].word, &values, environ),
     };
     let done = match done {
         Ok(done) => done,
         Err(End::Refused(refusal)) => {
-            let line = text!(TOOL, ": refused: ", refusal.sentence());
-            return written(err, &escaped(&line)).map_or(STREAM_FAILED, |()| REFUSED);
+            let line = format!("{TOOL}: refused: {}\n", refusal.sentence());
+            return written(err, line.as_bytes()).map_or(STREAM_FAILED, |()| REFUSED);
         }
         Err(End::Fault(fault)) => {
-            let line = text!(TOOL, ": ", fault.statement());
-            return written(err, &escaped(&line)).map_or(STREAM_FAILED, |()| MISSING);
+            let line = format!("{TOOL}: {}\n", fault.statement());
+            return written(err, line.as_bytes()).map_or(STREAM_FAILED, |()| MISSING);
         }
     };
     if !done.out.is_empty()
         && let Err(error) = written(out, &done.out)
     {
-        let _ = written(err, &format!("{TOOL}: standard output: {error}\n"));
+        let line = format!("{TOOL}: standard output: {error}\n");
+        let _ = written(err, line.as_bytes());
         return STREAM_FAILED;
     }
     if done.err.is_empty() {
         return done.exit;
     }
-    written(err, &done.err).map_or(STREAM_FAILED, |()| done.exit)
+    written(err, done.err.as_bytes()).map_or(STREAM_FAILED, |()| done.exit)
 }
 
 fn commanded(top: &Path, word: &str, values: &Values, environ: &Environ) -> Result<Done, End> {
@@ -235,14 +236,18 @@ fn commanded(top: &Path, word: &str, values: &Values, environ: &Environ) -> Resu
         "select" => {
             let lines = lines(&read(given("--cargo-json"), Decode::Replaced)?);
             let chosen = select(&borrowed(&lines))?;
-            let printed = chosen.to_str().ok_or_else(|| {
-                Refusal::new(text!(
-                    "the selected path ",
-                    chosen.repr(),
-                    " holds a surrogate with no UTF-8 form"
-                ))
-            })?;
-            Ok(Done::out(format!("{printed}\n"), CREDITED))
+            let mut printed = chosen
+                .to_os()
+                .ok_or_else(|| {
+                    Refusal::new(text!(
+                        "the selected path ",
+                        chosen.repr(),
+                        " holds a surrogate with no byte form"
+                    ))
+                })?
+                .into_vec();
+            printed.push(b'\n');
+            Ok(Done::out(printed, CREDITED))
         }
         "identity" => {
             let lines = lines(&read(given("--cargo-json"), Decode::Replaced)?);
@@ -273,7 +278,7 @@ fn commanded(top: &Path, word: &str, values: &Values, environ: &Environ) -> Resu
             let text = format!("{}\n", json::indented_by_nonfinite(report, 2));
             write_output(Path::new(given("--output")), &text)?;
             Ok(Done {
-                out: String::new(),
+                out: Vec::new(),
                 err: site_lines(report),
                 exit: scanned.code(),
             })
@@ -298,13 +303,11 @@ enum Decode {
 /// A failed open or read, and bytes that are no UTF-8 under [`Decode::Strict`], give
 /// [`End::Refused`].
 fn read(path: &OsStr, decode: Decode) -> Result<String, End> {
-    read_pure(path, decode).map_err(|statement| End::Refused(Refusal::new(statement)))
+    read_text(path, decode).map_err(|statement| End::Refused(Refusal::new(statement)))
 }
 
-fn read_pure(path: &OsStr, decode: Decode) -> Result<String, Text> {
-    let pure = PathBuf::from(OsString::from_vec(pure_bytes(path.as_bytes())));
-    let bytes =
-        std::fs::read(&pure).map_err(|error| os_error(&error, &Text::from_os(pure.as_os_str())))?;
+fn read_text(path: &OsStr, decode: Decode) -> Result<String, Text> {
+    let bytes = read_pure(path, fixtures::close)?;
     let text = match decode {
         Decode::Replaced => String::from_utf8_lossy(&bytes).into_owned(),
         Decode::Strict => String::from_utf8(bytes)
@@ -371,14 +374,10 @@ fn site_lines(report: &Value) -> String {
         if entry.get("reason").is_some_and(python::truthy) {
             line = text!(line, " (", shown("reason"), ")");
         }
-        lines.push_str(&escaped(&line));
+        lines.push_str(&format!("{line}\n"));
     }
     if let Some(reason) = report.get("reason").filter(|reason| python::truthy(reason)) {
-        lines.push_str(&escaped(&text!(
-            TOOL,
-            ": refused: ",
-            python::str_of(reason)
-        )));
+        lines.push_str(&format!("{TOOL}: refused: {}\n", python::str_of(reason)));
     }
     lines
 }
@@ -410,7 +409,7 @@ fn judged(top: &Path, file: &OsStr) -> Result<Done, End> {
         Err(fault) => return Err(fault),
     };
     let shown = Text::from_os(OsStr::from_bytes(&pure_bytes(file.as_bytes())));
-    let extents = match read_pure(file, Decode::Strict)
+    let extents = match read_text(file, Decode::Strict)
         .and_then(|text| json::parse(&text).map_err(|error| Text::from(error.to_string())))
     {
         Ok(extents) => extents,
@@ -449,18 +448,8 @@ fn judged(top: &Path, file: &OsStr) -> Result<Done, End> {
     Ok(Done::out(json::dump(&Value::Object(judged)), CREDITED))
 }
 
-/// `escaped` is `line` and a line feed, with each surrogate written as `\udXXX`.
-fn escaped(line: &Text) -> String {
-    let mut out = String::new();
-    for code in line.code_points() {
-        push_backslashed(code, &mut out);
-    }
-    out.push('\n');
-    out
-}
-
-fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
-    stream.write_all(text.as_bytes())?;
+fn written(stream: &mut dyn Write, text: &[u8]) -> io::Result<()> {
+    stream.write_all(text)?;
     stream.flush()
 }
 

@@ -1,25 +1,30 @@
 #![cfg(target_os = "linux")]
 //! The tools binary runs each command of `scan-barriers` once on files a case writes, and `-h`. The
-//! stand-in demangler answers `--version` by writing its environment to a file, so a case reads the
-//! environment the tool handed its child. Each run has standard input on the null device and both
-//! output streams on files of the case's scratch directory.
+//! stand-in demangler answers `--version` by writing the value of `SCAN_BARRIERS_CASE` to the file
+//! `RECORD` names, so a case reads what the tool handed its child. Each run starts in the case's
+//! scratch directory through [`bounded`], with the test process's environment less each `GIT_`
+//! variable.
 
 use std::fs;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
+use kestrike_tools::json::{self, Value};
+use kestrike_tools::red_green::tree::blob_id;
 use kestrike_tools::temp_dir::make_temp_dir;
+use kestrike_tools::text::Text;
+use sha1::Sha1;
 
-use crate::restart::waitable;
+use crate::hit_gate::{LIMIT, ran as ran_help, sized};
+use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 /// `WITHIN` bounds one run of the binary.
 const WITHIN: Duration = Duration::from_secs(120);
-/// `REAPED` bounds the wait for a child killed past `WITHIN`.
-const REAPED: Duration = Duration::from_secs(10);
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -54,36 +59,15 @@ impl Drop for Scratch {
     }
 }
 
-/// `executable` pipes `text` to a child shell that runs `cat` with its output redirected to `path`.
-/// Keeping the write descriptor in the writer prevents a concurrently forked test child from
-/// inheriting it and causing `execve` of the stand-in to fail with `ETXTBSY`.
-fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 700 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the stand-in's writer starts");
-    std::io::Write::write_all(
-        &mut writer.stdin.take().expect("the writer's input is a pipe"),
-        text.as_bytes(),
-    )
-    .expect("the stand-in's text reaches the writer");
-    let status = writer.wait().expect("the stand-in's writer is reaped");
-    assert!(status.success(), "the stand-in is written: {status}");
-}
-
-/// `ran` starts `kestrike-tools <checkout> scan-barriers <args>` in its own process group, with
+/// `ran` starts `kestrike-tools <checkout> scan-barriers <args>` in the scratch directory, with
 /// `prefix` (as `env --ignore-signal=CHLD`) ahead of the binary where it is not empty, and with
-/// `RECORD` naming the file the stand-in writes. It returns the exit code and both streams, and
-/// kills the child's process group past [`WITHIN`].
+/// `RECORD` naming the file the stand-in writes. It returns the exit code and both streams.
 fn ran(
     scratch: &Scratch,
     prefix: &[&str],
     env: &[(&str, &str)],
     args: &[&str],
 ) -> (Option<i32>, String, String) {
-    let (out, err) = (scratch.0.join("out"), scratch.0.join("err"));
     let mut words = prefix.iter().copied();
     let mut command = Command::new(words.next().unwrap_or(BINARY));
     if !prefix.is_empty() {
@@ -93,39 +77,34 @@ fn ran(
         .arg(tree())
         .arg("scan-barriers")
         .args(args)
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| !name.as_bytes().starts_with(b"GIT_")))
         .env("RECORD", scratch.0.join("record"))
         .env("SCAN_BARRIERS_CASE", "handed on")
         .envs(env.iter().copied())
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(&out).expect("the output file is made"))
-        .stderr(fs::File::create(&err).expect("the error file is made"));
-    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
-    let mut child = command.spawn().expect("the run starts");
-    let deadline = Instant::now() + WITHIN;
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the run is waited on") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let pid = libc::pid_t::try_from(child.id()).expect("a process id");
-            // SAFETY: `waitable` passed, so SIGCHLD leaves an exited child unreaped, and this thread
-            // is the child's one waiter: `child` stands unreaped and `-pid` names the group it leads.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-            let reaped = Instant::now() + REAPED;
-            while matches!(child.try_wait(), Ok(None)) && Instant::now() < reaped {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            panic!("the run ends within {WITHIN:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+        .current_dir(&scratch.0);
+    let output = bounded(command, WITHIN);
+    let status = output.status;
     assert_eq!(status.signal(), None, "a signal ended the run: {status}");
-    let read = |path: &Path| fs::read_to_string(path).expect("a stream file reads");
-    (status.code(), read(&out), read(&err))
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("a stream is UTF-8");
+    (status.code(), text(output.stdout), text(output.stderr))
 }
 
-const STAND_IN: &str = "#!/bin/sh\nif [ \"$1\" = --version ]; then env > \"$RECORD\"; echo 'stand-in 1.0'; exit 0; fi\nexec cat\n";
+fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
+    match value {
+        Value::Object(object) => object
+            .get(key)
+            .unwrap_or_else(|| panic!("the member {key} stands in the document")),
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn parsed(path: &Path) -> Value {
+    let text = fs::read_to_string(path).expect("the document reads");
+    json::parse(&text).expect("the document is JSON")
+}
+
+const STAND_IN: &str = "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '%s' \"$SCAN_BARRIERS_CASE\" > \"$RECORD\"; printf 'stand-in 1.0\\n  second line\\nthird line\\n'; exit 0; fi\nexec cat\n";
 
 #[test]
 fn each_command_runs_through_the_binary_with_the_caller_s_environment() {
@@ -138,15 +117,19 @@ fn each_command_runs_through_the_binary_with_the_caller_s_environment() {
     let (code, out, _) = ran(&scratch, &[], none, &["limits"]);
     assert_eq!((code, out.lines().count()), (Some(0), 2));
     let executable_path = scratch.0.join("kestrike-1");
-    fs::write(&executable_path, b"").expect("the executable is written");
+    fs::write(&executable_path, b"MZ").expect("the executable is written");
+    let quoted = json::text(&Value::String(Text::from_os(executable_path.as_os_str())));
     let message = format!(
-        r#"{{"reason": "compiler-artifact", "executable": "{}", "profile": {{"test": true}}, "target": {{"name": "kestrike", "kind": ["lib"]}}}}"#,
-        executable_path.display()
+        r#"{{"reason": "compiler-artifact", "executable": {quoted}, "profile": {{"test": true}}, "target": {{"name": "kestrike", "kind": ["lib"]}}}}"#
     );
     fs::write(scratch.0.join("build.json"), format!("{message}\n")).expect("written");
     fs::write(scratch.0.join("pins.txt"), "- rustc 1.99.0\n").expect("written");
-    let build = scratch.arg("build.json");
-    let (code, out, err) = ran(&scratch, &[], none, &["select", "--cargo-json", &build]);
+    let (code, out, err) = ran(
+        &scratch,
+        &[],
+        none,
+        &["select", "--cargo-json", "build.json"],
+    );
     assert_eq!(
         (code, out, err),
         (
@@ -155,9 +138,10 @@ fn each_command_runs_through_the_binary_with_the_caller_s_environment() {
             String::new()
         )
     );
-    let (pins, identity) = (scratch.arg("pins.txt"), scratch.arg("identity.json"));
     let lane = [
         ("CARGO_PROFILE_DEV_LTO", "false"),
+        ("GITHUB_RUN_ID", "7"),
+        ("GITHUB_RUN_ATTEMPT", "1"),
         ("GITHUB_JOB", "barriers"),
     ];
     let (code, _, err) = ran(
@@ -167,55 +151,64 @@ fn each_command_runs_through_the_binary_with_the_caller_s_environment() {
         &[
             "identity",
             "--cargo-json",
-            &build,
+            "build.json",
             "--target-features",
             "neon",
             "--pins",
-            &pins,
+            "pins.txt",
             "--output",
-            &identity,
+            "identity.json",
         ],
     );
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    let written = fs::read_to_string(scratch.0.join("identity.json")).expect("the identity reads");
-    assert!(
-        written.contains("\"lto\": \"false\"") && written.contains("\"GITHUB_JOB\": \"barriers\""),
-        "{written}"
+    let identity = parsed(&scratch.0.join("identity.json"));
+    assert_eq!(
+        json::text(member(&identity, "ci")),
+        r#"{"GITHUB_RUN_ID":"7","GITHUB_RUN_ATTEMPT":"1","GITHUB_JOB":"barriers"}"#
     );
-    fs::write(scratch.0.join("x"), b"MZ").expect("written");
-    let (x, report, demangler) = (
-        scratch.arg("x"),
-        scratch.arg("report.json"),
-        scratch.arg("demangler"),
-    );
+    assert_eq!(json::text(member(&identity, "lto")), r#""false""#);
+    let executable_arg = scratch.arg("kestrike-1");
     let (code, _, err) = ran(
         &scratch,
         &[],
-        none,
+        &lane,
         &[
             "scan",
             "--executable",
-            &x,
+            &executable_arg,
             "--output",
-            &report,
+            "report.json",
             "--demangler",
-            &demangler,
+            "./demangler",
+            "--identity",
+            "identity.json",
         ],
     );
     assert_eq!(
         (code, err.as_str()),
         (Some(2), "scan-barriers: refused: not an ELF file\n")
     );
-    let record =
-        fs::read_to_string(scratch.0.join("record")).expect("the stand-in wrote its record");
+    let record = fs::read(scratch.0.join("record")).expect("the stand-in wrote its record");
     assert!(
-        record
-            .lines()
-            .any(|line| line == "SCAN_BARRIERS_CASE=handed on"),
-        "{record}"
+        record == b"handed on",
+        "the version query got another value of SCAN_BARRIERS_CASE"
     );
-    let report = fs::read_to_string(scratch.0.join("report.json")).expect("the report reads");
-    assert!(report.contains("\"stand-in 1.0\""), "{report}");
+    let report = parsed(&scratch.0.join("report.json"));
+    assert_eq!(
+        json::text_sorted(member(&report, "identity")),
+        json::text_sorted(&identity)
+    );
+    let ci = |document: &Value| json::text_sorted(member(document, "ci"));
+    assert_eq!(ci(&report), ci(&identity));
+    let demangler = member(&report, "demangler");
+    assert_eq!(
+        json::text(member(demangler, "command")),
+        r#"["./demangler"]"#
+    );
+    assert_eq!(
+        json::text(member(demangler, "version")),
+        r#"["stand-in 1.0","  second line"]"#
+    );
     let digest = "e".repeat(64);
     fs::write(
         scratch.0.join("extents.json"),
@@ -236,6 +229,82 @@ fn each_command_runs_through_the_binary_with_the_caller_s_environment() {
         err.starts_with("scan-barriers: refused: [Errno 2] No such file or directory: "),
         "{err}"
     );
+}
+
+/// Each row of `scripts/scan-tool-fixtures/barrier-judgments.json` holds an extents record with the
+/// exit and the document of `judge` under the committed declaration, whose Git blob id the file
+/// names. The binary judges each record from the relative path `extents.json`, the spelling of the
+/// recorded `unread` documents.
+#[test]
+fn judge_prints_the_recorded_document_for_each_recorded_extents_record() {
+    let recorded = parsed(&tree().join("scripts/scan-tool-fixtures/barrier-judgments.json"));
+    let declaration = fs::read(tree().join("verification/barriers/expected.json"))
+        .expect("the committed declaration reads");
+    assert_eq!(
+        json::text(member(member(&recorded, "recorded"), "declaration")),
+        format!("\"{}\"", blob_id::<Sha1>(&declaration))
+    );
+    let Value::Array(rows) = member(&recorded, "rows") else {
+        panic!("the rows are a list")
+    };
+    assert_eq!(rows.len(), 6);
+    let none: &[(&str, &str)] = &[];
+    for row in rows {
+        let scratch = Scratch::new();
+        let extents = member(row, "extents");
+        let text = match extents {
+            Value::String(text) => text.to_str().expect("a recorded text").to_owned(),
+            record => json::text(record),
+        };
+        if text != "absent" {
+            fs::write(scratch.0.join("extents.json"), &text).expect("the record is written");
+        }
+        let (code, out, err) = ran(&scratch, &[], none, &["judge", "--extents", "extents.json"]);
+        assert_eq!(err, "", "{text}");
+        assert_eq!(
+            code.map(|code| code.to_string()),
+            Some(json::text(member(row, "exit"))),
+            "{text}"
+        );
+        let document = json::parse(&out).expect("judge prints one JSON document");
+        assert_eq!(
+            json::text_sorted(&document),
+            json::text_sorted(member(row, "document")),
+            "{text}"
+        );
+    }
+}
+
+/// The limited arm gives the binary a soft file size limit of [`LIMIT`] and a standard output of that
+/// length opened for append; the control arm keeps the test process's limit.
+#[test]
+fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
+    let scratch = Scratch::new();
+    let limited = scratch.0.join("limited");
+    let (status, err) = ran_help(
+        "scan-barriers",
+        sized(&limited),
+        &scratch.0.join("limited.err"),
+        Some(LIMIT),
+    );
+    assert_eq!(
+        (status.code(), String::from_utf8_lossy(&err).into_owned()),
+        (
+            Some(120),
+            "scan-barriers: standard output: File too large (os error 27)\n".to_owned()
+        )
+    );
+    let control = scratch.0.join("control");
+    let (status, err) = ran_help(
+        "scan-barriers",
+        sized(&control),
+        &scratch.0.join("control.err"),
+        None,
+    );
+    assert_eq!((status.code(), err), (Some(0), Vec::new()));
+    let written = fs::read(&control).expect("the control arm's output file reads");
+    let at = usize::try_from(LIMIT).expect("LIMIT fits a usize");
+    assert!(written[at..].starts_with(b"usage: scan-barriers [-h] "));
 }
 
 /// A start with SIGCHLD ignored exits 2 with the refusal line before any command runs; the control

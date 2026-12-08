@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -14,6 +16,7 @@ use super::extent::site_extent;
 use super::judge::{LIMITS, REFUSED, judge};
 use super::refusal::{End, Refusal};
 use crate::environ::{self, Environ};
+use crate::fixtures;
 use crate::json::{Object, Value};
 use crate::paths::pure_bytes;
 use crate::python;
@@ -56,13 +59,35 @@ pub(super) fn ci(environ: &Environ) -> Value {
     Value::Object(ci)
 }
 
+/// `read_pure` opens the file `path` names with its empty and `.` components dropped, reads it to EOF
+/// through that descriptor and calls `close` once, also after a failed read.
+///
+/// # Errors
+///
+/// `read_pure` returns [`os_error`]'s statement for an open, read or close error. A close error takes
+/// precedence over a read error. The statement names the path as opened.
+pub(super) fn read_pure(
+    path: &OsStr,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Vec<u8>, Text> {
+    let pure = PathBuf::from(OsString::from_vec(pure_bytes(path.as_bytes())));
+    let stated = |error: io::Error| os_error(&error, &Text::from_os(pure.as_os_str()));
+    let mut file = File::open(&pure).map_err(stated)?;
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    close(file).map_err(stated)?;
+    read.map_err(stated)?;
+    Ok(bytes)
+}
+
 /// `scan` asks the demangler's first word for its version, builds the report's head, then reads
-/// `executable` with its empty and `.` components dropped. It refuses, with code [`REFUSED`] and no
-/// extents record, an executable that cannot be read, one whose digest differs from a text `sha256` of
-/// an `identity` object, one that [`sections`] or [`functions`] refuses, and one whose names the
-/// demangler fails on. Otherwise the extents record holds [`site_extent`] for each declared site, matched
-/// by the demangled name, and the report holds [`judge`]'s code, entries and credit over that record.
-/// Where several function symbols share an address, a call to that address takes the last one's name.
+/// `executable` through [`read_pure`]. It refuses, with code [`REFUSED`] and no extents record, an
+/// executable whose read returns an error, one whose digest differs from the `sha256` member of an
+/// `identity` object, whatever that member's type, one that [`sections`] or [`functions`] refuses, and
+/// one whose names the demangler fails on. Otherwise the extents record holds [`site_extent`] for each
+/// declared site, matched by the demangled name, the report takes its `sites` and `credited` from
+/// [`judge`] over that record, and [`Scanned::code`] is that judgment's code. Where several function
+/// symbols share an address, a call to that address takes the last one's name.
 ///
 /// # Errors
 ///
@@ -112,11 +137,9 @@ pub fn scan(
             extents: None,
         })
     };
-    let pure = PathBuf::from(OsString::from_vec(pure_bytes(executable.as_bytes())));
-    let image = match std::fs::read(&pure) {
+    let image = match read_pure(executable, fixtures::close) {
         Ok(image) => image,
-        Err(error) => {
-            let statement = os_error(&error, &Text::from_os(pure.as_os_str()));
+        Err(statement) => {
             return refused(report, text!("unreadable executable: ", statement));
         }
     };
@@ -148,11 +171,16 @@ pub fn scan(
         Err(refusal) => return refused(report, refusal.sentence().clone()),
     };
     report.insert("machine", Value::String(Text::from("aarch64")));
-    let mut by_name: HashMap<&Text, Vec<&Function>> = HashMap::new();
+    let mut by_name: HashMap<Text, Vec<&Function>> = sites
+        .iter()
+        .map(|site| (site.symbol().clone(), Vec::new()))
+        .collect();
     let mut addresses = HashMap::new();
-    for (symbol, name) in symbols.iter().zip(&names) {
-        by_name.entry(name).or_default().push(symbol);
-        addresses.insert(symbol.value(), name.clone());
+    for (symbol, name) in symbols.iter().zip(names) {
+        if let Some(matches) = by_name.get_mut(&name) {
+            matches.push(symbol);
+        }
+        addresses.insert(symbol.value(), name);
     }
     let mut by_site = Object::new();
     for site in sites {
@@ -176,7 +204,8 @@ pub fn scan(
 }
 
 /// `write_output` replaces or creates the regular file at `path` with `text` through
-/// [`write_receipt`](crate::hit_gate::write_receipt).
+/// [`write_receipt`](crate::hit_gate::write_receipt). The caller trusts the directory of `path` and
+/// each directory above it.
 ///
 /// # Errors
 ///

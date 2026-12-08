@@ -26,7 +26,7 @@ const WITHIN: Duration = Duration::from_secs(120);
 const REAPED: Duration = Duration::from_secs(10);
 /// `LIMIT` is the length of the limited arm's output file and the child's soft file size limit, in
 /// bytes.
-const LIMIT: u64 = 1 << 20;
+pub(crate) const LIMIT: u64 = 1 << 20;
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -53,7 +53,7 @@ impl Drop for Scratch {
     }
 }
 
-fn sized(path: &Path) -> File {
+pub(crate) fn sized(path: &Path) -> File {
     let file = File::options()
         .append(true)
         .create_new(true)
@@ -64,16 +64,16 @@ fn sized(path: &Path) -> File {
     file
 }
 
-/// `ran` starts `kestrike-tools <checkout> hit-gate -h` with standard output on `out` and standard
+/// `ran` starts `kestrike-tools <checkout> <tool> -h` with standard output on `out` and standard
 /// error on a new file `err`, and in the child SIGXFSZ unblocked at its default action, a core limit
 /// of 0 and, where `limit` is given, the soft file size limit `limit` under the inherited hard limit.
 /// It returns the exit status and standard error's bytes, and kills the child's process group past
 /// [`WITHIN`].
-fn ran(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>) {
+pub(crate) fn ran(tool: &str, out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>) {
     let mut command = Command::new(BINARY);
     command
         .arg(tree())
-        .args(["hit-gate", "-h"])
+        .args([tool, "-h"])
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(out)
@@ -125,7 +125,12 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     );
     let scratch = Scratch::new();
     let limited = scratch.0.join("limited");
-    let (status, err) = ran(sized(&limited), &scratch.0.join("limited.err"), Some(LIMIT));
+    let (status, err) = ran(
+        "hit-gate",
+        sized(&limited),
+        &scratch.0.join("limited.err"),
+        Some(LIMIT),
+    );
     assert_eq!(
         (status.code(), String::from_utf8_lossy(&err).into_owned()),
         (
@@ -136,7 +141,12 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     let length = fs::metadata(&limited).expect("the output file's length reads");
     assert_eq!(length.len(), LIMIT);
     let control = scratch.0.join("control");
-    let (status, err) = ran(sized(&control), &scratch.0.join("control.err"), None);
+    let (status, err) = ran(
+        "hit-gate",
+        sized(&control),
+        &scratch.0.join("control.err"),
+        None,
+    );
     assert_eq!((status.code(), err), (Some(0), Vec::new()));
     let written = fs::read(&control).expect("the control arm's output file reads");
     let at = usize::try_from(LIMIT).expect("LIMIT fits a usize");

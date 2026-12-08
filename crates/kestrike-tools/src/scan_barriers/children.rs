@@ -3,6 +3,7 @@
 //! report records. Each child gets exactly the caller's environment and searches that environment's
 //! `PATH`. Each call waits until its child exits and reads each stream to EOF.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io;
 use std::process::{ExitStatus, Stdio};
@@ -19,10 +20,14 @@ use crate::json::Value;
 use crate::python;
 use crate::text::{Text, newlines, text};
 
-/// A run of LLVM promotion suffixes ` (.llvm.<digits>)` at the end of a name, or one legacy Rust hash
-/// `::h` and 16 lowercase hexadecimal digits there; `\d` takes every Unicode decimal digit.
-pub static SUFFIXES: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"( \(\.llvm\.\d+\))+$|::h[0-9a-f]{16}$"));
+/// A run of LLVM promotion suffixes ` (.llvm.<digits>)` at the end of a name, each digit of the class
+/// [`python::DIGIT`], or one legacy Rust hash `::h` and 16 digits of `[0-9a-f]` there.
+pub static SUFFIXES: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"( \(\.llvm\.{}+\))+$|::h[0-9a-f]{{16}}$",
+        python::DIGIT.as_str()
+    ))
+});
 
 fn listed(words: &[Text]) -> String {
     repr(&Value::Array(
@@ -76,10 +81,14 @@ fn program(words: &[Text]) -> Result<OsString, End> {
 ///
 /// # Errors
 ///
-/// An empty `command` is a [`Fault`] of class `IndexError`. A start that fails gives `Ok(None)`. Either
-/// stream that is no UTF-8 gives [`End::Refused`].
+/// An empty `command` is a [`Fault`] of class `IndexError`. A first word with no byte form gives
+/// [`End::Refused`], and so does an error of
+/// [`process::refuse_ignored_sigchld`](crate::process::refuse_ignored_sigchld), which `tool_version`
+/// calls once before the start. An error of the start or of the wait gives `Ok(None)`. Either stream
+/// that is no UTF-8 gives [`End::Refused`].
 pub fn tool_version(command: &[Text], environ: &Environ) -> Result<Option<Vec<Text>>, End> {
     let program = program(command)?;
+    crate::process::refuse_ignored_sigchld().map_err(|e| End::Refused(Refusal::new(e)))?;
     let started = spawned(environ, &program, |child| {
         child
             .arg("--version")
@@ -117,10 +126,11 @@ fn ended(status: ExitStatus, command: &str) -> Text {
 ///
 /// # Errors
 ///
-/// A command word with no byte form, invalid UTF-8 in either output stream, and a refusal of
-/// [`process::refuse_ignored_sigchld`](crate::process::refuse_ignored_sigchld) before the start
-/// produce the outer `Err`. The inner `Err` reports a `spawned` or `fed` error, an exit other than 0,
-/// or a count of lines other than the count of names.
+/// With names to demangle, an empty `demangler` gives the outer `Err` with a [`Fault`] of class
+/// `IndexError`. A command word with no byte form, invalid UTF-8 in either output stream, and an
+/// error of [`process::refuse_ignored_sigchld`](crate::process::refuse_ignored_sigchld) before the
+/// start give the outer `Err` with [`End::Refused`]. The inner `Err` reports a `spawned` or `fed`
+/// error, an exit other than 0, or a count of lines other than the count of names.
 pub fn demangle(
     names: &[&str],
     demangler: &[Text],
@@ -170,10 +180,13 @@ pub fn demangle(
             names.len()
         ))));
     }
-    Ok(Ok(lines.iter().map(unsuffixed).collect()))
+    Ok(Ok(lines.into_iter().map(unsuffixed).collect()))
 }
 
-fn unsuffixed(line: &Text) -> Text {
+fn unsuffixed(line: Text) -> Text {
     let name = line.to_str().expect("a line of decoded UTF-8 is a text");
-    Text::from(SUFFIXES.replace_all(name, "").into_owned())
+    match SUFFIXES.replace_all(name, "") {
+        Cow::Borrowed(_) => line,
+        Cow::Owned(stripped) => Text::from(stripped),
+    }
 }
