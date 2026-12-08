@@ -62,9 +62,13 @@ fn check_provenance(document: &str, top: &Path) -> Result<(), String> {
 }
 
 fn read_rows(document: &str) -> Result<Vec<Value>, String> {
+    read_rows_with_count(document, ROWS)
+}
+
+fn read_rows_with_count(document: &str, expected: usize) -> Result<Vec<Value>, String> {
     let entries = rows(document, "rows")?;
-    if entries.len() != ROWS {
-        return Err(format!("expected {ROWS} rows, got {}", entries.len()));
+    if entries.len() != expected {
+        return Err(format!("expected {expected} rows, got {}", entries.len()));
     }
     let mut labels = BTreeSet::new();
     for entry in &entries {
@@ -291,8 +295,8 @@ fn recorded_stand_in(
     }
 }
 
-fn changed(change: impl FnOnce(&mut Object, &mut Vec<Value>)) -> String {
-    let mut doc = object(&json::parse_unique(DOCUMENT).unwrap()).clone();
+fn changed(document: &str, change: impl FnOnce(&mut Object, &mut Vec<Value>)) -> String {
+    let mut doc = object(&json::parse_unique(document).unwrap()).clone();
     let Value::Array(mut rows) = doc.remove("rows").unwrap() else {
         panic!("expected rows");
     };
@@ -308,7 +312,7 @@ fn every_recorded_end_and_its_evidence_pass_through_run_case() {
 
 #[test]
 fn a_missing_row_or_output_and_zero_calls_are_refused() {
-    let missing_row = changed(|_, rows| {
+    let missing_row = changed(DOCUMENT, |_, rows| {
         rows.pop().unwrap();
     });
     assert_eq!(
@@ -345,7 +349,7 @@ fn a_missing_row_or_output_and_zero_calls_are_refused() {
 
 #[test]
 fn a_wrong_script_blob_is_refused_before_any_case_runs() {
-    let bad = changed(|doc, _| {
+    let bad = changed(DOCUMENT, |doc, _| {
         let mut head = object(doc.get("recorded").unwrap()).clone();
         head.insert("blob", Value::String("0".repeat(40).into()));
         doc.insert("recorded", Value::Object(head));
@@ -360,7 +364,7 @@ fn a_wrong_script_blob_is_refused_before_any_case_runs() {
 
 #[test]
 fn an_altered_expected_verdict_fails_after_the_case_runs() {
-    let changed = changed(|_, rows| {
+    let changed = changed(DOCUMENT, |_, rows| {
         let mut row = object(&rows[0]).clone();
         assert_eq!(row.get("label").map(text), Some("typecheck"));
         let mut result = object(row.get("result").unwrap()).clone();

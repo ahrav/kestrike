@@ -16,6 +16,9 @@ use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
 use crate::quint_check::case_tests::{fields, object, text};
 
+#[path = "loss_run_tests.rs"]
+mod loss;
+
 static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"127\.0\.0\.1:[0-9]+").unwrap());
 
 fn masked(text: &str, scratch: &Path, top: &Path) -> String {
@@ -80,11 +83,14 @@ fn listing(directory: &Path, scratch: &Path, top: &Path) -> Object {
     files
 }
 
-fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Evidence) {
+fn native(
+    document: &Object,
+    row: &Object,
+    case: &Case,
+    loaded: &LoadedCases<'_>,
+    source: &Path,
+) -> (End, Evidence) {
     let top = source.parent().unwrap();
-    let parsed = json::parse_unique(DOCUMENT).unwrap();
-    let document = object(&parsed);
-    let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
     let name = case.fields().name.clone();
     let scratch = Scratch::new("quint-run-native");
     let out = scratch.0.join("out");
@@ -156,7 +162,7 @@ fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Eviden
         run_case(
             &runner,
             loaded,
-            &case,
+            case,
             source,
             &out,
             quint.as_os_str(),
@@ -272,11 +278,13 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
     let source = top.join("quint");
     let loaded = DISPATCH.load_cases(&source).unwrap();
     let (mut whole, mut refused, mut stated) = (0, Vec::new(), Vec::new());
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let document = object(&parsed);
     for value in read_rows(DOCUMENT).unwrap() {
         let row = object(&value);
         let label = text(row.get("label").unwrap()).to_owned();
         let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
-        let (end, evidence) = native(row, &loaded, &source);
+        let (end, evidence) = native(document, row, &case, &loaded, &source);
         if let Some((_, sentence)) = STATED.iter().find(|(name, _)| *name == label) {
             let End::Failed(actual) = &end else {
                 panic!("{label}: {end:?}")
