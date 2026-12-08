@@ -238,8 +238,7 @@ const LINKS_MODULE: &str = "crates/kestrike-tools/src/links/mod.rs";
 const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 /// `links` writes the stand-in child's answers, then commits [`LINKS_REGISTRY`], its model, its cited
-/// file, the control model `tla/Other.tla`, and the runner and the second judge as stubs, and returns the
-/// commit.
+/// file, the control model `tla/Other.tla`, and the runner as a stub.
 #[cfg(target_os = "linux")]
 fn links(fx: &Fixture) -> String {
     fs::write(fx.logged(".answers"), LINKS_ANSWERS).expect("the answers are written");
@@ -249,7 +248,6 @@ fn links(fx: &Fixture) -> String {
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
         ("tla/check.py", STUB),
-        ("scripts/judge-rc11.py", STUB),
     ])
 }
 
@@ -320,14 +318,13 @@ fn each_links_input_runs_its_checks() {
         .into_iter()
         .chain(strings(&[LINKS_RUN]))
         .collect();
-    let cases: [(&str, Vec<String>); 11] = [
+    let cases: [(&str, Vec<String>); 10] = [
         (REGISTRY, strings(&LINKS)),
         ("tla/Lifecycle.tla", strings(&LINKS)),
         ("tla/Other.tla", vec![]),
         ("crates/plain.rs", vec![]),
         ("tla/check.py", loaded.clone()),
-        ("scripts/judge-verus.py", loaded.clone()),
-        ("scripts/judge-rc11.py", loaded),
+        ("scripts/judge-verus.py", loaded),
         ("crates/kestrike-tools/src/links/check.rs", rules.clone()),
         (
             "crates/kestrike-tools/src/tools/model_links/command.rs",

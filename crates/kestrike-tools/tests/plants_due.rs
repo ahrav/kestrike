@@ -77,12 +77,7 @@ impl Checkout {
         };
         let (scratch, root) = (checkout.scratch.clone(), checkout.root.clone());
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for name in [
-            "rust-lane.sh",
-            "verify-receipts.py",
-            "judge-rc11.py",
-            "test-inventory.json",
-        ] {
+        for name in ["rust-lane.sh", "verify-receipts.py", "test-inventory.json"] {
             let text = fs::read(tree.join("scripts").join(name)).expect("the tree's file reads");
             write(&root.join("scripts").join(name), text);
         }
@@ -1030,7 +1025,6 @@ fn a_fault_of_the_walk_ends_the_run_with_the_lane_s_error_line_and_no_verdict() 
     let test = "#[test]\nfn more() {}\n";
     let faulted = |checkout: &Checkout, name: &str| {
         let (code, out, _) = checkout.ran(|checkout| {
-            fs::remove_file(checkout.path("scripts/judge-rc11.py")).expect("the lexer's file goes");
             checkout.append(LIBRARY_PROOF, test);
             checkout.append(TARGET_PROOF, test);
         });

@@ -267,7 +267,6 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
         "verification/models/links.json",
         "tla/check.py",
         "scripts/judge-verus.py",
-        "scripts/judge-rc11.py",
     ];
     let with = |extra: &[&str]| -> Members { base.iter().chain(extra).collect() };
     for (text, expected) in [
@@ -493,7 +492,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
         ]
     );
     assert_eq!(
-        selected(&["scripts/judge-rc11.py"], Some(&none), Some(&none)),
+        selected(&["scripts/judge-other.py"], Some(&none), Some(&none)),
         [Check::SelectTests, Check::Admit]
     );
     assert_eq!(

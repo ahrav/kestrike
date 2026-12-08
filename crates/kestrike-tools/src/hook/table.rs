@@ -278,11 +278,7 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The scripts the links check loads, beside the files its registry names.
-pub(super) const LINKS_SCRIPTS: [&str; 3] = [
-    "tla/check.py",
-    "scripts/judge-verus.py",
-    "scripts/judge-rc11.py",
-];
+pub(super) const LINKS_SCRIPTS: [&str; 2] = ["tla/check.py", "scripts/judge-verus.py"];
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
 /// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].

@@ -824,7 +824,7 @@ class LaneCancellation(unittest.TestCase):
                                                          "#define SPDK_VERSION_PATCH 1\n")
         (run / "cpuinfo").write_text(self.AARCH64_CPUINFO if machine == "aarch64" else self.X86_CPUINFO)
         (root / "scripts/rust-lane.sh").write_text((ROOT / "scripts/rust-lane.sh").read_text().replace("/proc/cpuinfo", str(run / "cpuinfo")))
-        for script in ("scan-tag-compare.py", "scan-barriers.py", "judge-rc11.py"):
+        for script in ("scan-tag-compare.py", "scan-barriers.py"):
             (root / "scripts" / script).symlink_to(ROOT / "scripts" / script)
         (root / "verification").symlink_to(ROOT / "verification")
         exe = run / "kestrike-0000000000000002"
@@ -940,7 +940,7 @@ class LaneCancellation(unittest.TestCase):
         (run_dir / "cpuinfo").write_text(self.AARCH64_CPUINFO)
         lane = (ROOT / "scripts/rust-lane.sh").read_text().replace("/proc/cpuinfo", str(run_dir / "cpuinfo"))
         (root / "scripts/rust-lane.sh").write_text(lane)
-        for name in ("verify-receipts.py", "judge-rc11.py", "test-inventory.json"):
+        for name in ("verify-receipts.py", "test-inventory.json"):
             shutil.copy(ROOT / "scripts" / name, root / "scripts" / name)
         for path, text in (("lib.rs", "mod a;\n"), ("a/mod.rs", "mod serve_tests;\nmod owner;\n"),
                            ("a/serve_tests.rs", "#[test]\nfn one() {}\n"),
