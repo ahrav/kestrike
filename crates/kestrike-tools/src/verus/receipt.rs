@@ -9,8 +9,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::declaration::NESTING;
-use super::inventory::{os, read_document, scanned_sources};
-use super::judgment::{Judged, judge};
+use super::inventory::{
+    DECLARATION, Document, INVENTORY, encodable_sources, os, read_document, scanned_sources,
+};
+use super::judgment::{Judged, judge_held};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error, lines, tool_failure};
 use crate::git;
@@ -21,8 +23,6 @@ use crate::paths::{pure_os, resolve_spelled_text};
 use crate::python::hexdigest;
 use crate::text::{Text, newlines};
 
-const DECLARATION: &str = "verification/verus/expected.json";
-const INVENTORY: &str = "verification/verus/inventory.json";
 const EVIDENCE: [&str; 9] = [
     "identity.json",
     "pins.txt",
@@ -78,9 +78,13 @@ fn pure(path: &Path) -> PathBuf {
 /// and of [`scanned_sources`].
 pub fn committed(top: &Path) -> Result<Vec<(PathBuf, Text)>, Error> {
     let expected = read_document(&top.join(DECLARATION))?;
+    Ok(listed(top, scanned_sources(top, expected.value())?))
+}
+
+fn listed(top: &Path, sources: Vec<(PathBuf, Text)>) -> Vec<(PathBuf, Text)> {
     let mut files = documents(top);
-    files.extend(scanned_sources(top, expected.value())?);
-    Ok(files)
+    files.extend(sources);
+    files
 }
 
 fn named(error: PathError) -> Error {
@@ -132,17 +136,19 @@ fn relative(path: &Text, base: &Text) -> Option<Text> {
 }
 
 /// `inputs` maps a name to the SHA-256 of a file: each name of [`EVIDENCE`] that opens as a regular
-/// file under `evidence`, and each file of [`BOUND`] and of [`committed`] by its path relative to
-/// `top`. When `credited` is false and [`committed`] returns `Error::Refusal`, `inputs` takes the
-/// declaration and the inventory as the committed files. For the files of [`BOUND`] and [`committed`],
-/// `inputs` requires a successful read and a spelled path under `top`; when `credited` is false it
-/// also requires the resolved path to lie under the resolved `top`.
+/// file under `evidence`, and each file of [`BOUND`] and of the committed files by its path relative
+/// to `top`. The committed files are those of [`committed`] for a credited run. When `credited` is
+/// false they are the declaration, the inventory and [`encodable_sources`], or the declaration and the
+/// inventory alone where reading the declaration returns `Error::Refusal`. For the files of [`BOUND`]
+/// and the committed files, `inputs` requires a successful read and a spelled path under `top`; when
+/// `credited` is false it also requires the path to resolve under the resolved `top`.
 ///
 /// # Errors
 ///
-/// `inputs` propagates evidence-file open and read errors and the errors of a path's resolution. When
-/// `credited` is true it also propagates read errors of the files of [`BOUND`] and [`committed`], the
-/// refusals of [`committed`], and returns [`Error::Value`] for a spelled path outside `top`.
+/// `inputs` propagates evidence-file open and read errors and a failed resolution of `top`. When
+/// `credited` is true it also propagates read errors of the files of [`BOUND`] and the committed
+/// files, the errors of [`read_document`] and [`scanned_sources`], and returns [`Error::Value`] for a
+/// spelled path outside `top`.
 fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> {
     let mut digests = Object::new();
     for name in EVIDENCE {
@@ -155,8 +161,9 @@ fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> 
             digests.insert(name, text(&hexdigest(&bytes)));
         }
     }
-    let files = match committed(top) {
-        Ok(files) => files,
+    let files = match read_document(&top.join(DECLARATION)) {
+        Ok(expected) if credited => listed(top, scanned_sources(top, expected.value())?),
+        Ok(expected) => listed(top, encodable_sources(top, expected.value())?),
         Err(Error::Refusal(_)) if !credited => documents(top),
         Err(error) => return Err(error),
     };
@@ -178,11 +185,11 @@ fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> 
             }
             continue;
         };
-        if !credited {
-            let resolved = resolve_spelled_text(&spelled).map_err(os)?;
-            if relative(&resolved, &root).is_none() {
-                continue;
-            }
+        if !credited
+            && !resolve_spelled_text(&spelled)
+                .is_ok_and(|resolved| relative(&resolved, &root).is_some())
+        {
+            continue;
         }
         match fs::read(&path) {
             Ok(bytes) => digests.insert(name, text(&hexdigest(&bytes))),
@@ -228,7 +235,7 @@ struct Outcome {
     code: u8,
     reason: Option<String>,
     completion: &'static str,
-    results: Value,
+    judged: Option<Judged>,
 }
 
 fn refused(code: u8, reason: String, completion: &'static str) -> Outcome {
@@ -236,7 +243,7 @@ fn refused(code: u8, reason: String, completion: &'static str) -> Outcome {
         code,
         reason: Some(reason),
         completion,
-        results: Value::Object(Object::new()),
+        judged: None,
     }
 }
 
@@ -255,13 +262,7 @@ fn outcome(judged: Result<Judged, Error>) -> Result<Outcome, Error> {
             code: 0,
             reason: None,
             completion: "completed",
-            results: object([
-                ("verified", Value::Integer(judged.verified().clone())),
-                (
-                    "items",
-                    Value::Array(judged.items().iter().cloned().map(Value::String).collect()),
-                ),
-            ]),
+            judged: Some(judged),
         },
         Err(Error::Refusal(refusal)) => refused(
             refusal.code().exit(),
@@ -306,17 +307,39 @@ pub fn derive(
     revision: Value,
     environ: &Environ,
 ) -> Result<Derived, Error> {
+    derived(top, evidence, revision, environ).map(|(derived, _)| derived)
+}
+
+fn derived(
+    top: &Path,
+    evidence: &Path,
+    revision: Value,
+    environ: &Environ,
+) -> Result<(Derived, Outcome), Error> {
     let evidence = pure(evidence);
-    let mut expected = None;
-    let judged = (|| {
-        let declaration = read_document(&top.join(DECLARATION))?;
-        let declared = expected.insert(declaration.value().clone());
-        let record = read_document(&evidence.join("identity.json"))?;
-        judge(top, &evidence, declared, record.value())
-    })();
+    let (declaration, judged) = match read_document(&top.join(DECLARATION)) {
+        Ok(declaration) => {
+            let judged = read_document(&evidence.join("identity.json")).and_then(|record| {
+                let held = declaration.held().into_iter().collect();
+                judge_held(top, &evidence, declaration.value(), record.value(), held)
+            });
+            (Some(declaration), judged)
+        }
+        Err(error) => (None, Err(error)),
+    };
     let outcome = outcome(judged)?;
     let credited = outcome.code == 0;
     let reason = outcome.reason.as_deref().map_or(Value::Null, text);
+    let items = outcome.judged.as_ref().map_or(&[][..], Judged::items);
+    let executed = Value::Array(items.iter().cloned().map(Value::String).collect());
+    let verified = outcome
+        .judged
+        .as_ref()
+        .map(|judged| Value::Integer(judged.verified().clone()));
+    let results = match &verified {
+        Some(verified) => object([("verified", verified.clone()), ("items", executed.clone())]),
+        None => Value::Object(Object::new()),
+    };
     let report = object([
         (
             "code",
@@ -325,21 +348,12 @@ pub fn derive(
         ("verdict", text(verdict(outcome.code))),
         ("credited", Value::Bool(credited)),
         ("reason", reason.clone()),
-        ("results", outcome.results.clone()),
+        ("results", results),
     ]);
     let inputs = inputs(top, &evidence, credited)?;
     let provenance = provenance(&evidence.join("pins.txt"))?;
-    let executed = match &outcome.results {
-        Value::Object(results) if credited => results.get("items").cloned(),
-        _ => None,
-    }
-    .unwrap_or(Value::Array(Vec::new()));
-    let executions = match &executed {
-        Value::Array(items) => items.len(),
-        _ => 0,
-    };
-    let member = |value: &Option<Value>, key: &str| match value {
-        Some(Value::Object(members)) => members.get(key).cloned().unwrap_or(Value::Null),
+    let command = match declaration.as_ref().map(Document::value) {
+        Some(Value::Object(members)) => members.get("command").cloned().unwrap_or(Value::Null),
         _ => Value::Null,
     };
     let ci = CI.map(|key| {
@@ -367,11 +381,8 @@ pub fn derive(
         (
             "bounds",
             object([
-                ("command", member(&expected, "command")),
-                (
-                    "verified",
-                    member(&Some(outcome.results.clone()), "verified"),
-                ),
+                ("command", command),
+                ("verified", verified.unwrap_or(Value::Null)),
             ]),
         ),
         ("completion", text(outcome.completion)),
@@ -381,13 +392,13 @@ pub fn derive(
             "selection",
             object([("credited", Value::Bool(credited)), ("reason", reason)]),
         ),
-        ("executions", Value::Integer(Integer::from(executions))),
+        ("executions", Value::Integer(Integer::from(items.len()))),
         ("executed", executed),
         ("failed", Value::Array(Vec::new())),
         ("replay", text("bash scripts/rust-lane.sh verus")),
         ("ci", object(ci)),
     ]);
-    Ok(Derived { report, receipt })
+    Ok((Derived { report, receipt }, outcome))
 }
 
 /// `revision_of` returns the object id from `git -C <top> rev-parse --verify --quiet HEAD^{commit}`, or
@@ -439,10 +450,13 @@ pub fn judged(
         Some(revision) => Value::String(Text::from_os(revision)),
         None => revision_of(top, environ)?,
     };
-    let Derived {
-        report,
-        mut receipt,
-    } = derive(top, evidence, revision, environ)?;
+    let (
+        Derived {
+            report,
+            mut receipt,
+        },
+        outcome,
+    ) = derived(top, evidence, revision, environ)?;
     let evidence = pure(evidence);
     let mut written = json::indented_by_nonfinite(&report, 2);
     written.push('\n');
@@ -455,22 +469,9 @@ pub fn judged(
     let mut kept = json::indented_by_nonfinite(&receipt, 2);
     kept.push('\n');
     write(&evidence.join("receipt.json"), &kept)?;
-    let (code, reason) = match &report {
-        Value::Object(members) => (
-            match members.get("code") {
-                Some(Value::Integer(code)) => code.to_string().parse().unwrap_or(2),
-                _ => 2,
-            },
-            match members.get("reason") {
-                Some(Value::String(reason)) => Some(reason.to_string()),
-                _ => None,
-            },
-        ),
-        _ => (2, None),
-    };
     let mut line = json::line_sorted(&report);
     line.push('\n');
-    Ok((code, line, reason))
+    Ok((outcome.code, line, outcome.reason))
 }
 
 #[cfg(test)]

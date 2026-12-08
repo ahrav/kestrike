@@ -118,6 +118,24 @@ fn a_complete_run_credits_every_declared_item() {
         json::line_sorted(at(receipt, "ci")),
         "{\"GITHUB_JOB\": \"verus\", \"GITHUB_RUN_ATTEMPT\": null, \"GITHUB_RUN_ID\": \"7\"}"
     );
+    let command = json::line(at(members(at(receipt, "bounds")), "command"));
+    assert!(command.starts_with("[\"verus\", ") && command.ends_with("\"src/lib.rs\"]"));
+    assert_eq!(
+        json::line_sorted(&Value::Object(receipt.without("inputs"))),
+        format!(
+            "{{\"assumptions\": [\"the written contracts of the included production cores; callers \
+             outside the package are not verified\", \"trusted rows of the inventory: the verifier, the \
+             solver and vstd's specifications of the standard operations\"], \"bounds\": {{\"command\": \
+             {command}, \"verified\": 7}}, \"ci\": {{\"GITHUB_JOB\": \"verus\", \"GITHUB_RUN_ATTEMPT\": null, \
+             \"GITHUB_RUN_ID\": \"7\"}}, \"completion\": \"completed\", \"detail\": null, \"executed\": {items}, \
+             \"executions\": 4, \"failed\": [], \"job\": \"verus\", \"lane\": \"verus\", \"module\": null, \
+             \"replay\": \"bash scripts/rust-lane.sh verus\", \"revision\": \"{revision}\", \"selection\": \
+             {{\"credited\": true, \"reason\": null}}, \"tool\": {{\"name\": \"verus\", \"provenance\": [\"- \
+             verus\"]}}, \"violation\": null}}",
+            items = json::line(at(receipt, "executed")),
+            revision = "0".repeat(40),
+        )
+    );
     let inputs = members(at(receipt, "inputs"));
     let mut names: Vec<&str> = inputs
         .iter()
@@ -242,18 +260,18 @@ fn missing_or_malformed_evidence_is_a_tool_failure() {
 
 #[test]
 fn a_refused_receipt_binds_only_readable_inputs_inside_the_top() {
-    let placed = placed(row("credit-declared-source-outside-the-top"));
+    let outside = placed(row("credit-declared-source-outside-the-top"));
     let credited = derive(
-        &placed.top(),
-        &placed.evidence(),
+        &outside.top(),
+        &outside.evidence(),
         Value::Null,
         &Environ::new(),
     );
     assert!(matches!(credited, Err(Error::Value(_))), "{credited:?}");
-    fs::write(placed.evidence().join("verus.exit"), "1\n").expect("written");
-    fs::remove_file(placed.top().join("crates/kestrike/src/window.rs")).expect("removed");
-    fs::remove_file(placed.evidence().join("tree.txt")).expect("removed");
-    let Derived { receipt, .. } = derived(&placed, &Environ::new());
+    fs::write(outside.evidence().join("verus.exit"), "1\n").expect("written");
+    fs::remove_file(outside.top().join("crates/kestrike/src/window.rs")).expect("removed");
+    fs::remove_file(outside.evidence().join("tree.txt")).expect("removed");
+    let Derived { receipt, .. } = derived(&outside, &Environ::new());
     let inputs = members(at(members(&receipt), "inputs"));
     let bound = |name: &str| inputs.iter().any(|(held, _)| *held == name);
     assert!(bound("crates/kestrike/src/arithmetic.rs"));
@@ -265,6 +283,96 @@ fn a_refused_receipt_binds_only_readable_inputs_inside_the_top() {
             .iter()
             .any(|(held, _)| held.to_string().ends_with("outside.rs"))
     );
+    let linked = placed(row("credit-production-source-a-link"));
+    fs::write(linked.evidence().join("verus.exit"), "1\n").expect("written");
+    let Derived { receipt, .. } = derived(&linked, &Environ::new());
+    let names = bound_names(&receipt);
+    assert!(
+        names.contains(&"crates/kestrike/src/arithmetic.rs".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        !names.contains(&"crates/kestrike/src/window.rs".to_owned()),
+        "{names:?}"
+    );
+    let unread = placed(row("results-exit-1"));
+    fs::write(unread.top().join("verification/verus/expected.json"), "{").expect("written");
+    let Derived { receipt, .. } = derived(&unread, &Environ::new());
+    let names = bound_names(&receipt);
+    assert!(
+        names.contains(&"verification/verus/expected.json".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"verification/verus/inventory.json".to_owned()),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|name| name.ends_with(".rs")), "{names:?}");
+    let unencodable = placed(row("results-exit-1"));
+    let declaration = unencodable.top().join("verification/verus/expected.json");
+    let spelled = fs::read_to_string(&declaration).expect("the declaration reads");
+    fs::write(
+        &declaration,
+        spelled.replace("\"sources\": [", "\"sources\": [\"\\ud800.rs\", "),
+    )
+    .expect("written");
+    let args = ["judge", "--evidence", "{evidence}", "--revision", "r"];
+    let ended = ran(&unencodable, &args, &Environ::new());
+    assert_eq!(ended.exit, 1, "{}", ended.stderr);
+    let receipt = parsed(&document(&unencodable, "receipt.json").expect("the receipt is written"));
+    let names = bound_names(&Value::Object(receipt));
+    assert!(
+        names.contains(&"verification/verus/src/proof.rs".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"crates/kestrike/src/window.rs".to_owned()),
+        "{names:?}"
+    );
+    let credited = placed(row("credit-complete-run"));
+    fs::remove_file(credited.top().join("scripts/test-registry.json")).expect("removed");
+    let refused = derive(
+        &credited.top(),
+        &credited.evidence(),
+        Value::Null,
+        &Environ::new(),
+    );
+    let Err(Error::Os(error)) = refused else {
+        panic!("a credited run with an absent bound file ends: {refused:?}");
+    };
+    assert!(
+        error.to_string().contains("scripts/test-registry.json: "),
+        "{error}"
+    );
+}
+
+fn bound_names(receipt: &Value) -> Vec<String> {
+    members(at(members(receipt), "inputs"))
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+#[test]
+fn the_provenance_is_the_stripped_text_s_lines_or_none() {
+    let cases: [(Option<&[u8]>, &[&str]); 6] = [
+        (None, &[]),
+        (Some(b""), &[]),
+        (Some(b"\n- a\r\n- b\n\n"), &["- a", "- b"]),
+        (Some(b"- a\x0c- b\n"), &["- a", "- b"]),
+        (Some(b"- \xff\n"), &["- \u{fffd}"]),
+        (Some(b"  - a  \n"), &["- a"]),
+    ];
+    for (pins, lines) in cases {
+        let placed = placed(row("results-exit-1"));
+        fs::remove_file(placed.evidence().join("pins.txt")).expect("removed");
+        if let Some(pins) = pins {
+            fs::write(placed.evidence().join("pins.txt"), pins).expect("written");
+        }
+        let Derived { receipt, .. } = derived(&placed, &Environ::new());
+        let provenance = at(members(at(members(&receipt), "tool")), "provenance");
+        assert_eq!(texts(provenance), lines, "{pins:?}");
+    }
 }
 
 /// `judge` writes `report.json` and `receipt.json` as indented JSON with sorted keys, the receipt's
@@ -330,6 +438,11 @@ fn an_input_or_a_report_the_judge_cannot_use_exits_2_without_a_report() {
         ended.stderr
     );
     assert!(ended.stderr.starts_with("judge-verus: ") && ended.stderr.matches('\n').count() == 1);
+    assert!(
+        ended.stderr.contains("{parent}/evidence/pins.txt: "),
+        "{}",
+        ended.stderr
+    );
     assert!(document(&pins, "report.json").is_none() && document(&pins, "receipt.json").is_none());
     let report = placed(row("credit-complete-run"));
     fs::create_dir(report.evidence().join("report.json")).expect("made");
@@ -376,7 +489,7 @@ fn a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target(
 /// no repository.
 #[test]
 fn judge_without_a_revision_takes_the_commit_head_names() {
-    let args = ["judge", "--evidence", "{evidence}"];
+    let args = ["judge", "--evidence", "{evidence}", "--revision", ""];
     let outside = placed(row("credit-complete-run"));
     let environ: Environ = vec![
         ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
@@ -468,7 +581,11 @@ fn derive_prints_the_report_and_the_receipt_and_writes_nothing() {
     let listing = || {
         let mut names: Vec<_> = fs::read_dir(placed.evidence())
             .expect("the evidence lists")
-            .map(|entry| entry.expect("an entry").file_name())
+            .map(|entry| {
+                let entry = entry.expect("an entry");
+                let bytes = fs::read(entry.path()).expect("an evidence file reads");
+                (entry.file_name(), hexdigest(&bytes))
+            })
             .collect();
         names.sort();
         names
@@ -485,19 +602,28 @@ fn derive_prints_the_report_and_the_receipt_and_writes_nothing() {
     assert_eq!(keys, ["receipt", "report"]);
     assert_eq!(json::line(at(members(at(&printed, "report")), "code")), "1");
     assert_eq!(listing(), before);
-    let ended = ran(
+    for (args, option) in [
+        (&["derive", "--evidence", "{evidence}"][..], "--revision"),
+        (&["derive", "--revision", "r"][..], "--evidence"),
+        (
+            &["derive", "--evidence", "", "--revision", "r"][..],
+            "--evidence",
+        ),
+        (&["judge", "--revision", "r"][..], "--evidence"),
+    ] {
+        let ended = ran(&placed, args, &Environ::new());
+        assert_eq!(ended.exit, 2, "{args:?}");
+        let fault = format!("judge-verus: error: {} needs {option}\n", args[0]);
+        assert!(ended.stderr.ends_with(&fault), "{}", ended.stderr);
+    }
+    assert_eq!(listing(), before);
+    let judged = ran(
         &placed,
-        &["derive", "--evidence", "{evidence}"],
+        &["judge", "--evidence", "{evidence}", "--revision", "r"],
         &Environ::new(),
     );
-    assert_eq!(ended.exit, 2);
-    assert!(
-        ended
-            .stderr
-            .ends_with("judge-verus: error: derive needs --revision\n"),
-        "{}",
-        ended.stderr
-    );
+    assert_eq!(judged.exit, 1, "{}", judged.stderr);
+    assert_eq!(listing().len(), before.len() + 2);
 }
 
 /// `committed` prints the declaration, the inventory, every package source in path order and each

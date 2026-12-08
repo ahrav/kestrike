@@ -186,10 +186,7 @@ pub(crate) fn command(
     };
     match result {
         Ok(text) => printed(out, err, &text),
-        Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
-            refused(err, 2, &error.to_string())
-        }
-        Err(error) => refused(err, 1, &error.to_string()),
+        Err(error) => ended(err, &error, false),
     }
 }
 
@@ -295,10 +292,7 @@ fn identify(
         environ,
     ) {
         Ok(line) => printed(out, err, &line),
-        Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
-            refused(err, 2, &error.to_string())
-        }
-        Err(error) => refused(err, 1, &error.to_string()),
+        Err(error) => ended(err, &error, false),
     }
 }
 

@@ -30,8 +30,8 @@ use crate::python::{WORD, hexdigest, is_word, repr};
 use crate::rust_text::{NotUtf8, Unreadable, code_text, source_decoded, source_text};
 use crate::text::{Text, newlines, strip_str};
 
-const DECLARATION: &str = "verification/verus/expected.json";
-const INVENTORY: &str = "verification/verus/inventory.json";
+pub(super) const DECLARATION: &str = "verification/verus/expected.json";
+pub(super) const INVENTORY: &str = "verification/verus/inventory.json";
 const SRC: &str = "verification/verus/src";
 const CLASSES: [&str; 4] = ["verified", "trusted", "excluded", "tested"];
 
@@ -66,7 +66,7 @@ impl Document {
         &self.value
     }
 
-    fn held(&self) -> Option<(OsString, Cow<'_, [u8]>)> {
+    pub(super) fn held(&self) -> Option<(OsString, Cow<'_, [u8]>)> {
         self.regular.then(|| {
             let bytes = Cow::Borrowed(self.text.as_bytes());
             (self.path.clone().into_os_string(), bytes)
@@ -198,13 +198,28 @@ fn opened(error: PathError) -> Error {
 ///
 /// `scanned_sources` returns the errors of [`walk`] through [`os`] and of [`named`].
 pub fn scanned_sources(top: &Path, expected: &Value) -> Result<Vec<(PathBuf, Text)>, Error> {
-    Ok(sources(top, expected)?
+    Ok(sources(top, expected, false)?
         .into_iter()
         .map(|source| (source.path, source.spelled))
         .collect())
 }
 
-fn sources(top: &Path, expected: &Value) -> Result<Vec<Source>, Error> {
+/// `encodable_sources` is [`scanned_sources`] over the declared names that [`named`] encodes to bytes.
+///
+/// # Errors
+///
+/// `encodable_sources` returns the errors of [`walk`] through [`os`].
+pub(super) fn encodable_sources(
+    top: &Path,
+    expected: &Value,
+) -> Result<Vec<(PathBuf, Text)>, Error> {
+    Ok(sources(top, expected, true)?
+        .into_iter()
+        .map(|source| (source.path, source.spelled))
+        .collect())
+}
+
+fn sources(top: &Path, expected: &Value, encodable: bool) -> Result<Vec<Source>, Error> {
     let mut found: Vec<Source> = walk(&top.join(SRC))
         .map_err(os)?
         .into_iter()
@@ -224,7 +239,11 @@ fn sources(top: &Path, expected: &Value) -> Result<Vec<Source>, Error> {
     let mut names = source_names(expected).unwrap_or_default();
     names.sort();
     for name in names {
-        found.push(named(top, name)?);
+        match named(top, name) {
+            Ok(source) => found.push(source),
+            Err(_) if encodable => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(found)
 }
@@ -392,7 +411,7 @@ pub fn check_held<'b>(
     let mut texts = digested(top, digests, held, kept)?;
     let spans = trusted(top, &digested_names, &rows, &mut texts)?;
     let mut scanned = Sources::new();
-    for source in sources(top, expected)? {
+    for source in sources(top, expected, false)? {
         let text = text(&mut texts, &source)?;
         let resolved = resolve_spelled_text(&source.spelled).map_err(os)?;
         let code = code_text(text, &source.path).map_err(|error| {

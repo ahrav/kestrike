@@ -5,7 +5,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{Judged, dep_paths, judge};
+use super::{Judged, dep_paths, judge, judge_held};
 use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -296,7 +296,7 @@ fn checked(row: &Object) -> Result<(), String> {
 
 /// The cases of the rule map, each with the prefixes of the row names it holds. A row belongs to the
 /// first case one of whose prefixes opens its name.
-const CASES: [(&str, &[&str]); 8] = [
+const CASES: [(&str, &[&str]); 9] = [
     ("credit", &["credit-"]),
     ("declaration and record", &["declaration-", "record-"]),
     (
@@ -317,6 +317,7 @@ const CASES: [(&str, &[&str]); 8] = [
     ("builds and tree", &["deps-", "tree-"]),
     ("digests", &["digest-"]),
     ("inventory", &["inventory-"]),
+    ("order", &["order-"]),
 ];
 
 fn case_of(name: &str) -> Option<&'static str> {
@@ -380,6 +381,11 @@ fn the_inventory_check_runs_behind_the_evidence() {
 }
 
 #[test]
+fn each_step_refuses_ahead_of_the_step_behind_it() {
+    holds("order");
+}
+
+#[test]
 fn each_row_belongs_to_a_case_and_names_a_stated_difference() {
     let differs = members(at(head(), "differs"));
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -399,7 +405,7 @@ fn each_row_belongs_to_a_case_and_names_a_stated_difference() {
 /// When the checkout holds `scripts/judge-verus.py`, it also holds `scripts/judge-rc11.py`, whose blob
 /// matches the document's head.
 #[test]
-fn each_recorded_script_is_the_checkout_s_script_while_it_stands() {
+fn the_recorded_rc11_blob_is_the_checkout_s_while_the_cut_script_stands() {
     let scripts = members(at(head(), "scripts"));
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(top.join("scripts").is_dir());
@@ -528,5 +534,32 @@ fn the_inventory_check_reads_the_inventory_and_the_held_sources_once() {
     assert_eq!(
         checked(&replaced, held()),
         Err("the inventory needs a sources map of digests and a rows list".to_owned())
+    );
+}
+
+#[test]
+fn the_judgment_digests_the_declaration_from_the_bytes_its_caller_read() {
+    let row = rows()
+        .find(|row| name_of(row) == "credit-complete-run")
+        .expect("the document records the complete run");
+    let placed = placed(row);
+    let (top, evidence) = (placed.top(), placed.evidence());
+    let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    let record = at(head(), "record");
+    let text = fs::read_to_string(top.join(DECLARATION)).expect("the declaration reads");
+    fs::remove_file(top.join(DECLARATION)).expect("the declaration is removed");
+    fs::write(top.join(DECLARATION), format!("{text}\n")).expect("the declaration is written");
+    let held: Held<'_> = declaration.held().into_iter().collect();
+    assert_eq!(held.len(), 1);
+    let seeded = judge_held(&top, &evidence, declaration.value(), record, held);
+    assert!(seeded.is_ok(), "{seeded:?}");
+    let unseeded = judge(&top, &evidence, declaration.value(), record)
+        .map(drop)
+        .map_err(|error| error.to_string());
+    assert_eq!(
+        unseeded,
+        Err(format!(
+            "inventory source {DECLARATION} changed since its digest was reviewed"
+        ))
     );
 }

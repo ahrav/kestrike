@@ -17,7 +17,7 @@ use regex::Regex;
 use super::check_identity;
 use super::declaration::{check_declaration, source_names};
 use super::inventory::{
-    Held, check_held, joined, os, read_document, scanned_sources, source_digests,
+    Held, INVENTORY, check_held, joined, os, read_document, scanned_sources, source_digests,
 };
 use crate::classes::compiled;
 use crate::genmc::evidence::resolved as genmc_resolved;
@@ -31,7 +31,6 @@ use crate::rust_text::{Unreadable, utf8_text};
 use crate::text::{Text, newlines, strip_str, words};
 
 const PACKAGE: &str = "verification/verus";
-const INVENTORY: &str = "verification/verus/inventory.json";
 const ROOT: &str = "verification/verus/src/lib.rs";
 
 /// `RESULTS` reads the results line over the decimal digits of Python 3.9's `\d`, so a count in
@@ -89,6 +88,18 @@ pub fn judge(
     expected: &Value,
     record: &Value,
 ) -> Result<Judged, Error> {
+    judge_held(top, evidence, expected, record, Held::new())
+}
+
+/// `judge_held` is [`judge`] with `held`, the bytes its caller read for a joined path, which
+/// [`check_held`] takes with the bytes of each declared source the digest step read.
+pub(super) fn judge_held(
+    top: &Path,
+    evidence: &Path,
+    expected: &Value,
+    record: &Value,
+    mut held: Held<'_>,
+) -> Result<Judged, Error> {
     let command = check_declaration(expected)?;
     check_identity(expected, record)?;
     let Value::Object(declared) = expected else {
@@ -125,7 +136,6 @@ pub fn judge(
     let digests = source_digests(&inventory)?;
     let mut names = source_names(expected).unwrap_or_default();
     names.sort();
-    let mut held = Held::new();
     let mut hashed: HashMap<OsString, String> = HashMap::new();
     for name in &names {
         let encoded = name
@@ -151,25 +161,17 @@ pub fn judge(
             )));
         }
     }
-    let listed = [
-        (
-            "verus.d",
-            dep_paths(&evidence.join("verus.d"), &top.join(PACKAGE))?,
-        ),
-        ("cargo.d", dep_paths(&evidence.join("cargo.d"), top)?),
-    ];
+    let verus = dep_paths(&evidence.join("verus.d"), &top.join(PACKAGE))?;
+    let cargo = dep_paths(&evidence.join("cargo.d"), top)?;
     let top_text = Text::from_os(top.as_os_str());
-    if !listed[0]
-        .1
-        .contains(&resolved(&top_text, &Text::from(ROOT))?)
-    {
+    if !verus.contains(&resolved(&top_text, &Text::from(ROOT))?) {
         return Err(tool_failure(
             "verus.d does not list the package root src/lib.rs, so Verus compiled another crate"
                 .to_owned(),
         ));
     }
     let mut sources: HashMap<&Text, Text> = HashMap::new();
-    for (file, paths) in &listed {
+    for (file, paths) in [("verus.d", &verus), ("cargo.d", &cargo)] {
         for name in &names {
             let source = match sources.get(*name) {
                 Some(source) => source.clone(),
@@ -190,7 +192,7 @@ pub fn judge(
         .iter()
         .map(|(_, spelled)| resolve_spelled_text(spelled).map_err(os))
         .collect::<Result<HashSet<Text>, Error>>()?;
-    if let Some(outside) = listed[0].1.difference(&scanned).min() {
+    if let Some(outside) = verus.difference(&scanned).min() {
         return Err(tool_failure(format!(
             "verus.d lists {outside}, outside the scanned sources the trust inventory covers"
         )));

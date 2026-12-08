@@ -277,10 +277,15 @@ fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
     ]);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
-        verus.failure().contains("the Verus judgment refused"),
+        verus
+            .failure()
+            .contains("the Verus judgment refused: unreadable evidence: "),
         "{}",
         verus.failure()
     );
+    for document in ["evidence/report.json", "evidence/receipt.json"] {
+        assert!(verus.lane.path(document).is_file(), "{document}");
+    }
     assert_eq!(
         verus.lane.read("evidence/cargo.d"),
         "library check: crates/kestrike/src/lib.rs\n"
