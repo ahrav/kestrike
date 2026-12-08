@@ -319,18 +319,11 @@ fn listed_once(callers: &Value) -> Result<Vec<Text>, Stop> {
             format!("unhashable type: '{}'", type_name(unhashable)),
         ));
     }
-    for (at, item) in items.iter().enumerate() {
-        if items[..at]
-            .iter()
-            .any(|earlier| python::equal(earlier, item))
-        {
-            return Err(once());
-        }
-    }
+    let mut seen = std::collections::HashSet::new();
     items
         .iter()
         .map(|item| match item {
-            Value::String(name) if !name.is_empty() => Ok(name.clone()),
+            Value::String(name) if !name.is_empty() && seen.insert(name) => Ok(name.clone()),
             _ => Err(once()),
         })
         .collect()
@@ -493,10 +486,6 @@ fn comma_parts(text: &Text) -> Vec<Text> {
     parts
 }
 
-fn got(record: &Object, key: &str) -> Value {
-    member(record, key)
-}
-
 fn or_empty(value: Value) -> Value {
     if truthy(&value) {
         value
@@ -536,30 +525,30 @@ pub(super) fn identity_gaps(
     };
     let mut gaps: Vec<Text> = IDENTITY_FIELDS
         .iter()
-        .filter(|field| empty(&got(record, field)))
+        .filter(|field| empty(&member(record, field)))
         .map(|field| Text::from(format!("the identity lacks {field}")))
         .collect();
     let revision = text_value(revision);
-    if !python::equal(&got(record, "revision"), &revision) {
+    if !python::equal(&member(record, "revision"), &revision) {
         gaps.push(Text::from(format!(
             "the identity binds revision {}, the judgment is for {}",
-            repr(&got(record, "revision")),
+            repr(&member(record, "revision")),
             repr(&revision)
         )));
     }
-    let profile = or_empty(got(record, "cargo_profile"));
-    let release = is(&got(record, "profile"), "release")
+    let profile = or_empty(member(record, "cargo_profile"));
+    let release = is(&member(record, "profile"), "release")
         && is(&dict_get(&profile, "opt_level")?, "3")
         && matches!(dict_get(&profile, "debug_assertions")?, Value::Bool(false));
     if !release {
         gaps.push(Text::from(format!(
             "profile {} with {}, not the release profile (opt_level 3, debug_assertions off)",
-            repr(&got(record, "profile")),
+            repr(&member(record, "profile")),
             repr(&profile)
         )));
     }
-    let environment = or_empty(got(record, "profile_env"));
-    let lto = is(&got(record, "lto"), "false")
+    let environment = or_empty(member(record, "profile_env"));
+    let lto = is(&member(record, "lto"), "false")
         && is(
             &dict_get(&environment, "CARGO_PROFILE_RELEASE_LTO")?,
             "false",
@@ -567,23 +556,23 @@ pub(super) fn identity_gaps(
     if !lto {
         gaps.push(Text::from(format!(
             "the identity binds LTO {} under {}; the procedure pins CARGO_PROFILE_RELEASE_LTO=false",
-            repr(&got(record, "lto")),
-            repr(&got(record, "profile_env"))
+            repr(&member(record, "lto")),
+            repr(&member(record, "profile_env"))
         )));
     }
     let overridden = dict_get(&environment, "CARGO_PROFILE_RELEASE_CODEGEN_UNITS")?;
-    if !is(&got(record, "codegen_units"), CODEGEN_UNITS) || !is(&overridden, CODEGEN_UNITS) {
+    if !is(&member(record, "codegen_units"), CODEGEN_UNITS) || !is(&overridden, CODEGEN_UNITS) {
         gaps.push(Text::from(format!(
             "the identity binds {} codegen units under {}; the procedure pins \
              CARGO_PROFILE_RELEASE_CODEGEN_UNITS={CODEGEN_UNITS}",
-            repr(&got(record, "codegen_units")),
-            repr(&got(record, "profile_env"))
+            repr(&member(record, "codegen_units")),
+            repr(&member(record, "profile_env"))
         )));
     }
-    if !python::equal(&got(record, "sha256"), digest) {
+    if !python::equal(&member(record, "sha256"), digest) {
         gaps.push(text!(
             "the identity binds sha256 ",
-            str_of(&got(record, "sha256")),
+            str_of(&member(record, "sha256")),
             ", the executable is ",
             str_of(digest)
         ));

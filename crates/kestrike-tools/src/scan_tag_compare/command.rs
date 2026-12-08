@@ -164,15 +164,6 @@ struct Done {
     code: u8,
 }
 
-fn shown(text: &Text) -> String {
-    text.code_points()
-        .map(|code| match char::from_u32(code) {
-            Some(scalar) => scalar.to_string(),
-            None => format!("\\u{code:04x}"),
-        })
-        .collect()
-}
-
 fn written(stream: &mut dyn Write, text: &[u8]) -> io::Result<()> {
     stream.write_all(text)?;
     stream.flush()
@@ -232,12 +223,12 @@ pub(super) fn command(
                 Ok(done) => done,
                 Err(Stop::Refused(refusal)) => Done {
                     out: Vec::new(),
-                    err: format!("{TOOL}: refused: {}\n", shown(refusal.sentence())),
+                    err: format!("{TOOL}: refused: {}\n", refusal.sentence()),
                     code: 2,
                 },
                 Err(Stop::Fault(fault)) => Done {
                     out: Vec::new(),
-                    err: format!("{TOOL}: {}\n", shown(fault.statement())),
+                    err: format!("{TOOL}: {}\n", fault.statement()),
                     code: 1,
                 },
             }
@@ -431,7 +422,7 @@ fn judgment(
                 line.push_text(&text("reason"));
                 line.push_str(")");
             }
-            err.push_str(&shown(&line));
+            err.push_str(&line.to_string());
             err.push('\n');
         }
     }
@@ -439,10 +430,7 @@ fn judgment(
         .get("reason")
         .filter(|reason| crate::python::truthy(reason))
     {
-        err.push_str(&format!(
-            "{TOOL}: {}\n",
-            shown(&crate::python::str_of(reason))
-        ));
+        err.push_str(&format!("{TOOL}: {}\n", crate::python::str_of(reason)));
     }
     let code = match report.get("code") {
         Some(Value::Integer(code)) => code.to_string().parse().unwrap_or(2),

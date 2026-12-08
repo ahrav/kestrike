@@ -7,26 +7,13 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use super::End;
+use super::recorded_support::{object, text};
 use super::walk::judge_extent;
-use crate::json::{self, Object, Value};
+use crate::json::{self, Value};
 use crate::text::Text;
 
 const SOURCE: &str = include_str!("walk_recorded.json");
 static RECORD: LazyLock<Value> = LazyLock::new(|| json::parse_unique(SOURCE).unwrap());
-
-fn object(value: &Value) -> &Object {
-    let Value::Object(object) = value else {
-        panic!("an object: {value:?}")
-    };
-    object
-}
-
-fn text(value: &Value) -> &Text {
-    let Value::String(text) = value else {
-        panic!("a text: {value:?}")
-    };
-    text
-}
 
 pub(super) fn fixture(name: &str) -> Text {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
