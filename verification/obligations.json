@@ -685,13 +685,13 @@
     {
       "id": "envelope-names-its-install-record-by-repository-path",
       "property": "#343 relative-install-path",
-      "transition": "scripts/qualified-envelope.py writing an ASan or QEMU envelope, and verify-receipts.py's lineage_gaps reading it",
+      "transition": "bash scripts/tool.sh qualified-envelope writing an ASan or QEMU envelope, and verify-receipts.py's lineage_gaps reading it",
       "invariant": "the envelope's install field names the committed install record relative to the repository root when the record lies in the writing checkout; the reader resolves every name, relative or absolute, under the judging checkout and reads it only when the resolved file lies directly in the judging checkout's installs directory, so an absolute name of another checkout, or a link under the installs to a file outside them, names no record and the envelope is unqualified. LIMITS: credit of this record shows only that the campaigns lane's two fleet cases passed, and the self-tests its no_control names check the rule",
       "job": "campaigns",
       "tests": ["fleet::pinned_runs_report_their_digests", "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run"],
       "controls": [],
-      "no_control": "The rule is the envelope writer's and the credit tool's own, so its cases are self-tests: QualifiedEnvelope in scripts/test-qualified-envelope.py writes the QEMU envelope's install relative to the root, and VerifyReceipts.test_a_lineage_bearing_record_credits_only_its_own_digest in scripts/test-verify-receipts.py reads an absolute name inside the judging checkout and refuses one of another checkout; admit takes a campaigns test only from the campaigns rows of scripts/test-inventory.json, which name no self-test.",
-      "reference": "scripts/qualified-envelope.py checkout_path and verify-receipts.py lineage_gaps; issue #343"
+      "no_control": "The rule is the envelope writer's and the credit tool's own, so its cases are self-tests: the_qemu_envelope_binds_the_artifact_reference_to_the_committed_record_and_bindings in crates/kestrike-tools/src/qualified_envelope/writer_tests.rs checks that the writer names the record in the QEMU envelope's install relative to the root, and VerifyReceipts.test_a_lineage_bearing_record_credits_only_its_own_digest in scripts/test-verify-receipts.py reads an absolute name inside the judging checkout and refuses one of another checkout; admit takes a campaigns test only from the campaigns rows of scripts/test-inventory.json, which name no self-test.",
+      "reference": "crates/kestrike-tools/src/qualified_envelope/records.rs checkout_path and verify-receipts.py lineage_gaps; issue #343"
     },
     {
       "id": "aggregation-binds-a-receipts-run-to-its-artifact-name",
