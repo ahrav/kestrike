@@ -29,8 +29,9 @@ pub struct Model {
     /// The stem of the model's file under `quint/` and the key of the writer's record under `#meta`.
     pub name: &'static str,
     pub style: Style,
-    /// The time one `quint run` may take before the writer kills it with SIGKILL.
-    pub limit: Duration,
+    /// The time one `quint run` may take before the writer kills it with SIGKILL; `None` lets each run take
+    /// as long as it takes.
+    pub limit: Option<Duration>,
 }
 
 /// How a writer runs Quint and records each trace under `#meta`. Each variant fixes all of its points
@@ -51,13 +52,19 @@ pub enum Style {
     /// (empty for a seeded trace), `seed`, `steps`, the trace's own fields and `model_sha256`. The writer
     /// refuses a trace whose `#meta` holds no `format`.
     FormatRecord,
+    /// As under [`Style::Record`], Quint's standard output reaches the writer's, a seeded trace passes
+    /// `--step step` and `#meta` is replaced by the record alone. The record is `recipe` (empty for a seeded
+    /// trace), the trace's own fields and `model_sha256`, with no `seed` and no `steps`; the `quint run`
+    /// call passes no `--n-traces`; and a trace of another state count is refused with `<name>: recipe
+    /// stopped before its final action`.
+    Recipe,
 }
 
 impl Style {
     fn stdout(self) -> Stdio {
         match self {
             Self::Format | Self::FormatRecord => Stdio::null(),
-            Self::Record => Stdio::inherit(),
+            Self::Record | Self::Recipe => Stdio::inherit(),
         }
     }
 }
@@ -69,7 +76,7 @@ pub struct Trace {
     name: String,
     seed: u64,
     steps: usize,
-    recipe: Option<&'static [&'static str]>,
+    recipe: Option<Vec<String>>,
     case: String,
     meta: Vec<(&'static str, Value)>,
 }
@@ -89,7 +96,7 @@ impl Trace {
     pub fn new(
         name: String,
         seed: u64,
-        recipe: Option<&'static [&'static str]>,
+        recipe: Option<&[&str]>,
         steps: usize,
         case: impl FnOnce(usize, Option<&[&str]>) -> String,
         meta: Vec<(&'static str, Value)>,
@@ -111,13 +118,13 @@ impl Trace {
             name,
             seed,
             steps,
-            recipe,
+            recipe: recipe.map(|recipe| recipe.iter().map(|&action| action.to_owned()).collect()),
             meta,
         }
     }
 
-    pub fn recipe(&self) -> Option<&'static [&'static str]> {
-        self.recipe
+    pub fn recipe(&self) -> Option<&[String]> {
+        self.recipe.as_deref()
     }
 }
 
@@ -232,8 +239,12 @@ pub(crate) fn generate(
         let count = python::len(states)
             .ok_or_else(|| format!("{}: 'states' has no length", file.display()))?;
         if trace.steps.checked_add(1) != Some(count) {
+            let stopped = match model.style {
+                Style::Recipe => "recipe",
+                Style::Format | Style::Record | Style::FormatRecord => "the trace",
+            };
             return Err(format!(
-                "{}: the trace stopped before its final action",
+                "{}: {stopped} stopped before its final action",
                 trace.name
             ));
         }
@@ -255,7 +266,7 @@ pub(crate) fn generate(
                 })?;
                 meta.insert("format", format);
             }
-            Style::Record => {}
+            Style::Record | Style::Recipe => {}
         }
         meta.insert(
             model.name,
@@ -274,13 +285,18 @@ fn record(style: Style, digest: &str, trace: &Trace) -> Object {
         Style::Format => {
             record.insert("model_sha256", Value::String(digest.into()));
             fields(&mut record, trace);
-            if let Some(recipe) = trace.recipe {
+            if let Some(recipe) = trace.recipe() {
                 record.insert("recipe", actions(recipe));
             }
         }
         Style::Record | Style::FormatRecord => {
-            record.insert("recipe", actions(trace.recipe.unwrap_or_default()));
+            record.insert("recipe", actions(trace.recipe().unwrap_or_default()));
             fields(&mut record, trace);
+            record.insert("model_sha256", Value::String(digest.into()));
+        }
+        Style::Recipe => {
+            record.insert("recipe", actions(trace.recipe().unwrap_or_default()));
+            own(&mut record, trace);
             record.insert("model_sha256", Value::String(digest.into()));
         }
     }
@@ -291,16 +307,20 @@ fn record(style: Style, digest: &str, trace: &Trace) -> Object {
 fn fields(record: &mut Object, trace: &Trace) {
     record.insert("seed", Value::String(format!("{:#x}", trace.seed).into()));
     record.insert("steps", Value::Integer(Integer::from(trace.steps)));
+    own(record, trace);
+}
+
+fn own(record: &mut Object, trace: &Trace) {
     for (key, value) in &trace.meta {
         record.insert(*key, value.clone());
     }
 }
 
-fn actions(recipe: &[&str]) -> Value {
+fn actions(recipe: &[String]) -> Value {
     Value::Array(
         recipe
             .iter()
-            .map(|&action| Value::String(action.into()))
+            .map(|action| Value::String(action.as_str().into()))
             .collect(),
     )
 }
@@ -310,9 +330,9 @@ fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsString> {
     let main = format!("{}Case", model.name);
     let seed = format!("{:#x}", trace.seed);
     let steps = trace.steps.to_string();
-    let step: &[&str] = match (trace.recipe, model.style) {
+    let step: &[&str] = match (&trace.recipe, model.style) {
         (Some(_), _) => &["--step", "recipe"],
-        (None, Style::Record) => &["--step", "step"],
+        (None, Style::Record | Style::Recipe) => &["--step", "step"],
         (None, Style::Format | Style::FormatRecord) => &[],
     };
     let head = ["run", "case.qnt", "--main", &main];
@@ -327,12 +347,17 @@ fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsString> {
         "--max-samples",
         "1",
     ];
-    let last = ["--max-steps", &steps, "--n-traces", "1", "--out-itf"];
+    let count: &[&str] = match model.style {
+        Style::Recipe => &[],
+        Style::Format | Style::Record | Style::FormatRecord => &["--n-traces", "1"],
+    };
     let mut args: Vec<OsString> = head
         .iter()
         .chain(step)
         .chain(&tail)
-        .chain(&last)
+        .chain(&["--max-steps", &steps])
+        .chain(count)
+        .chain(&["--out-itf"])
         .map(OsString::from)
         .collect();
     args.push(out.as_os_str().to_owned());

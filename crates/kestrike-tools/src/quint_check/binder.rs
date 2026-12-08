@@ -1,0 +1,631 @@
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::Read as _;
+use std::path::Path;
+
+use super::dispatch::{Family, Module};
+use super::{
+    Case, CaseFields, Command, DISPATCH, Declaration, Expected, InputTexts, Refusal, Settings,
+    Trace, Traces, forms,
+};
+use crate::fixtures::{self, case::module};
+use crate::json::{Object, Value};
+use crate::text::newlines;
+
+#[cfg(test)]
+#[path = "binder_tests.rs"]
+mod tests;
+
+const CONSTANTS: &[(&str, &str)] = &[
+    ("LOCK_GAP", "false"),
+    ("COOPERATING", "Set((0, 1), (1, 0))"),
+];
+const FIXTURES: &str = "crates/kestrike/src/bind/replay_fixtures";
+const REPLAY_TEST: &str = "bind::replay_tests::generated_traces_replay";
+const MODEL: &str = "binder.qnt";
+
+pub(super) const FAMILY: Family = Family {
+    constants: CONSTANTS,
+    module: &Module {
+        witness_model: None,
+        cases: |_| cases(),
+    },
+    inputs,
+    argv,
+    binds_traces: Traces::Bound(|_| declaration()),
+};
+
+const ACTIONS: [&str; 31] = [
+    "bindOwner",
+    "bindPreflight",
+    "bindDeviceLock",
+    "consultRecords",
+    "resolveHops",
+    "publish",
+    "secondCapture",
+    "setOverride",
+    "unbind",
+    "vfioBind",
+    "bindReturn",
+    "crash",
+    "liveOwnerRefusal",
+    "releaseOwner",
+    "readRecord",
+    "releaseDeviceLock",
+    "releaseConsult",
+    "groupGuard",
+    "restoreUnbind",
+    "restoreOverride",
+    "restoreBind",
+    "restoreOriginalOverride",
+    "networkBatch",
+    "unlink",
+    "releaseReturn",
+    "rollbackUnbind",
+    "rollbackOverride",
+    "rollbackBind",
+    "rollbackOriginalOverride",
+    "rollbackNetworkBatch",
+    "rollbackReturn",
+];
+
+const OUTCOMES: [&str; 14] = [
+    "preflight-refused",
+    "contention-refused",
+    "other-owner-refused",
+    "published",
+    "second-capture-refused",
+    "driver-refused",
+    "bound",
+    "crash-before-publish",
+    "crash-after-publish",
+    "fresh-release-refuses-missing",
+    "guard-refused",
+    "fresh-release-restores",
+    "rolled-back",
+    "live-owner-refused",
+];
+
+type Edit = (&'static str, &'static str);
+
+const BROKEN: [(&str, &str, &[(&str, &str)], &[Edit]); 4] = [
+    (
+        "lock-gap",
+        "OneLiveRecordPerVfioDevice",
+        &[("LOCK_GAP", "true")],
+        &[],
+    ),
+    (
+        "one-way",
+        "OneLiveRecordPerVfioDevice",
+        &[("COOPERATING", "Set((0, 1))")],
+        &[],
+    ),
+    (
+        "unrecorded-move",
+        "RecordBeforeDriverExit",
+        &[],
+        &[(
+            "present: st.present.replaceAt(a, true),\n      records:",
+            "present: st.present,\n      records:",
+        )],
+    ),
+    (
+        "release-ignores-record",
+        "ReleaseRestoresOwnRecordOnly",
+        &[],
+        &[(
+            "requests: st.requests.replaceAt(a, st.records.nth(a))",
+            "requests: st.requests.replaceAt(a, DEVICES)",
+        )],
+    ),
+];
+
+const ROLLBACK: &str = concat!(
+    "  /// A binder at a rollback write of device `d`, or at the rollback's network commands, moved that device: its\n",
+    "  /// bind wrote the device's override. A rollback reaches its record's removal, and its return, only with every\n",
+    "  /// device it moved back on its kernel driver with the override as found and, for the ENI, the four network\n",
+    "  /// values restored.\n",
+    "  val RollbackOnlyMoved = ACTORS.forall(a => and {\n",
+    "    DEVICES.forall(d => (st.pc.nth(a) >= 40 + 4 * d and st.pc.nth(a) <= 43 + 4 * d) implies\n",
+    "      st.moved.nth(a).contains(d)),\n",
+    "    st.pc.nth(a) == 48 implies st.moved.nth(a).contains(1),\n",
+    "    Set(49, 50).contains(st.pc.nth(a)) implies and {\n",
+    "      st.moved.nth(a).forall(d => st.driver.nth(d) == 0 and st.overrides.nth(d) == 0),\n",
+    "      st.moved.nth(a).contains(1) implies st.network % 16 == 15,\n",
+    "    },\n",
+    "  })\n",
+    "  /// Witness: a failed bind that moved both devices reaches its record's removal after its network commands.\n",
+    "  val neverRollsBackBoth = ACTORS.forall(a =>\n",
+    "    not(st.pc.nth(a) == 49 and st.moved.nth(a) == Set(0, 1) and last.act == \"rollbackNetworkBatch\"))\n",
+    "  /// Witness: a failed bind of both devices that moved the controller alone reaches its record's removal.\n",
+    "  val neverRollsBackTheControllerAlone = ACTORS.forall(a =>\n",
+    "    not(st.pc.nth(a) == 49 and st.moved.nth(a) == Set(0) and st.requests.nth(a) == Set(0, 1)))\n",
+);
+
+const UNLINK: &str = concat!(
+    "  /// A release is at its record's removal only with every device its raw record names back on its kernel driver\n",
+    "  /// with the override as found and, when the record names the ENI, the four network values restored.\n",
+    "  val UnlinkOnlyAfterRestores = ACTORS.forall(a => st.pc.nth(a) == 35 implies and {\n",
+    "    st.releasedNames.nth(a).forall(d => st.driver.nth(d) == 0 and st.overrides.nth(d) == 0),\n",
+    "    st.releasedNames.nth(a).contains(1) implies st.network % 16 == 15,\n",
+    "  })\n",
+    "  /// Witness: a release that took both group guards, so found both devices on vfio-pci, reaches its record's\n",
+    "  /// removal.\n",
+    "  val neverUnlinksUnderBothGuards = ACTORS.forall(a =>\n",
+    "    not(st.pc.nth(a) == 35 and st.guards.nth(0) == a and st.guards.nth(1) == a))\n",
+    "  /// Witness: a release of a record of both devices that took no guard, as after a killed release or a bind\n",
+    "  /// killed before its first driver write, reaches its record's removal.\n",
+    "  val neverUnlinksWithNothingToUnbind = ACTORS.forall(a =>\n",
+    "    not(st.pc.nth(a) == 35 and st.releasedNames.nth(a) == Set(0, 1) and st.guards == [-1, -1]))\n",
+);
+
+const CONTROLLER: u32 = 0;
+const ENI: u32 = 1;
+
+const STATED: [(&str, &str, Expected, &str, &[Edit]); 14] = [
+    (
+        "rollback-only-moved",
+        "RollbackOnlyMoved",
+        Expected::Ok,
+        ROLLBACK,
+        &[],
+    ),
+    (
+        "reach-rollback-of-both",
+        "neverRollsBackBoth",
+        Expected::Violation,
+        ROLLBACK,
+        &[],
+    ),
+    (
+        "reach-rollback-of-the-controller-alone",
+        "neverRollsBackTheControllerAlone",
+        Expected::Violation,
+        ROLLBACK,
+        &[],
+    ),
+    (
+        "mutant-rollback-follows-request",
+        "RollbackOnlyMoved",
+        Expected::Violation,
+        ROLLBACK,
+        &[(
+            "if (d == 0 and st.moved.nth(a).contains(1)) restorePc(1, true)",
+            "if (d == 0 and st.requests.nth(a).contains(1)) restorePc(1, true)",
+        )],
+    ),
+    (
+        "mutant-rollback-skips-network",
+        "RollbackOnlyMoved",
+        Expected::Violation,
+        ROLLBACK,
+        &[(
+            "else if (st.moved.nth(a).contains(1)) 48 else 49",
+            "else 49",
+        )],
+    ),
+    (
+        "mutant-rollback-always-runs-network",
+        "RollbackOnlyMoved",
+        Expected::Violation,
+        ROLLBACK,
+        &[(
+            "else if (st.moved.nth(a).contains(1)) 48 else 49",
+            "else 48",
+        )],
+    ),
+    (
+        "mutant-rollback-keeps-override",
+        "RollbackOnlyMoved",
+        Expected::Violation,
+        ROLLBACK,
+        &[(
+            "48 else 49), overrides: st.overrides.replaceAt(d, 0) }",
+            "48 else 49) }",
+        )],
+    ),
+    (
+        "mutant-rollback-skips-rebind",
+        "RollbackOnlyMoved",
+        Expected::Violation,
+        ROLLBACK,
+        &[(
+            "43 + 4 * d), driver: st.driver.replaceAt(d, 0) }",
+            "43 + 4 * d) }",
+        )],
+    ),
+    (
+        "unlink-only-after-restores",
+        "UnlinkOnlyAfterRestores",
+        Expected::Ok,
+        UNLINK,
+        &[],
+    ),
+    (
+        "reach-guarded-unlink",
+        "neverUnlinksUnderBothGuards",
+        Expected::Violation,
+        UNLINK,
+        &[],
+    ),
+    (
+        "reach-unlink-with-nothing-to-unbind",
+        "neverUnlinksWithNothingToUnbind",
+        Expected::Violation,
+        UNLINK,
+        &[],
+    ),
+    (
+        "mutant-release-skips-network",
+        "UnlinkOnlyAfterRestores",
+        Expected::Violation,
+        UNLINK,
+        &[(
+            "else if (st.requests.nth(a).contains(1)) 34 else 35",
+            "else 35",
+        )],
+    ),
+    (
+        "mutant-release-keeps-override",
+        "UnlinkOnlyAfterRestores",
+        Expected::Violation,
+        UNLINK,
+        &[(
+            "overrides: st.overrides.replaceAt(d, 0), releaseWrites: released(a, d) },",
+            "releaseWrites: released(a, d) },",
+        )],
+    ),
+    (
+        "mutant-release-skips-rebind",
+        "UnlinkOnlyAfterRestores",
+        Expected::Violation,
+        UNLINK,
+        &[(
+            "29 + 4 * d), driver: st.driver.replaceAt(d, 0), releaseWrites",
+            "29 + 4 * d), releaseWrites",
+        )],
+    ),
+];
+
+fn act(name: &str, binder: u32) -> Vec<String> {
+    vec![format!("{name}({binder})")]
+}
+
+fn start(a: u32, devices: &[u32]) -> Vec<String> {
+    let named = devices
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut steps = vec![
+        format!("bindOwner({a}, Set({named}))"),
+        format!("bindPreflight({a}, true)"),
+    ];
+    steps.extend(devices.iter().map(|d| format!("bindDeviceLock({a}, {d})")));
+    steps
+}
+
+fn head(mut steps: Vec<String>, len: usize) -> Vec<String> {
+    steps.truncate(len);
+    steps
+}
+
+fn publish(a: u32, devices: &[u32]) -> Vec<String> {
+    let mut steps = act("consultRecords", a);
+    if devices.contains(&ENI) {
+        steps.extend(act("resolveHops", a));
+    }
+    steps.extend(act("publish", a));
+    steps
+}
+
+fn moved(a: u32, d: u32, through: usize) -> Vec<String> {
+    ["secondCapture", "setOverride", "unbind", "vfioBind"][..through]
+        .iter()
+        .map(|step| format!("{step}({a}, {d}, true)"))
+        .collect()
+}
+
+fn bind(a: u32, devices: &[u32]) -> Vec<String> {
+    let mut steps = [start(a, devices), publish(a, devices)].concat();
+    for &d in devices {
+        steps.extend(moved(a, d, 4));
+    }
+    steps.extend(act("bindReturn", a));
+    steps
+}
+
+fn read(a: u32, devices: &[u32]) -> Vec<String> {
+    let mut steps = [act("releaseOwner", a), act("readRecord", a)].concat();
+    steps.extend(
+        devices
+            .iter()
+            .map(|d| format!("releaseDeviceLock({a}, {d})")),
+    );
+    steps.extend(act("releaseConsult", a));
+    steps
+}
+
+fn restore(a: u32, d: u32, kind: &str, from: usize) -> Vec<String> {
+    ["Unbind", "Override", "Bind", "OriginalOverride"][from..]
+        .iter()
+        .map(|step| format!("{kind}{step}({a}, {d})"))
+        .collect()
+}
+
+fn network(a: u32, kind: &str) -> Vec<String> {
+    vec![format!("{kind}({a})"); 4]
+}
+
+fn guard(a: u32, d: u32) -> Vec<String> {
+    vec![format!("groupGuard({a}, {d}, true)")]
+}
+
+fn refused(step: &str, a: u32, d: u32) -> Vec<String> {
+    vec![format!("{step}({a}, {d}, false)")]
+}
+
+fn campaign() -> Vec<String> {
+    let (a, b, both) = (0, 1, [CONTROLLER, ENI]);
+    let release_unmoved = [
+        read(a, &both),
+        restore(a, CONTROLLER, "restore", 3),
+        restore(a, ENI, "restore", 3),
+        network(a, "networkBatch"),
+        act("unlink", a),
+        act("releaseReturn", a),
+    ]
+    .concat();
+    [
+        start(a, &[CONTROLLER]),
+        act("crash", a),
+        act("releaseOwner", a),
+        act("readRecord", a),
+        head(start(a, &both), 3),
+        act("liveOwnerRefusal", a),
+        head(start(b, &both), 3),
+        vec![format!("bindDeviceLock({a}, {ENI})")],
+        publish(a, &both),
+        act("crash", a),
+        start(b, &both),
+        act("consultRecords", b),
+        release_unmoved.clone(),
+        bind(a, &both),
+        read(a, &both),
+        guard(a, CONTROLLER),
+        guard(a, ENI),
+        restore(a, CONTROLLER, "restore", 0),
+        restore(a, ENI, "restore", 0),
+        act("networkBatch", a),
+        act("crash", a),
+        release_unmoved,
+        start(a, &both),
+        publish(a, &both),
+        moved(a, CONTROLLER, 4),
+        refused("secondCapture", a, ENI),
+        restore(a, CONTROLLER, "rollback", 0),
+        act("unlink", a),
+        act("rollbackReturn", a),
+        start(a, &[ENI]),
+        publish(a, &[ENI]),
+        moved(a, ENI, 3),
+        refused("vfioBind", a, ENI),
+        restore(a, ENI, "rollback", 1),
+        network(a, "rollbackNetworkBatch"),
+        act("unlink", a),
+        act("rollbackReturn", a),
+        bind(b, &[ENI]),
+        bind(a, &[CONTROLLER]),
+        read(a, &[CONTROLLER]),
+        guard(a, CONTROLLER),
+        restore(a, CONTROLLER, "restore", 0),
+        act("unlink", a),
+        act("releaseReturn", a),
+        read(b, &[ENI]),
+        guard(b, ENI),
+        restore(b, ENI, "restore", 0),
+        network(b, "networkBatch"),
+        act("unlink", b),
+        act("releaseReturn", b),
+        start(a, &[CONTROLLER]),
+        publish(a, &[CONTROLLER]),
+        moved(a, CONTROLLER, 3),
+        act("crash", a),
+        head(start(b, &[CONTROLLER]), 2),
+        read(a, &[CONTROLLER]),
+        restore(a, CONTROLLER, "restore", 1),
+        act("unlink", a),
+        act("releaseReturn", a),
+        start(a, &both),
+        publish(a, &both),
+        moved(a, CONTROLLER, 4),
+        act("crash", a),
+        head(start(b, &[CONTROLLER]), 2),
+        start(b, &[ENI]),
+        act("crash", b),
+        start(b, &[ENI]),
+        act("consultRecords", b),
+        read(a, &both),
+        guard(a, CONTROLLER),
+        restore(a, CONTROLLER, "restore", 0),
+        restore(a, ENI, "restore", 3),
+        network(a, "networkBatch"),
+        act("unlink", a),
+        act("releaseReturn", a),
+    ]
+    .concat()
+}
+
+pub(crate) fn fixture_recipes() -> [(&'static str, Vec<String>); 2] {
+    let prefix = [
+        start(0, &[CONTROLLER]),
+        act("consultRecords", 0),
+        start(1, &[CONTROLLER]),
+    ]
+    .concat();
+    [("campaign", campaign()), ("lock_gap_prefix", prefix)]
+}
+
+fn declaration() -> Result<Declaration, Refusal> {
+    let traces = fixture_recipes()
+        .into_iter()
+        .map(|(name, recipe)| {
+            let mut metadata = Object::new();
+            let actions = recipe.into_iter().map(|a| Value::String(a.into()));
+            metadata.insert("recipe", Value::Array(actions.collect()));
+            Trace::new(name, MODEL, metadata)
+        })
+        .collect::<Result<_, _>>()?;
+    Declaration::new(FIXTURES, "binder", traces)
+}
+
+fn declared(name: impl Into<String>) -> CaseFields {
+    CaseFields {
+        family: "binder".into(),
+        ..CaseFields::new(format!("binder-{}", name.into()))
+    }
+}
+
+fn checked(name: String, invariant: &str, expected: Expected, extra: &str) -> CaseFields {
+    let mut f = declared(name);
+    f.invariant = Some(invariant.into());
+    f.expected = expected;
+    f.extra = extra.into();
+    f
+}
+
+fn edits(f: &mut CaseFields, mutations: &[Edit]) {
+    f.mutations
+        .extend(mutations.iter().map(|&(old, new)| (old.into(), new.into())));
+}
+
+fn cases() -> Result<Vec<Case>, Refusal> {
+    let mut run = checked("campaign".into(), "safety", Expected::Ok, "");
+    run.recipe = campaign();
+    let mut replay = declared("replay");
+    replay.command = Command::Replay;
+    let mut fields = vec![run, replay];
+    let unreached = |subject: &str, value: &str| {
+        let extra = format!("  val unreached = {subject} != \"{value}\"\n");
+        checked(
+            format!("reach-{value}"),
+            "unreached",
+            Expected::Violation,
+            &extra,
+        )
+    };
+    fields.extend(ACTIONS.iter().map(|action| unreached("last.act", action)));
+    fields.extend(
+        OUTCOMES
+            .iter()
+            .map(|outcome| unreached("st.outcome", outcome)),
+    );
+    for (name, invariant, settings, mutations) in BROKEN {
+        let mut f = checked(format!("mutant-{name}"), invariant, Expected::Violation, "");
+        for &(k, v) in settings {
+            f.settings.insert(k.into(), v.into());
+        }
+        edits(&mut f, mutations);
+        fields.push(f);
+    }
+    for (name, invariant, expected, extra, mutations) in STATED {
+        let mut f = checked(name.into(), invariant, expected, extra);
+        edits(&mut f, mutations);
+        fields.push(f);
+    }
+    let mut cases = vec![forms::typecheck("binder")?, forms::safety("binder")?];
+    for f in fields {
+        cases.push(Case::try_from(f)?);
+    }
+    Ok(cases)
+}
+
+fn read_model(path: &Path) -> Result<String, Refusal> {
+    let failed = |e| Refusal(format!("{}: {e}", path.display()));
+    let mut file = File::open(path).map_err(failed)?;
+    let mut text = String::new();
+    let read = file.read_to_string(&mut text);
+    fixtures::close(file).map_err(failed)?;
+    read.map(|_| newlines(text)).map_err(failed)
+}
+
+fn recipe_action(recipe: &[impl AsRef<str>]) -> String {
+    let mut picks: Vec<(&str, Vec<String>)> = Vec::new();
+    for (turn, action) in recipe.iter().enumerate() {
+        let action = action.as_ref();
+        match picks.iter_mut().find(|(known, _)| *known == action) {
+            Some((_, turns)) => turns.push(turn.to_string()),
+            None => picks.push((action, vec![turn.to_string()])),
+        }
+    }
+    let mut text = String::from("  action recipe = all {\n    turn' = turn + 1,\n    any {\n");
+    for (action, turns) in picks {
+        writeln!(
+            text,
+            "      all {{ Set({}).contains(turn), {action} }},",
+            turns.join(", ")
+        )
+        .expect("a String takes every write");
+    }
+    text.push_str("    }\n  }\n");
+    text
+}
+
+fn instance(case: &Case) -> Result<String, Refusal> {
+    let f = case.fields();
+    let mut extra = f.extra.clone();
+    if !f.recipe.is_empty() {
+        extra.push_str(&recipe_action(&f.recipe));
+    }
+    Ok(case_module(&DISPATCH.constants(case)?, &extra))
+}
+
+fn case_module(constants: &Settings, extra: &str) -> String {
+    let bindings = constants
+        .entries()
+        .iter()
+        .map(|(k, v)| format!("{k} = {v}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    module("binderCase", "binder", &bindings, extra)
+}
+
+pub(crate) fn trace_case(recipe: &[&str]) -> String {
+    let mut constants = Settings::default();
+    for &(k, v) in CONSTANTS {
+        constants.insert(k.into(), v.into());
+    }
+    case_module(&constants, &recipe_action(recipe))
+}
+
+fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+    let model = forms::mutate(case, read_model(&source.join(MODEL))?)?;
+    Ok(vec![
+        (MODEL.into(), model),
+        ("case.qnt".into(), instance(case)?),
+    ])
+}
+
+fn argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+    _: Option<&str>,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    Ok(match f.command {
+        Command::Replay => forms::replay_argv(REPLAY_TEST),
+        Command::Typecheck => forms::typecheck_argv(quint, MODEL),
+        Command::Tlc | Command::Simulate => {
+            let invariant = f
+                .invariant
+                .as_deref()
+                .ok_or_else(|| Refusal(format!("{}: a binder check names an invariant", f.name)))?;
+            let step = (!f.recipe.is_empty()).then_some("recipe");
+            forms::verify_argv(quint, directory, port, "binderCase", invariant, step)
+        }
+    })
+}

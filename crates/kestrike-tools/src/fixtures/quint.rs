@@ -1,4 +1,5 @@
-//! [`run`] starts one `quint run` with the standard library's `Command` and waits for it under a time limit.
+//! [`run`] starts one `quint run` with the standard library's `Command` and waits for it, under a time limit
+//! where the caller gives one.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -39,14 +40,15 @@ impl fmt::Display for Failure {
 }
 
 /// `run` gives the child `stdout` as its standard output; the child inherits standard input, standard error and
-/// the environment. The timer starts once `spawn` returns. A failed status read returns at once and sends the
-/// child no signal, since the child may already be reaped.
+/// the environment. The timer starts once `spawn` returns; with no `limit` the wait ends only at the child's
+/// exit. A failed status read returns at once and sends the child no signal, since the child may already be
+/// reaped.
 pub fn run(
     program: &OsStr,
     args: &[OsString],
     directory: &Path,
     stdout: Stdio,
-    limit: Duration,
+    limit: Option<Duration>,
 ) -> Result<(), Failure> {
     let mut child = Command::new(program)
         .args(args)
@@ -63,13 +65,16 @@ pub fn run(
             Ok(None) => {}
             Err(error) => return Err(Failure::Wait(error)),
         }
-        let elapsed = start.elapsed();
-        if elapsed >= limit {
-            let _ = child.kill();
-            let status = child.wait().ok();
-            return Err(Failure::Limit { limit, status });
+        pause = (pause * 2).min(POLL);
+        if let Some(limit) = limit {
+            let elapsed = start.elapsed();
+            if elapsed >= limit {
+                let _ = child.kill();
+                let status = child.wait().ok();
+                return Err(Failure::Limit { limit, status });
+            }
+            pause = pause.min(limit - elapsed);
         }
-        pause = (pause * 2).min(limit - elapsed).min(POLL);
         thread::sleep(pause);
     }
 }

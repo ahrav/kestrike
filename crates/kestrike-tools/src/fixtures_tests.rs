@@ -67,7 +67,7 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
         &args,
         &scratch.0,
         Stdio::null(),
-        Duration::from_millis(300),
+        Some(Duration::from_millis(300)),
     );
     let elapsed = start.elapsed();
     let Err(Failure::Limit {
@@ -91,27 +91,37 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
 #[test]
 fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
     let models = [
-        (tools::escrow_fixtures::MODEL, Style::Format, 120),
-        (tools::gate_fixtures::MODEL, Style::Format, 120),
-        (tools::marklog_fixtures::MODEL, Style::Format, 120),
-        (tools::grace_fixtures::MODEL, Style::Record, 60),
-        (tools::lookup_fixtures::MODEL, Style::Record, 60),
-        (tools::reclaim_fixtures::MODEL, Style::Record, 60),
-        (tools::register_fixtures::MODEL, Style::Record, 60),
-        (tools::burst_fixtures::MODEL, Style::Record, 60),
-        (tools::settle_fixtures::MODEL, Style::FormatRecord, 120),
-        (tools::watchdog_fixtures::MODEL, Style::Record, 60),
+        (tools::escrow_fixtures::MODEL, Style::Format, Some(120)),
+        (tools::gate_fixtures::MODEL, Style::Format, Some(120)),
+        (tools::marklog_fixtures::MODEL, Style::Format, Some(120)),
+        (tools::grace_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::lookup_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::reclaim_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::register_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::burst_fixtures::MODEL, Style::Record, Some(60)),
+        (
+            tools::settle_fixtures::MODEL,
+            Style::FormatRecord,
+            Some(120),
+        ),
+        (tools::watchdog_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::binder_fixtures::MODEL, Style::Recipe, None),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
-        assert_eq!(model.limit, Duration::from_secs(seconds), "{}", model.tool);
+        assert_eq!(
+            model.limit,
+            seconds.map(Duration::from_secs),
+            "{}",
+            model.tool
+        );
     }
 }
 
 #[test]
 fn a_child_exit_status_reaches_the_caller() {
     let args: Vec<OsString> = ["-c", "exit 3"].map(OsString::from).to_vec();
-    let limit = Duration::from_secs(120);
+    let limit = Some(Duration::from_secs(120));
     let outcome = run(
         OsStr::new("sh"),
         &args,
@@ -137,7 +147,7 @@ fn a_child_exit_status_reaches_the_caller() {
 fn a_writer_at_the_limit_exits_with_the_trace_named_and_writes_no_later_trace() {
     for model in models() {
         let model = Model {
-            limit: Duration::from_secs(2),
+            limit: Some(Duration::from_secs(2)),
             ..model
         };
         let style = model.style;
@@ -206,13 +216,14 @@ fn a_step_count_of_usize_max_fails_the_state_count_check() {
     );
 }
 
-/// The models of one writer of each style: `gate` with `Style::Format`, `grace` with `Style::Record` and
-/// `settle` with `Style::FormatRecord`.
-fn models() -> [Model; 3] {
+/// The models of one writer of each style: `gate` with `Style::Format`, `grace` with `Style::Record`,
+/// `settle` with `Style::FormatRecord` and `binder` with `Style::Recipe`.
+fn models() -> [Model; 4] {
     [
         tools::gate_fixtures::MODEL,
         tools::grace_fixtures::MODEL,
         tools::settle_fixtures::MODEL,
+        tools::binder_fixtures::MODEL,
     ]
 }
 
@@ -557,11 +568,9 @@ fn the_rewritten_trace_keeps_the_raw_files_permission_bits() {
                 })
                 .collect();
             entries.sort();
-            assert_eq!(
-                entries,
-                ["case.qnt".to_owned(), format!("{}.qnt", model.name)],
-                "{what}"
-            );
+            let mut expected = ["case.qnt".to_owned(), format!("{}.qnt", model.name)];
+            expected.sort();
+            assert_eq!(entries, expected, "{what}");
         }
     }
 }

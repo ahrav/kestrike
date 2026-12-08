@@ -982,8 +982,9 @@ fn generated_traces_replay() {
     let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o700);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = status_quiet(
-        std::process::Command::new("python3")
-            .arg(root.join("quint/binder_check.py"))
+        std::process::Command::new("bash")
+            .arg(root.join("scripts/tool.sh"))
+            .arg("binder_fixtures")
             .args(["--quint", "quint"])
             .arg("--output")
             .arg(&out),

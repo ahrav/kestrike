@@ -19,7 +19,7 @@ pub(crate) const MODEL: Model = Model {
     about: "Builder-escrow model traces for the replay against `Storage`: the directed recipes and seeded runs of `step`.",
     name: "escrow",
     style: Style::Format,
-    limit: Duration::from_secs(120),
+    limit: Some(Duration::from_secs(120)),
 };
 
 pub const STEPS: usize = 12;

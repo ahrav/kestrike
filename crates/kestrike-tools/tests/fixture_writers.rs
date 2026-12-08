@@ -23,7 +23,9 @@ struct Writer {
     model: &'static str,
     fixtures: &'static str,
     directed: (&'static str, &'static str),
-    seeded: (&'static str, &'static str),
+    seeded: Option<(&'static str, &'static str)>,
+    /// The seed of every trace of a writer whose record holds none.
+    seed: Option<&'static str>,
     count: usize,
     /// The directed traces in the order the writer runs them, then each seeded trace whose place the
     /// writer sets apart from its seed. The byte test orders the other seeded traces by seed. Every writer
@@ -32,8 +34,9 @@ struct Writer {
     recipes: &'static [&'static str],
 }
 
-/// Each `case.qnt` text is the case module of one directed and one seeded trace of the model.
-const WRITERS: [Writer; 10] = [
+/// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
+/// of the model.
+const WRITERS: [Writer; 11] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -57,10 +60,11 @@ const WRITERS: [Writer; 10] = [
              promise(1, 3) },\n    all { Set(6).contains(turn), place(1) },\n    all { Set(8).contains(turn), \
              promise(2, 2) },\n    all { Set(9, 10).contains(turn), place(2) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_e56",
             "module escrowCase {\n  import escrow(BOUND = 12, VOLUME = 315).* from \"./escrow\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "gate_fixtures",
@@ -94,10 +98,11 @@ const WRITERS: [Writer; 10] = [
              2, 4, 6).contains(turn), tick(\"none\") },\n    all { Set(1).contains(turn), register(true) },\n    all { \
              Set(3).contains(turn), acquire(true) },\n    all { Set(5).contains(turn), report(\"sole\") },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_1221",
             "module gateCase {\n  import gate(BOUND = 12).* from \"./gate\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "marklog_fixtures",
@@ -121,10 +126,11 @@ const WRITERS: [Writer; 10] = [
              turn == 5, crash(Set(1, 2), Set(2)) },\n    all { turn == 6, read(Set(1, 2)) },\n    all { turn == 7, \
              read(Set(1, 2, 3)) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_6b01",
             "module marklogCase {\n  import marklog(BOUND = 14).* from \"./marklog\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "grace_fixtures",
@@ -150,10 +156,11 @@ const WRITERS: [Writer; 10] = [
              13).contains(turn), complete },\n    all { Set(8, 14).contains(turn), release },\n    all { \
              Set(9).contains(turn), unpin(0) },\n    all { Set(15).contains(turn), reuse },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module graceCase {\n  import grace(BOUND = 16).* from \"./grace\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "lookup_fixtures",
@@ -176,10 +183,11 @@ const WRITERS: [Writer; 10] = [
              Set(7).contains(turn), remove(1) },\n    all { Set(10).contains(turn), drop(2) },\n    all { \
              Set(12).contains(turn), lookup(0) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module lookupCase {\n  import lookup(BOUND = 16).* from \"./lookup\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "reclaim_fixtures",
@@ -201,10 +209,11 @@ const WRITERS: [Writer; 10] = [
              3, 8, 9).contains(turn), certify },\n    all { Set(4, 10).contains(turn), service },\n    all { Set(5, \
              11).contains(turn), republish },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module reclaimCase {\n  import reclaim(BOUND = 18).* from \"./reclaim\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "register_fixtures",
@@ -226,10 +235,11 @@ const WRITERS: [Writer; 10] = [
              all { Set(4).contains(turn), leak(0) },\n    all { Set(5).contains(turn), forget(0) },\n    all { \
              Set(6).contains(turn), close },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module registerCase {\n  import register(BOUND = 14).* from \"./register\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "burst_fixtures",
@@ -258,10 +268,11 @@ const WRITERS: [Writer; 10] = [
              reclaim(true, true, \"ok\", true) },\n    all { Set(4, 6).contains(turn), complete \
              },\n    all { Set(5).contains(turn), close(true) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module burstCase {\n  import burst(BOUND = 10).* from \"./burst\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "settle_fixtures",
@@ -287,10 +298,11 @@ const WRITERS: [Writer; 10] = [
              turn == 4, admit(3, 1) },\n    all { turn == 5, settle(2, true) },\n    all { turn == \
              6, end },\n    all { turn == 7, release(1) },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_ddba11",
             "module settleCase {\n  import settle(BOUND = 24).* from \"./settle\"\n}\n",
-        ),
+        )),
+        seed: None,
     },
     Writer {
         tool: "watchdog_fixtures",
@@ -312,10 +324,31 @@ const WRITERS: [Writer; 10] = [
              { Set(3).contains(turn), pass(3) },\n    all { Set(7, 9).contains(turn), wake(3) \
              },\n  }\n}\n",
         ),
-        seeded: (
+        seeded: Some((
             "step_c",
             "module watchdogCase {\n  import watchdog(BOUND = 10).* from \"./watchdog\"\n}\n",
+        )),
+        seed: None,
+    },
+    Writer {
+        tool: "binder_fixtures",
+        style: Style::Recipe,
+        count: 2,
+        recipes: &["campaign", "lock_gap_prefix"],
+        model: "binder",
+        fixtures: "crates/kestrike/src/bind/replay_fixtures",
+        directed: (
+            "lock_gap_prefix",
+            "module binderCase {\n  import binder(LOCK_GAP = false, COOPERATING = Set((0, 1), (1, 0))).* from \
+             \"./binder\"\n  action recipe = all {\n    turn' = turn + 1,\n    any {\n      all { \
+             Set(0).contains(turn), bindOwner(0, Set(0)) },\n      all { Set(1).contains(turn), bindPreflight(0, \
+             true) },\n      all { Set(2).contains(turn), bindDeviceLock(0, 0) },\n      all { \
+             Set(3).contains(turn), consultRecords(0) },\n      all { Set(4).contains(turn), bindOwner(1, Set(0)) \
+             },\n      all { Set(5).contains(turn), bindPreflight(1, true) },\n      all { \
+             Set(6).contains(turn), bindDeviceLock(1, 0) },\n    }\n  }\n}\n",
         ),
+        seeded: None,
+        seed: Some("0x915"),
     },
 ];
 
@@ -453,9 +486,10 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
         object(trace.data.get("#meta"), "#meta").get(writer.model),
         "the writer's record",
     );
-    let steps = match record.get("steps") {
-        Some(Value::Integer(steps)) => steps.to_string(),
-        _ => panic!("the record holds an integer steps"),
+    let steps = match (record.get("steps"), record.get("recipe")) {
+        (Some(Value::Integer(steps)), _) => steps.to_string(),
+        (None, Some(Value::Array(recipe))) => recipe.len().to_string(),
+        _ => panic!("the record holds an integer steps or a recipe"),
     };
     let mut call = vec!["run", "case.qnt", "--main"]
         .into_iter()
@@ -465,7 +499,9 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
     let directed = matches!(record.get("recipe"), Some(Value::Array(recipe)) if !recipe.is_empty());
     match (directed, writer.style) {
         (true, _) => call.extend(["--step".to_owned(), "recipe".to_owned()]),
-        (false, Style::Record) => call.extend(["--step".to_owned(), "step".to_owned()]),
+        (false, Style::Record | Style::Recipe) => {
+            call.extend(["--step".to_owned(), "step".to_owned()]);
+        }
         (false, Style::Format | Style::FormatRecord) => {}
     }
     for arg in [
@@ -478,10 +514,16 @@ fn expected_call(writer: &Writer, trace: &Committed) -> String {
     ] {
         call.push(arg.to_owned());
     }
-    call.push(text(record.get("seed"), "seed").to_owned());
+    let seed = writer
+        .seed
+        .unwrap_or_else(|| text(record.get("seed"), "seed"));
+    call.push(seed.to_owned());
     call.extend(["--max-samples", "1", "--max-steps"].map(str::to_owned));
     call.push(steps);
-    call.extend(["--n-traces", "1", "--out-itf"].map(str::to_owned));
+    if writer.style != Style::Recipe {
+        call.extend(["--n-traces", "1"].map(str::to_owned));
+    }
+    call.push("--out-itf".to_owned());
     call.push(format!("../{}.itf.json", trace.name));
     call.iter().map(|arg| format!("{arg}\0")).collect()
 }
@@ -631,7 +673,7 @@ fn each_committed_trace_is_written_byte_for_byte() {
                 trace.name
             );
         }
-        for (name, expected) in [writer.directed, writer.seeded] {
+        for (name, expected) in [Some(writer.directed), writer.seeded].into_iter().flatten() {
             let case =
                 fs::read_to_string(output.join(name).join("case.qnt")).expect("case.qnt reads");
             assert_eq!(case, expected, "{}: case.qnt of {name}", writer.tool);
@@ -688,7 +730,7 @@ fn each_committed_trace_is_written_byte_for_byte() {
         );
         let printed: String = match writer.style {
             Style::Format | Style::FormatRecord => String::new(),
-            Style::Record => order
+            Style::Record | Style::Recipe => order
                 .iter()
                 .map(|name| format!("stand-in: writing {name}\n"))
                 .collect(),
@@ -775,7 +817,7 @@ fn a_reply_without_meta_is_accepted_by_record_writers_and_refused_by_writers_tha
                     )
                 );
             }
-            Style::Record => {
+            Style::Record | Style::Recipe => {
                 assert_eq!(
                     result.status.code(),
                     Some(0),
@@ -933,7 +975,7 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         );
         let printed = match writer.style {
             Style::Format | Style::FormatRecord => "",
-            Style::Record => "quint: on standard output\n",
+            Style::Record | Style::Recipe => "quint: on standard output\n",
         };
         assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);
         assert!(!output.join(format!("{first}.itf.json")).exists());
@@ -956,7 +998,9 @@ fn a_quint_that_exits_1_ends_the_run_with_exit_1() {
         );
         let printed = match writer.style {
             Style::Format | Style::FormatRecord => String::new(),
-            Style::Record => format!("stand-in: writing {first}\nquint: on standard output\n"),
+            Style::Record | Style::Recipe => {
+                format!("stand-in: writing {first}\nquint: on standard output\n")
+            }
         };
         assert_eq!(result.stdout, printed.as_bytes(), "{}", writer.tool);
         assert_eq!(

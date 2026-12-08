@@ -4,6 +4,7 @@
 //! The recorded names identify the runner by its blob. A change confined to a family module can leave
 //! its recording stale until registration brings that family's generated names into the comparison.
 
+mod binder;
 mod case;
 mod dispatch;
 pub mod forms;
@@ -25,6 +26,7 @@ mod recorded_tests;
 #[cfg(test)]
 mod session_tests;
 
+pub(crate) use binder::{fixture_recipes as binder_recipes, trace_case as binder_trace_case};
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};

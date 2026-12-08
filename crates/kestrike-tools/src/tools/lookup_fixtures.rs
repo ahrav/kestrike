@@ -18,7 +18,7 @@ pub(crate) const MODEL: Model = Model {
     about: "Lookup model traces for the replay against `Storage`: the directed recipes and seeded runs of `step`.",
     name: "lookup",
     style: Style::Record,
-    limit: Duration::from_secs(60),
+    limit: Some(Duration::from_secs(60)),
 };
 
 pub const STEPS: usize = 16;

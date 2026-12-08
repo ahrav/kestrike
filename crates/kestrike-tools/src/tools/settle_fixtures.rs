@@ -19,7 +19,7 @@ pub(crate) const MODEL: Model = Model {
     about: "Settle-rule model traces for the replay against `Namespace`: the directed recipes and seeded runs of `step`.",
     name: "settle",
     style: Style::FormatRecord,
-    limit: Duration::from_secs(120),
+    limit: Some(Duration::from_secs(120)),
 };
 
 pub const STEPS: usize = 24;
