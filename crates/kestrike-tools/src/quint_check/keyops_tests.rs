@@ -1,50 +1,83 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::super::DISPATCH;
 use super::super::case_tests::{array, fields, object, text};
-use super::super::recorded_tests::{blobs, control, rows};
+use super::super::recorded_tests::{blobs, control, frozen_module_blob, rows};
 use super::*;
 use crate::paths::tests::Scratch;
+use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("keyops_recorded.json");
 
 #[test]
 fn recorded_cases_keep_all_fields_input_digests_and_argv() {
+    pinned_provenance(DOCUMENT).unwrap();
+    let path = "quint/keyops.qnt";
+    let bytes = fs::read(top().join(path)).unwrap();
+    check_pin(path, &blob_id::<sha1::Sha1>(&bytes), MODEL_BLOB).unwrap();
     control(DOCUMENT, FAMILY_NAME, 72);
-    assert!(pinned_provenance(DOCUMENT));
-    let wrong = DOCUMENT.replacen(
-        "8747df080ea10438b2836b802fe1524cc37038d0",
-        "0747df080ea10438b2836b802fe1524cc37038d0",
-        1,
-    );
-    assert!(!pinned_provenance(&wrong));
 }
 
-fn pinned_provenance(document: &str) -> bool {
+const MODEL_BLOB: &str = "357dd8fbdf12144ec37c371a614e2a9457f9c901";
+const MODULE_PATH: &str = "quint/keyops_check.py";
+const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
+
+fn top() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn check_pin(field: &str, found: &str, wanted: &str) -> Result<(), String> {
+    if found == wanted {
+        Ok(())
+    } else {
+        Err(format!("{field}: found {found:?}, expected {wanted:?}"))
+    }
+}
+
+#[test]
+fn the_recording_refuses_a_changed_runner_model_or_module_identity() {
+    for (field, pin) in [
+        ("recorded.blob", RUNNER_BLOB),
+        ("quint/keyops.qnt", MODEL_BLOB),
+        (MODULE_PATH, frozen_module_blob(MODULE_PATH).unwrap()),
+    ] {
+        let wrong = "0000000000000000000000000000000000000000";
+        let changed = DOCUMENT.replacen(pin, wrong, 1);
+        assert_ne!(changed, DOCUMENT);
+        assert_eq!(
+            pinned_provenance(&changed),
+            Err(format!("{field}: found {wrong:?}, expected {pin:?}"))
+        );
+    }
+}
+
+fn pinned_provenance(document: &str) -> Result<(), String> {
     let doc = crate::json::parse_unique(document).unwrap();
     let header = object(object(&doc).get("recorded").unwrap());
     let pins = [
         ("commit", "7592e8ab22ec6810fe3fce64e2ad1d23224842c1"),
-        ("blob", "8747df080ea10438b2836b802fe1524cc37038d0"),
+        ("blob", RUNNER_BLOB),
         ("python", "3.9.25"),
         ("command", "LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\""),
     ];
-    if !pins
-        .into_iter()
-        .all(|(field, id)| header.get(field).is_some_and(|value| text(value) == id))
-    {
-        return false;
+    for (field, wanted) in pins {
+        let found = header.get(field).map_or("<missing>", text);
+        check_pin(&format!("recorded.{field}"), found, wanted)?;
     }
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    blobs(document).unwrap().into_iter().all(|(path, id)| {
-        if path == "quint/keyops_check.py" {
-            id == RECORDED_MODULE_BLOB
-        } else {
-            let bytes = fs::read(top.join(path)).unwrap();
-            id == crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes)
-        }
-    })
+    let pairs = blobs(document)?;
+    for (path, wanted) in [
+        ("quint/keyops.qnt", MODEL_BLOB),
+        (MODULE_PATH, frozen_module_blob(MODULE_PATH).unwrap()),
+    ] {
+        let found = pairs
+            .iter()
+            .find(|(name, _)| name == path)
+            .map_or("<missing>", |(_, id)| id.as_str());
+        check_pin(path, found, wanted)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -90,6 +123,49 @@ fn input_probes_keep_grouped_recipes_settings_and_mutation_refusals() {
 }
 
 #[test]
+fn the_detect_replay_name_cannot_bind_keyops_traces() {
+    let source = top().join("quint");
+    let replay = cases(None)
+        .unwrap()
+        .into_iter()
+        .find(|case| case.fields().command == Command::Replay)
+        .unwrap();
+    assert_eq!(DISPATCH.inputs(&replay, &source).unwrap().len(), 2);
+    assert_eq!(
+        DISPATCH.replay_steps(&replay).unwrap().unwrap(),
+        [23usize, 21, 19, 15, 15, 24, 18, 8].map(Integer::from)
+    );
+    let mut fields = replay.fields().clone();
+    fields.name = DETECT_WITNESS_REPLAY.into();
+    let reserved = Case::try_from(fields.clone()).unwrap();
+    let refusal = "detect-witness-replay: the keyops replay requires committed traces";
+    assert_eq!(
+        DISPATCH.inputs(&reserved, &source).unwrap_err().to_string(),
+        refusal
+    );
+    assert_eq!(
+        DISPATCH.replay_traces(&reserved).unwrap_err().to_string(),
+        refusal
+    );
+    assert_eq!(
+        DISPATCH.replay_steps(&reserved).unwrap_err().to_string(),
+        refusal
+    );
+    let absent = Scratch::new("keyops-reserved-name");
+    assert_eq!(
+        DISPATCH
+            .inputs(&reserved, &absent.0)
+            .unwrap_err()
+            .to_string(),
+        refusal
+    );
+    fields.command = Command::Tlc;
+    fields.invariant = Some("safety".into());
+    let check = Case::try_from(fields).unwrap();
+    assert_eq!(DISPATCH.inputs(&check, &source).unwrap().len(), 2);
+}
+
+#[test]
 fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
     let case = cases(None)
         .unwrap()
@@ -116,7 +192,15 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
         assert_eq!(got.metadata(), object(meta));
     }
 
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tree = top();
+    let fixtures = Scratch::new("keyops-read-only-traces");
+    let original = tree.join(declared.directory());
+    for trace in declared.traces() {
+        let leaf = format!("{}.itf.json", trace.name());
+        let candidate = fixtures.0.join(&leaf);
+        fs::copy(original.join(leaf), &candidate).unwrap();
+        fs::set_permissions(candidate, fs::Permissions::from_mode(0o444)).unwrap();
+    }
     let probes = rows(DOCUMENT, "trace_probes").unwrap();
     assert!(
         probes
@@ -135,11 +219,9 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
         fs::copy(tree.join("quint").join(MODEL), source.join(MODEL)).unwrap();
         for trace in declared.traces() {
             let leaf = format!("{}.itf.json", trace.name());
-            fs::copy(
-                tree.join(declared.directory()).join(&leaf),
-                directory.join(&leaf),
-            )
-            .unwrap();
+            let candidate = directory.join(&leaf);
+            fs::copy(fixtures.0.join(leaf), &candidate).unwrap();
+            fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
         }
         damage(&directory, defect);
         let result = DISPATCH.inputs(&case, &source);
@@ -162,29 +244,37 @@ fn damage(directory: &Path, defect: &str) {
             let Value::Object(ref mut body) = trace else {
                 panic!("expected trace object")
             };
-            if defect == "short" {
-                let Some(Value::Array(states)) = body.get_mut("states") else {
-                    panic!("expected states array")
-                };
-                states.pop().unwrap();
-            } else {
-                let Some(Value::Object(meta)) = body.get_mut("#meta") else {
-                    panic!("expected metadata object")
-                };
-                let Some(Value::Object(keyops)) = meta.get_mut(FAMILY_NAME) else {
-                    panic!("expected keyops record")
-                };
-                if defect == "digest" {
-                    keyops.insert("model_sha256", Value::String("0".repeat(64).into()));
-                } else {
-                    let Some(Value::Array(recipe)) = keyops.get_mut("recipe") else {
+            match defect {
+                "short" => {
+                    let Some(Value::Array(states)) = body.get_mut("states") else {
+                        panic!("expected states array")
+                    };
+                    states.pop().unwrap();
+                }
+                "digest" => {
+                    keyops_metadata(body)
+                        .insert("model_sha256", Value::String("0".repeat(64).into()));
+                }
+                "recipe" => {
+                    let Some(Value::Array(recipe)) = keyops_metadata(body).get_mut("recipe") else {
                         panic!("expected recipe array")
                     };
                     recipe[0] = Value::String("tick".into());
                 }
+                _ => unreachable!(),
             }
             fs::write(first, crate::json::dump(&trace)).unwrap();
         }
         _ => panic!("unknown defect {defect}"),
     }
+}
+
+fn keyops_metadata(body: &mut Object) -> &mut Object {
+    let Some(Value::Object(meta)) = body.get_mut("#meta") else {
+        panic!("expected metadata object")
+    };
+    let Some(Value::Object(keyops)) = meta.get_mut(FAMILY_NAME) else {
+        panic!("expected keyops record")
+    };
+    keyops
 }

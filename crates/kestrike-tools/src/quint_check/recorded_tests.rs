@@ -295,37 +295,70 @@ fn tree() -> std::path::PathBuf {
     top().join("quint")
 }
 
+const FROZEN_MODULES: &[(&str, &str)] = &[(
+    "quint/keyops_check.py",
+    "af881482c7dc6110d238c06469f39a79ceaf4c50",
+)];
+
+pub(super) fn frozen_module_blob(path: &str) -> Option<&'static str> {
+    FROZEN_MODULES
+        .iter()
+        .find_map(|&(name, id)| (name == path).then_some(id))
+}
+
 fn source_blob(top: &Path, path: &str) -> Result<String, String> {
     match fs::read(top.join(path)) {
         Ok(bytes) => Ok(blob_id::<sha1::Sha1>(&bytes)),
-        Err(error)
-            if path == "quint/keyops_check.py" && error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            Ok(super::keyops::RECORDED_MODULE_BLOB.into())
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::NotFound
+                && let Some(id) = frozen_module_blob(path)
+            {
+                return Ok(id.into());
+            }
+            Err(format!("{path}: {error}"))
         }
-        Err(error) => Err(format!("{path}: {error}")),
     }
 }
 
 #[test]
 fn keyops_checks_the_frozen_module_identity_after_the_script_leaves() {
-    let top = Scratch::new("keyops-frozen-module");
+    let model = fs::read(top().join("quint/keyops.qnt")).unwrap();
+    let scratch = Scratch::new("keyops-frozen-module");
     let path = "quint/keyops_check.py";
+    fs::create_dir(scratch.0.join("quint")).unwrap();
+    fs::write(scratch.0.join("quint/keyops.qnt"), &model).unwrap();
+    let document = include_str!("keyops_recorded.json");
+    let pairs = blobs(document).unwrap();
+    let model_id = pairs
+        .iter()
+        .find(|(path, _)| path == "quint/keyops.qnt")
+        .unwrap();
+    let matched = blob_id::<sha1::Sha1>(&model) == model_id.1;
+    assert!(!scratch.0.join(path).exists());
+    assert_eq!(model_matches(&pairs, "keyops", &scratch.0), Ok(matched));
+
+    let wanted = frozen_module_blob(path).unwrap();
+    let wrong = "0000000000000000000000000000000000000000";
+    let changed = blobs(&document.replacen(wanted, wrong, 1)).unwrap();
     assert_eq!(
-        source_blob(&top.0, path).unwrap(),
-        super::keyops::RECORDED_MODULE_BLOB
+        model_matches(&changed, "keyops", &scratch.0),
+        Err(format!("{path} is blob {wanted}, recorded {wrong}"))
     );
-    fs::create_dir(top.0.join("quint")).unwrap();
-    fs::write(top.0.join(path), b"changed source").unwrap();
-    assert_ne!(
-        source_blob(&top.0, path).unwrap(),
-        super::keyops::RECORDED_MODULE_BLOB
+    let bytes = b"changed source";
+    fs::write(scratch.0.join(path), bytes).unwrap();
+    assert_eq!(
+        model_matches(&pairs, "keyops", &scratch.0),
+        Err(format!(
+            "{path} is blob {}, recorded {wanted}",
+            blob_id::<sha1::Sha1>(bytes)
+        ))
     );
 }
 
 /// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs.
 /// Before reading either blob, `model_matches` checks that `pairs` names exactly
-/// `quint/<name>.qnt` and `quint/<name>_check.py`.
+/// `quint/<name>.qnt` and `quint/<name>_check.py`. A missing module in `FROZEN_MODULES`
+/// uses its pinned ID for the comparison; a readable module uses the ID of its bytes.
 fn model_matches(pairs: &[(String, String)], name: &str, top: &Path) -> Result<bool, String> {
     let model_path = format!("quint/{name}.qnt");
     let module_path = format!("quint/{name}_check.py");

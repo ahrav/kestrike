@@ -1,7 +1,7 @@
 //! Key-operation cases check the free scheduler and directed recipes. Each replay trace
 //! declaration records the action sequence of its corresponding directed case.
 
-use super::dispatch::Module;
+use super::dispatch::{DETECT_WITNESS_REPLAY, Module};
 use super::{Case, CaseFields, Command, Declaration, Family, Refusal, Trace, Traces, forms};
 use crate::fixtures::case::grouped;
 use crate::json::{Integer, Object, Value};
@@ -12,8 +12,6 @@ mod tests;
 
 const FAMILY_NAME: &str = "keyops";
 const MODEL: &str = "keyops.qnt";
-#[cfg(test)]
-pub(super) const RECORDED_MODULE_BLOB: &str = "af881482c7dc6110d238c06469f39a79ceaf4c50";
 const CONSTANTS: [(&str, &str); 2] = [("BOUND", "16"), ("UNITS", "3")];
 const TWO: &[(&str, &str)] = &[("UNITS", "2")];
 const SHORT: &[(&str, &str)] = &[("BOUND", "12")];
@@ -63,21 +61,26 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         cases.push(forms::settled(Case::try_from(reached)?, TWO)?);
     }
     for &(name, invariant, recipe, mutation) in MUTANTS {
-        let steps = recipe.len() + 1;
+        let states = recipe.len() + 1;
         let case = forms::mutant(
             FAMILY_NAME,
             format!("keyops-mutant-{name}"),
             invariant,
             &[recipe],
             mutation,
-            Some(Integer::from(steps)),
+            Some(Integer::from(states)),
         )?;
         cases.push(forms::settled(case, TWO)?);
     }
     Ok(cases)
 }
 
-fn declaration(_: &Case) -> Result<Declaration, Refusal> {
+fn declaration(case: &Case) -> Result<Declaration, Refusal> {
+    if case.fields().name == DETECT_WITNESS_REPLAY {
+        return Err(Refusal(format!(
+            "{DETECT_WITNESS_REPLAY}: the {FAMILY_NAME} replay requires committed traces"
+        )));
+    }
     let traces = RUNS
         .iter()
         .map(|&((name, recipe), _)| {
@@ -159,21 +162,27 @@ const WITNESSES: &[&str] = &[
     "witnessCleanReserve",
 ];
 
+macro_rules! published {
+    ($($action:literal),* $(,)?) => {
+        &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)" $(, $action)*]
+    };
+}
+
 #[rustfmt::skip]
 const RUNS: &[forms::Run] = &[
     (("expiry", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 1)", "lookup", "lookup", "release(0)", "expire", "tick", "lookup", "expire", "release(0)", "expire", "service", "certify", "service", "begin", "reserve(2)", "receive(2)", "writeDone(0, true)", "publish(2, 2)", "lookup"]),
         r#"witnessReused and ev.res == "Hit" and ev.label == 2 and st.ended == Set(1)"#),
-    (("replace", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "begin", "reserve(2)", "receive(2)", "evict", "writeDone(1, true)", "publish(2, 2)", "lookup", "certify", "service", "serviceFills", "begin", "reserve(3)", "release(0)", "service", "release(1)", "release(1)"]),
+    (("replace", published!["begin", "reserve(2)", "receive(2)", "evict", "writeDone(1, true)", "publish(2, 2)", "lookup", "certify", "service", "serviceFills", "begin", "reserve(3)", "release(0)", "service", "release(1)", "release(1)"]),
         r#"ev.res == "Released" and st.ledger == { free: 1, reserved: 0, resident: 1, retired: 0 } and st.ended == Set(1) and st.pubs.size() == 2"#),
-    (("revoke", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "release(0)", "begin", "begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "invalidate", "lookup", "begin", "serviceFills", "begin", "publish(2, 2)", "certify", "service"]),
+    (("revoke", published!["release(0)", "begin", "begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "invalidate", "lookup", "begin", "serviceFills", "begin", "publish(2, 2)", "certify", "service"]),
         r#"ev.res == "Returned" and st.ledger.free == 2 and st.voided == Set(2) and st.pubs.size() == 1"#),
     (("refuse", &["begin", "reserve(1)", "invalidate", "receive(1)", "abort(1)", "lookup", "begin", "reserve(2)", "receive(2)", "writeDone(0, false)", "publish(2, 2)", "begin", "service", "serviceFills", "begin"]),
         r#"ev.res == "Granted" and st.ledger.free == 2 and st.voided == Set(1) and st.pubs.size() == 0"#),
     (("abandon", &["begin", "reserve(1)", "receive(1)", "abort(1)", "service", "begin", "serviceFills", "begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "publish(2, 2)", "writeDone(0, true)", "service", "lookup"]),
         r#"ev.res == "Hit" and st.ledger == { free: 1, reserved: 0, resident: 1, retired: 0 }"#),
-    (("evict", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "evict", "release(0)", "begin", "evict", "reserve(2)", "receive(2)", "writeDone(1, true)", "tick", "publish(2, 1)", "lookup", "release(0)", "evict", "lookup", "certify", "service", "serviceFills", "begin", "close", "reserve(3)"]),
+    (("evict", published!["evict", "release(0)", "begin", "evict", "reserve(2)", "receive(2)", "writeDone(1, true)", "tick", "publish(2, 1)", "lookup", "release(0)", "evict", "lookup", "certify", "service", "serviceFills", "begin", "close", "reserve(3)"]),
         r#"ev.res == "Closed" and st.ledger.free == 2 and st.ended == Set(1) and st.pubs.size() == 1"#),
-    (("close", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "lookup", "begin", "reserve(2)", "close", "receive(2)", "begin", "lookup", "invalidate", "publish(2, 2)", "closeService", "release(0)", "release(0)", "closeService"]),
+    (("close", published!["lookup", "begin", "reserve(2)", "close", "receive(2)", "begin", "lookup", "invalidate", "publish(2, 2)", "closeService", "release(0)", "release(0)", "closeService"]),
         "witnessDrained"),
     (("shut", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "lookup", "close", "publish(1, 2)", "closeService"]),
         r#"ev.res == "Returned" and st.ledger.free == 2 and st.pubs.size() == 0 and st.fills.size() == 0"#),
@@ -188,7 +197,7 @@ type Mutant = (
 
 #[rustfmt::skip]
 const MUTANTS: &[Mutant] = &[
-    ("invalidate-keeps-mapping", "HitIsLive", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "invalidate", "release(0)", "lookup"],
+    ("invalidate-keeps-mapping", "HitIsLive", published!["invalidate", "release(0)", "lookup"],
         ("val unmapped = found.fold(st, (acc, i) => unmap(acc, i))",
          "val unmapped = { ...st, ended: st.ended.union(found.map(i => st.slots.get(i).label)) }")),
     ("lookup-serves-at-deadline", "NoServeAtDeadline", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 1)", "release(0)", "tick", "lookup"],
@@ -209,13 +218,13 @@ const MUTANTS: &[Mutant] = &[
     ("publish-ignores-revocation", "RevokedNeverPublishes", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "invalidate", "publish(1, 2)"],
         ("else if (f.revoked) \"Superseded\"\n              else if (st.clock >= d)",
          "else if (st.clock >= d)")),
-    ("service-ignores-count", "ReuseAtZero", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "invalidate", "certify", "service"],
+    ("service-ignores-count", "ReuseAtZero", published!["invalidate", "certify", "service"],
         ("else if (refs(unanchored, slot) == 0) returned(unanchored, slot) else unanchored",
          "else returned(unanchored, slot)")),
-    ("service-skips-grace", "ReuseAtZero", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "release(0)", "invalidate", "service"],
+    ("service-skips-grace", "ReuseAtZero", published!["release(0)", "invalidate", "service"],
         ("val anchored = old.anchor and not(old.cert)",
          "val anchored = false")),
-    ("replace-frees-incumbent", "EvictNoReuse", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "publish(2, 2)"],
+    ("replace-frees-incumbent", "EvictNoReuse", published!["begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "publish(2, 2)"],
         ("val displaced = incumbents.fold(gone, (acc, i) => unmap(acc, i))",
          "val displaced = incumbents.fold(gone, (acc, i) => returned(unmap(acc, i), i))")),
     ("abort-cancels-written", "EvictNoReuse", &["begin", "reserve(1)", "receive(1)", "abort(1)"],
@@ -227,10 +236,10 @@ const MUTANTS: &[Mutant] = &[
     ("refused-receive-submits", "RejectOwnsNothing", &["begin", "reserve(1)", "invalidate", "receive(1)"],
         (r#"        if (res == "Submitted") { ...st, slots: st.slots.set(f.slot,"#,
          r#"        if (res != "Closed") { ...st, slots: st.slots.set(f.slot,"#)),
-    ("refused-publish-displaces", "RefusalKeepsIncumbent", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "release(0)", "begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "tick", "publish(2, 1)"],
+    ("refused-publish-displaces", "RefusalKeepsIncumbent", published!["release(0)", "begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "tick", "publish(2, 1)"],
         (r#"val disposed = if (slot.write == "none") returned(gone, f.slot) else retire(gone, f.slot)"#,
          r#"val disposed = if (slot.write == "none") returned(gone, f.slot) else retire(displaced, f.slot)"#)),
-    ("publish-keeps-incumbent", "OneMapping", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "publish(2, 2)"],
+    ("publish-keeps-incumbent", "OneMapping", published!["begin", "reserve(2)", "receive(2)", "writeDone(1, true)", "publish(2, 2)"],
         ("val displaced = incumbents.fold(gone, (acc, i) => unmap(acc, i))",
          "val displaced = gone")),
     ("begin-ignores-current", "OneAttempt", &["begin", "begin"],
@@ -239,16 +248,16 @@ const MUTANTS: &[Mutant] = &[
     ("return-skips-ledger", "UnitsConserved", &["begin", "reserve(1)", "abort(1)"],
         (r#"ledger: move(s.ledger, term(old.state), "free") }"#,
          "ledger: s.ledger }")),
-    ("expire-ignores-deadline", "RemovalLegal", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "release(0)", "expire"],
+    ("expire-ignores-deadline", "RemovalLegal", published!["release(0)", "expire"],
         ("val due = resident(st).filter(x => refs(st, x) == 1 and st.clock >= st.slots.get(x).deadline)",
          "val due = resident(st).filter(x => refs(st, x) == 1)")),
     ("expire-removes-leased", "RemovalLegal", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 1)", "tick", "expire"],
         ("val due = resident(st).filter(x => refs(st, x) == 1 and st.clock >= st.slots.get(x).deadline)",
          "val due = resident(st).filter(x => st.clock >= st.slots.get(x).deadline)")),
-    ("evict-ignores-attempt", "RemovalLegal", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "release(0)", "begin", "evict"],
+    ("evict-ignores-attempt", "RemovalLegal", published!["release(0)", "begin", "evict"],
         (r#"else if (replacing) "Replacing""#,
          r#"else if (false) "Replacing""#)),
-    ("lookup-ignores-close", "ClosedAdmitsNothing", &["begin", "reserve(1)", "receive(1)", "writeDone(0, true)", "publish(1, 2)", "release(0)", "close", "lookup"],
+    ("lookup-ignores-close", "ClosedAdmitsNothing", published!["release(0)", "close", "lookup"],
         (r#"val res = if (st.closed) "Closed" else if (found.size() == 0) "Missing""#,
          r#"val res = if (false) "Closed" else if (found.size() == 0) "Missing""#)),
 ];
