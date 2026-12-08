@@ -49,12 +49,12 @@ static FORM: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"\A(?:(ld|st)(?:a|l)?x?(r|ur|p|np)(s?)([bhw]?))\z"));
 static EXCLUSIVE_STORE: LazyLock<Regex> = LazyLock::new(|| compiled(r"\Ast[al]?x[rp][bhw]?\z"));
 
-fn lowered(operand: &Text) -> String {
-    utf8(&operand.strip()).to_lowercase()
+fn lowered(operand: &Text) -> Result<String, End> {
+    Ok(utf8(&operand.strip())?.to_lowercase())
 }
 
 fn always(ops: &[Text]) -> Result<bool, End> {
-    Ok(matches!(lowered(op(ops, -1)?).as_str(), "al" | "nv"))
+    Ok(matches!(lowered(op(ops, -1)?)?.as_str(), "al" | "nv"))
 }
 
 fn joined(rows: &[Vec<Dependency>]) -> Dependency {
@@ -387,7 +387,7 @@ fn computed(
         return machine.write(destination, &values);
     }
     if base == "ext" {
-        let half = if utf8(destination).to_lowercase().ends_with(".8b") {
+        let half = if utf8(destination)?.to_lowercase().ends_with(".8b") {
             8
         } else {
             16
@@ -526,7 +526,7 @@ fn memory_access(machine: &mut Machine, base: &str, ops: &[Text]) -> Result<(), 
         .iter()
         .position(|&b| b == b'[')
         .expect("a memory operand holds a bracket");
-    let inside = &utf8(operand)[open + 1..];
+    let inside = &utf8(operand)?[open + 1..];
     let first = inside.split(',').next().unwrap_or_default();
     let target = machine.reg(&Text::from(first.trim_end_matches([']', '!'])))?;
     if let Some((name, moved)) = writeback {
