@@ -21,9 +21,9 @@
 //!    listings as it filters the run, and the judge refuses that run too: each target's summary counts the
 //!    tests a filter left out, and the judge takes no count but 0. A listing that ends nonzero is printed
 //!    on standard error.
-//! 4. `python3 scripts/select-tests.py run --cfg ordinary --arch ARCH` over the three files and the
-//!    suite's status, ARCH being what `uname -m` prints. The judge's report goes to standard output as one
-//!    line behind the suite's text, and its own lines go to standard error.
+//! 4. The selector's `run --cfg ordinary --arch ARCH`, judged in this process, over the three files and
+//!    the suite's status, ARCH being what `uname -m` prints. The judge's report goes to standard output as
+//!    one line behind the suite's text, and its own lines go to standard error.
 //!
 //! Behind the judge's lines the tool writes one line on standard error that names the four statuses and
 //! the status they give, `exit N`. A status is a command's exit status, or 128 plus the number of the
@@ -366,22 +366,29 @@ mod linux {
         }
         let arch = architecture()?;
         {
-            let mut judge = Command::new("python3");
-            judge
-                .arg(top.join("scripts/select-tests.py"))
-                .args(["run", "--cfg", "ordinary", "--arch"])
-                .arg(&arch)
-                .arg("--list")
-                .arg(&listing)
-                .arg("--ignored")
-                .arg(&ignored)
-                .arg("--output")
-                .arg(&output)
-                .arg("--exit")
-                .arg(statuses[0].to_string())
-                .stdout(Stdio::from(made(&report)?))
-                .stderr(Stdio::from(made(&lines)?));
-            statuses.push(ended(&mut judge, || Ok(()))?);
+            let words: Vec<OsString> = [
+                "run".into(),
+                "--cfg".into(),
+                "ordinary".into(),
+                "--arch".into(),
+                arch.into(),
+                "--list".into(),
+                listing.clone().into_os_string(),
+                "--ignored".into(),
+                ignored.clone().into_os_string(),
+                "--output".into(),
+                output.clone().into_os_string(),
+                "--exit".into(),
+                statuses[0].to_string().into(),
+            ]
+            .into();
+            let (mut judged, mut said) = (made(&report)?, made(&lines)?);
+            statuses.push(i32::from(crate::selector::serve(
+                top,
+                &words,
+                &mut judged,
+                &mut said,
+            )));
         }
         for (path, sink) in [(&report, OUT), (&lines, ERR)] {
             copy(&mut opened(path)?, sink)?;

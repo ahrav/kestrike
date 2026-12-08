@@ -439,10 +439,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     fx.clear();
     let run = fx.push(&[(&added, &older)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
     assert_eq!(naming(&["crates/t.rs"]), [listing(&older, "crates/t.rs")]);
     fx.clear();
     let run = fx.push(&[(ZERO, &head)]);
@@ -467,7 +464,6 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let every = [
-        "test-select-tests.py",
         "verify-receipts.py admit",
         "judge-verus.py reconcile",
         "test_judges.py",
@@ -702,7 +698,7 @@ fn a_rust_file_the_batch_read_misses_is_read_again_and_its_ignore_selects_the_ch
     let fx = Fixture::new();
     let tip = fx.commit(&[("crates/plain.rs", IGNORED)]);
     let equal = fx.commit(&[("crates/plain.rs", &format!("{IGNORED}fn u() {{}}\n"))]);
-    let selection = ["test-select-tests.py", "verify-receipts.py admit"];
+    let selection = ["verify-receipts.py admit"];
     for (tip, base, ran) in [
         (&tip, &fx.base, &selection[..]),
         (&equal, &tip, &selection[..0]),
@@ -753,7 +749,7 @@ fn an_admission_script_shorter_than_its_declared_size_ends_the_push() {
     let fx = Fixture::new();
     let script = taught();
     let taught = fx.commit(&[(SCRIPT, &script)]);
-    let head = fx.commit(&[("scripts/test-inventory.json", "[]")]);
+    let head = fx.commit(&[("scripts/test-registry.json", "[]")]);
     let run = fx.push(&[(&head, &taught)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), admitted(&fx.base));

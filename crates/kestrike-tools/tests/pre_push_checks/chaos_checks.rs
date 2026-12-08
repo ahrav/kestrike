@@ -210,7 +210,7 @@ const SUITE_RUN: &str =
 #[test]
 fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     let fx = Fixture::new();
-    let input = "scripts/test-inventory.json";
+    let input = "scripts/test-registry.json";
     let target = fs::canonicalize(&fx.top)
         .expect("the checkout's top resolves")
         .join("target/tools")
@@ -600,11 +600,7 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let fx = Fixture::new();
-    let every = [
-        "test-select-tests.py",
-        "verify-receipts.py admit",
-        "judge-verus.py reconcile",
-    ];
+    let every = ["verify-receipts.py admit", "judge-verus.py reconcile"];
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
     let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();

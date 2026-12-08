@@ -102,7 +102,10 @@ fn push(fx: &Fixture, environ: &[(OsString, OsString)], head: &str, base: &str) 
 #[test]
 fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
     let fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("crates/v.rs", "edited\n"),
+    ]);
     let (a, b) = (directory(&fx, "a"), directory(&fx, "b"));
     let git = which("git");
     let python = fx.bin.join("python3");
@@ -134,7 +137,7 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
         assert_eq!(checks, [&line("python3"), &line("python3")], "{ran:?}");
         assert_eq!(
             fx.ran(),
-            ["test-select-tests.py", "verify-receipts.py admit"]
+            ["verify-receipts.py admit", "judge-verus.py reconcile"]
         );
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
@@ -173,7 +176,7 @@ fn a_git_without_an_interpreter_line_in_the_first_path_entry_fails_the_start() {
         );
         assert_eq!(which_log(&fx), Vec::<String>::new());
     }
-    let checked = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let checked = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let unread = directory(&fx, "unread");
     executable(
         &unread.join("python3"),
@@ -337,11 +340,14 @@ fn a_git_that_is_missing_its_interpreter_or_denied_in_the_first_path_entry_is_pa
 /// pushes a tip whose tree lacks the program, and the next entry's program runs.
 #[test]
 fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
-    let inventory = ("scripts/test-inventory.json", r#"{"rows": []}"#);
+    let selected = [
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("crates/v.rs", "edited\n"),
+    ];
     let own = "#!/bin/sh\nprintf 'own %s\\n' \"$0\" >> \"$STUB_LOG.which\"\n";
     let fx = Fixture::new();
     let held = fx.commit(&[("crates/plain.rs", "held\n")]);
-    fx.commit(&[inventory, ("own/python3", own)]);
+    fx.commit(&[selected[0], selected[1], ("own/python3", own)]);
     fs::set_permissions(
         fx.repo.join("own/python3"),
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
@@ -351,7 +357,7 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
     fx.git(&["commit", "-q", "-m", "mode"]);
     let head = fx.git(&["rev-parse", "HEAD"]);
     fx.git(&["checkout", "-q", "--detach", &held]);
-    let plain = fx.commit(&[inventory]);
+    let plain = fx.commit(&selected);
     fx.git(&["checkout", "-q", "--detach", &held]);
     let b = directory(&fx, "b");
     for environ in [
@@ -373,7 +379,7 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
         assert_eq!(which_log(&fx), Vec::<String>::new());
         assert_eq!(
             fx.ran(),
-            ["test-select-tests.py", "verify-receipts.py admit"]
+            ["verify-receipts.py admit", "judge-verus.py reconcile"]
         );
         fx.clear();
     }
@@ -402,7 +408,10 @@ fn last_of_each(environ: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
 #[test]
 fn a_check_s_environment_holds_no_entry_without_a_name() {
     let fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("crates/v.rs", "edited\n"),
+    ]);
     let counts = directory(&fx, "counts");
     executable(
         &counts.join("python3"),
@@ -518,7 +527,8 @@ fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[
         ("scripts/host-stop-fixtures/operator.json", "{}\n"),
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        ("crates/v.rs", "edited\n"),
     ]);
     fx.git(&["checkout", "-q", "--detach", &held]);
     let a = directory(&fx, "a");

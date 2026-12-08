@@ -19,7 +19,7 @@ fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
 fn checks_run_on_the_pushed_commit_not_the_working_tree() {
     let fx = Fixture::new();
     let head = fx.commit(&[
-        ("scripts/test-inventory.json", r#"{"rows": []}"#),
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
         ("scripts/verify-receipts.py", "import sys\nsys.exit(4)\n"),
     ]);
     fs::write(fx.repo.join("scripts/verify-receipts.py"), STUB)
@@ -77,7 +77,7 @@ fn a_malformed_ref_line_fails() {
 #[test]
 fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
     let mut fx = Fixture::new();
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let trace = fx.temp.join("trace");
     fx.set("GIT_TRACE", trace.clone());
     let valid = Fixture::input(&[(&head, &fx.base)]);
@@ -100,10 +100,7 @@ fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
     let run = finished(fx.start(&valid));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(trace.exists(), "no Git command started");
-    assert_eq!(
-        fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
     fx.unset("GIT_TRACE");
     assert_eq!(fx.worktrees(), 1);
 }
