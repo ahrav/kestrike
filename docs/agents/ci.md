@@ -3000,11 +3000,15 @@ require:
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or
   under `crates/kestrike-tools/src/`, the tools crate's library sources, which
-  hold the check's own code and the crate modules it calls. The row is the pushing
+  hold the check's own code and the crate modules it calls. The check reads
+  none of the three Python files; they select the row until the change that
+  deletes the last of them. The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
-  tip's worktree as the checkout. The registry, models, cited code and judge
-  come from the tip; the TLC case catalog and parser come from the pushing
-  checkout's binary. At a tip cut
+  tip's worktree as the checkout. The registry, the models and the cited code
+  come from the tip; the TLC case catalog and parser and the readers of a cited
+  Rust file, `code_text` and `masked_literals` of
+  `crates/kestrike-tools/src/rust_text.rs`, come from the pushing
+  checkout's binary, which starts no other program for the check. At a tip cut
   before the tool, the row's command names a tool that tree lacks, and a person
   runs it again as that checkout's
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
@@ -3667,8 +3671,8 @@ the `PYTHON*` variables have no effect on them. The receipt replay, the
 links check and the Verus reconciliation start as the hook's own image,
 `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
-`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges and the
-check's child start as `python3 -I -B`. Each check starts with the
+`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges
+start as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 

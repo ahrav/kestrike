@@ -15,8 +15,7 @@
 //! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
 //! library modules `test_run` and `bounded_start` pass to [`leader_left_by`]; and a poll of its own in
 //! `weaken-orderings`,
-//! `suite-with-selection` and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
-//! passes a predicate that always returns `false`. A signal recorded during startup remains available
+//! `suite-with-selection` and `red-green`. A signal recorded during startup remains available
 //! when a wait checks for interruption. A wait can return a completed result before that check. An
 //! interrupt-aware wait polls the child and checks the record between pauses that start at 0.5 ms and
 //! double up to a cap, 20 ms unless the caller names another, on the monotonic clock.
@@ -997,20 +996,6 @@ pub(crate) fn exited_within(
 ) -> io::Result<Option<ExitStatus>> {
     let recorded = || interrupt.is_some_and(|interrupt| interrupt.recorded().is_some());
     polled(limit, POLL, &recorded, || child.try_wait())
-}
-
-/// `exited_by` polls until the child exits or the monotonic instant `cutoff` passes, and returns its
-/// status. With `cutoff` set to `None`, it polls until the child exits. The first poll runs before
-/// the clock is read, so a child that has exited is reported even past the cutoff.
-///
-/// # Errors
-///
-/// `exited_by` propagates the first error from `child.try_wait()`.
-pub(crate) fn exited_by(
-    child: &mut Child,
-    cutoff: Option<Instant>,
-) -> io::Result<Option<ExitStatus>> {
-    polled_until(cutoff, POLL, &|| false, || child.try_wait())
 }
 
 /// The refusal of a tool started with SIGCHLD ignored: the kernel then reaps each child as it ends, so

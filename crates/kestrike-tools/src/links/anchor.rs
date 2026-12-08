@@ -2,17 +2,16 @@
 //! the digest of the item the quote opens.
 //!
 //! Every offset, slice and count is in code points, and a slice that reaches past a text's end stops
-//! at that end. The module uses the same code-point offsets for the comment-blanked and the
-//! literal-masked text, whatever their lengths. A cited path that ends in `.rs` is a Rust file: the
-//! judge gives its two texts through the child, once for each cited path of a check, and [`Across`]
-//! keeps that answer for the path's later anchors. The module reads every other cited file itself
-//! and uses its text as both texts.
+//! at that end. A cited path that ends in `.rs` is a Rust file: the module decodes it with
+//! [`rust_text::source_decoded`], blanks its comments with [`rust_text::code_text`] and masks its
+//! literals with [`rust_text::masked_literals`], once for each cited path of a check, and [`Across`]
+//! keeps the two texts for the path's later anchors. The text of every other cited file serves as
+//! both texts, and the module reads it at each anchor.
 //!
 //! The module trusts the tree it is given: a party that can write the tree while the check runs can
-//! change what the check reads. A cited Rust file passes the regular-file test here by its resolved
-//! name, and the child opens that name again in its own process. For every other cited file the
-//! module tests the resolved name's own status, follows no link there, and opens the name only
-//! where it is a regular file, with `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`. It retries after
+//! change what the check reads. For each cited file the module tests the resolved name's own
+//! status, follows no link there, and opens the name only where it is a regular file, with
+//! `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`. It retries after
 //! `LEASE_PAUSE` on `EWOULDBLOCK` while the name identifies a regular file, tests the opened file
 //! for a regular file and reads through that descriptor. The first test is of the name and the
 //! second of the opened file, and only the second proves what is read: the bytes are the tested
@@ -28,13 +27,13 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::check::{Asker, End, raised, typed};
+use super::check::End;
 use super::registry::decoded;
-use super::{Failed, Half};
 use crate::json::{Object, Value};
+use crate::rust_text;
 use crate::text::{Text, is_space, text};
 
-/// The two texts of each Rust file a check has asked the judge for, by cited path.
+/// The two texts of each Rust file a check has read, by cited path.
 #[derive(Default)]
 pub(super) struct Across {
     sources: BTreeMap<Text, Points>,
@@ -50,12 +49,11 @@ struct Points {
 ///
 /// # Errors
 ///
-/// A cited file that cannot be read, a failed step of the judge or a result of another type from it,
-/// a digest over text that UTF-8 cannot encode, and every [`End`] of [`Asker::ask`]. For a cited file
-/// that the module reads itself, [`End::Stopped`] where the probe says stop while the file is under a
-/// write lease.
+/// [`End::Line`] for a cited file that cannot be read or is no UTF-8, and for a cited Rust file
+/// with a block comment that never closes. [`End::Stopped`] where `stop` returns `true` ahead of the
+/// read of a cited Rust file or while a cited file is under a write lease.
 pub(super) fn anchor(
-    asker: &mut Asker<'_>,
+    stop: &mut dyn FnMut() -> bool,
     across: &mut Across,
     root: &Path,
     label: &Text,
@@ -84,23 +82,16 @@ pub(super) fn anchor(
         if !resolved.is_file() {
             return no_file();
         }
-        let points = judged(asker, across, label, cited, &resolved)?;
+        let Some(points) = source(stop, across, label, cited, &resolved)? else {
+            return no_file();
+        };
         (&points.code[..], &points.masked[..])
     } else {
-        read = match opened(&resolved, &mut || asker.stopped(), &mut |_, _| {}) {
-            Opened::NoFile => return no_file(),
-            Opened::Stopped => return Err(End::Stopped),
-            Opened::Failed(reason) => {
-                return Err(End::Line(text!(
-                    label,
-                    ": ",
-                    cited,
-                    " cannot be read: ",
-                    reason
-                )));
-            }
-            Opened::Text(text) => text.chars().map(u32::from).collect(),
+        let Some(bytes) = bytes_of(stop, label, cited, &resolved)? else {
+            return no_file();
         };
+        let text = decoded(bytes).map_err(|reason| unread(label, cited, &reason))?;
+        read = text.chars().map(u32::from).collect();
         (&read[..], &read[..])
     };
     let wanted: Vec<u32> = quote.code_points().collect();
@@ -142,7 +133,7 @@ pub(super) fn anchor(
             )));
         }
     };
-    let current = crate::python::hexdigest(encoded(&body)?.as_bytes());
+    let current = crate::python::hexdigest(encoded(&body).as_bytes());
     Ok((*digest != current.as_str()).then(|| {
         text!(
             label,
@@ -200,54 +191,61 @@ pub(super) fn resolved_under(root: &Path, cited: &Text) -> Option<PathBuf> {
     (same_root && resolved.starts_with(root)).then_some(resolved)
 }
 
-/// `judged` asks the judge for `cited` at the path's first anchor and caches the answer in `across`
-/// for the path's later anchors.
-fn judged<'a>(
-    asker: &mut Asker<'_>,
+/// `source` reads the Rust file `cited` at the path's first anchor and keeps its two texts in
+/// `across` for later anchors. On a cache miss, `source` checks `stop` before calling `bytes_of`;
+/// `opened` can check `stop` again on `EWOULDBLOCK`. `source` returns `Ok(None)` for a path that
+/// names no regular file at the read.
+fn source<'a>(
+    stop: &mut dyn FnMut() -> bool,
     across: &'a mut Across,
     label: &Text,
     cited: &Text,
     resolved: &Path,
-) -> Result<&'a Points, End> {
+) -> Result<Option<&'a Points>, End> {
     if !across.sources.contains_key(cited) {
-        let source = asker
-            .ask(|links| links.file(cited, resolved))?
-            .map_err(|(half, failed)| End::Line(unjudged(label, cited, half, failed)))?;
+        if stop() {
+            return Err(End::Stopped);
+        }
+        let Some(bytes) = bytes_of(stop, label, cited, resolved)? else {
+            return Ok(None);
+        };
+        let named = cited.to_os().expect("a resolved path encodes to bytes");
+        let code = rust_text::source_decoded(resolved, bytes)
+            .map_err(|refusal| refusal.to_string())
+            .and_then(|text| {
+                rust_text::code_text(&text, Path::new(&named)).map_err(|open| open.to_string())
+            })
+            .map_err(|reason| unread(label, cited, &reason))?;
         let points = Points {
-            code: source.code.code_points().collect(),
-            masked: source.masked.code_points().collect(),
+            masked: rust_text::masked_literals(&code)
+                .chars()
+                .map(u32::from)
+                .collect(),
+            code: code.chars().map(u32::from).collect(),
         };
         across.sources.insert(cited.clone(), points);
     }
-    Ok(&across.sources[cited])
+    Ok(Some(&across.sources[cited]))
 }
 
-/// `unjudged` is the line that ends the check at a failed step of the judge: an `Exception` of the
-/// read or of the mask gives that step's line, a result of another type a `TypeError` that names the
-/// step, and every other failure the class and text of the outer handler.
-fn unjudged(label: &Text, cited: &Text, half: Half, failed: Failed) -> Text {
-    match (half, failed) {
-        (Half::Read, Failed::Exception { text, .. }) => {
-            text!(label, ": ", cited, " cannot be read: ", text)
-        }
-        (Half::Mask, Failed::Exception { text, .. }) => text!(
-            label,
-            ": the literals of ",
-            cited,
-            " cannot be masked: ",
-            text
-        ),
-        (_, Failed::Exit { class, text } | Failed::Rendering { class, text }) => {
-            raised(&class, &text)
-        }
-        (half, Failed::Type { class }) => {
-            let step = match half {
-                Half::Read => "code_text",
-                Half::Mask => "masked_literals",
-            };
-            typed(step, "scripts/judge-verus.py", &class)
-        }
+fn bytes_of(
+    stop: &mut dyn FnMut() -> bool,
+    label: &Text,
+    cited: &Text,
+    resolved: &Path,
+) -> Result<Option<Vec<u8>>, End> {
+    match opened(resolved, stop, &mut |_, _| {}) {
+        Opened::NoFile => Ok(None),
+        Opened::Stopped => Err(End::Stopped),
+        Opened::Failed(reason) => Err(unread(label, cited, &reason)),
+        Opened::Bytes(bytes) => Ok(Some(bytes)),
     }
+}
+
+/// `unread` is the line that ends the check at a cited file whose bytes or text the check cannot
+/// take.
+fn unread(label: &Text, cited: &Text, reason: &str) -> End {
+    End::Line(text!(label, ": ", cited, " cannot be read: ", reason))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -255,7 +253,7 @@ pub(super) enum Opened {
     NoFile,
     Failed(String),
     Stopped,
-    Text(String),
+    Bytes(Vec<u8>),
 }
 
 /// How long [`opened`] pauses before it opens a leased file again.
@@ -277,7 +275,7 @@ pub(super) enum Step {
     Tested,
 }
 
-/// `opened` reads the text of the regular file that `resolved` names.
+/// `opened` reads the bytes of the regular file that `resolved` names.
 ///
 /// Ahead of each open, `opened` tests the name's own status and follows no link there: any entry
 /// other than a regular file is [`Opened::NoFile`] and gets no open. It then calls `step` with
@@ -287,7 +285,7 @@ pub(super) enum Step {
 /// [`Opened::NoFile`] for a nonregular opened file. Only the descriptor check establishes the type
 /// of the file read. `opened` then clears `O_NONBLOCK` on the descriptor, calls `step` with
 /// `Step::Tested` and the opened file, and reads through the same descriptor, so the bytes are the
-/// tested file's even where the name now names another. The caller in [`anchor`] supplies a step
+/// tested file's even where the name now names another. Each caller in this module supplies a step
 /// that does nothing.
 ///
 /// While another process holds a write lease on the file, the open fails with `EWOULDBLOCK` and
@@ -303,8 +301,7 @@ pub(super) enum Step {
 /// or is too long. For remaining open errors, `opened` returns [`Opened::NoFile`] if `resolved` no
 /// longer names a regular file or its status lookup fails. For a regular file, `opened` retries
 /// `EWOULDBLOCK` and returns [`Opened::Failed`] for other errors. A failed status of the
-/// descriptor, a failed change of its status flags, a failed read and a failed decode are
-/// [`Opened::Failed`].
+/// descriptor, a failed change of its status flags and a failed read are [`Opened::Failed`].
 pub(super) fn opened(
     resolved: &Path,
     stop: &mut dyn FnMut() -> bool,
@@ -345,12 +342,9 @@ pub(super) fn opened(
     }
     step(Step::Tested, Some(&file));
     let mut bytes = Vec::new();
-    if let Err(error) = file.read_to_end(&mut bytes) {
-        return Opened::Failed(error.to_string());
-    }
-    match decoded(bytes) {
-        Ok(text) => Opened::Text(text),
-        Err(reason) => Opened::Failed(reason),
+    match file.read_to_end(&mut bytes) {
+        Ok(_) => Opened::Bytes(bytes),
+        Err(error) => Opened::Failed(error.to_string()),
     }
 }
 
@@ -519,35 +513,10 @@ fn spaced_runs(text: &[u32]) -> Vec<u32> {
     out
 }
 
-/// `encoded` returns the UTF-8 text of `body`. A surrogate produces the `UnicodeEncodeError` line
-/// that `str.encode("utf-8")` raises, which reports the positions of the first surrogate run.
-fn encoded(body: &[u32]) -> Result<String, End> {
-    let first = match body
-        .iter()
-        .enumerate()
-        .map(|(at, &point)| char::from_u32(point).ok_or(at))
-        .collect::<Result<String, usize>>()
-    {
-        Ok(text) => return Ok(text),
-        Err(first) => first,
-    };
-    let run = body[first..]
-        .iter()
-        .take_while(|&&point| char::from_u32(point).is_none())
-        .count();
-    let reason = if run == 1 {
-        format!(
-            "'utf-8' codec can't encode character '\\u{:04x}' in position {first}: surrogates not allowed",
-            body[first]
-        )
-    } else {
-        format!(
-            "'utf-8' codec can't encode characters in position {first}-{}: surrogates not allowed",
-            first + run - 1
-        )
-    };
-    Err(End::Line(raised(
-        &Text::from("UnicodeEncodeError"),
-        &Text::from(reason),
-    )))
+/// `encoded` returns the UTF-8 text of `body`, a span of a decoded file's text, so each of its code
+/// points is a scalar value.
+fn encoded(body: &[u32]) -> String {
+    body.iter()
+        .map(|&point| char::from_u32(point).expect("a decoded text holds scalar values"))
+        .collect()
 }

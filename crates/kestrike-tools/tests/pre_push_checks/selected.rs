@@ -4,8 +4,6 @@
 use std::fs;
 
 #[cfg(target_os = "linux")]
-use super::push::LINKS_ANSWERS;
-#[cfg(target_os = "linux")]
 use super::push::STUB;
 use super::push::{
     Fixture, RECONCILE_FAILED, VERUS_INVENTORY, VERUS_PACKAGE, ZERO, reconcile_line,
@@ -245,8 +243,6 @@ fn a_new_branch_without_origin_main_runs_every_check() {
 #[cfg(target_os = "linux")]
 const REGISTRY: &str = "verification/models/links.json";
 #[cfg(target_os = "linux")]
-const LINKS: [&str; 1] = ["links child"];
-#[cfg(target_os = "linux")]
 const LINKS_RUN: &str =
     "cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::";
 #[cfg(target_os = "linux")]
@@ -259,7 +255,6 @@ const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 #[cfg(target_os = "linux")]
 fn links(fx: &Fixture) -> String {
     let (model, registry) = declared_lifecycle("crates/cited.rs", "fn a(");
-    fs::write(fx.logged(".answers"), LINKS_ANSWERS).expect("the answers are written");
     fx.commit(&[
         (REGISTRY, &registry),
         ("tla/Lifecycle.tla", &model),
@@ -271,8 +266,8 @@ fn links(fx: &Fixture) -> String {
 }
 
 /// A change to a file a registry row cites runs the links check. A registry the check refuses fails the
-/// push before the check starts its child. A model action outside the compiled coverage also
-/// blocks the push.
+/// push with a diagnostic naming the registry and the unenrolled model. A model action outside the
+/// compiled coverage also blocks the push.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
@@ -281,7 +276,7 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     let head = fx.commit(&[("crates/cited.rs", "fn a() { 1; }\n")]);
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), LINKS);
+    assert!(run.linked(&head), "{}", run.stderr);
     fx.clear();
     let refused = fx.commit(&[(REGISTRY, r#"{"models": [], "rows": []}"#)]);
     fx.git(&["checkout", "-q", "--detach", &head]);
@@ -305,7 +300,7 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     fx.git(&["checkout", "-q", "--detach", &head]);
     let run = fx.push(&[(&uncovered, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), LINKS);
+    assert!(run.linked(&uncovered), "{}", run.stderr);
     assert!(
         run.stderr.contains(
             "\nmodel-links: tla/Lifecycle.tla: action Planted of Next is in no completing case's \
@@ -326,31 +321,28 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::new();
     let base = links(&fx);
-    let loaded: Vec<String> = strings(&SELECTION)
-        .into_iter()
-        .chain(strings(&LINKS))
-        .collect();
-    let rules: Vec<String> = strings(&LINKS)
-        .into_iter()
-        .chain(strings(&[LINKS_RUN]))
-        .collect();
-    let cases: [(&str, Vec<String>); 11] = [
-        (REGISTRY, strings(&LINKS)),
-        ("tla/Lifecycle.tla", strings(&LINKS)),
-        ("tla/Other.tla", vec![]),
-        ("crates/plain.rs", vec![]),
-        ("tla/check.py", loaded.clone()),
-        ("scripts/judge-verus.py", loaded.clone()),
-        ("scripts/judge-rc11.py", loaded),
-        ("crates/kestrike-tools/src/links/check.rs", rules.clone()),
+    let cases: [(&str, Vec<String>, bool); 11] = [
+        (REGISTRY, vec![], true),
+        ("tla/Lifecycle.tla", vec![], true),
+        ("tla/Other.tla", vec![], false),
+        ("crates/plain.rs", vec![], false),
+        ("tla/check.py", strings(&SELECTION), true),
+        ("scripts/judge-verus.py", strings(&SELECTION), true),
+        ("scripts/judge-rc11.py", strings(&SELECTION), true),
+        (
+            "crates/kestrike-tools/src/links/check.rs",
+            strings(&[LINKS_RUN]),
+            true,
+        ),
         (
             "crates/kestrike-tools/src/tools/model_links/command.rs",
-            rules,
+            strings(&[LINKS_RUN]),
+            true,
         ),
-        ("crates/kestrike-tools/src/classes.rs", strings(&LINKS)),
-        (LINKS_CASES, strings(&[LINKS_RUN])),
+        ("crates/kestrike-tools/src/classes.rs", vec![], true),
+        (LINKS_CASES, strings(&[LINKS_RUN]), false),
     ];
-    for (path, expected) in cases {
+    for (path, expected, links) in cases {
         fx.clear();
         fx.git(&["checkout", "-q", "--detach", &base]);
         let text = fs::read_to_string(fx.repo.join(path)).unwrap_or_default();
@@ -358,11 +350,12 @@ fn each_links_input_runs_its_checks() {
         let run = fx.push(&[(&head, &base)]);
         assert_eq!(run.code, Some(0), "{path}: {}", run.stderr);
         assert_eq!(fx.ran(), expected, "{path}");
+        assert_eq!(run.linked(&head), links, "{path}: {}", run.stderr);
     }
 }
 
 /// A registry that is not JSON, not an object, or whose model lacks its path runs the links check, which
-/// refuses it with one line before its child starts.
+/// refuses it with one line.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_unreadable_links_registry_runs_the_links_check() {
@@ -472,10 +465,10 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_with_a_regist
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let expected: Vec<String> = strings(&EVERY)
         .into_iter()
-        .chain(strings(&LINKS))
         .chain(strings(&[LINKS_RUN]))
         .collect();
     assert_eq!(fx.ran(), expected);
+    assert!(run.linked(&head), "{}", run.stderr);
     assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
@@ -504,55 +497,6 @@ fn a_new_branch_without_origin_main_runs_the_links_checks_of_a_tip_that_keeps_on
         .collect();
     assert_eq!(fx.ran(), expected);
     assert!(run.reconciled(&head), "{}", run.stderr);
-}
-
-/// The links check's child stays in the process group the hook gives the row, so a SIGTERM to the hook
-/// while the child waits ends the whole group, and the hook exits 143.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_sigterm_to_the_hook_while_the_links_child_holds_ends_the_row_s_group_and_the_child() {
-    use super::push::{LIMIT, finished, group_ended, signal, waited};
-    use crate::process_support::{Pinned, Stat, marker, records};
-    let mut fx = Fixture::new();
-    let base = links(&fx);
-    fx.set("STUB_LINKS_HOLD", "1");
-    let head = fx.commit(&[("crates/cited.rs", "fn a() { 2; }\n")]);
-    let tool = fx.start(&Fixture::input(&[(&head, &base)]));
-    assert!(
-        waited(|| fx.logged(".links").exists()),
-        "the child publishes its id"
-    );
-    let pid = marker(&fx.logged(".links")).expect("the child's id reads");
-    let pid = String::from_utf8(pid).expect("the child's id is text");
-    let pid: libc::pid_t = pid.trim().parse().expect("a process id");
-    let child = Pinned::carrying(pid, "STUB_LOG", fx.log.as_os_str()).expect("the child is pinned");
-    let own = records(&fx.logged(".links-stat")).expect("the child's record reads");
-    assert!(
-        child.wrote(&own[0]).expect("the child's record is read"),
-        "the stat record is the pinned child's own"
-    );
-    let group = own[0].group;
-    assert_ne!(group, pid, "the child stays in the row's process group");
-    assert_eq!(own[0].parent, group, "the child's parent leads the group");
-    let leader = Stat::read(group)
-        .expect("the row's record reads")
-        .expect("the row stands");
-    assert_eq!(
-        u32::try_from(leader.parent).ok(),
-        Some(tool.id()),
-        "the row's parent is the hook"
-    );
-    let sent = std::time::Instant::now();
-    signal(tool.id(), libc::SIGTERM);
-    let run = finished(tool);
-    let elapsed = sent.elapsed();
-    assert_eq!(run.code, Some(143), "{}", run.stderr);
-    assert!(
-        elapsed < LIMIT,
-        "the hook and the holders of its streams end {elapsed:?} after the signal"
-    );
-    assert!(group_ended(group), "the row's group {group} ends");
-    assert!(waited(|| child.reaped()), "the child {pid} is gone");
 }
 
 /// The changed files are counted from the remote commit, so a change the remote already holds runs no check.

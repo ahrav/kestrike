@@ -462,8 +462,8 @@ fn a_verus_source_change_runs_reconciliation() {
     assert_eq!(selected(&[], None, None), []);
 }
 
-/// A path the registry names and a script the check loads select the links check, and a registry that
-/// could not be read selects it on any change. The TLC runner script, which the check loads, selects the
+/// A path the registry names and a file of `LINKS_SCRIPTS` select the links check, and a registry that
+/// could not be read selects it on any change. The TLC runner script, one of those files, selects the
 /// cases of its library module behind the links check at a tip that holds them.
 /// A change at or under the tools crate's library sources
 /// selects `Check::Links`, because that directory holds the check's own code and the crate modules it

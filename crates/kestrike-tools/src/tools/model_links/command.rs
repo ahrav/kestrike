@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::links::{Outcome, check};
 use crate::paths::{resolve, walks_whole};
-use crate::process::{INTERRUPT, Interrupted, install_handlers, refuse_ignored_sigchld};
+use crate::process::{INTERRUPT, Interrupted, install_handlers};
 use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
 
 const USAGE: &str = "usage: model-links [-h] {check} ...";
@@ -85,9 +85,6 @@ fn checked(root: &Path) -> u8 {
     if let Err(error) = install_handlers() {
         return refused(&format!("the signal handlers cannot be installed: {error}"));
     }
-    if let Err(reason) = refuse_ignored_sigchld() {
-        return refused(&reason);
-    }
     let walk = walks_whole(root.as_os_str().as_encoded_bytes());
     let named = crate::text::Text::from_os(root.as_os_str());
     let root = match resolve(root).and_then(|root| Ok((root, walk?))) {
@@ -99,12 +96,7 @@ fn checked(root: &Path) -> u8 {
         }
         Err(error) => return refused(&format!("the root cannot be resolved: {error}")),
     };
-    let errors = match io::stderr().as_fd().try_clone_to_owned() {
-        Ok(errors) => errors,
-        Err(error) => return refused(&format!("standard error cannot be copied: {error}")),
-    };
-    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let outcome = check(&root, &env, errors, &crate::tla_check::cases(), &mut || {
+    let outcome = check(&root, &crate::tla_check::cases(), &mut || {
         INTERRUPT.recorded().is_some()
     });
     let lines = match (INTERRUPT.recorded(), outcome) {

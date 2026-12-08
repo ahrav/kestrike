@@ -277,7 +277,7 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// The scripts the links check loads, beside the files its registry names.
+/// Three Python files whose change selects the links check, beside the files its registry names.
 pub(super) const LINKS_SCRIPTS: [&str; 3] = [
     "tla/check.py",
     "scripts/judge-verus.py",
