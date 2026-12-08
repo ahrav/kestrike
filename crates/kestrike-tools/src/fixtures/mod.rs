@@ -16,6 +16,7 @@
 
 pub mod args;
 pub mod case;
+pub mod loss;
 pub mod quint;
 
 #[cfg(test)]
@@ -28,9 +29,9 @@ mod write;
 
 // A module compiled for every target calls `close`.
 pub(crate) use write::close;
-pub use write::{Model, Rewrite, Style, Trace, keep, traces, write};
+pub use write::{Model, Rewrite, Style, Trace, keep, traces, write, write_flagged};
+#[cfg(test)]
+pub(crate) use write::{arguments, generate, generate_closing, read_trace, replace};
 // Outside `write`, only modules compiled for Linux call `drained` and `fits`.
 #[cfg(target_os = "linux")]
 pub(crate) use write::{drained, fits};
-#[cfg(test)]
-pub(crate) use write::{generate, generate_closing, replace};

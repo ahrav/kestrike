@@ -154,11 +154,15 @@ declares twice, or the `tests` list names twice, is drift. A name repeated in
 one JSON object of the registry, `identity.json` or `results.json`, the JSON
 files the judge parses, and a JSON root other than an object are a tool
 failure. The judge's self-tests keep the entries in name order, one
-line each, as `pins` prints them, and
-apply these checks to the committed tree on every pull request, and require
-the entry of each control an obligation record cites to equal the text
-`control_text` of `scripts/verify-receipts.py` gives for that control, which
-`verify-receipts.py admit` requires the control's violation text to equal.
+line each, as `pins` prints them, and hold the JSON readers' refusals. The
+cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
+checks of the runner's names, of the `tests` list, of the `cases` map and of
+the `blocked` map, over parsed values, to rows recorded from the judge, and
+require the committed entry of each control an obligation record of the Quint
+job cites to equal the text `control_text` of `scripts/verify-receipts.py`
+gave for that control when the rows were recorded. `verify-receipts.py admit`
+requires the control's violation text to equal its `control_text` at the
+time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
@@ -7980,17 +7984,21 @@ and a fresh acquisition, 3).
 
 ## Binding end model
 
-No lane of this repository checks [endbind.qnt](endbind.qnt), and none holds
-the 27 committed traces under
-`crates/kestrike/src/failover/endbind_replay_fixtures` to it, until the Quint
-checks are ported to Rust. The replay in
+No lane of this repository checks [endbind.qnt](endbind.qnt) until the
+family is enrolled in the Rust runner. The case
+`the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
+in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 27
+committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
+to the model's digest and to their declaration in
+`crates/kestrike-tools/src/quint_check/endbind.rs`. The replay in
 `crates/kestrike/src/failover/endbind_replay_tests.rs` reads those traces
 against the reconciler and not against the model: it compares the digest
 each trace records with the model file's bytes, reads the actions of the
 model's `step` from its text, and runs no state of the model. The model's
-runner cases, and the generator that makes a trace, stand in no file here,
-so `safety` below is the model's statement and no checked result of this
-tree.
+runner cases stand in `crates/kestrike-tools/src/quint_check/endbind.rs`,
+where no lane runs them, and the generator that makes a trace stands in no
+file here, so `safety` below is the model's statement and no checked result
+of this tree.
 
 The file models the end of a live attach, the detach judge and the gone mark
 over one volume record whose entries bind instances:
@@ -8008,8 +8016,10 @@ is its place. Two processes each run one operation at a time, an end or a
 gone mark, one store request a step. A write commits only at the version its
 operation read; a write's reply may be lost with or without its commit.
 `bind` is any other writer: it proposes an instance for an entry, and the
-write commits where the successor rule's instance clause admits it. The
-constant `ROOT` chooses the record a search starts on, one of four.
+write commits where the successor rule's instance clause admits it: the
+instance stays, or the entry binds none, is its host's live attach and takes
+an instance that no attach or ended entry binds. The constant `ROOT` chooses
+the record a search starts on, one of four.
 
 The model leaves out, and so the replay of its traces does not show:
 
@@ -8019,9 +8029,12 @@ The model leaves out, and so the replay of its traces does not show:
 - a new entry: no action adds one, so a host's latest entry never moves;
 - the listings of a gone mark: the mark reads the volume record twice and
   writes, and sees no listing;
-- a second held write: at most one write is held at a time.
+- a second held write: at most one write is held at a time;
+- a write that changes two entries or appends one: each write of the model
+  changes one entry;
+- a root that holds two entries on one instance: none of the four does.
 
-`safety` is the conjunction of nine invariants:
+`safety` is the conjunction of eleven invariants:
 
 | Invariant | Statement |
 |---|---|
@@ -8034,6 +8047,8 @@ The model leaves out, and so the replay of its traces does not show:
 | `NoLiveAttachTakesNone` | An attach that is not its host's live attach keeps the instance it holds. |
 | `BoundTakesNoSecond` | An entry that binds an instance keeps it. |
 | `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
+| `OneEntryBindsAnInstance` | No two attach or ended entries bind one instance, in every state reached from a root whose record held no such two. |
+| `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 
 ## Parked table model
 

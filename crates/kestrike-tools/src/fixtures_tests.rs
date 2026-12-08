@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::fixtures::quint::{Failure, run};
-use crate::fixtures::{Model, Style, Trace, case, generate, generate_closing, keep, replace};
+use crate::fixtures::{
+    Model, Style, Trace, arguments, case, generate, generate_closing, keep, read_trace, replace,
+};
 use crate::json::{Value, parse};
 use crate::paths::tests::Scratch;
 use crate::tools;
@@ -66,7 +68,7 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
         OsStr::new("sh"),
         &args,
         &scratch.0,
-        Stdio::null(),
+        Stdio::null,
         Some(Duration::from_millis(300)),
     );
     let elapsed = start.elapsed();
@@ -108,6 +110,7 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::binder_fixtures::MODEL, Style::Recipe, None),
         (tools::fill_fixtures::MODEL, Style::Record, Some(60)),
         (tools::put_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::read_fixtures::MODEL, Style::Record, Some(60)),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
@@ -128,7 +131,7 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("sh"),
         &args,
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         limit,
     );
     assert!(
@@ -139,7 +142,7 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("/nonexistent/quint"),
         &[],
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         limit,
     );
     assert!(matches!(outcome, Err(Failure::Start(_))), "{outcome:?}");
@@ -149,7 +152,7 @@ fn a_child_exit_status_reaches_the_caller() {
         OsStr::new("sh"),
         &args,
         &std::env::temp_dir(),
-        Stdio::null(),
+        Stdio::null,
         None,
     );
     assert!(
@@ -228,6 +231,192 @@ fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_an
         found.get("model_sha256"),
         Some(&Value::String(sha256(&model_bytes).into()))
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quint_refuses_an_executable_text_file_without_a_shebang() {
+    let scratch = Scratch::new("quint-format");
+    let quint = scratch.0.join("quint");
+    let marker = scratch.0.join("started");
+    let body = "printf '%s\\n' started > started\n";
+    script(&quint, body);
+    let call = || {
+        run(
+            OsStr::new("./quint"),
+            &[],
+            &scratch.0,
+            Stdio::null,
+            Some(Duration::from_secs(120)),
+        )
+    };
+    let outcome = call();
+    assert!(
+        !marker.try_exists().expect("the marker can be checked"),
+        "the shell ran the text file: {outcome:?}"
+    );
+    assert!(
+        matches!(&outcome, Err(Failure::Start(error)) if error.raw_os_error() == Some(libc::ENOEXEC)),
+        "{outcome:?}"
+    );
+    script(&quint, &format!("#!/bin/sh\n{body}"));
+    call().expect("the interpreter named by the shebang starts");
+    assert_eq!(
+        fs::read(marker).expect("the child marked its start"),
+        b"started\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quint_refuses_auto_reaping_sigchld_before_spawn() {
+    use std::cell::Cell;
+
+    use crate::restart::{rerun, started_again};
+
+    extern "C" fn notified(_: libc::c_int) {}
+
+    const START: &str = "KESTRIKE_QUINT_SIGCHLD_START";
+    const MODE: &str = "KESTRIKE_QUINT_SIGCHLD_MODE";
+    if let Some(directory) = started_again(START) {
+        let mode = std::env::var(MODE).expect("the parent gives a SIGCHLD mode");
+        let (handler, flags, reason) = match mode.as_str() {
+            "default" => (libc::SIG_DFL, 0, None),
+            "handler" => (notified as *const () as libc::sighandler_t, 0, None),
+            "ignored" => (libc::SIG_IGN, 0, Some(crate::process::SIGCHLD_IGNORED)),
+            "nocldwait" => (
+                libc::SIG_DFL,
+                libc::SA_NOCLDWAIT,
+                Some(crate::process::SIGCHLD_NOCLDWAIT),
+            ),
+            _ => panic!("unknown SIGCHLD mode: {mode}"),
+        };
+        let quint = directory.join("quint");
+        script(&quint, "#!/bin/sh\nprintf '%s\\n' started > started\n");
+        // SAFETY: all-zero bytes are valid for every field of libc::sigaction, including its
+        // nullable restorer where present.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = handler;
+        action.sa_flags = flags;
+        // SAFETY: this subprocess runs only this case. The action supplies an empty mask,
+        // SIG_DFL, SIG_IGN or a no-op handler, and flags of zero or SA_NOCLDWAIT.
+        let installed =
+            unsafe { libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut()) };
+        assert_eq!(installed, 0, "the child test sets its own SIGCHLD action");
+        let configured = Cell::new(false);
+        let outcome = run(
+            quint.as_os_str(),
+            &[],
+            &directory,
+            || {
+                configured.set(true);
+                Stdio::null()
+            },
+            Some(Duration::MAX),
+        );
+        assert_eq!(
+            configured.get(),
+            reason.is_none(),
+            "launch setup under {mode}: {outcome:?}"
+        );
+        let marker = directory.join("started");
+        let Some(reason) = reason else {
+            outcome.expect("Quint starts and is reaped under a waitable action");
+            assert_eq!(
+                fs::read(marker).expect("the child marked its start"),
+                b"started\n"
+            );
+            return;
+        };
+        assert!(
+            !marker.try_exists().expect("the marker can be checked"),
+            "Quint started under {mode}: {outcome:?}"
+        );
+        assert!(
+            matches!(&outcome, Err(Failure::Start(error)) if error.to_string() == reason),
+            "{mode}: {outcome:?}"
+        );
+        return;
+    }
+    for mode in ["default", "handler", "ignored", "nocldwait"] {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command.env(MODE, mode);
+        rerun(
+            command,
+            module_path!(),
+            "quint_refuses_auto_reaping_sigchld_before_spawn",
+            START,
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bare_quint_name_refuses_a_nonfinal_path_max_entry() {
+    use crate::restart::{rerun, started_again};
+
+    const START: &str = "KESTRIKE_QUINT_PATH_START";
+    const DIR: &str = "KESTRIKE_QUINT_PATH_DIR";
+    const LONG: &str = "KESTRIKE_QUINT_PATH_LONG";
+    if started_again(START).is_some() {
+        let directory =
+            PathBuf::from(std::env::var_os(DIR).expect("the parent gives the directory"));
+        let marker = directory.join("started");
+        let outcome = run(
+            OsStr::new("quint-path-probe"),
+            &[],
+            &directory,
+            Stdio::null,
+            Some(Duration::from_secs(120)),
+        );
+        match std::env::var(LONG).as_deref() {
+            Ok("yes") => {
+                let Err(Failure::Start(error)) = outcome else {
+                    panic!("the overlong PATH entry refuses the start: {outcome:?}");
+                };
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+                assert_eq!(
+                    error.to_string(),
+                    "the child's PATH holds an entry of PATH_MAX bytes or more ahead of its last"
+                );
+                assert!(!marker.try_exists().expect("the marker can be checked"));
+            }
+            Ok("no") => {
+                outcome.expect("the first entry's Quint starts and is reaped");
+                assert_eq!(
+                    fs::read(marker).expect("the stand-in started"),
+                    b"started\n"
+                );
+            }
+            _ => panic!("the parent specifies the PATH row"),
+        }
+        return;
+    }
+    let scratch = Scratch::new("quint-path-boundary");
+    script(
+        &scratch.0.join("quint-path-probe"),
+        "#!/bin/sh\nprintf '%s\\n' started > started\n",
+    );
+    let oversized = PathBuf::from("x".repeat(libc::PATH_MAX as usize));
+    for long in [true, false] {
+        let path = std::env::join_paths(
+            std::iter::once(scratch.0.as_path())
+                .chain(long.then_some(oversized.as_path()))
+                .chain([Path::new("/bin")]),
+        )
+        .expect("the search entries join as PATH");
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .env("PATH", path)
+            .env(DIR, &scratch.0)
+            .env(LONG, if long { "yes" } else { "no" });
+        rerun(
+            command,
+            module_path!(),
+            "a_bare_quint_name_refuses_a_nonfinal_path_max_entry",
+            START,
+        );
+    }
 }
 
 #[test]
@@ -833,4 +1022,144 @@ fn a_failed_rename_removes_the_new_file_and_names_the_trace() {
         fs::read_to_string(file.join("kept")).expect("the file stays"),
         "kept"
     );
+}
+
+#[test]
+fn a_record_key_a_meta_key_and_a_repeated_key_are_refused_as_closing_fields() {
+    let one = || Value::Integer(1u64.into());
+    let own = |meta: &'static str| {
+        let meta = vec![(meta, one())];
+        Trace::new("t".to_owned(), 1, None, 0, case::gate, meta)
+    };
+    for key in ["model_sha256", "seed", "steps", "recipe"] {
+        assert!(
+            std::panic::catch_unwind(|| own(key)).is_err(),
+            "{key} as meta"
+        );
+        let closed = std::panic::catch_unwind(|| seeded("t", 0).closing(vec![(key, one())]));
+        assert!(closed.is_err(), "{key} as a closing field");
+    }
+    let twice = || seeded("t", 0).closing(vec![("commands", one()), ("commands", one())]);
+    assert!(std::panic::catch_unwind(twice).is_err());
+    let held = || own("volume").closing(vec![("volume", one())]);
+    assert!(std::panic::catch_unwind(held).is_err());
+    let again = || {
+        let first = seeded("t", 0).closing(vec![("commands", one())]);
+        first.closing(vec![("commands", one())])
+    };
+    assert!(
+        std::panic::catch_unwind(again).is_err(),
+        "a key of an earlier call"
+    );
+    own("volume").closing(vec![("commands", one()), ("ahead", one())]);
+}
+
+#[test]
+fn the_record_closes_with_the_fields_of_every_closing_call_in_call_order() {
+    let model = tools::grace_fixtures::MODEL;
+    let scratch = Scratch::new("closing-calls");
+    let quint = scratch.0.join("quint");
+    script(&quint, &writer("", ""));
+    let output = scratch.0.join("out");
+    let trace = seeded("first", 0)
+        .closing(vec![("commands", Value::Integer(3u64.into()))])
+        .closing(vec![("ahead", Value::Integer(1u64.into()))]);
+    let outcome = generate(
+        &model,
+        &checkout(),
+        quint.as_os_str(),
+        &output,
+        &[trace],
+        keep,
+    );
+    assert_eq!(outcome, Ok(()));
+    let record = record(&output.join("first.itf.json"), model.name);
+    let keys: Vec<&str> = record
+        .iter()
+        .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "recipe",
+            "seed",
+            "steps",
+            "model_sha256",
+            "commands",
+            "ahead"
+        ]
+    );
+    assert_eq!(record.get("commands"), Some(&Value::Integer(3u64.into())));
+    assert_eq!(record.get("ahead"), Some(&Value::Integer(1u64.into())));
+}
+
+#[test]
+fn a_named_step_follows_step_for_a_seeded_trace_of_every_style() {
+    for model in models() {
+        let step = |trace: &Trace| {
+            let args = arguments(&model, trace, Path::new("../t.itf.json"));
+            let at = args.iter().position(|arg| arg == "--step");
+            at.map(|at| args[at + 1].clone())
+        };
+        let default = match model.style {
+            Style::Record | Style::Recipe => Some(OsString::from("step")),
+            Style::Format | Style::FormatRecord => None,
+        };
+        assert_eq!(step(&seeded("t", 3)), default, "{}", model.tool);
+        let walk = Some(OsString::from("walk"));
+        assert_eq!(
+            step(&seeded("t", 3).stepping("walk")),
+            walk,
+            "{}",
+            model.tool
+        );
+        let recipe: &'static [&'static str] = &["a"];
+        let directed = Trace::new("t".to_owned(), 1, Some(recipe), 3, case::gate, Vec::new());
+        let recipe = Some(OsString::from("recipe"));
+        assert_eq!(step(&directed.stepping("walk")), recipe, "{}", model.tool);
+    }
+}
+
+#[test]
+fn a_failed_close_of_the_raw_trace_is_reported_ahead_of_the_read() {
+    let scratch = Scratch::new("trace-close");
+    let file = scratch.0.join("t.itf.json");
+    fs::write(&file, "{}").expect("the trace is written");
+    let failing = |opened: fs::File| {
+        drop(opened);
+        Err(std::io::Error::other("close failed"))
+    };
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0), failing).unwrap_err(),
+        format!("{}: close failed", file.display())
+    );
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0).unreadable(), failing).unwrap_err(),
+        "t: the trace is unreadable: close failed"
+    );
+    fs::write(&file, [0xff]).expect("the trace is written");
+    assert_eq!(
+        read_trace(&file, &seeded("t", 0).unreadable(), failing).unwrap_err(),
+        "t: the trace is unreadable: close failed"
+    );
+    let directory = scratch.0.join("d.itf.json");
+    fs::create_dir(&directory).expect("the directory is made");
+    let read = read_trace(
+        &directory,
+        &seeded("t", 0).unreadable(),
+        crate::fixtures::close,
+    );
+    assert!(
+        read.as_ref()
+            .is_err_and(|error| error != "t: the trace is unreadable: close failed"),
+        "a directory opens and fails its read: {read:?}"
+    );
+    assert_eq!(
+        read_trace(&directory, &seeded("t", 0).unreadable(), failing).unwrap_err(),
+        "t: the trace is unreadable: close failed"
+    );
+    fs::write(&file, "{}").expect("the trace is written");
+    let (data, _) = read_trace(&file, &seeded("t", 0), crate::fixtures::close)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(data.iter().next().is_none());
 }

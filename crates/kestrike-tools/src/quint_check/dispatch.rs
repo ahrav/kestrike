@@ -69,6 +69,8 @@ pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
 pub type InputTexts = Vec<(String, String)>;
 type Argv = fn(&Case, &OsStr, &Path, Option<u16>, Option<&str>) -> Result<Vec<OsString>, Refusal>;
 
+pub(super) const DETECT_WITNESS_REPLAY: &str = "detect-witness-replay";
+
 /// Co-registered members of a group share one static module and its interleaved generator.
 pub(super) struct Module {
     /// Source-relative UTF-8 model; the generator receives its text with normalized line endings.
@@ -90,12 +92,38 @@ pub struct Family {
 pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[
+    ("allowance", &super::allowance::FAMILY),
     ("binder", &super::binder::FAMILY),
+    ("board", &super::board::FAMILY),
+    ("burst", &super::burst::FAMILY),
+    ("capture", &super::capture::FAMILY),
+    ("claims", &super::claims::FAMILY),
+    ("creation", &super::creation::FAMILY),
+    ("custody", &super::custody::FAMILY),
     ("detect", &super::detect_route::FAMILY),
+    ("episode", &super::episode::FAMILY),
+    ("escrow", &super::escrow::FAMILY),
     ("fill", &super::fill::FAMILY),
+    ("gate", &super::gate::FAMILY),
+    ("grace", &super::grace::FAMILY),
+    ("identity", &super::identity::FAMILY),
+    ("lookup", &super::lookup::FAMILY),
+    ("loss", &super::loss::LOSS),
+    ("marklog", &super::marklog::FAMILY),
+    ("mempool", &super::mempool::FAMILY),
+    ("parked", &super::parked::FAMILY),
     ("put", &super::put::FAMILY),
+    ("read", &super::read::READ),
+    ("reclaim", &super::reclaim::FAMILY),
+    ("register", &super::register::FAMILY),
+    ("report", &super::report::FAMILY),
     ("route", &super::detect_route::FAMILY),
+    ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
+    ("settle", &super::settle::FAMILY),
+    ("watchdog", &super::watchdog::FAMILY),
+    ("watermark", &super::watermark::FAMILY),
+    ("window", &super::window::FAMILY),
 ]);
 
 /// Ordered cases and the normalized witness texts from their load.
@@ -110,6 +138,15 @@ impl LoadedCases<'_> {
         &self.cases
     }
 
+    /// `model` returns the normalized witness text this load read for the group that holds `family`, or
+    /// `None` where no registered group holds `family` or its group names no witness model.
+    pub fn model(&self, family: &str) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|(group, _)| group.contains(&family))
+            .map(|(_, text)| text.as_str())
+    }
+
     /// Uses the case owner's witness text from this load, even if the source has since changed.
     pub fn command(
         &self,
@@ -118,16 +155,12 @@ impl LoadedCases<'_> {
         directory: &Path,
         port: Option<u16>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let model = self
-            .models
-            .iter()
-            .find(|(group, _)| group.contains(&case.fields().family.as_str()));
         self.dispatch.command(
             case,
             quint,
             directory,
             port,
-            model.map(|(_, text)| text.as_str()),
+            self.model(&case.fields().family),
         )
     }
 }
@@ -167,6 +200,7 @@ impl Dispatch {
     /// When `replay_traces` returns `Ok(Some(declared))`, `inputs` verifies `declared.directory()`, joined
     /// to the parent of `source` or to `source` where it has no parent, against the models under `source`
     /// before the family reads its input texts.
+    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
@@ -270,6 +304,10 @@ impl Dispatch {
                     .transpose()?;
                 loaded.push((group, name, family, model));
             }
+        }
+        let session = loaded.iter().find(|(_, name, _, _)| *name == "session");
+        if let Some((_, _, _, Some(text))) = session {
+            super::model_actions(text)?;
         }
         let mut cases = Vec::new();
         let mut models = Vec::new();
