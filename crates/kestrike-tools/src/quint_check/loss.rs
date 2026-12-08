@@ -1,4 +1,4 @@
-//! The `loss` family generates the cases of the Quint volume-loss model, their input texts and their argv.
+//! The `loss` family declares Quint volume-loss cases and the fixture schedule that its replay binds.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -28,6 +28,9 @@ mod tests;
 
 const REPLAY_TEST: &str = "failover::reconcile_tests::loss_replay::generated_loss_traces_replay";
 const BOUND: &str = "9";
+const DIRECTED_SEED: u64 = 0x79f0;
+const REPLAY_FREE_STEPS: usize = 20;
+pub(crate) const REPLAY_STYLE: PoolStyle = PoolStyle::Standard;
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 
 pub(super) const LOSS: Family = Family {
@@ -1393,7 +1396,7 @@ fn replay_declaration(case: &Case) -> Result<super::Declaration, Refusal> {
         .iter()
         .map(|trace| {
             let mut metadata = Object::new();
-            fixtures::trace_fields(&mut metadata, PoolStyle::Standard, trace);
+            fixtures::trace_fields(&mut metadata, REPLAY_STYLE, trace);
             super::Trace::new(trace.name(), "loss.qnt", metadata)
         })
         .collect::<Result<_, _>>()?;
@@ -1419,7 +1422,13 @@ pub(crate) fn replay_jobs() -> Result<Vec<Trace>, Refusal> {
     ) {
         let recipe: Vec<_> = actions.iter().map(String::as_str).collect();
         let text = frame(&actions.len().to_string(), "", Some(&recipe));
-        jobs.push(Trace::directed(name, 0x79f0, actions, text, Vec::new()));
+        jobs.push(Trace::directed(
+            name,
+            DIRECTED_SEED,
+            actions,
+            text,
+            Vec::new(),
+        ));
     }
     for root in roots() {
         let seeds = match root.name {
@@ -1427,10 +1436,11 @@ pub(crate) fn replay_jobs() -> Result<Vec<Trace>, Refusal> {
             "racing" => [0x7900, 0x7902, 0x7903, 0x7904],
             _ => [0x7900, 0x7901, 0x7902, 0x7903],
         };
-        let steps =
-            root.prefix.len().checked_add(20).ok_or_else(|| {
-                Refusal(format!("loss: root {} exceeds the step count", root.name))
-            })?;
+        let steps = root
+            .prefix
+            .len()
+            .checked_add(REPLAY_FREE_STEPS)
+            .ok_or_else(|| Refusal(format!("loss: root {} exceeds the step count", root.name)))?;
         let extra = rooted(&root.prefix, None);
         let prefix = Value::Array(
             root.prefix

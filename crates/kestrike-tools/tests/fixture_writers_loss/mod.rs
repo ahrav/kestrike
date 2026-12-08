@@ -22,6 +22,7 @@ const ROWS: &[&str] = &[
     "invalid-jobs",
     "missing",
     "child",
+    "child-after-trace",
     "timeout",
     "short",
     "malformed",
@@ -83,6 +84,11 @@ fn corpus(document: &Object) -> Result<(&[Value], &[Value]), String> {
     if provenance != &expected {
         return Err("wrong frozen writer provenance".into());
     }
+    if hexdigest(word(document, "quint").as_bytes())
+        != "584162d10d183dfaa66e2391bfc16c3771d788b9595547c728ee2b274684a650"
+    {
+        return Err("the recorded Quint stand-in differs".into());
+    }
     let jobs = items(at(document, "jobs"));
     let rows = items(at(document, "rows"));
     if jobs.len() != 118
@@ -95,6 +101,24 @@ fn corpus(document: &Object) -> Result<(&[Value], &[Value]), String> {
     {
         return Err("the recording must declare 118 distinct jobs".into());
     }
+    use kestrike_tools::quint_check::{Case, CaseFields, Command as CaseCommand};
+    let case = Case::try_from(CaseFields {
+        family: "loss".into(),
+        command: CaseCommand::Replay,
+        ..CaseFields::new("loss-replay")
+    })
+    .map_err(|error| error.to_string())?;
+    let declared = kestrike_tools::quint_check::DISPATCH
+        .replay_traces(&case)
+        .map_err(|error| error.to_string())?
+        .ok_or("no loss declaration")?;
+    if jobs
+        .iter()
+        .map(|job| word(object(job), "name"))
+        .ne(declared.traces().iter().map(|trace| trace.name()))
+    {
+        return Err("recorded jobs differ from the loss declaration".into());
+    }
     if rows
         .iter()
         .map(|r| word(object(r), "id"))
@@ -102,10 +126,94 @@ fn corpus(document: &Object) -> Result<(&[Value], &[Value]), String> {
     {
         return Err("the recording lacks the required ordered cases".into());
     }
+    for row in rows.iter().map(object) {
+        args(row)?;
+    }
+    check_credit_rows(rows, jobs)?;
     Ok((jobs, rows))
 }
 
-fn raws(scratch: &Path, jobs: &[Value]) {
+fn check_credit_rows(rows: &[Value], jobs: &[Value]) -> Result<(), String> {
+    let archived = include_str!("../../src/fixtures/loss_recorded.json");
+    use sha1::{Digest, Sha1};
+    let blob = Sha1::new()
+        .chain_update(format!("blob {}\0", archived.len()))
+        .chain_update(archived);
+    if format!("{:x}", blob.finalize()) != "3ee71e97713f73344b1aaf64449e9684e8588c1c" {
+        return Err("the archived loss histories differ".into());
+    }
+    let source = parsed(archived);
+    let histories = items(at(&source, "calls"));
+    let job = object(&jobs[1]);
+    let count = number(object(at(job, "fields")), "steps")
+        .checked_add(1)
+        .unwrap();
+    for (rule, at_source) in [
+        ("retirement", 3),
+        ("naming", 27),
+        ("provision", 15),
+        ("version", 17),
+        ("spare", 19),
+        ("flip", 21),
+    ] {
+        let id = format!("left-out-{rule}");
+        let row = rows
+            .iter()
+            .map(object)
+            .find(|row| word(row, "id") == id)
+            .unwrap();
+        let source = object(&histories[at_source]);
+        let states = items(at(source, "states"));
+        let pad = count.checked_sub(states.len()).unwrap();
+        let mut expected = Object::new();
+        expected.insert("#meta", Value::Object(parsed(r#"{"format":"ITF"}"#)));
+        let states = std::iter::repeat_n(&states[0], pad)
+            .chain(states.iter())
+            .cloned()
+            .collect();
+        expected.insert("states", Value::Array(states));
+        let (at_state, reason) = word(source, "result")
+            .strip_prefix("state ")
+            .unwrap()
+            .split_once(": ")
+            .unwrap();
+        let at_state = at_state.parse::<usize>().unwrap().checked_add(pad).unwrap();
+        let diagnostic = format!(
+            "ValueError: {}: the replay leaves this trace out: state {at_state}: {reason}",
+            word(job, "name")
+        );
+        if word(row, "override") != json::dump(&Value::Object(expected))
+            || word(row, "stderr") != diagnostic
+        {
+            return Err(format!("{id}: does not match its archived refusal"));
+        }
+    }
+    Ok(())
+}
+
+fn args(row: &Object) -> Result<&'static [&'static str], String> {
+    let id = word(row, "id");
+    let expected: &[_] = match id {
+        "invalid-jobs" => &["--jobs", "0"],
+        "timeout" => &["--jobs", "1", "--timeout", "1"],
+        _ => &["--jobs", "1", "--timeout", "0"],
+    };
+    if items(at(row, "args"))
+        .iter()
+        .map(text)
+        .ne(expected.iter().copied())
+    {
+        return Err(format!("{id}: recorded writer options differ"));
+    }
+    Ok(expected)
+}
+
+fn fault_index(row: &Object) -> usize {
+    usize::from(word(row, "id") != "timeout")
+}
+
+fn raws(scratch: &Path, jobs: &[Value]) -> BTreeMap<String, Vec<u8>> {
+    let mut committed = BTreeMap::new();
     fs::create_dir(scratch.join("raw")).unwrap();
     for job in jobs.iter().map(object) {
         let name = word(job, "name");
@@ -128,7 +236,9 @@ fn raws(scratch: &Path, jobs: &[Value]) {
             "{name}: Quint input bytes"
         );
         fs::write(scratch.join("raw").join(name), raw).unwrap();
+        committed.insert(format!("{name}.itf.json"), bytes);
     }
+    committed
 }
 
 fn digest(path: &Path) -> Result<String, String> {
@@ -168,7 +278,7 @@ fn compare_result(row: &Object, out: &Path, fault: &str, actual: &Output) -> Res
             && words == format!("loss_fixtures: {invalid}expected a key at byte 2"),
         "no-loss-state" => frozen == format!("ValueError: {fault}: the trace holds no loss state: KeyError('lossCase::loss::st')")
             && words == format!("loss_fixtures: {fault}: the trace holds no loss state: no key 'lossCase::loss::st'"),
-        "child" => frozen == format!("CalledProcessError: {fault}: exit status 9")
+        "child" | "child-after-trace" => frozen == format!("CalledProcessError: {fault}: exit status 9")
             && words == format!("loss_fixtures: {fault}: Quint ended with exit status: 9"),
         "timeout" => frozen == format!("TimeoutExpired: {fault}: timed out after 1 seconds")
             && words == format!("loss_fixtures: {fault}: Quint ran past 1 seconds and was sent SIGKILL"),
@@ -193,13 +303,14 @@ fn listed(dir: &Path) -> Result<Vec<PathBuf>, String> {
         .collect()
 }
 
-fn published(out: &Path) -> Result<BTreeMap<String, String>, String> {
+fn published(out: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut files = BTreeMap::new();
+    let read = |path: &Path| fs::read(path).map_err(|error| format!("{}: {error}", path.display()));
     match fs::symlink_metadata(out) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.to_string()),
         Ok(meta) if meta.is_file() => {
-            files.insert(String::new(), digest(out)?);
+            files.insert(String::new(), read(out)?);
         }
         Ok(meta) if meta.is_dir() => {
             for path in listed(out)? {
@@ -210,7 +321,7 @@ fn published(out: &Path) -> Result<BTreeMap<String, String>, String> {
                     }
                     files.insert(
                         path.file_name().unwrap().to_str().unwrap().into(),
-                        digest(&path)?,
+                        read(&path)?,
                     );
                 }
             }
@@ -252,6 +363,16 @@ fn compare_jobs(root: &Path, out: &Path, row: &Object, jobs: &[Value]) -> Result
         .map_err(|error| error.to_string())?;
     let ran = number(row, "runs");
     let jobs = jobs.get(..ran).ok_or("run count exceeds declaration")?;
+    let mut call_names: BTreeSet<_> = jobs
+        .iter()
+        .map(|job| calls.join(word(object(job), "name")))
+        .collect();
+    if ran > 0 {
+        call_names.insert(calls.join("_order"));
+    }
+    if listed(&calls)?.into_iter().collect::<BTreeSet<_>>() != call_names {
+        return Err("unexpected Quint call log files".into());
+    }
     if names
         .lines()
         .ne(jobs.iter().map(|job| word(object(job), "name")))
@@ -274,8 +395,9 @@ fn compare_jobs(root: &Path, out: &Path, row: &Object, jobs: &[Value]) -> Result
     for (index, job) in jobs.iter().map(object).enumerate() {
         let name = word(job, "name");
         let directory = out.join(name);
-        let got = fs::read_to_string(calls.join(name)).map_err(|error| error.to_string())?;
-        if got.lines().ne(items(at(job, "argv")).iter().map(text)) {
+        let got = fs::read(calls.join(name)).map_err(|error| error.to_string())?;
+        let expected = argv_bytes(items(at(job, "argv")).iter().map(text));
+        if got != expected {
             return Err(format!("{name}: argv differs: {got:?}"));
         }
         if digest(&directory.join("case.qnt"))? != word(job, "case")
@@ -283,17 +405,19 @@ fn compare_jobs(root: &Path, out: &Path, row: &Object, jobs: &[Value]) -> Result
         {
             return Err(format!("{name}: the case or model bytes differ"));
         }
-        let fault = if index == 1 {
+        let fault = if index == fault_index(row) {
             word(row, "mode")
         } else {
             "none"
         };
         let raw = directory.join("quint.itf.json");
         match fault {
-            "missing" | "child" | "timeout" if raw.exists() => {
-                return Err(format!("{name}: unexpected raw trace"));
-            }
             "missing" | "child" | "timeout" => (),
+            "override" if word(row, "id") == "equal-states" => {
+                if digest(&raw)? != word(object(&jobs[3]), "raw") {
+                    return Err(format!("{name}: the duplicate raw trace differs"));
+                }
+            }
             "override" if digest(&raw)? != hexdigest(word(row, "override").as_bytes()) => {
                 return Err(format!("{name}: the raw fault bytes differ"));
             }
@@ -306,10 +430,6 @@ fn compare_jobs(root: &Path, out: &Path, row: &Object, jobs: &[Value]) -> Result
         let mut expected = BTreeSet::from(["case.qnt".to_owned(), "loss.qnt".to_owned()]);
         if !matches!(fault, "missing" | "child" | "timeout") {
             expected.insert("quint.itf.json".to_owned());
-        }
-        let id = word(row, "id");
-        if id == "equal-states" || (number(row, "exit") == 1 && index == 0) {
-            expected.insert(format!("{name}.itf.json.new"));
         }
         let mut actual = BTreeSet::new();
         for path in listed(&directory)? {
@@ -328,7 +448,19 @@ fn compare_jobs(root: &Path, out: &Path, row: &Object, jobs: &[Value]) -> Result
     Ok(())
 }
 
-fn replay(root: &Path, document: &Object, row: &Object, jobs: &[Value]) -> Result<PathBuf, String> {
+fn argv_bytes<'a>(args: impl Iterator<Item = &'a str>) -> Vec<u8> {
+    args.flat_map(|arg| arg.bytes().chain(std::iter::once(0)))
+        .collect()
+}
+
+fn replay(
+    root: &Path,
+    raw_root: &Path,
+    document: &Object,
+    row: &Object,
+    jobs: &[Value],
+) -> Result<PathBuf, String> {
+    let extra = args(row)?;
     let quint = root.join("quint");
     let calls = root.join("calls");
     let out = root.join(word(row, "id"));
@@ -345,11 +477,17 @@ fn replay(root: &Path, document: &Object, row: &Object, jobs: &[Value]) -> Resul
             other => return Err(format!("unknown output preparation {other}")),
         },
     }
-    if !quint.exists() {
-        write_script(&quint, word(document, "quint"));
+    write_script(&quint, word(document, "quint"));
+    if word(row, "id") == "equal-states" {
+        fs::copy(
+            raw_root.join(word(object(&jobs[3]), "name")),
+            root.join("override"),
+        )
+        .unwrap();
+    } else {
+        fs::write(root.join("override"), word(row, "override")).unwrap();
     }
-    fs::write(root.join("override"), word(row, "override")).unwrap();
-    let fault = word(object(&jobs[1]), "name");
+    let fault = word(object(&jobs[fault_index(row)]), "name");
     let result = Command::new(BINARY)
         .arg(top())
         .arg(TOOL)
@@ -357,31 +495,41 @@ fn replay(root: &Path, document: &Object, row: &Object, jobs: &[Value]) -> Resul
         .arg(quint)
         .arg("--output")
         .arg(&out)
-        .args(items(at(row, "args")).iter().map(text))
+        .args(extra)
+        .env("LOSS_RAW", raw_root)
         .env("LOSS_FAULT", word(row, "mode"))
         .env("LOSS_FAULT_JOB", fault)
         .output()
         .expect("the fixture tool starts");
     compare_result(row, &out, fault, &result)?;
     compare_jobs(root, &out, row, jobs)?;
-    fs::remove_dir_all(calls).unwrap();
     Ok(out)
 }
 
-fn compare_published(out: &Path, row: &Object, jobs: &[Value]) -> Result<(), String> {
+fn compare_published(
+    out: &Path,
+    row: &Object,
+    jobs: &[Value],
+    committed: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    if word(row, "id") == "invalid-jobs" {
+        match fs::symlink_metadata(out) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.to_string()),
+            Ok(_) => return Err("invalid-jobs: output path exists".into()),
+        }
+    }
     let expected = expected_files(row, jobs);
-    if published(out)? != expected {
+    let actual = published(out)?;
+    if actual.keys().ne(expected.keys()) {
         return Err(format!("{}: published files differ", word(row, "id")));
     }
-    if matches!(at(row, "files"), Value::Null) {
-        let committed = top().join(TRACES);
-        for name in expected.keys() {
-            let read = |path: PathBuf| {
-                fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))
-            };
-            if read(out.join(name))? != read(committed.join(name))? {
-                return Err(format!("{name}: differs from the committed bytes"));
-            }
+    for (name, bytes) in actual {
+        if matches!(at(row, "files"), Value::Null) && committed.get(&name) != Some(&bytes) {
+            return Err(format!("{name}: differs from the committed bytes"));
+        }
+        if hexdigest(&bytes) != expected[&name] {
+            return Err(format!("{name}: differs from the recorded publication"));
         }
     }
     Ok(())
@@ -396,12 +544,18 @@ fn replay_rows(document: &Object, jobs: &[Value], rows: &[Value]) -> Result<usiz
         return Err("no writer cases executed".into());
     }
     let scratch = Scratch::beneath(scratch_root());
-    raws(&scratch.0, jobs);
+    let runs = rows
+        .iter()
+        .map(|row| number(object(row), "runs"))
+        .max()
+        .unwrap();
+    let committed = raws(&scratch.0, &jobs[..runs]);
     let mut executed = 0;
     for row in rows.iter().map(object) {
-        let out = replay(&scratch.0, document, row, jobs)
+        let row_root = Scratch::beneath(&scratch.0);
+        let out = replay(&row_root.0, &scratch.0.join("raw"), document, row, jobs)
             .map_err(|error| format!("{}: {error}", word(row, "id")))?;
-        compare_published(&out, row, jobs)?;
+        compare_published(&out, row, jobs, &committed)?;
         executed += 1;
     }
     Ok(executed)
@@ -454,13 +608,14 @@ fn loss_writer_replay_rejects_missing_rows_output_and_wrong_provenance() {
         Err("no writer cases executed".into())
     );
     let scratch = Scratch::beneath(scratch_root());
-    raws(&scratch.0, jobs);
+    let committed = raws(&scratch.0, jobs);
     let first = object(&rows[0]);
-    let out = replay(&scratch.0, &original, first, jobs).unwrap();
-    compare_published(&out, first, jobs).unwrap();
+    let row_root = Scratch::beneath(&scratch.0);
+    let out = replay(&row_root.0, &scratch.0.join("raw"), &original, first, jobs).unwrap();
+    compare_published(&out, first, jobs, &committed).unwrap();
     fs::remove_file(out.join(format!("{}.itf.json", word(object(&jobs[1]), "name")))).unwrap();
     assert_eq!(
-        compare_published(&out, first, jobs),
+        compare_published(&out, first, jobs, &committed),
         Err("writes: published files differ".into())
     );
 }
@@ -477,11 +632,19 @@ fn loss_writer_replay_rejects_a_false_refusal_identity() {
     let mut false_reason = row.clone();
     false_reason.insert(
         "stderr",
-        Value::String("ValueError: a different rule refused".into()),
+        at(
+            rows.iter()
+                .map(object)
+                .find(|row| word(row, "id") == "left-out-version")
+                .unwrap(),
+            "stderr",
+        )
+        .clone(),
     );
     let error = replay_rows(&original, jobs, &[Value::Object(false_reason)]).unwrap_err();
     assert!(
-        error.contains("disagrees with \"ValueError: a different rule refused\""),
+        error.contains("clears the spare it retired")
+            && error.contains("a shard write precedes the settling write"),
         "{error}"
     );
 }
@@ -519,4 +682,104 @@ fn loss_writer_refuses_a_trace_destination_before_lookup() {
         format!("{TOOL}: missing-quint: no executable of that name on PATH\n")
     );
     assert!(listed(&scratch.0).unwrap().is_empty());
+}
+
+#[test]
+fn loss_writer_rejects_corpus_drift_before_replay() {
+    let document = recording();
+    let (jobs, rows) = corpus(&document).unwrap();
+    let mut changed = document.clone();
+    let mut swapped = jobs.to_vec();
+    swapped.swap(0, 1);
+    changed.insert("jobs", Value::Array(swapped));
+    assert_eq!(
+        corpus(&changed).unwrap_err(),
+        "recorded jobs differ from the loss declaration"
+    );
+
+    let mut changed = document.clone();
+    let mut bad_name = jobs.to_vec();
+    let mut job = object(&bad_name[0]).clone();
+    job.insert("name", Value::String("../outside".into()));
+    bad_name[0] = Value::Object(job);
+    changed.insert("jobs", Value::Array(bad_name));
+    assert_eq!(
+        corpus(&changed).unwrap_err(),
+        "recorded jobs differ from the loss declaration"
+    );
+
+    let mut changed = document.clone();
+    changed.insert("quint", Value::String("exit 0\n".into()));
+    assert_eq!(
+        corpus(&changed).unwrap_err(),
+        "the recorded Quint stand-in differs"
+    );
+
+    let mut changed = document.clone();
+    let mut edited = rows.to_vec();
+    let mut row = object(&edited[0]).clone();
+    row.insert(
+        "args",
+        Value::Array(
+            ["--output", "outside"]
+                .map(|arg| Value::String(arg.into()))
+                .into(),
+        ),
+    );
+    edited[0] = Value::Object(row);
+    changed.insert("rows", Value::Array(edited));
+    assert_eq!(
+        corpus(&changed).unwrap_err(),
+        "writes: recorded writer options differ"
+    );
+
+    let mut changed = document;
+    let mut edited = items(at(&changed, "rows")).to_vec();
+    let find = |id| {
+        edited
+            .iter()
+            .position(|row| word(object(row), "id") == id)
+            .unwrap()
+    };
+    let index = find("left-out-spare");
+    let mut wrong = object(&edited[index]).clone();
+    let other = object(&edited[find("left-out-version")]);
+    wrong.insert("override", at(other, "override").clone());
+    wrong.insert("stderr", at(other, "stderr").clone());
+    edited[index] = Value::Object(wrong);
+    changed.insert("rows", Value::Array(edited));
+    assert_eq!(
+        corpus(&changed).unwrap_err(),
+        "left-out-spare: does not match its archived refusal"
+    );
+}
+
+#[test]
+fn loss_writer_replay_distinguishes_argument_boundaries_and_output_absence() {
+    let original = recording();
+    let (jobs, rows) = corpus(&original).unwrap();
+    let invalid = rows
+        .iter()
+        .map(object)
+        .find(|row| word(row, "id") == "invalid-jobs")
+        .unwrap();
+    let scratch = Scratch::beneath(scratch_root());
+    let raw = scratch.0.join("raw");
+    let out = replay(&scratch.0, &raw, &original, invalid, jobs).unwrap();
+    let calls = scratch.0.join("calls");
+    let no_committed = BTreeMap::new();
+    compare_published(&out, invalid, jobs, &no_committed).unwrap();
+    fs::create_dir(&out).unwrap();
+    assert_eq!(
+        compare_published(&out, invalid, jobs, &no_committed),
+        Err("invalid-jobs: output path exists".into())
+    );
+    fs::write(calls.join("run_host_loss"), b"phantom call").unwrap();
+    assert_eq!(
+        compare_jobs(&scratch.0, &out, invalid, jobs),
+        Err("unexpected Quint call log files".into())
+    );
+    let exact = argv_bytes(["--step", "recipe"].into_iter());
+    assert_ne!(exact, argv_bytes(["--step\nrecipe"].into_iter()));
+    assert_ne!(exact, argv_bytes(["--step", "recipe\r"].into_iter()));
 }

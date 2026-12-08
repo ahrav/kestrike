@@ -4,9 +4,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::fixtures::{self, Model, OutputPolicy, PoolStyle, Pooled, Style, Trace};
+use crate::fixtures::{self, Model, OutputPolicy, Pooled, Style, Trace};
 use crate::json::{Object, Value};
-use crate::quint_check::loss_replay_jobs;
+use crate::quint_check::{LOSS_REPLAY_STYLE, loss_replay_jobs};
 
 pub const NAME: &str = "loss_fixtures";
 
@@ -22,7 +22,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let pool = Pooled {
         model: &MODEL,
         output: OutputPolicy::EmptyResolved,
-        style: PoolStyle::Standard,
+        style: LOSS_REPLAY_STYLE,
     };
     fixtures::write_pooled(
         &pool,

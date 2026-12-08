@@ -1104,18 +1104,45 @@ fn loss_replay_binds_each_committed_trace_in_the_recorded_order() {
         assert_eq!(trace.model(), "loss.qnt");
         let metadata = object(job.get("fields").unwrap());
         assert_eq!(trace.metadata(), metadata, "{}", trace.name());
-        assert!(
-            trace
-                .metadata()
-                .iter()
-                .map(|(key, _)| key)
-                .eq(metadata.iter().map(|(key, _)| key)),
-            "{}: metadata order",
-            trace.name()
-        );
     }
     assert_eq!(
         DISPATCH.inputs(&case, &source()).unwrap(),
         inputs(&case, &source()).unwrap()
+    );
+}
+
+#[test]
+fn a_changed_loss_recipe_refuses_dispatch_binding() {
+    use std::fs;
+    let case = named().remove("loss-replay").unwrap();
+    let declaration = DISPATCH.replay_traces(&case).unwrap().unwrap();
+    let root = Scratch::new("loss-replay-drift");
+    let quint = root.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    fs::copy(source().join("loss.qnt"), quint.join("loss.qnt")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(declaration.directory());
+    let copied = root.0.join(declaration.directory());
+    fs::create_dir_all(&copied).unwrap();
+    for trace in declaration.traces() {
+        let file = format!("{}.itf.json", trace.name());
+        fs::copy(fixtures.join(&file), copied.join(file)).unwrap();
+    }
+    DISPATCH.inputs(&case, &quint).unwrap();
+    let target = copied.join("run_host_loss.itf.json");
+    let before = fs::read_to_string(&target).unwrap();
+    let changed = before.replacen(
+        "\"recipe\":[\"hostLoss(1)\"",
+        "\"recipe\":[\"hostLoss(2)\"",
+        1,
+    );
+    assert_ne!(before, changed);
+    let stage = copied.join("drifted");
+    fs::write(&stage, changed).unwrap();
+    fs::rename(stage, target).unwrap();
+    assert_eq!(
+        DISPATCH.inputs(&case, &quint).unwrap_err().to_string(),
+        "run_host_loss: fixture model, recipe or bounds drifted"
     );
 }
