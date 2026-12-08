@@ -14,6 +14,7 @@ mod case;
 mod claims;
 #[cfg(target_os = "linux")]
 pub mod command;
+mod coverage;
 mod creation;
 mod custody;
 mod detect_route;
@@ -26,6 +27,7 @@ pub mod forms;
 mod gate;
 mod grace;
 mod identity;
+mod join;
 mod judge;
 #[cfg(target_os = "linux")]
 pub mod listing;
@@ -34,6 +36,8 @@ mod loss;
 mod marklog;
 mod mempool;
 mod parked;
+mod prefix;
+mod preserve;
 mod projection;
 pub mod put;
 mod reclaim;
