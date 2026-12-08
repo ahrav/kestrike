@@ -411,6 +411,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
+            "name: Pinned toolchain",
             "name: Every selected lane credited its declared domain",
             "name: The Verus trust inventory matches its sources",
         ]

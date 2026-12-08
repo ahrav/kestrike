@@ -15,17 +15,13 @@
 //! Every path the judge reads is under the checkout's top or the evidence directory its starter
 //! names, and the judge trusts both: it reads, hashes and writes them by name.
 
-#[cfg(target_os = "linux")]
 pub mod command;
 pub mod compare;
 pub mod declaration;
 pub mod evidence;
-#[cfg(target_os = "linux")]
 pub mod identity;
-#[cfg(target_os = "linux")]
 pub mod judge;
 pub mod output;
-#[cfg(target_os = "linux")]
 pub mod run;
 pub mod surface;
 
