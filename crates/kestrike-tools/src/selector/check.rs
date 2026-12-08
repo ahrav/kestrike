@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
+use super::input::read_plain;
 use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
@@ -120,8 +121,10 @@ fn problem_of(error: &Error) -> Text {
     }
 }
 
+/// `load` reads the committed inventory and catalog through [`read_plain`], so a rule judges each
+/// file's bytes with its control sequences as they stand.
 fn load(top: &Path) -> Result<Loaded<'_>, Error> {
-    let loaded = load_documents(top)?;
+    let loaded = load_documents(top, read_plain)?;
     Ok(Loaded {
         top,
         declared: loaded.declared,

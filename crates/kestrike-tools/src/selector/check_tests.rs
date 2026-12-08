@@ -147,6 +147,26 @@ fn a_registry_the_load_refuses_is_the_one_problem() {
     assert!(found[0].starts_with("unreadable registry "), "{found:?}");
 }
 
+/// A control sequence that the lane's reader removes stands in the bytes `check` parses.
+#[test]
+fn a_control_sequence_in_the_inventory_or_the_catalog_is_the_one_problem() {
+    for (file, kind) in [
+        ("scripts/test-inventory.json", "inventory"),
+        ("verification/obligations.json", "catalog"),
+    ] {
+        let scratch = Top::new();
+        let path = scratch.scratch.0.join(file);
+        let text = fs::read_to_string(&path).expect("the file reads");
+        fs::write(&path, text.replacen('{', "{\x1b[0m", 1)).expect("written");
+        let found = shown(&problems(&scratch.scratch.0));
+        assert_eq!(found.len(), 1, "{file}: {found:?}");
+        assert!(
+            found[0].starts_with(&format!("unreadable {kind} ")),
+            "{file}: {found:?}"
+        );
+    }
+}
+
 fn rule(top: &Top, rule: super::Rule) -> Vec<String> {
     shown(&rule(&top.loaded()).expect("the rule reads its inputs"))
 }
