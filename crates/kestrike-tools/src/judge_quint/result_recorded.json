@@ -1,16 +1,16 @@
 {
  "recorded": {
-  "commit": "6bec7792b4887472b382fabc4de4d9a1bec37581",
+  "commit": "c710bcdfc450d55175e790e9bc4abe354872d4ba",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/result_recorded.json",
   "blobs": {
-   "scripts/judge-quint.py": "a8146c45a0b67fafc84893ae8436b2342a7c36ad",
+   "scripts/judge-quint.py": "07981c88102312de164f6b859935a838e2c31e28",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json": "9c83ec07b773354c16ef2400451f057bbe251772",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ba.itf.json": "b85a32f775a524f483a0c72f8a80c819637d84a2",
    "crates/kestrike/src/failover/detect_route_fixtures/gray.itf.json": "218222744b3ed4c13a8636614a05ff8bb5385423",
    "crates/kestrike/src/failover/detect_route_fixtures/incident.itf.json": "84c8744ec14334292809d6101cc8417b3e6bef1f",
    "quint/allowance_check.py": "dd9a3540d0bef8e49551de2fcd8eaf997df8cbd0",
-   "quint/binder_check.py": "d696f8cbec08219ce7174e199701851d3959440e",
+   "quint/binder_check.py": "08d539a2bc7956ad3e1081e8104bef0be07fcdbb",
    "quint/board_check.py": "ccff54aecb396e423ba15cb54db620395ae6a9ad",
    "quint/burst_check.py": "cd0bd1f4694084c8bfef2bcd650e3da37fdb1cd3",
    "quint/capture_check.py": "0d0722ba4fba35dbe2148fe94f7424e4bdfb6e74",
