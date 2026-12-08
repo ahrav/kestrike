@@ -24,11 +24,22 @@ fn package(manifest: &str, targets: &[String]) -> String {
 }
 
 fn answer(packages: &[String]) -> String {
-    format!(r#"{{"packages": [{}], "version": 1}}"#, packages.join(", "))
+    rooted_at("/tree", packages)
+}
+
+fn rooted_at(workspace: &str, packages: &[String]) -> String {
+    format!(
+        r#"{{"packages": [{}], "version": 1, "workspace_root": "{workspace}"}}"#,
+        packages.join(", ")
+    )
 }
 
 fn read(answer: &str) -> Result<Vec<(String, String)>, String> {
-    targets(answer.as_bytes(), Path::new(MANIFEST))
+    let place = Place {
+        tree: PathBuf::from("/tree"),
+        manifest: PathBuf::from(MANIFEST),
+    };
+    targets(answer.as_bytes(), &place)
         .map(|found| {
             found
                 .into_iter()
@@ -121,17 +132,17 @@ fn an_answer_of_another_form_is_refused_with_the_member_it_lacks() {
         ),
         (
             "no packages",
-            String::from("{}"),
+            String::from(r#"{"workspace_root": "/tree"}"#),
             "the top of cargo's answer holds no `packages`",
         ),
         (
             "packages that are no list",
-            String::from(r#"{"packages": {}}"#),
+            String::from(r#"{"packages": {}, "workspace_root": "/tree"}"#),
             "the top of cargo's answer holds a `packages` that is no list",
         ),
         (
             "a package that is no object",
-            String::from(r#"{"packages": [1]}"#),
+            String::from(r#"{"packages": [1], "workspace_root": "/tree"}"#),
             "the top of cargo's answer holds a member of `packages` that is no object",
         ),
         (
@@ -184,8 +195,76 @@ fn an_answer_of_another_form_is_refused_with_the_member_it_lacks() {
         let refused = read(&text).expect_err(name);
         assert!(refused.starts_with(reason), "{name}: {refused}");
     }
-    let bytes = targets(b"\xff", Path::new(MANIFEST)).expect_err("bytes that are no UTF-8");
+    let bytes = read_bytes(b"\xff").expect_err("bytes that are no UTF-8");
     assert_eq!(bytes, "cargo's answer is no UTF-8");
+}
+
+fn read_bytes(answer: &[u8]) -> Result<Vec<(Text, Text)>, Text> {
+    let place = Place {
+        tree: PathBuf::from("/tree"),
+        manifest: PathBuf::from(MANIFEST),
+    };
+    targets(answer, &place)
+}
+
+#[test]
+fn an_answer_whose_workspace_root_lies_outside_the_tree_is_refused() {
+    let test = target(
+        r#"["test"]"#,
+        "failover_unit",
+        "/tree/crates/kestrike/src/f.rs",
+    );
+    let own = [package(MANIFEST, std::slice::from_ref(&test))];
+    for inside in [
+        "/tree",
+        "/tree/",
+        "/tree/crates",
+        "/tree/crates/kestrike",
+        "/tree/crates/..",
+        "/elsewhere/../tree/./crates",
+    ] {
+        let found = read(&rooted_at(inside, &own));
+        assert_eq!(found.map(|found| found.len()), Ok(1), "{inside}");
+    }
+    for outside in [
+        "/",
+        "/elsewhere",
+        "/treeside",
+        "/tree/..",
+        "/tree/crates/../../elsewhere",
+        "tree",
+        "",
+        "/tree\\udc80",
+        "/tree/\\ud800",
+    ] {
+        let refused = read(&rooted_at(outside, &own)).expect_err(outside);
+        assert!(
+            refused.starts_with("cargo's answer names the workspace root ")
+                && refused.ends_with(" outside the tree"),
+            "{outside}: {refused}"
+        );
+    }
+    let shown = read(&rooted_at("/elsewhere", &own)).expect_err("a root beside the tree");
+    assert_eq!(
+        shown,
+        "cargo's answer names the workspace root /elsewhere outside the tree"
+    );
+    let whole = answer(&own);
+    let rows = [
+        (
+            "no workspace root",
+            whole.replace(r#""workspace_root""#, r#""workspace""#),
+            "the top of cargo's answer holds no `workspace_root`",
+        ),
+        (
+            "a workspace root that is no string",
+            whole.replace(r#""workspace_root": "/tree""#, r#""workspace_root": null"#),
+            "the top of cargo's answer holds a `workspace_root` that is no string",
+        ),
+    ];
+    for (name, text, reason) in rows {
+        assert_eq!(read(&text).expect_err(name), reason, "{name}");
+    }
 }
 
 fn written(path: &Path, text: &str) {
@@ -327,7 +406,8 @@ fn the_object_holds_each_test_target_inside_the_tree_with_its_root_and_its_start
             target(r#"["lib"]"#, "kestrike", &at("crates/kestrike/src/lib.rs")),
         ],
     );
-    let object = listed(answer(&[own]).as_bytes(), &place).expect("the answer reads");
+    let whole = rooted_at(&top.display().to_string(), &[own]);
+    let object = listed(whole.as_bytes(), &place).expect("the answer reads");
     assert_eq!(
         json::line(&object),
         r#"{"failover_unit": ["crates/kestrike/src/failover_unit.rs", true], "net_unit": ["crates/kestrike/src/linked.rs", false]}"#
@@ -497,6 +577,11 @@ fn the_command_line_takes_a_cargo_a_tree_and_a_crate_and_refuses_another_count()
     for args in [
         &["--cargo=/c", "tree", "crates/kestrike"][..],
         &["tree", "--cargo", "/c", "crates/kestrike"][..],
+        &["tree", "--cargo=/c", "--", "crates/kestrike"][..],
+        &["tree", "--cargo", "/c", "--", "crates/kestrike"][..],
+        &["--cargo=/c", "--", "tree", "crates/kestrike"][..],
+        &["tree", "crates/kestrike", "--cargo=/c", "--"][..],
+        &["--cargo=/c", "tree", "crates/kestrike", "--"][..],
     ] {
         assert!(
             matches!(parse(&words(args)), Parsed::Run(found) if found == named),
@@ -504,8 +589,28 @@ fn the_command_line_takes_a_cargo_a_tree_and_a_crate_and_refuses_another_count()
         );
     }
     let dashed = ["/c", "tree", "--x"].map(OsString::from);
-    let after = words(&["--cargo=/c", "tree", "--", "--x"]);
-    assert!(matches!(parse(&after), Parsed::Run(found) if found == dashed));
+    for args in [
+        &["--cargo=/c", "tree", "--", "--x"][..],
+        &["tree", "--cargo=/c", "--", "--x"][..],
+    ] {
+        assert!(
+            matches!(parse(&words(args)), Parsed::Run(found) if found == dashed),
+            "{args:?}"
+        );
+    }
+    let marked = ["/c", "tree", "--"].map(OsString::from);
+    for args in [
+        &["--cargo=/c", "tree", "--", "--"][..],
+        &["tree", "--cargo=/c", "--", "--"][..],
+    ] {
+        assert!(
+            matches!(parse(&words(args)), Parsed::Run(found) if found == marked),
+            "{args:?}: a `--` behind the first is a value"
+        );
+    }
+    let tree_marked = ["/c", "--", "crates/kestrike"].map(OsString::from);
+    let after = words(&["--cargo=/c", "--", "--", "crates/kestrike"]);
+    assert!(matches!(parse(&after), Parsed::Run(found) if found == tree_marked));
     let usage =
         "usage: plant-runner roots [-h] --cargo PATH TREE CRATE\nplant-runner roots: error: ";
     for (args, message) in [
@@ -524,6 +629,26 @@ fn the_command_line_takes_a_cargo_a_tree_and_a_crate_and_refuses_another_count()
         (
             &["--cargo=/c", "tree"][..],
             "the following arguments are required: CRATE",
+        ),
+        (
+            &["tree", "--cargo=/c", "--"][..],
+            "the following arguments are required: CRATE",
+        ),
+        (
+            &["--cargo=/c", "tree", "--"][..],
+            "the following arguments are required: CRATE",
+        ),
+        (
+            &["tree", "--cargo=/c", "--", "crate", "more"][..],
+            "unrecognized arguments: more",
+        ),
+        (
+            &["tree", "--cargo=/c", "--", "crate", "--"][..],
+            "unrecognized arguments: --",
+        ),
+        (
+            &["tree", "--", "--cargo=/c", "crate"][..],
+            "the following arguments are required: --cargo",
         ),
         (
             &["--cargo=/c", "tree", "crate", "more"][..],

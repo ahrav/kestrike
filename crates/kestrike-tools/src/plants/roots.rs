@@ -5,8 +5,12 @@
 //! the tree and whether a walk of the target's modules starts there. Cargo reads the manifest; this
 //! module reads Cargo's JSON and the file system.
 //!
-//! Cargo gets the tree as its `CARGO_HOME`. Cargo ends its search for a workspace root at its home
-//! directory, so the manifests it reads are the tree's own, wherever the tree stands.
+//! Cargo gets the tree as its `CARGO_HOME`. For a crate below the tree's top, Cargo ends its search
+//! for a workspace root at its home directory, so the search reads manifests of the tree alone. For a
+//! crate at the tree's top the search starts above the tree, and a manifest whose `package.workspace`
+//! names a directory above the tree sends Cargo there: in both layouts Cargo reads manifests above
+//! the tree, and [`asked`] returns an error where Cargo refuses one. [`targets`] returns an error for
+//! an answer whose `workspace_root` lies outside the tree.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -51,14 +55,19 @@ const TABLE: [Opt; 3] = [
 
 /// `parse` reads `--cargo`, `TREE` and `CRATE` and returns them in that order: the table's
 /// positional row takes `TREE`, and the one leftover argument is `CRATE`. Before the first `--`,
-/// `parse` rejects each argument the table reads as an unknown option.
+/// `parse` rejects each argument the table reads as an unknown option. The first `--` ends the
+/// options wherever it appears; `parse` consumes that marker and treats each later `--` as a value.
 fn parse(args: &[OsString]) -> Parsed<[OsString; 3]> {
     let help = format!("{USAGE}\n\n{}", include_str!("roots.md"));
     let reader = Reader::new(TOOL, USAGE, &help, Prefixes::Refuse, &TABLE);
     let mut unknown = Vec::new();
-    for arg in args {
+    let mut ended = None;
+    for (at, arg) in args.iter().enumerate() {
         match reader.reads(arg) {
-            Ok(Reads::End) => break,
+            Ok(Reads::End) => {
+                ended = Some(at);
+                break;
+            }
             Ok(Reads::Unknown) => unknown.push(arg.clone()),
             _ => {}
         }
@@ -67,7 +76,17 @@ fn parse(args: &[OsString]) -> Parsed<[OsString; 3]> {
         return reader.refuse(unrecognized(&unknown));
     }
     match reader.parse_known(args) {
-        Parsed::Run((values, extras)) => {
+        Parsed::Run((values, mut extras)) => {
+            // The leftovers end with every argument behind the first `--`, less `TREE` where it
+            // stands there. The reader drops that `--` only where it stands beside `TREE`, so a
+            // `--` directly ahead of those arguments is the one that ended the options.
+            let behind = ended.map_or(0, |at| args.len() - at - 1);
+            if let Some(marker) = extras.len().checked_sub(behind + 1)
+                && ended.is_some()
+                && extras[marker] == "--"
+            {
+                extras.remove(marker);
+            }
             let given = |name| {
                 values
                     .get(name)
@@ -204,17 +223,41 @@ const TOP: &str = "the top of cargo's answer";
 const PACKAGE: &str = "a package of cargo's answer";
 const TARGET: &str = "a target of cargo's answer";
 
-/// `targets` reads Cargo's answer `answer` and returns the test targets of the package whose
-/// manifest is `manifest`, each as its name and the `src_path` Cargo names, in the order of the
-/// names' bytes. A test target is one whose `kind` is the list of the one string `test`.
+/// `rooted` checks the `workspace_root` that Cargo's answer `top` names against `tree`: the root,
+/// after lexical normalization of `.` and `..`, is `tree` or a path below it.
 ///
 /// # Errors
 ///
-/// The answer is no UTF-8 or no JSON object with unique members; it lacks `packages` or a package's
+/// `workspace_root` is missing, has a non-string value, contains a lone surrogate, or normalizes to
+/// a path outside `tree`.
+fn rooted(top: &Object, tree: &Path) -> Result<(), Text> {
+    let named = string(top, "workspace_root", TOP)?;
+    let inside = named.to_os().is_some_and(|given| {
+        let normal = crate::paths::normalize(given.as_bytes());
+        Path::new(OsStr::from_bytes(&normal)).starts_with(tree)
+    });
+    if inside {
+        return Ok(());
+    }
+    Err(text!(
+        "cargo's answer names the workspace root ",
+        named.clone(),
+        " outside the tree"
+    ))
+}
+
+/// `targets` reads Cargo's answer `answer` and returns the test targets of the package whose
+/// manifest is `place.manifest`, each as its name and the `src_path` Cargo names, in the order of
+/// the names' bytes. A test target has `kind` equal to `["test"]`.
+///
+/// # Errors
+///
+/// The answer is no UTF-8 or no JSON object with unique members; [`rooted`] refuses its
+/// `workspace_root` for `place.tree`; it lacks `packages` or a package's
 /// `manifest_path`, the matching package's `targets`, or one of that package's targets' `kind`,
 /// `name` or `src_path`, or holds one in another type, a `kind` with a member that is no string
 /// among them; it holds no package of the manifest or several; or two test targets share a name.
-pub(super) fn targets(answer: &[u8], manifest: &Path) -> Result<Vec<(Text, Text)>, Text> {
+pub(super) fn targets(answer: &[u8], place: &Place) -> Result<Vec<(Text, Text)>, Text> {
     let read = std::str::from_utf8(answer).map_err(|_| Text::from("cargo's answer is no UTF-8"))?;
     let top = match json::parse_unique(read) {
         Ok(Value::Object(top)) => top,
@@ -226,7 +269,8 @@ pub(super) fn targets(answer: &[u8], manifest: &Path) -> Result<Vec<(Text, Text)
             ));
         }
     };
-    let wanted = Text::from_os(manifest.as_os_str());
+    rooted(&top, &place.tree)?;
+    let wanted = Text::from_os(place.manifest.as_os_str());
     let mut packages = Vec::new();
     for package in objects(&top, "packages", TOP)? {
         if *string(package, "manifest_path", PACKAGE)? == wanted {
@@ -313,7 +357,7 @@ pub(super) fn root(tree: &Path, named: &Text) -> Result<Option<(Text, bool)>, Te
 /// Those of [`targets`] and of [`root`].
 pub(super) fn listed(answer: &[u8], place: &Place) -> Result<Value, Text> {
     let mut object = Object::new();
-    for (name, named) in targets(answer, &place.manifest)? {
+    for (name, named) in targets(answer, place)? {
         if let Some((relative, starts)) = root(&place.tree, &named)? {
             let entry = vec![Value::String(relative), Value::Bool(starts)];
             object.insert(name, Value::Array(entry));

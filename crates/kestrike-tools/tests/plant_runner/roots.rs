@@ -104,6 +104,16 @@ impl Tree {
     }
 
     fn tool_of(&self, cargo: &OsStr, path: OsString, krate: &str) -> Command {
+        self.tool_at(cargo, path, &self.top, krate)
+    }
+
+    /// `tool_on` is [`Tree::tool`] for the tree `top`, a directory of the scratch directory, with
+    /// the host's `PATH`.
+    fn tool_on(&self, top: &Path, krate: &str) -> Command {
+        self.tool_at(pinned_cargo().as_os_str(), host_path(), top, krate)
+    }
+
+    fn tool_at(&self, cargo: &OsStr, path: OsString, top: &Path, krate: &str) -> Command {
         let mut named = OsString::from("--cargo=");
         named.push(cargo);
         let mut command = Command::new(BINARY);
@@ -111,7 +121,7 @@ impl Tree {
             .arg(&self.top)
             .args(["plant-runner", "roots"])
             .arg(named)
-            .arg(&self.top)
+            .arg(top)
             .arg(krate)
             .current_dir(&self.scratch)
             .env_clear()
@@ -624,7 +634,8 @@ fn the_named_cargo_answers_and_a_cargo_of_the_path_is_left_unstarted() {
     fs::create_dir(&standins).expect("the stand-ins' directory is made");
     let other = "#!/bin/sh\nprintf '{\"packages\": [{\"manifest_path\": \"%s\", \"targets\": \
                  [{\"kind\": [\"test\"], \"name\": \"failover_unit\", \"src_path\": \
-                 \"%s/src/net_unit.rs\"}]}]}' \"$7\" \"$(dirname \"$7\")\"\n";
+                 \"%s/src/net_unit.rs\"}]}], \"workspace_root\": \"%s\"}' \"$7\" \"$(dirname \"$7\")\" \
+                 \"$(dirname \"$7\")\"\n";
     executable(&standins.join("cargo"), other);
     let mut path = standins.clone().into_os_string();
     path.push(":");
@@ -640,6 +651,116 @@ fn the_named_cargo_answers_and_a_cargo_of_the_path_is_left_unstarted() {
     let (code, out, err) = finished(&mut tree.tool_of(stand_in.as_os_str(), path, CRATE));
     let line = "{\"failover_unit\": [\"crates/kestrike/src/net_unit.rs\", true]}\n";
     assert_eq!((code, out.as_str(), err.as_str()), (Some(0), line, ""));
+}
+
+#[test]
+fn a_workspace_root_that_cargo_names_outside_the_tree_is_no_answer() {
+    let outside = |err: &str| {
+        err.starts_with("plant-runner roots: cargo's answer names the workspace root ")
+            && err.ends_with(" outside the tree\n")
+            && err.lines().count() == 1
+    };
+    let line = "{\"failover_unit\": [\"src/failover_unit.rs\", true], \"net_unit\": \
+                [\"src/net_unit.rs\", true]}\n";
+
+    let top = Tree::new(MANIFEST);
+    let krate = top.path(CRATE);
+    write(
+        &krate.join("Cargo.toml"),
+        format!("{MANIFEST}\n[workspace]\n"),
+    );
+    let (code, out, err) = finished(&mut top.tool_on(&krate, "."));
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), line, ""),
+        "a crate at the tree's top that is its own workspace"
+    );
+    write(&krate.join("Cargo.toml"), MANIFEST);
+    write(
+        &top.path("crates/Cargo.toml"),
+        "[workspace]\nmembers = [\"kestrike\"]\nresolver = \"3\"\n",
+    );
+    let (code, out, err) = finished(&mut top.tool_on(&krate, "."));
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(
+        outside(&err),
+        "a crate at the tree's top under a workspace above it: {err}"
+    );
+    write(&top.path("crates/Cargo.toml"), "this is no table [\n");
+    let (code, out, err) = finished(&mut top.tool_on(&krate, "."));
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    let reason = "plant-runner roots: cargo metadata exited 101: ";
+    assert!(
+        err.starts_with(reason) && err.lines().count() == 1,
+        "a crate at the tree's top under a file that is no manifest: {err}"
+    );
+
+    let pointing = swapped(
+        "edition = \"2024\"\n",
+        "edition = \"2024\"\nworkspace = \"../../..\"\n",
+    );
+    let tree = Tree::new(&pointing);
+    write(
+        &tree.scratch.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"tree/crates/kestrike\"]\nresolver = \"3\"\n",
+    );
+    let (code, out, err) = tree.asked_with(host_path());
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(
+        outside(&err),
+        "a manifest that names a workspace above the tree: {err}"
+    );
+    let inside = swapped(
+        "edition = \"2024\"\n",
+        "edition = \"2024\"\nworkspace = \"../..\"\n",
+    );
+    let tree = Tree::new(&inside);
+    write(
+        &tree.path("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/kestrike\"]\nresolver = \"3\"\n",
+    );
+    assert_eq!(
+        tree.entry(),
+        decided(ROOT),
+        "a manifest that names the workspace at the tree's top"
+    );
+}
+
+#[test]
+fn the_first_end_of_options_is_no_argument_wherever_it_stands() {
+    let tree = Tree::new(MANIFEST);
+    let line = "{\"failover_unit\": [\"crates/kestrike/src/failover_unit.rs\", true], \"net_unit\": \
+                [\"crates/kestrike/src/net_unit.rs\", true]}\n";
+    let mut named = OsString::from("--cargo=");
+    named.push(pinned_cargo());
+    let run = |words: &[&OsStr]| {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(&tree.top)
+            .args(["plant-runner", "roots"])
+            .args(words)
+            .current_dir(&tree.scratch)
+            .env_clear()
+            .env("PATH", host_path())
+            .envs(toolchain());
+        finished(&mut command)
+    };
+    let (top, marker, krate) = (tree.top.as_os_str(), OsStr::new("--"), OsStr::new(CRATE));
+    let (code, out, err) = run(&[top, &named, marker, krate]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(0), line, ""),
+        "the option between the tree and the marker"
+    );
+    write(&tree.path("--/Cargo.toml"), MANIFEST);
+    let (code, out, err) = run(&[top, &named, marker]);
+    let refused = "usage: plant-runner roots [-h] --cargo PATH TREE CRATE\nplant-runner roots: error: \
+                   the following arguments are required: CRATE\n";
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (Some(2), "", refused),
+        "a marker behind the option names no crate"
+    );
 }
 
 #[test]
