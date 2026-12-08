@@ -1,5 +1,6 @@
 //! `judge` evaluates one GenMC lane run on the lane's host and writes its report and the receipt that
-//! the report supports. It reads each entry of the evidence directory once and judges those bytes.
+//! the report supports; [`derived`] judges a run away from the lane's host and returns the two. It
+//! reads each entry of the evidence directory once and judges those bytes.
 //! Each rule reads the declaration, litmus tests, recipe, patches and declared sources it names;
 //! [`inputs`] reads them again to hash them.
 //!
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use super::case::{EXPECTED, Graph, Judged, judge_run};
 use super::correspondence::{LITMUS, check_correspondence};
-use super::evidence::{Roots, check_command, config_held, lookup_error, resolved};
+use super::evidence::{Roots, Site, check_command, config_held, lookup_error, resolved};
 use super::identity::{Host, PATCHES, RECIPE, check_identity, joined, pin_lines, refuse, write};
 use super::profile::profile_cases;
 use super::refusal::{
@@ -519,13 +520,16 @@ impl Evidence {
 }
 
 /// `Lane` holds the checkout's top, the command's arguments as spelled and the environment that its
-/// children start with and that the receipt's `ci` member reads.
+/// children start with and that the receipt's `ci` member reads. `site` selects the rules of
+/// [`check_command`] and of the identity check; only a judgment under [`Site::Lane`] reads
+/// `toolchain`.
 pub(super) struct Lane<'a> {
     pub(super) top: &'a Path,
     pub(super) profile: &'a OsStr,
     pub(super) toolchain: &'a OsStr,
     pub(super) evidence: &'a OsStr,
     pub(super) environ: &'a Environ,
+    pub(super) site: Site,
 }
 
 /// `judgment` returns the result of each case of the profile. It checks, in order, the evidence's
@@ -594,7 +598,9 @@ fn judgment(lane: &Lane<'_>, evidence: &Evidence) -> Result<Object, Error> {
             }
         }
         let argv = lines(&evidence.strict(&argv)?);
-        let roots = check_command(lane.top, name, &expected, &record, &argv, &recorded, &path)?;
+        let roots = check_command(
+            lane.top, name, &expected, &record, &argv, &recorded, &path, lane.site,
+        )?;
         match &first {
             None => first = Some(roots),
             Some(kept) if *kept != roots => {
@@ -661,17 +667,21 @@ fn result(judged: &Judged) -> Value {
     Value::Object(result)
 }
 
-/// `identified` checks `record` on the lane's host, first against `Value::Null` as the provisioned
-/// record. Only a refusal whose reason equals `differs` leads to a second check: `identified` reads
-/// the provisioned record once, through [`Evidence::provisioned`] where `<toolchain>/identity.json`
-/// matches a looked-up regular file by device and inode and through [`read_json`] otherwise, and
-/// checks `record` against it.
+/// `identified` checks `record` against the declaration under [`Host::Away`] where `lane.site` is
+/// [`Site::Away`]. On the lane's host it checks `record` first against `Value::Null` as the
+/// provisioned record. Only a refusal whose reason equals `differs` leads to a second check:
+/// `identified` reads the provisioned record once, through [`Evidence::provisioned`] where
+/// `<toolchain>/identity.json` matches a looked-up regular file by device and inode and through
+/// [`read_json`] otherwise, and checks `record` against it.
 fn identified(
     lane: &Lane<'_>,
     evidence: &Evidence,
     expected: &Value,
     record: &Value,
 ) -> Result<(), Error> {
+    if lane.site == Site::Away {
+        return check_identity(lane.top, expected, record, &Host::Away);
+    }
     let toolchain = Text::from_os(lane.toolchain);
     let host = |provisioned| Host::Lane {
         toolchain: &toolchain,
@@ -802,7 +812,7 @@ fn named_path(value: &Value, what: &str) -> Result<PathBuf, Error> {
 /// `declared_sources` returns [`Error::Value`] for a member whose text holds a surrogate outside
 /// U+DC80 to U+DCFF, the errors of [`member`] and [`listed`], and those of the walk and of each
 /// resolution.
-fn declared_sources(top: &Path, declared: &Value) -> Result<Vec<PathBuf>, Error> {
+pub(super) fn declared_sources(top: &Path, declared: &Value) -> Result<Vec<PathBuf>, Error> {
     let package = named_path(member(declared, "package")?, "the declared package")?;
     let mut sources = package_sources(&top.join(package), top).map_err(source_error)?;
     for path in listed(member(declared, "transcribed")?, "the transcribed files")?.iter() {
@@ -864,6 +874,15 @@ fn inputs(top: &Path, evidence: &Evidence) -> Result<Object, Error> {
         );
     }
     Ok(digests)
+}
+
+/// `counted` is the receipt's `executions`: the sum [`executions`] gives for a credited judgment, and 0
+/// for every other code.
+fn counted(ended: &Ended) -> Result<Integer, Error> {
+    match ended.code {
+        0 => executions(&ended.results),
+        _ => Ok(Integer::from(0_u64)),
+    }
 }
 
 /// `executions` sums `max(count, 1)` over the cases' `executions` counts.
@@ -989,6 +1008,22 @@ fn revision(top: &Path, environ: &Environ) -> Result<Value, Error> {
     })
 }
 
+/// `derived` returns the report and the receipt, in that order, for `lane.evidence`, with `revision` as
+/// the receipt's revision, and leaves the evidence directory unchanged. The receipt's `report.json`
+/// digest is that of the entry `report.json` as the judgment found it.
+///
+/// # Errors
+///
+/// `derived` propagates the errors of the evidence's listing, of a link loop met by the judgment, of
+/// the receipt's construction and of a sum of executions past the digit limit.
+pub(super) fn derived(lane: &Lane<'_>, revision: &Value) -> Result<(Value, Value), Error> {
+    let evidence = Evidence::new(lane.evidence)?;
+    let ended = derive(lane, &evidence)?;
+    let mut receipt = receipt(lane, &evidence, revision, &ended)?;
+    receipt.insert("executions", Value::Integer(counted(&ended)?));
+    Ok((ended.report(lane.profile), Value::Object(receipt)))
+}
+
 /// The end of the command `judge`: `line` is the report with sorted keys and the line feed `judge`
 /// prints, `reason` the report's reason and `code` its exit.
 pub(super) struct Report {
@@ -1022,11 +1057,7 @@ pub(super) fn judge(lane: &Lane<'_>, revision: Option<&OsStr>) -> Result<Report,
     text.push('\n');
     write(&evidence.path("report.json"), &text)?;
     fs::File::open(evidence.path("report.json")).map_err(Error::Os)?;
-    let executions = match ended.code {
-        0 => executions(&ended.results)?,
-        _ => Integer::from(0_u64),
-    };
-    receipt.insert("executions", Value::Integer(executions));
+    receipt.insert("executions", Value::Integer(counted(&ended)?));
     let Some(Value::Object(inputs)) = receipt.get_mut("inputs") else {
         unreachable!("the receipt holds its inputs");
     };
