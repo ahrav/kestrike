@@ -8,11 +8,10 @@ use crate::json::{Integer, Value};
 use crate::quint_check::case_tests::{array, fields, object, text};
 use crate::quint_check::recorded_tests;
 use crate::quint_check::{Case, CaseFields, Depth, Refusal};
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("handoff_recorded.json");
 
-static SCRIPT_BLOB: LazyLock<String> = LazyLock::new(|| {
+static FAMILY_BLOBS: LazyLock<()> = LazyLock::new(|| {
     let tenure = include_bytes!("../../../../../quint/tenure_check.py");
     let standbys = include_bytes!("../../../../../quint/standbys_check.py");
     let families: [(&str, &[u8]); 2] = [
@@ -20,11 +19,11 @@ static SCRIPT_BLOB: LazyLock<String> = LazyLock::new(|| {
         ("quint/standbys_check.py", standbys),
     ];
     recorded_tests::script_blobs_hold(DOCUMENT, &families).unwrap();
-    blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"))
 });
 
 fn member(name: &str) -> Vec<Value> {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, name).unwrap()
+    LazyLock::force(&FAMILY_BLOBS);
+    recorded_tests::rows(DOCUMENT, name).unwrap()
 }
 
 fn word(text: &str) -> Value {

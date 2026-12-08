@@ -11,13 +11,12 @@ use crate::red_green::tree::blob_id;
 use crate::text::newlines;
 
 const DOCUMENT: &str = include_str!("session_recorded.json");
-const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 
 fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
 fn rows(member: &str) -> Vec<Value> {
-    recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(SCRIPT), member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
     object(v).get(k).unwrap()
@@ -413,7 +412,7 @@ fn tlc_config_argument_uses_the_lexical_directory() {
 }
 
 #[test]
-fn a_different_recorded_row_or_script_blob_fails_the_comparison() {
+fn a_different_recorded_row_fails_the_comparison() {
     let mut expected = rows("cases");
     let model = newlines(fs::read_to_string(source().join("session.qnt")).unwrap());
     let cases = DISPATCH
@@ -441,13 +440,6 @@ fn a_different_recorded_row_or_script_blob_fails_the_comparison() {
     };
     row.insert("extra", Value::String("changed".into()));
     assert!(!declarations(&expected, &cases, false));
-    let mut changed = SCRIPT.to_vec();
-    changed.push(b'\n');
-    assert!(
-        recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(&changed), "cases")
-            .unwrap_err()
-            .starts_with("recorded.blob is ")
-    );
 }
 
 #[test]

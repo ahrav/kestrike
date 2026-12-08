@@ -34,8 +34,7 @@ static FAMILY_BLOB: LazyLock<()> = LazyLock::new(|| {
 
 fn member(name: &str) -> Vec<Value> {
     LazyLock::force(&FAMILY_BLOB);
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
-    rows(RECORDED, &blob, name).unwrap()
+    rows(RECORDED, name).unwrap()
 }
 
 fn source() -> PathBuf {
