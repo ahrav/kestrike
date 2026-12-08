@@ -8,7 +8,9 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
 use super::dispatch::{Family, Module};
-use super::{Case, CaseFields, Command, Depth, Expected, InputTexts, Refusal, Settings, forms};
+use super::{
+    Case, CaseFields, Command, Depth, Expected, InputTexts, Refusal, Settings, Traces, forms,
+};
 use crate::fixtures::case::{module, turned};
 use crate::json::Integer;
 use crate::paths;
@@ -30,7 +32,7 @@ pub(super) const LOSS: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: super::Traces::Pending,
+    binds_traces: Traces::Pending,
 };
 
 fn acts(actions: &[&str]) -> Vec<String> {

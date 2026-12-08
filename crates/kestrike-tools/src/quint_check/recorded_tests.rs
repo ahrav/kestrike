@@ -9,7 +9,9 @@ use std::path::Path;
 use super::case_tests::{array, fields, object, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
 use super::names_tests;
-use super::{Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, Refusal, forms};
+use super::{
+    Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, Refusal, Traces, forms,
+};
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -768,7 +770,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
         DISPATCH
             .0
             .iter()
-            .filter(|(_, f)| matches!(f.binds_traces, super::Traces::None))
+            .filter(|(_, f)| matches!(f.binds_traces, Traces::None))
     };
     let made: Vec<Family> = unbound()
         .map(|&(_, f)| Family {
@@ -783,7 +785,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     for name in EIGHT {
         let family = DISPATCH.family_checks(&forms::safety(name).unwrap());
         assert!(
-            matches!(family.unwrap().binds_traces, super::Traces::None),
+            matches!(family.unwrap().binds_traces, Traces::None),
             "{name}"
         );
         let path = dir.0.join(format!("{name}.qnt"));

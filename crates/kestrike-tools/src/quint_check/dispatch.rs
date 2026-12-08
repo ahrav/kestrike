@@ -174,6 +174,7 @@ impl Dispatch {
     /// When `replay_traces` returns `Ok(Some(declared))`, `inputs` verifies `declared.directory()`, joined
     /// to the parent of `source` or to `source` where it has no parent, against the models under `source`
     /// before the family reads its input texts.
+    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
@@ -202,18 +203,6 @@ impl Dispatch {
                 "typecheck"
             };
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
-        }
-        if f.command == Command::Replay
-            && f.name == DETECT_WITNESS_REPLAY
-            && !matches!(
-                (f.family.as_str(), family.binds_traces),
-                ("detect", Traces::Bound(_))
-            )
-        {
-            return Err(Refusal(format!(
-                "{}: the {} replay requires committed traces",
-                f.name, f.family
-            )));
         }
         if let Some(declared) = self.replay_traces(case)? {
             let top = source.parent().unwrap_or(source);
