@@ -1215,4 +1215,11 @@ fn two_positional_rows_take_the_values_argparse_gives_them_in_the_tables_order()
     let values = (taken(&parsed, "runbook"), taken(&parsed, "path"));
     let expected = (Some(OsString::from("a")), Some(OsString::from("--")));
     assert_eq!(values, expected);
+    // Python 3.9.25 with a required `--inputs` beside the two rows: `path` holds the empty list, so
+    // the refusal names `--inputs` alone and stands ahead of the leftover `b`.
+    let required = [HELP, POSITIONAL, PATH, INPUTS];
+    assert_eq!(
+        positional(&required, &["a", "--", "--", "b"]),
+        refused("the following arguments are required: --inputs")
+    );
 }

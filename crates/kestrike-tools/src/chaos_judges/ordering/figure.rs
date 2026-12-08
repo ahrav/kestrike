@@ -301,8 +301,7 @@ fn measured(
         );
         return Err(Verdict::new(INVALID, text!(id, tail)));
     };
-    let reciprocal = yardstick(&n.to_string(), &k.to_string(), depth)
-        .map_err(|_| fault("the allocator grants no memory for the yardstick's integers"))?;
+    let reciprocal = yardstick(&n.to_string(), &k.to_string(), depth);
     let sampled = runs > 0 && unaccounted == 0;
     let not_found = (sampled && caught == 0).then(|| {
         let (ceiling, percent) = (ceiling(confidence), percent(confidence));

@@ -252,7 +252,7 @@ fn the_yardstick_is_the_quotient_python_gives_for_a_product_of_any_size() {
         format!("1{}", "0".repeat(400)),
     );
     let nines = "9".repeat(4300);
-    let rows: [(&str, &str, u64, f64); 19] = [
+    let rows: [(&str, &str, u64, f64); 26] = [
         ("20", "12", 1, 0.05),
         ("20", "12", 2, 0.004166666666666667),
         ("26", "20000", 3, 9.615384615384615e-11),
@@ -272,9 +272,16 @@ fn the_yardstick_is_the_quotient_python_gives_for_a_product_of_any_size() {
         (&ending('9'), "1", 1, 0.0),
         (&ten_400, "1", 1, 0.0),
         (&nines, &nines, 3, 0.0),
+        ("3", &two(1020), 2, 2.9667651446762683e-308),
+        ("3", &two(1021), 2, 1.4833825723381344e-308),
+        ("7", &two(1021), 2, 6.35735388144915e-309),
+        ("5", &two(1040), 2, 1.697596633e-314),
+        ("18014398509481986", &two(968), 2, 2.2250738585072014e-308),
+        ("18014398509481987", &two(968), 2, 2.225073858507201e-308),
+        ("3", &two(1073), 2, 5e-324),
     ];
     for (at, (n, k, depth, quotient)) in rows.into_iter().enumerate() {
-        let gave = yardstick(n, k, depth).expect("the integers fit the memory");
+        let gave = yardstick(n, k, depth);
         assert_eq!(gave.to_bits(), quotient.to_bits(), "row {at}: {gave:e}");
     }
 }
