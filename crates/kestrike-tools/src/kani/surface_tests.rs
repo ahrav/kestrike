@@ -1,654 +1,238 @@
-use std::collections::BTreeMap;
-use std::fs::{DirBuilder, OpenOptions};
-use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
-use super::{
-    check_inventory, check_kani_config, check_manifests, check_surface_in, compiled_sources_in,
-};
-use crate::environ::{Environ, give, set};
+use super::surface::{ended, exited, listed};
+use super::{COMPILED, GIT_SECONDS, MANIFESTS, compiled_sources};
+use crate::environ::Environ;
+use crate::fixtures::tests::script;
 use crate::genmc::refusal::{Code, Error};
-use crate::json::{Integer, Value, parse};
-use crate::kani::{Declaration, Harness};
 use crate::paths::tests::Scratch;
-use crate::text::Text;
+use crate::process::Interrupt;
 
-const PACKAGE: &str = "[package]\nname = \"x\"\n";
-
-struct Top(Scratch);
-
-impl std::ops::Deref for Top {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0.0
-    }
+/// The returned `PATH` confines command lookup to the case's stand-in directory.
+fn stand_in(scratch: &Scratch, body: &str) -> Environ {
+    let directory = scratch.0.join("bin");
+    fs::create_dir(&directory).expect("the directory is made");
+    script(&directory.join("git"), &format!("#!/bin/sh\n{body}\n"));
+    vec![(OsString::from("PATH"), directory.into_os_string())]
 }
 
-fn scratch() -> Top {
-    Top(Scratch::new("kani-surface-tests"))
-}
-
-fn isolated() -> Environ {
-    let mut environ: Environ = std::env::vars_os()
-        .filter(|(name, _)| !name.as_bytes().starts_with(b"GIT_"))
-        .collect();
-    set(&mut environ, "GIT_CONFIG_NOSYSTEM", "1".into());
-    set(&mut environ, "GIT_CONFIG_GLOBAL", "/dev/null".into());
-    environ
-}
-
-fn put(top: &Path, name: impl AsRef<Path>, bytes: &[u8]) {
-    let path = top.join(name);
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path.parent().expect("a file has a parent"))
-        .expect("the parent directories are made");
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .and_then(|mut file| file.write_all(bytes))
-        .expect("the file is written");
-}
-
-fn git(top: &Path, args: &[&str]) {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(top).args(args).env_clear();
-    give(&mut command, &isolated());
-    let output = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("git starts");
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-fn manifests(workspace: &str) -> Top {
-    let top = scratch();
-    put(&top, "Cargo.toml", workspace.as_bytes());
-    put(&top, "crates/kestrike/Cargo.toml", PACKAGE.as_bytes());
-    put(&top, "crates/spdk-sys/Cargo.toml", PACKAGE.as_bytes());
-    top
-}
-
-fn checkout(files: &[(&str, &str)]) -> Top {
-    let top = manifests(PACKAGE);
-    for (name, text) in files {
-        put(&top, name, text.as_bytes());
-    }
-    git(&top, &["init", "-q"]);
-    git(&top, &["add", "-A"]);
-    top
-}
-
-fn declared(sources: &[&str], harnesses: &[&str]) -> Declaration {
-    let one = Harness {
-        covers: Integer::from(1u64),
-        unreachable: Integer::from(0u64),
-    };
-    Declaration {
-        declared: Value::Null,
-        kani: "0.68.0".to_owned(),
-        package: Some(Text::from("kestrike")),
-        cbmc: Vec::new(),
-        sources: sources.iter().map(|&name| Text::from(name)).collect(),
-        harnesses: harnesses
-            .iter()
-            .map(|&name| (name.to_owned(), one.clone()))
-            .collect(),
-        profiles: BTreeMap::new(),
-        budgets: BTreeMap::new(),
-        weights: BTreeMap::new(),
-        gaps: Vec::new(),
-        closures: BTreeMap::new(),
-        trusts: BTreeMap::new(),
-    }
-}
-
-#[track_caller]
-fn refused(result: Result<(), Error>) -> String {
+fn refused(result: Result<Vec<PathBuf>, Error>) -> (Code, String) {
     match result {
-        Err(Error::Refusal(refusal)) if refusal.code() == Code::ToolFailure => {
-            refusal.reason().to_owned()
-        }
-        other => panic!("a tool failure, not {other:?}"),
+        Err(Error::Refusal(refusal)) => (refusal.code(), refusal.reason().to_owned()),
+        other => panic!("{other:?} is no refusal"),
     }
 }
+
 #[test]
-fn a_manifest_line_that_names_kani_refuses_outside_a_comment_and_without_cfg_kani() {
-    let refusal = refused(check_manifests(&manifests(
-        "[package]\nname = \"x\"\n\n  description = \"KaNi tools\" # kani\n",
-    )));
-    assert_eq!(
-        refusal,
-        "Cargo.toml:4 configures Kani: 'description = \"KaNi tools\"'"
+fn the_bound_on_the_listing_is_sixty_seconds() {
+    assert_eq!(GIT_SECONDS, 60);
+}
+
+/// The paths `a/b` and `a-b/c` tell an order by components from an order by bytes.
+#[test]
+fn the_listing_starts_git_on_the_two_packages_and_sorts_what_it_lists() {
+    let scratch = Scratch::new("surface");
+    let environ = stand_in(
+        &scratch,
+        r#"printf '%s\n' "$@" > "${0%/*}/../argv"
+printf 'crates/spdk-sys/a-b/c\0crates/kestrike/src/z.rs\0crates/spdk-sys/a/b\0crates/kestrike/Cargo.toml\0'"#,
     );
-    let allowed = "[package]\nname = \"x\" # kani\n[target.'cfg(kani)'.dependencies]\n";
-    assert!(check_manifests(&manifests(allowed)).is_ok());
-    let top = manifests(PACKAGE);
-    std::fs::write(
-        top.join("crates/spdk-sys/Cargo.toml"),
-        "[package]\r\nname = \"kani\"\r\n",
-    )
-    .expect("the manifest is rewritten");
-    assert_eq!(
-        refused(check_manifests(&top)),
-        "Cargo.toml:2 configures Kani: 'name = \"kani\"'"
+    let top = scratch.0.join("top");
+    let sources = compiled_sources(&top, &environ).expect("the stand-in lists");
+    let mut wanted: Vec<PathBuf> = MANIFESTS.iter().map(PathBuf::from).collect();
+    wanted.extend(
+        [
+            "crates/kestrike/Cargo.toml",
+            "crates/kestrike/src/z.rs",
+            "crates/spdk-sys/a/b",
+            "crates/spdk-sys/a-b/c",
+        ]
+        .map(PathBuf::from),
     );
+    assert_eq!(sources, wanted);
+    let argv = fs::read_to_string(scratch.0.join("argv")).expect("the stand-in wrote its argv");
+    let top = top.to_str().expect("a UTF-8 scratch path");
+    let roots = COMPILED.map(|root| format!("{top}/{root}"));
     assert_eq!(
-        refused(check_manifests(&manifests("a = 1\u{2028}kani = 2\n"))),
-        "Cargo.toml:2 configures Kani: 'kani = 2'"
+        argv,
+        format!("-C\n{top}\nls-files\n-z\n--\n{}\n{}\n", roots[0], roots[1])
     );
 }
 
 #[test]
-fn each_kani_table_refuses_a_manifest_whose_key_spells_kani_by_escapes() {
-    for (manifest, table) in [
-        (
-            "[workspace.metadata.\"\\u006bani\"]\nflags = 1\n",
-            "workspace.metadata.kani",
-        ),
-        (
-            "[package]\nname = \"x\"\nmetadata.\"\\u006Bani\".flags = 1\n",
-            "package.metadata.kani",
-        ),
-        ("[[\"\\u006bani\"]]\n", "kani"),
-    ] {
-        assert_eq!(
-            refused(check_manifests(&manifests(manifest))),
-            format!("Cargo.toml configures Kani in {table}")
-        );
-    }
-    let other = "[package.metadata.\"\\u006bano\"]\n[workspace.metadata]\nx = 1\n";
-    assert!(check_manifests(&manifests(other)).is_ok());
+fn a_relative_top_names_one_directory_for_the_start_and_the_packages() {
+    let scratch = Scratch::new("surface");
+    let environ = stand_in(&scratch, r#"printf '%s\n' "$@" > "${0%/*}/../argv""#);
+    let sources = compiled_sources(Path::new("rel/top"), &environ).expect("the stand-in lists");
+    assert_eq!(sources, MANIFESTS.map(PathBuf::from).to_vec());
+    let argv = fs::read_to_string(scratch.0.join("argv")).expect("the stand-in wrote its argv");
+    let top = std::env::current_dir()
+        .expect("the working directory is read")
+        .join("rel/top");
+    let top = top.to_str().expect("a UTF-8 working directory");
+    let roots = COMPILED.map(|root| format!("{top}/{root}"));
+    assert_eq!(
+        argv,
+        format!("-C\n{top}\nls-files\n-z\n--\n{}\n{}\n", roots[0], roots[1])
+    );
 }
 
 #[test]
-fn a_dependency_named_kani_by_key_or_package_refuses_in_each_dependency_table() {
-    let renamed = |scope: &str| {
-        format!(
-            "Cargo.toml configures Kani in {scope}: a dependency whose name or package starts \
-             with kani gives a crate a name the source rule reads as another crate"
-        )
+fn a_relative_top_lists_what_its_absolute_spelling_lists() {
+    let scratch = Scratch::new("surface");
+    let top = scratch.0.join("top");
+    for package in COMPILED {
+        fs::create_dir_all(top.join(package).join("src")).expect("the package is made");
+        fs::write(top.join(package).join("src/lib.rs"), "\n").expect("the source is written");
+    }
+    let environ: Environ = vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+    let git = |args: &[&str]| {
+        let status = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&top)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CEILING_DIRECTORIES", &scratch.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "git {args:?}");
     };
-    for (manifest, scope) in [
-        (
-            "[dependencies]\nk = { package = \"\\u004bANI\" }\n",
-            "dependencies.k",
-        ),
-        (
-            "[workspace.dev_dependencies]\n\"\\u212Aani-x\" = \"1\"\n",
-            "workspace.dev_dependencies.\u{212A}ani-x",
-        ),
-        (
-            "[target.'cfg(unix)'.build-dependencies]\nk = { package = \"\\u006bani_x\" }\n",
-            "target.cfg(unix).build-dependencies.k",
-        ),
-        (
-            "[patch.crates-io]\n\"\\u004bani\" = { path = \"x\" }\n",
-            "patch.crates-io.Kani",
-        ),
-    ] {
-        assert_eq!(
-            refused(check_manifests(&manifests(manifest))),
-            renamed(scope)
-        );
+    git(&["init", "-q"]);
+    git(&["add", "--", "crates"]);
+    let here = std::env::current_dir().expect("the working directory is read");
+    let mut relative = PathBuf::new();
+    for _ in here.components().skip(1) {
+        relative.push("..");
     }
-    let first = "[dependencies]\nz = { package = \"\\u006bani\" }\n[dependencies.a]\npackage = \"\\u006bani\"\n";
+    relative.push(top.strip_prefix("/").expect("an absolute scratch path"));
+    let absolute = compiled_sources(&top, &environ).expect("the absolute top lists");
+    let named = compiled_sources(&relative, &environ).expect("the relative top lists");
+    assert_eq!(named, absolute);
+    for package in COMPILED {
+        let source = Path::new(package).join("src/lib.rs");
+        assert!(named.contains(&source), "{}", source.display());
+    }
+}
+
+#[test]
+fn a_git_that_exits_other_than_zero_is_a_tool_failure() {
+    let scratch = Scratch::new("surface");
+    let environ = stand_in(&scratch, "echo ' fatal: not a repository ' >&2\nexit 3");
+    let (code, reason) = refused(compiled_sources(&scratch.0, &environ));
+    assert_eq!(code, Code::ToolFailure);
     assert_eq!(
-        refused(check_manifests(&manifests(first))),
-        renamed("dependencies.z")
+        reason,
+        "git ls-files cannot list the compiled packages: git exited 3: fatal: not a repository"
     );
-    let other = "[dependencies]\nk = { package = \"serde\" }\nj = { package = 1 }\n";
-    assert!(check_manifests(&manifests(other)).is_ok());
 }
 
+/// The stand-in writes its process id ahead of the sleep, so the case reads which child the capture
+/// had to end.
 #[test]
-fn a_manifest_that_does_not_parse_refuses_with_the_parser_reason() {
-    for (manifest, reason) in [
-        ("x = 0x\n", "an integer has no digit after its radix prefix"),
-        (
-            "y = [{ x = 0b }]\n",
-            "an integer has no digit after its radix prefix",
-        ),
-        ("\u{feff}x = 1\n", "a byte order mark opens the document"),
-        (
-            "x = 1__2\n",
-            "`_` may only go between digits, expected nothing",
-        ),
-    ] {
-        assert_eq!(
-            refused(check_manifests(&manifests(manifest))),
-            format!("Cargo.toml does not parse: {reason}")
-        );
-    }
-}
-
-/// The reader is TOML 1.1's: an inline table with a trailing comma or a line feed inside it and a
-/// bare `\e` escape parse, where a TOML 1.0 reader refuses them.
-#[test]
-fn a_manifest_in_toml_1_1_syntax_parses() {
-    for manifest in ["x = { y = 1, }\n", "x = {\n  y = 1\n}\n", "x = \"\\e\"\n"] {
+fn a_git_past_its_bound_is_killed_and_refused() {
+    let scratch = Scratch::new("surface");
+    let environ = stand_in(
+        &scratch,
+        r#"echo $$ > "${0%/*}/../pid"
+exec /usr/bin/sleep 30"#,
+    );
+    let started = Instant::now();
+    let ended = listed(
+        Path::new(&scratch.0),
+        &environ,
+        Duration::from_secs(1),
+        &Interrupt::new(),
+    );
+    assert_eq!(
+        ended,
+        Err("git ls-files did not end within 1 seconds".to_owned())
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    if let Ok(pid) = fs::read_to_string(scratch.0.join("pid")) {
         assert!(
-            check_manifests(&manifests(manifest)).is_ok(),
-            "{manifest:?}"
+            !Path::new("/proc").join(pid.trim()).exists(),
+            "the stand-in {pid} is reaped"
         );
     }
 }
 
 #[test]
-fn a_manifest_that_is_no_utf8_refuses_and_a_missing_one_is_an_os_error() {
-    let top = scratch();
-    put(&top, "Cargo.toml", b"[package]\nname = \"\xff\"\n");
+fn a_recorded_signal_ends_the_listing_with_its_number() {
+    let scratch = Scratch::new("surface");
+    let environ = stand_in(&scratch, "exec /usr/bin/sleep 30");
+    let interrupt = Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let started = Instant::now();
+    let ended = listed(
+        Path::new(&scratch.0),
+        &environ,
+        Duration::from_secs(30),
+        &interrupt,
+    );
+    assert_eq!(ended, Err("signal 15 interrupted it".to_owned()));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_git_killed_by_a_signal_is_named_by_its_number() {
+    let output = Output {
+        status: ExitStatus::from_raw(libc::SIGKILL),
+        stdout: b"crates/kestrike/src/lib.rs\0".to_vec(),
+        stderr: b" killed \n".to_vec(),
+    };
     assert_eq!(
-        refused(check_manifests(&top)),
-        format!(
-            "{}/Cargo.toml is not UTF-8: invalid utf-8 sequence of 1 bytes from index 18",
-            top.display()
-        )
+        exited(output),
+        Err("git died with signal 9: killed".to_owned())
     );
-    let absent = scratch();
-    put(&absent, "Cargo.toml", PACKAGE.as_bytes());
-    match check_manifests(&absent) {
-        Err(Error::Os(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
-        other => panic!("an OS error, not {other:?}"),
-    }
 }
+
 #[test]
-fn compiled_sources_lists_the_manifests_then_each_tracked_file_of_the_two_packages_sorted() {
-    let top = checkout(&[
-        ("crates/spdk-sys/src/lib.rs", ""),
-        ("crates/kestrike/src/z.rs", ""),
-        ("crates/kestrike/src/a/b.rs", ""),
-        ("crates/kestrike-tools/src/lib.rs", ""),
-        ("crates/other/src/lib.rs", ""),
-    ]);
-    put(&top, "crates/kestrike/src/untracked.rs", b"");
-    let expected: Vec<PathBuf> = [
-        "Cargo.toml",
-        "crates/kestrike/Cargo.toml",
-        "crates/spdk-sys/Cargo.toml",
-        "crates/kestrike/Cargo.toml",
-        "crates/kestrike/src/a/b.rs",
-        "crates/kestrike/src/z.rs",
-        "crates/spdk-sys/Cargo.toml",
-        "crates/spdk-sys/src/lib.rs",
-    ]
-    .iter()
-    .map(|name| top.join(name))
-    .collect();
+fn a_child_the_capture_left_running_is_killed_and_reaped() {
+    let child = Command::new("/usr/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the sleeper starts");
+    let proc = Path::new("/proc").join(child.id().to_string());
+    assert!(proc.exists(), "the sleeper runs");
     assert_eq!(
-        compiled_sources_in(&top, &isolated()).expect("the packages list"),
-        expected
+        ended(child, "its capture failed".to_owned()),
+        "its capture failed"
     );
+    assert!(!proc.exists(), "the sleeper is reaped");
 }
 
 #[test]
-fn compiled_sources_refuses_a_git_that_fails_and_a_name_that_is_no_utf8() {
-    let absent = scratch().join("absent");
-    let shown = absent.display();
-    match compiled_sources_in(&absent, &isolated()) {
-        Err(Error::Refusal(refusal)) => assert_eq!(
-            refusal.reason(),
-            format!(
-                "git ls-files cannot list the compiled packages: Command '['git', '-C', \
-                 '{shown}', 'ls-files', '-z', '--', '{shown}/crates/kestrike', \
-                 '{shown}/crates/spdk-sys']' returned non-zero exit status 128."
-            )
-        ),
-        other => panic!("a tool failure, not {other:?}"),
-    }
-    let top = checkout(&[]);
-    put(
-        &top,
-        Path::new(std::ffi::OsStr::from_bytes(b"crates/kestrike/\xff.rs")),
-        b"",
-    );
-    git(&top, &["add", "-A"]);
-    match compiled_sources_in(&top, &isolated()) {
-        Err(Error::Refusal(refusal)) => assert_eq!(
-            refusal.reason(),
-            "git ls-files lists a compiled path that is not UTF-8: invalid utf-8 sequence of 1 \
-             bytes from index 43"
-        ),
-        other => panic!("a tool failure, not {other:?}"),
-    }
-}
-
-const SOURCE: &str = "crates/kestrike/src/lib.rs";
-
-#[track_caller]
-fn surface(text: &str, sources: &[&str]) -> Result<(), Error> {
-    let top = checkout(&[(SOURCE, text)]);
-    check_surface_in(&top, &declared(sources, &[]), &isolated())
-}
-
-#[test]
-fn a_first_line_that_opens_with_a_shebang_form_refuses() {
-    let reason = format!(
-        "{SOURCE}:1 starts with a `#!` line other than `#![`, which rustc can drop as a shebang \
-         while the comment lexer reads it as code"
-    );
-    for text in [
-        "#!/bin/sh\n// kani\n",
-        "#! [allow(x)]\n// kani\n",
-        "#!//\n[allow(x)] // kani\n",
-        "\u{feff}#!x\n// kani\n",
-    ] {
-        assert_eq!(refused(surface(text, &[])), reason, "{text:?}");
-    }
-    assert!(surface("#![allow(x)]\n// kani\n", &[]).is_ok());
-    assert!(surface("\u{feff}\u{feff}#!x\n// kani\n", &[]).is_ok());
-}
-
-#[test]
-fn a_raw_string_glued_to_the_token_before_it_refuses() {
-    let reason = format!(
-        "{SOURCE}:2 opens a raw string directly after a quote, `#` or non-ASCII character, where \
-         rustc can read the `r` as the end of the token before it and the comment lexer reads a \
-         raw string"
-    );
-    for glued in [
-        "\"x\"r\"kani\"",
-        "'x'r#\"kani\"#",
-        "#r\"kani\"",
-        "\u{2192}r\"kani\"",
-        "\"x\"br\"kani\"",
-        "#cr#\"kani\"#",
-        "\u{2192}br\"kani\"",
-    ] {
-        assert_eq!(
-            refused(surface(&format!("fn f() {{}}\n{glued}\n"), &[])),
-            reason,
-            "{glued:?}"
-        );
-    }
-    for apart in [
-        "\"x\" r\"kani\"",
-        "\"x\" br\"kani\"",
-        "(r\"kani\")",
-        "\u{e9}r\"kani\"",
-    ] {
-        assert!(
-            surface(&format!("fn f() {{}}\n{apart}\n"), &[]).is_ok(),
-            "{apart:?}"
-        );
-    }
-}
-
-#[test]
-fn a_block_comment_that_never_closes_refuses() {
-    assert_eq!(
-        refused(surface("fn f() {}\n/* kani /* */\n", &[])),
-        format!("{SOURCE}:2 opens a block comment that never closes")
-    );
-    assert!(surface("fn f() {}\n/* kani /* */ */\n", &[]).is_ok());
-}
-#[test]
-fn a_whole_word_kanitool_refuses() {
-    assert_eq!(
-        refused(surface("fn f() {}\n#[kanitool::proof]\nfn g() {}\n", &[])),
-        format!(
-            "{SOURCE}:2 spells kanitool, the attribute namespace Kani's macros expand to, which \
-             reaches Kani without an admitted kani:: name"
-        )
-    );
-    assert!(surface("// kani\nfn kanitools() {}\nfn my_kanitool() {}\n", &[]).is_ok());
-}
-
-#[test]
-fn an_extern_crate_of_a_name_that_starts_with_kani_refuses() {
-    for (text, name) in [
-        ("extern crate kani;", "kani"),
-        ("extern crate r#kani;", "r#kani"),
-        ("extern\u{200e}crate\n kani_x as k;", "kani_x"),
-    ] {
-        assert_eq!(
-            refused(surface(text, &[])),
-            format!(
-                "{SOURCE}:1 declares extern crate {name}, which can import Kani's macros without \
-                 a kani:: path"
-            )
-        );
-    }
-    assert!(surface("myextern crate kani;", &[]).is_ok());
-}
-
-#[test]
-fn kani_as_a_name_refuses() {
-    assert_eq!(
-        refused(surface("fn f() {}\nuse kani\u{200f}as  k;\n", &[])),
-        format!("{SOURCE}:2 spells `kani as NAME`, which imports the crate under another name")
-    );
-    assert!(surface("use ekani as k;\nuse kani as ;\n", &[]).is_ok());
-}
-
-#[test]
-fn a_kani_path_refuses_outside_the_declared_sources() {
-    let text = "fn f() {}\nfn g() { kani::any(); }\n";
-    assert_eq!(
-        refused(surface(text, &[])),
-        format!("{SOURCE}:2 uses kani:: outside the declared sources")
-    );
-    assert!(surface(text, &["crates/kestrike/./src//lib.rs"]).is_ok());
-    assert!(surface("fn g() { xkani::any(); }\n", &[]).is_ok());
-    assert!(surface("fn g() { x\u{b2}kani::any(); }\n", &[]).is_ok());
-}
-
-#[test]
-fn a_kani_path_in_a_declared_source_continues_with_an_admitted_name() {
-    for (text, name) in [
-        ("kani::any();\nkani :: stub();", "stub"),
-        ("kani::assume\nuse kani::{any};", "{"),
-        ("kani::cover!()\nuse kani::*;", "*"),
-        ("kani::unwind\nkani::\n", "\n"),
-        ("kani::any\nkani::\u{e9}x();", "\u{e9}x"),
-    ] {
-        assert_eq!(
-            refused(surface(text, &[SOURCE])),
-            format!(
-                "{SOURCE}:2 uses kani::{name}, outside the admitted proof, any, assume, cover, \
-                 unwind"
-            ),
-            "{text:?}"
-        );
-    }
+fn a_git_that_cannot_start_is_a_tool_failure() {
+    let scratch = Scratch::new("surface");
+    let environ = vec![(OsString::from("PATH"), scratch.0.clone().into_os_string())];
+    let (code, reason) = refused(compiled_sources(&scratch.0, &environ));
+    assert_eq!(code, Code::ToolFailure);
     assert!(
-        surface(
-            concat!(
-                "kani::pro",
-                "of kani::any kani::assume kani::cover kani::unwind"
-            ),
-            &[SOURCE]
-        )
-        .is_ok()
+        reason.starts_with("git ls-files cannot list the compiled packages: git cannot start: "),
+        "{reason}"
     );
 }
 
 #[test]
-fn a_comment_hides_a_spelling_and_a_string_literal_does_not() {
-    assert!(surface("// kani::stub\n/* kanitool */ fn f() {}\n", &[SOURCE]).is_ok());
-    assert_eq!(
-        refused(surface("let s = \"kani::stub\";\n", &[SOURCE])),
-        format!(
-            "{SOURCE}:1 uses kani::stub, outside the admitted proof, any, assume, cover, unwind"
-        )
-    );
-}
-
-#[test]
-fn a_file_without_kani_or_with_another_extension_skips_every_check() {
-    let shebang = "#!/bin/sh\n";
-    assert!(surface(shebang, &[]).is_ok());
-    let top = checkout(&[("crates/spdk-sys/build.sh", "#!/bin/sh\n# kani\n")]);
-    assert!(check_surface_in(&top, &declared(&[], &[]), &isolated()).is_ok());
-    let top = checkout(&[("crates/spdk-sys/build.rs", "#!/bin/sh\n// kani\n")]);
-    assert_eq!(
-        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
-        "crates/spdk-sys/build.rs:1 starts with a `#!` line other than `#![`, which rustc can \
-         drop as a shebang while the comment lexer reads it as code"
-    );
-}
-
-#[test]
-fn the_first_rule_in_check_order_decides_the_refusal() {
-    assert_eq!(
-        refused(surface(
-            "kani::stub();\nuse kani as k;\n#[kanitool::x]\n",
-            &[SOURCE]
-        )),
-        format!(
-            "{SOURCE}:3 spells kanitool, the attribute namespace Kani's macros expand to, which \
-             reaches Kani without an admitted kani:: name"
-        )
-    );
-}
-#[track_caller]
-fn inventory(listing: &str, harnesses: &[&str]) -> Result<(), Error> {
-    check_inventory(
-        &declared(&[], harnesses),
-        &parse(listing).expect("the listing is JSON"),
-    )
-}
-
-#[test]
-fn a_listing_of_another_shape_refuses() {
-    let shape = |key: &str, shown: &str| {
-        format!(
-            "kani-list.json's {key} is {shown}, where `cargo kani list` writes a map of files to \
-             lists of harness names"
-        )
-    };
-    assert_eq!(
-        refused(inventory("[]", &[])),
-        "kani-list.json holds a list, where `cargo kani list` writes an object"
-    );
-    assert_eq!(
-        refused(inventory(r#"{"contract-harnesses": []}"#, &[])),
-        shape("contract-harnesses", "[]")
-    );
-    assert_eq!(
-        refused(inventory(
-            r#"{"standard-harnesses": {"a.rs": ["h", 1]}}"#,
-            &["h"]
-        )),
-        shape("standard-harnesses", r#"{"a.rs": ["h", 1]}"#)
-    );
-    let long = format!(
-        r#"{{"standard-harnesses": {{"a.rs": "{}"}}}}"#,
-        "x".repeat(100)
-    );
-    assert_eq!(
-        refused(inventory(&long, &[])),
-        shape(
-            "standard-harnesses",
-            &format!(r#"{{"a.rs": "{}"#, "x".repeat(70))
-        )
-    );
-}
-
-#[test]
-fn a_listing_that_reports_a_contract_harness_refuses_naming_the_first_three() {
-    let listing = r#"{"contract-harnesses": {"b.rs": ["d", "b"], "a.rs": ["c", "a"]}, "standard-harnesses": {}}"#;
-    assert_eq!(
-        refused(inventory(listing, &[])),
-        "the package lists the contract harnesses ['a', 'b', 'c']; the declaration names \
-         standard harnesses only"
-    );
-    assert!(inventory(r#"{"contract-harnesses": {"a.rs": []}}"#, &[]).is_ok());
-}
-
-#[test]
-fn the_listed_harnesses_equal_the_declared_ones() {
-    let differ = |missing: &str, extra: &str| {
-        format!(
-            "the package's harnesses differ from the declaration: missing {missing}, undeclared \
-             {extra}"
-        )
-    };
-    let listing = r#"{"standard-harnesses": {"b.rs": ["m::b"], "a.rs": ["m::a", "x"]}}"#;
-    assert!(inventory(listing, &["m::a", "m::b", "x"]).is_ok());
-    assert_eq!(
-        refused(inventory(listing, &["m::a", "m::b", "y", "z"])),
-        differ("['y', 'z']", "['x']")
-    );
-    let twice = r#"{"standard-harnesses": {"b.rs": ["x"], "a.rs": ["x"]}}"#;
-    assert_eq!(refused(inventory(twice, &["x"])), differ("[]", "[]"));
-    assert_eq!(refused(inventory("{}", &["x"])), differ("['x']", "[]"));
-}
-
-#[track_caller]
-fn config(text: &str) -> Result<(), Error> {
-    let evidence = scratch();
-    put(&evidence, "cargo-config.json", text.as_bytes());
-    check_kani_config(&super::super::evidence::Evidence::new(&evidence))
-}
-
-#[test]
-fn a_configuration_that_is_no_object_passes() {
-    assert!(config(r#"[{"alias": {"kani": "x"}}]"#).is_ok());
-    assert!(config(r#"{"alias": {"kani": "x"}}"#).is_err());
-}
-
-#[test]
-fn an_alias_that_is_no_table_or_that_sets_kani_refuses() {
-    assert_eq!(
-        refused(config(r#"{"alias": null}"#)),
-        "malformed evidence: the cargo configuration's alias is NoneType, where Cargo records a \
-         table"
-    );
-    assert_eq!(
-        refused(config(r#"{"alias": {"kani": ["run", "x"]}}"#)),
-        "the cargo configuration sets alias.kani = ['run', 'x'], which runs in place of cargo-kani"
-    );
-    assert!(config(r#"{"alias": {"kanix": "x"}}"#).is_ok());
-}
-
-#[test]
-fn an_env_name_that_starts_with_kani_refuses_the_first_in_sorted_order() {
-    let sets = |name: &str| {
-        format!(
-            "the cargo configuration sets env.{name}, which redirects the Cargo-launched Kani \
-             processes"
-        )
-    };
-    assert_eq!(
-        refused(config(
-            r#"{"env": {"KANI_Z": "1", "A": "1", "KANI_HOME": "x"}}"#
-        )),
-        sets("KANI_HOME")
-    );
-    assert_eq!(refused(config(r#"{"env": ["KANIX"]}"#)), sets("KANIX"));
-    assert!(config(r#"{"env": {"kani_home": "x", "CARGO": "1"}}"#).is_ok());
-    assert!(config(r#"{"env": 0}"#).is_ok());
-    assert!(config(r#"{"env": "KANI"}"#).is_ok());
-    for env in ["5", "[1]", "[\"a\", 1]"] {
-        let result = config(&format!(r#"{{"env": {env}}}"#));
-        assert!(matches!(result, Err(Error::Type(_))), "{env}: {result:?}");
-    }
-}
-
-#[test]
-fn an_unreadable_configuration_refuses() {
-    let evidence = scratch();
-    assert_eq!(
-        refused(check_kani_config(&super::super::evidence::Evidence::new(
-            &evidence
-        ))),
-        format!(
-            "unreadable {}/cargo-config.json: No such file or directory (os error 2)",
-            evidence.display()
-        )
+fn a_listing_that_is_no_utf8_is_a_tool_failure() {
+    let scratch = Scratch::new("surface");
+    let environ = stand_in(&scratch, r"printf 'crates/kestrike/\377.rs\0'");
+    let (code, reason) = refused(compiled_sources(&scratch.0, &environ));
+    assert_eq!(code, Code::ToolFailure);
+    assert!(
+        reason.starts_with("git ls-files lists a compiled path that is not UTF-8: "),
+        "{reason}"
     );
 }

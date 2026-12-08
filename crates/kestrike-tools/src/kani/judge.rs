@@ -194,7 +194,12 @@ fn located<T>(outcome: Result<T, Error>, number: usize, count: usize) -> Result<
 /// `committed` returns the refusal of [`compiled_sources`].
 pub fn committed(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut files = vec![top.join(EXPECTED), top.join(VERUS), top.join(INVENTORY)];
-    files.extend(compiled_sources(top)?);
+    let environ = std::env::vars_os().collect();
+    files.extend(
+        compiled_sources(top, &environ)?
+            .into_iter()
+            .map(|path| top.join(path)),
+    );
     files.extend(judge_sources().into_iter().map(|path| top.join(path)));
     Ok(files)
 }

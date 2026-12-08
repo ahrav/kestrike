@@ -65,6 +65,10 @@ Pull requests and pushes to `main` run, in dependency order:
    hold and pass without their bodies too; no step runs them outside it.
    The test harness keeps the output of a passing case, so `run.txt`
    shows each of the six as `ok` with no `not run` line.
+   Where the kernel offers no Landlock ABI 3, the ten cases of
+   `crates/kestrike-tools/tests/rust_lane_held.rs` and
+   `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held
+   suite print `skipped:` and pass without their bodies as well.
    The lane therefore runs `MOUNT_CASE` outside the hold in every
    run, held or not, ahead of the suite and so ahead of the suite's
    evidence, fails where that run changed, removed or replaced a file
@@ -737,7 +741,7 @@ when the step's test selection or the nightly pin changes.
   constant for `build-failover`: it reads that step's deadline from the
   record, four times its field `build_failover_seconds` rounded up to
   whole minutes
-  (`python3 scripts/qualified-envelope.py minutes asan build-failover`),
+  (`bash scripts/tool.sh qualified-envelope minutes asan build-failover`),
   and with a record that lacks the field it fails ahead of its envelope
   and of any build, naming the field. No other step's minutes stand in for
   a build nobody measured. The field holds 312 s, of a second run on
@@ -4321,7 +4325,7 @@ pull request that cites a mutation report, follow
   [Prove a bug](simulation.md#prove-a-bug) cites the receipt of its regression
   test from `bash scripts/tool.sh red-green`: the path of its `receipt.json`
   and its result line, `red-green: ID failed on BASE with "TEXT" and passed on HEAD`.
-  The command runs the test through `scripts/reproduce-test.py` on the base
+  The command runs the test through the tool `reproduce-test` on the base
   with the test files carried from the head, then on the head; run it with the
   toolchain and environment that the reproduction bullet above lists for the
   lane that runs the regression test. For a scripted history, the regression

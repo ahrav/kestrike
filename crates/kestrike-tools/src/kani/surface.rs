@@ -1,3 +1,6 @@
+//! The Kani judge's listing of what a build of `kestrike` compiles: the workspace's manifest, the
+//! manifests of the two local packages and every file Git tracks under those packages.
+//!
 //! The Kani judge checks the manifests and Rust sources used to build `kestrike` for syntax that
 //! configures Kani or references its crate. The checks also cover the harness listing and the
 //! cargo configuration the lane records.
@@ -7,9 +10,11 @@
 //! every newline of the source.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use regex::{Captures, Regex};
 use toml::Spanned;
@@ -17,14 +22,151 @@ use toml::de::{DeTable, DeValue};
 
 use super::declaration::Declaration;
 use super::evidence::Evidence;
-use super::{COMPILED, MANIFESTS};
 use crate::classes::{SPACE, WORD, captures_bounded, compiled, is_word};
 use crate::environ::Environ;
 use crate::genmc::refusal::{Error, tool_failure};
+use crate::git::git_spawned;
 use crate::json::{self, Value};
+use crate::process::{self, INTERRUPT, Interrupt, Interrupted};
 use crate::python::{iterated, repr, returncode, sorted, truthy, type_name};
 use crate::rust_text::{Unreadable, code_text, lexemes, source_text, utf8_text};
-use crate::text::Text;
+use crate::text::{Text, strip_str};
+
+/// The manifests that configure a build of `kestrike`: the workspace's and those of the two
+/// packages it compiles.
+pub const MANIFESTS: [&str; 3] = [
+    "Cargo.toml",
+    "crates/kestrike/Cargo.toml",
+    "crates/spdk-sys/Cargo.toml",
+];
+/// The local packages a build of `kestrike` compiles: the package and its path dependency.
+pub const COMPILED: [&str; 2] = ["crates/kestrike", "crates/spdk-sys"];
+/// The bound on the run of `git ls-files`, counted on the monotonic clock from the capture's start.
+pub const GIT_SECONDS: u64 = 60;
+
+/// `compiled_sources` returns [`MANIFESTS`], then each name that `git -C <top> ls-files -z --` lists
+/// under `<top>/crates/kestrike` and `<top>/crates/spdk-sys`, sorted component by component; every
+/// path is relative to `top`. For a nonempty relative `top`, `listed` first joins `top` to the
+/// working directory, so Git resolves the package paths under the directory named by `-C`. Git
+/// starts in `environ`, with this process's standard input and both output streams captured under
+/// [`GIT_SECONDS`]; when polling detects a timeout, the capture kills and reaps the child if it is
+/// still running. The capture reads the process-wide [`INTERRUPT`], which retains the signal
+/// recorded by the crate's signal handlers for the rest of the process. A recorded signal ends the
+/// listing.
+///
+/// The capture polls and kills Git by its process id, which names that child while this process is
+/// its one waiter and SIGCHLD stays waitable until the call returns; the check ahead of the start
+/// reads the disposition once.
+///
+/// # Errors
+///
+/// `compiled_sources` returns the tool failure `git ls-files cannot list the compiled packages:
+/// <words>` for a SIGCHLD disposition that [`process::refuse_ignored_sigchld`] refuses, a working
+/// directory that cannot be read for a nonempty relative `top`, a Git that cannot start, exits
+/// other than 0, is killed by a signal, runs past the bound or whose capture fails, and a signal
+/// recorded in [`INTERRUPT`]; and `git ls-files lists a compiled path that is not UTF-8: <words>`
+/// for a listing that is no UTF-8.
+pub fn compiled_sources(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
+    let listed =
+        listed(top, environ, Duration::from_secs(GIT_SECONDS), &INTERRUPT).map_err(|words| {
+            tool_failure(format!(
+                "git ls-files cannot list the compiled packages: {words}"
+            ))
+        })?;
+    let names = std::str::from_utf8(&listed).map_err(|error| {
+        tool_failure(format!(
+            "git ls-files lists a compiled path that is not UTF-8: {error}"
+        ))
+    })?;
+    let mut tracked: Vec<PathBuf> = names
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    tracked.sort();
+    Ok(MANIFESTS.iter().map(PathBuf::from).chain(tracked).collect())
+}
+
+/// `listed` returns Git's standard output when Git exits 0 and capture of both streams succeeds
+/// within `limit` while `interrupt` holds no signal, or the words of its failure.
+pub(super) fn listed(
+    top: &Path,
+    environ: &Environ,
+    limit: Duration,
+    interrupt: &Interrupt,
+) -> Result<Vec<u8>, String> {
+    process::refuse_ignored_sigchld()?;
+    let top = if top.is_relative() && !top.as_os_str().is_empty() {
+        std::env::current_dir()
+            .map_err(|error| format!("the working directory cannot be read: {error}"))?
+            .join(top)
+    } else {
+        top.to_path_buf()
+    };
+    let mut child = git_spawned(environ, |git| {
+        git.arg("-C")
+            .arg(&top)
+            .args(["ls-files", "-z", "--"])
+            .args(COMPILED.map(|root| top.join(root)))
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .map_err(|error| format!("git cannot start: {error}"))?;
+    let output = match process::captured_from(&mut child, limit, interrupt) {
+        Ok(Ok(Some(output))) => output,
+        Ok(Ok(None)) => {
+            return Err(format!(
+                "git ls-files did not end within {} seconds",
+                limit.as_secs_f64()
+            ));
+        }
+        Ok(Err(error)) if lost(&error) => return Err(format!("its capture failed: {error}")),
+        Ok(Err(error)) => return Err(ended(child, format!("its capture failed: {error}"))),
+        Err(Interrupted(signal)) => return Err(format!("signal {signal} interrupted it")),
+    };
+    exited(output)
+}
+
+/// `lost` holds for a capture error that says the child's id names no child of this process; for
+/// such an error `listed` returns the capture error immediately.
+fn lost(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ECHILD | libc::ESRCH))
+}
+
+/// `exited` returns the standard output of `output` where its status is 0, and else the status and
+/// Git's standard error with white space stripped at both ends.
+pub(super) fn exited(output: Output) -> Result<Vec<u8>, String> {
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let code = returncode(output.status);
+    let said = String::from_utf8_lossy(&output.stderr);
+    let words = strip_str(&said);
+    if code < 0 {
+        Err(format!(
+            "git died with signal {}: {words}",
+            code.unsigned_abs()
+        ))
+    } else {
+        Err(format!("git exited {code}: {words}"))
+    }
+}
+
+/// A capture that ends without the child's status leaves `child` unreaped or reaped by it. `ended`
+/// polls it, kills and reaps a child still running, and adds a failed poll, kill or wait to `cause`.
+pub(super) fn ended(mut child: Child, cause: String) -> String {
+    let stopped = match child.try_wait() {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => child.kill().and_then(|()| child.wait()).map(drop),
+        Err(error) => Err(error),
+    };
+    match stopped {
+        Ok(()) => cause,
+        Err(error) => format!("{cause}, and its end failed: {error}"),
+    }
+}
 
 /// The names a `kani::` path in a declared source may continue with.
 const ADMITTED: [&str; 5] = ["proof", "any", "assume", "cover", "unwind"];
@@ -61,107 +203,6 @@ static KANI_CRATE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(r"extern{gap}+crate{gap}+((?:r#)?kani{WORD}*)"))
 });
 static KANITOOL: LazyLock<Regex> = LazyLock::new(|| compiled("kanitool"));
-
-/// `compiled_sources` gives `top` joined with each of [`MANIFESTS`], then each file that
-/// `git -C <top> ls-files -z` tracks under the [`COMPILED`] packages, joined with `top` and sorted
-/// component by component. The child inherits standard input, and `compiled_sources` captures
-/// both of its output streams.
-///
-/// # Errors
-///
-/// `compiled_sources` returns a tool failure if `git` fails to start, exits unsuccessfully, or
-/// lists a name that holds invalid UTF-8.
-pub fn compiled_sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
-    compiled_sources_in(top, &std::env::vars_os().collect())
-}
-
-pub(crate) fn compiled_sources_in(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
-    let base = std::path::absolute(top).map_err(|error| unlisted(&started(&error)))?;
-    let roots: Vec<PathBuf> = COMPILED.iter().map(|root| base.join(root)).collect();
-    #[cfg(target_os = "linux")]
-    crate::process::refuse_ignored_sigchld().map_err(|refusal| unlisted(&refusal))?;
-    let child = crate::git::spawned(environ, "git", |command| {
-        command
-            .arg("-C")
-            .arg(top)
-            .args(["ls-files", "-z", "--"])
-            .args(&roots)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Ok(())
-    })
-    .map_err(|error| unlisted(&started(&error)))?;
-    #[cfg(target_os = "linux")]
-    let listed = super::bounded(child, "git ls-files").map_err(|error| match error {
-        Error::Refusal(refusal) => unlisted(refusal.reason()),
-        other => unlisted(&other.to_string()),
-    })?;
-    #[cfg(not(target_os = "linux"))]
-    let listed = child
-        .wait_with_output()
-        .map_err(|error| unlisted(&started(&error)))?;
-    if !listed.status.success() {
-        return Err(unlisted(&format!(
-            "Command '{}' {}",
-            argv(top, &roots),
-            ended(listed.status)
-        )));
-    }
-    let names = std::str::from_utf8(&listed.stdout).map_err(|error| {
-        tool_failure(format!(
-            "git ls-files lists a compiled path that is not UTF-8: {error}"
-        ))
-    })?;
-    let mut tracked: Vec<PathBuf> = names
-        .split('\0')
-        .filter(|name| !name.is_empty())
-        .map(|name| top.join(name))
-        .collect();
-    tracked.sort();
-    Ok(MANIFESTS
-        .iter()
-        .map(|manifest| top.join(manifest))
-        .chain(tracked)
-        .collect())
-}
-fn unlisted(error: &str) -> Error {
-    tool_failure(format!(
-        "git ls-files cannot list the compiled packages: {error}"
-    ))
-}
-
-/// `started` returns `[Errno N] <message>: 'git'` for OS error code `N`; otherwise it returns the
-/// error's display text.
-fn started(error: &std::io::Error) -> String {
-    let shown = error.to_string();
-    match error.raw_os_error() {
-        Some(code) => {
-            let words = shown
-                .strip_suffix(&format!(" (os error {code})"))
-                .unwrap_or(&shown);
-            format!("[Errno {code}] {words}: 'git'")
-        }
-        None => shown,
-    }
-}
-
-fn ended(status: ExitStatus) -> String {
-    let code = returncode(status);
-    if code < 0 {
-        format!("died with signal {}.", code.unsigned_abs())
-    } else {
-        format!("returned non-zero exit status {code}.")
-    }
-}
-
-fn argv(top: &Path, roots: &[PathBuf]) -> String {
-    let mut words: Vec<Text> = vec![Text::from("git"), Text::from("-C"), text_of(top)];
-    words.extend(["ls-files", "-z", "--"].map(Text::from));
-    words.extend(roots.iter().map(|root| text_of(root)));
-    let quoted: Vec<String> = words.iter().map(Text::repr).collect();
-    format!("[{}]", quoted.join(", "))
-}
 
 fn text_of(path: &Path) -> Text {
     Text::from_os(path.as_os_str())
@@ -369,7 +410,8 @@ pub(crate) fn check_surface_in(
         .filter_map(Text::to_os)
         .map(|name| top.join(name))
         .collect();
-    for path in compiled_sources_in(top, environ)? {
+    for path in compiled_sources(top, environ)? {
+        let path = top.join(path);
         if path.extension().is_none_or(|extension| extension != "rs") {
             continue;
         }
@@ -564,7 +606,7 @@ pub fn check_inventory(expected: &Declaration, listing: &Value) -> Result<(), Er
         return Err(tool_failure(format!(
             "the package lists the contract harnesses {}; the declaration names standard \
              harnesses only",
-            listed(contracts.iter().take(3))
+            quoted_list(contracts.iter().take(3))
         )));
     }
     let found = harnesses(listing, "standard-harnesses")?;
@@ -578,8 +620,8 @@ pub fn check_inventory(expected: &Declaration, listing: &Value) -> Result<(), Er
         let declared_set: BTreeSet<&Text> = declared.iter().collect();
         return Err(tool_failure(format!(
             "the package's harnesses differ from the declaration: missing {}, undeclared {}",
-            listed(declared_set.difference(&found_set).copied()),
-            listed(found_set.difference(&declared_set).copied())
+            quoted_list(declared_set.difference(&found_set).copied()),
+            quoted_list(found_set.difference(&declared_set).copied())
         )));
     }
     Ok(())
@@ -615,11 +657,11 @@ fn harnesses(listing: &json::Object, key: &str) -> Result<Vec<Text>, Error> {
     Ok(names)
 }
 
-fn listed<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
+fn quoted_list<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
     let quoted: Vec<String> = names.into_iter().map(Text::repr).collect();
     format!("[{}]", quoted.join(", "))
 }
 
 #[cfg(test)]
-#[path = "surface_tests.rs"]
+#[path = "surface_checks_tests.rs"]
 mod tests;

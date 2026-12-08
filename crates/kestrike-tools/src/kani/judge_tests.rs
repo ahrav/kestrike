@@ -303,7 +303,11 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
         }
     }
     let files = committed(&top).expect("the committed files list");
-    let compiled = compiled_sources(&top).expect("the compiled sources list");
+    let compiled: Vec<PathBuf> = compiled_sources(&top, &std::env::vars_os().collect())
+        .expect("the compiled sources list")
+        .into_iter()
+        .map(|path| top.join(path))
+        .collect();
     let tail: Vec<String> = files[files.len() - sources.len()..]
         .iter()
         .map(|path| {

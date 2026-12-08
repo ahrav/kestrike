@@ -26,6 +26,7 @@ pub mod run;
 pub mod surface;
 
 pub use declaration::{Declaration, Harness, batch_files, batches, declaration, profile_cases};
+pub use surface::{COMPILED, GIT_SECONDS, MANIFESTS, compiled_sources};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn bounded(
@@ -53,14 +54,6 @@ pub const EXPECTED: &str = "verification/kani/expected.json";
 pub const VERUS: &str = "verification/verus/expected.json";
 /// The trust inventory, whose trusted rows a family's closure trusts.
 pub const INVENTORY: &str = "verification/verus/inventory.json";
-/// The manifests that can configure Kani: the workspace's and those of the two compiled packages.
-pub const MANIFESTS: [&str; 3] = [
-    "Cargo.toml",
-    "crates/kestrike/Cargo.toml",
-    "crates/spdk-sys/Cargo.toml",
-];
-/// The local packages `cargo kani -p kestrike` compiles: the package and its path dependency.
-pub const COMPILED: [&str; 2] = ["crates/kestrike", "crates/spdk-sys"];
 /// The one CBMC argument a declaration may pass through `--cbmc-args`.
 pub const FIELD_SENSITIVITY: &str = "--max-field-sensitivity-array-size";
 /// Each entry maps a Kani release to the CBMC version the release bundles and the
@@ -117,3 +110,5 @@ mod configuration;
 #[cfg(test)]
 #[path = "facts_tests.rs"]
 mod facts;
+#[cfg(test)]
+mod surface_tests;
