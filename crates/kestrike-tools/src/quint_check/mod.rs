@@ -21,6 +21,7 @@ mod dispatch;
 pub mod endbind;
 mod episode;
 mod escrow;
+pub(crate) mod extent;
 pub mod fill;
 pub mod forms;
 mod gate;
@@ -36,13 +37,17 @@ mod loss;
 mod marklog;
 mod mempool;
 mod parked;
+pub(crate) mod pool;
 mod prefix;
 mod preserve;
 mod projection;
 pub mod put;
+pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
+#[cfg(target_os = "linux")]
+mod run;
 mod run_table;
 mod saturation;
 mod session;
@@ -55,6 +60,7 @@ pub mod standbys;
 mod suffix;
 pub mod tenure;
 mod traces;
+pub(crate) mod visit;
 mod watchdog;
 mod watermark;
 mod window;
@@ -69,6 +75,8 @@ mod names_tests;
 mod recorded_tests;
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod sweep_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]
