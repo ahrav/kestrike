@@ -1,0 +1,263 @@
+//! For every Quint command, [`common_checks`] validates a case's result against the runner's view of
+//! the case and the raw files below the evidence directory. It returns the log's facts, the recorded
+//! seconds and the log's digest. A refusal of [`Code::Mismatch`] exits 1 and one of
+//! [`Code::ToolFailure`] exits 2; the caller turns every other error class into exit 2.
+
+use std::fs;
+use std::path::Path;
+
+use super::readers::{finite, read_below};
+use crate::genmc::refusal::{Code, Error, Refusal, tool_failure};
+use crate::json::{Integer, Object, Value};
+use crate::python::{equal, hexdigest, repr, str_of};
+use crate::quint_check::{Case, Command, Expected};
+use crate::text::{Text, newlines};
+
+/// Fallible methods return the runner's value or the error class the runner raises: [`Error::Value`],
+/// [`Error::Runtime`], [`Error::Os`] or [`Error::Key`].
+pub trait RunnerView {
+    /// Returns the case's argv for the Quint executable `quint`, the case directory `directory` and
+    /// the TLC server's `port`.
+    fn command(
+        &self,
+        case: &Case,
+        quint: &Path,
+        directory: &Path,
+        port: Option<u16>,
+    ) -> Result<Vec<Text>, Error>;
+
+    /// Returns each checked text with its file name, in the runner's order.
+    fn inputs(&self, case: &Case) -> Result<Vec<(String, String)>, Error>;
+
+    /// Returns the facts of the raw log `log` of a run that exited with `returncode`.
+    fn judge(&self, case: &Case, log: &str, returncode: &Integer) -> Result<Object, Error>;
+
+    /// Returns the model constants the case runs under.
+    fn constants(&self, case: &Case) -> Result<Object, Error>;
+
+    /// Returns whether the case replays committed traces.
+    fn replays(&self, case: &Case) -> Result<bool, Error>;
+
+    /// Returns the number of traces the Connect replay runs.
+    fn replay_traces(&self) -> u64;
+
+    /// Returns the actions every Connect replay reaches.
+    fn replay_actions(&self) -> Vec<String>;
+
+    /// Returns the number of traces a simulation samples, in the runner's decimal text.
+    fn samples(&self) -> String;
+
+    /// Returns the witnesses a simulation reports.
+    fn witnesses(&self) -> Vec<String>;
+}
+
+/// On success, [`common_checks`] returns the log's facts, the recorded `seconds` and the SHA-256 of
+/// the log's text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checked {
+    facts: Object,
+    seconds: Value,
+    digest: String,
+}
+
+impl Checked {
+    pub fn facts(&self) -> &Object {
+        &self.facts
+    }
+
+    pub fn seconds(&self) -> &Value {
+        &self.seconds
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
+const ABSENT: &Value = &Value::Null;
+
+fn words(expected: Expected) -> &'static str {
+    match expected {
+        Expected::Ok => "ok",
+        Expected::Violation => "violation",
+    }
+}
+
+fn mismatch(reason: String) -> Error {
+    Error::Refusal(Refusal::new(Code::Mismatch, reason))
+}
+
+/// `common_checks` checks `result`, the results record's object for `case`, whose files stand in
+/// `evidence/below`; `quint` and `producer` are the Quint path and the case directory its command
+/// names, and `shard` marks a shard's evidence. It reads each retained input and `quint.log` once
+/// through [`read_below`], which rejects a link at any component of `below/<file>`, a non-regular
+/// file and a file above its size limit.
+///
+/// # Errors
+///
+/// It returns the first of these, in order: a mismatch for a TLC case's port other than an integer
+/// from 1 through 65,535, or for a non-null port of another case, where a missing port counts as
+/// null; a mismatch where `expected` differs from the case's `ok` or `violation`, then where
+/// `command` differs from the view's `argv[1..]`; a mismatch for an exit status that is no integer,
+/// or zero for a violation or nonzero for a pass; the tool failure `<name>: <text>` for the view's
+/// [`Error::Value`] at `inputs`, and a tool failure for `inputs` other than the SHA-256 of each text
+/// by its name; for a shard, a tool failure for a link at the case's directory, an input or
+/// `quint.log`; the tool failure `<name> retains no <file>: <words>` for a failed read of an input,
+/// and a tool failure for bytes other than its text; the mismatch `<name>: raw evidence refused:
+/// <words>` for a failed read of `quint.log`, and for the view's [`Error::Runtime`] or [`Error::Os`]
+/// at `judge`; a mismatch for a fact unequal, by [`equal`], to the result's member of its name; and
+/// the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
+/// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so does a path
+/// containing a NUL. A lookup of a shard's entry that fails with an error other than `ENOENT`,
+/// `ENOTDIR`, `EBADF` or `ELOOP` yields [`Error::Os`]. `common_checks` propagates all other view
+/// errors unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn common_checks(
+    view: &impl RunnerView,
+    case: &Case,
+    result: &Object,
+    evidence: &Path,
+    below: &Path,
+    quint: &Path,
+    producer: &Path,
+    shard: bool,
+) -> Result<Checked, Error> {
+    let fields = case.fields();
+    let name = fields.name.as_str();
+    let member = |key: &str| result.get(key).unwrap_or(ABSENT);
+    let port = match (fields.command, member("port")) {
+        (Command::Tlc, Value::Integer(number)) => number.to_string().parse::<u16>().ok(),
+        (Command::Tlc, _) => None,
+        (_, Value::Null) => Some(0),
+        _ => None,
+    };
+    let Some(port) = port.filter(|port| *port > 0 || fields.command != Command::Tlc) else {
+        return Err(mismatch(format!(
+            "{name} names port {}; a TLC case requires its own integer port; other cases require none",
+            repr(member("port"))
+        )));
+    };
+    let port = (fields.command == Command::Tlc).then_some(port);
+    let declared = Text::from(words(fields.expected));
+    let ran = || {
+        mismatch(format!(
+            "{name} ran {} for {}, declared {}",
+            str_of(member("command")),
+            repr(member("expected")),
+            declared.repr()
+        ))
+    };
+    if !equal(member("expected"), &Value::String(declared.clone())) {
+        return Err(ran());
+    }
+    let argv = view.command(case, quint, producer, port)?;
+    let ran_argv = Value::Array(argv.into_iter().skip(1).map(Value::String).collect());
+    if !equal(member("command"), &ran_argv) {
+        return Err(ran());
+    }
+    let Value::Integer(returncode) = member("returncode") else {
+        return Err(mismatch(format!(
+            "{name} records exit status {}, not an integer",
+            repr(member("returncode"))
+        )));
+    };
+    if (*returncode == Integer::from(0u64)) != (fields.expected == Expected::Ok) {
+        return Err(mismatch(format!(
+            "{name} exited {returncode} for a declared {}",
+            declared.repr()
+        )));
+    }
+    let texts = view.inputs(case).map_err(|error| match error {
+        Error::Value(text) => tool_failure(format!("{name}: {text}")),
+        other => other,
+    })?;
+    let mut digests = Object::new();
+    for (file, text) in &texts {
+        digests.insert(
+            file.as_str(),
+            Value::String(hexdigest(text.as_bytes()).into()),
+        );
+    }
+    if !equal(member("inputs"), &Value::Object(digests)) {
+        return Err(tool_failure(format!(
+            "{name} checked a model or an instance other than the runner's"
+        )));
+    }
+    let directory = evidence.join(below);
+    if shard {
+        let files = texts.iter().map(|(file, _)| file.as_str());
+        for path in std::iter::once(directory.clone())
+            .chain(files.chain(["quint.log"]).map(|file| directory.join(file)))
+        {
+            if linked(&path)? {
+                return Err(tool_failure(format!(
+                    "{name}: a case artifact contains a symbolic link"
+                )));
+            }
+        }
+    }
+    for (file, text) in &texts {
+        let read = read_below(evidence, &below.join(file)).map_err(|error| match error {
+            Error::Value(text) => Error::Value(text),
+            other => tool_failure(format!("{name} retains no {file}: {other}")),
+        })?;
+        if read.bytes() != text.as_bytes() {
+            return Err(tool_failure(format!(
+                "{name}: executed input differs from the declared instance"
+            )));
+        }
+    }
+    let refused = |error: &Error| mismatch(format!("{name}: raw evidence refused: {error}"));
+    let read = match read_below(evidence, &below.join("quint.log")) {
+        Ok(read) => read,
+        Err(Error::Value(text)) => return Err(Error::Value(text)),
+        Err(error) => return Err(refused(&error)),
+    };
+    let log =
+        String::from_utf8(read.into_bytes()).map_err(|error| Error::Value(error.to_string()))?;
+    let log = newlines(log);
+    let facts = match view.judge(case, &log, returncode) {
+        Ok(facts) => facts,
+        Err(error @ (Error::Runtime(_) | Error::Os(_))) => return Err(refused(&error)),
+        Err(error) => return Err(error),
+    };
+    let digest = hexdigest(log.as_bytes());
+    if facts
+        .iter()
+        .any(|(key, fact)| !equal(result.get_text(key).unwrap_or(ABSENT), fact))
+    {
+        return Err(mismatch(format!(
+            "{name}: summary differs from raw evidence"
+        )));
+    }
+    let seconds = member("seconds");
+    if !finite(seconds) {
+        return Err(tool_failure(format!(
+            "malformed evidence: {name} records {} seconds, not a finite count at or above zero",
+            repr(seconds)
+        )));
+    }
+    Ok(Checked {
+        facts,
+        seconds: seconds.clone(),
+        digest,
+    })
+}
+
+/// `linked` returns `Ok(true)` when `path` names a symbolic link. The lookup errors `ENOENT`,
+/// `ENOTDIR`, `EBADF` and `ELOOP` yield `Ok(false)`, and every other lookup error yields
+/// [`Error::Os`].
+fn linked(path: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(status) => Ok(status.file_type().is_symlink()),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(Error::Os(error)),
+    }
+}
