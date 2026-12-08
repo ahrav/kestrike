@@ -93,15 +93,55 @@ fn a_declaration_is_a_violation_with_a_code_of_1_to_255_or_an_unsuccessful_witne
 }
 
 #[test]
+fn a_violation_code_past_the_integer_digit_limit_is_a_judge_fault() {
+    let (most, past) = ("9".repeat(4300), "9".repeat(4301));
+    let forms = ", which is neither `violation <code> <rule>` nor `unsuccessful <witness>`";
+    let fault = "judge fault: a violation code of more digits than an integer holds";
+    let refused = declared("history", &format!(r#""violation {most} r""#));
+    let shown = &format!("violation {most} r")[..200];
+    let sentence = format!("the listing declares alpha's failure as '{shown}'{forms}");
+    assert_eq!(refused, Err((INVALID, sentence)));
+    for fails in [format!("violation {past} r"), format!("violation {past}")] {
+        let refused = declared("history", &format!(r#""{fails}""#));
+        assert_eq!(refused, Err((INVALID, fault.to_owned())));
+    }
+    let class = "the listing declares a failure of alpha, whose class is 'cluster', not history";
+    let other = declared("cluster", &format!(r#""violation {past} r""#));
+    assert_eq!(other, Err((INVALID, class.to_owned())));
+    let zero = format!("violation 0{past} r");
+    let refused = declared("history", &format!(r#""{zero}""#));
+    let sentence = format!(
+        "the listing declares alpha's failure as '{}'{forms}",
+        &zero[..200]
+    );
+    assert_eq!(refused, Err((INVALID, sentence)));
+    let witness = Text::from(format!("{past} w").as_str());
+    assert_eq!(
+        declared("history", &format!(r#""unsuccessful {past} w""#)),
+        Ok(Some(Declared::Unsuccessful(witness)))
+    );
+}
+
+#[test]
 fn a_status_entry_s_markers_agree_with_the_listing() {
     let judged = |line: &str, entry: &str| {
         let (_run, evidence) = listed(line);
         let status = object(&format!(r#"{{"profiles": {{"alpha": {entry}}}}}"#));
-        kinds(&evidence, &status, "alpha").map_err(|verdict| told(&verdict).1)
+        kinds(&evidence, &status, "alpha").map_err(|verdict| {
+            let (code, detail) = told(&verdict);
+            assert_eq!(code, INVALID, "{detail}");
+            detail
+        })
     };
     let history = r#"{"class": "history", "cluster": false, "fails": "violation 7 r"}"#;
     let quiet = r#"{"class": "history", "cluster": true, "fails": null}"#;
     let cluster = r#"{"class": "cluster", "cluster": true, "fails": null}"#;
+    let live = r#"{"class": "live", "cluster": false, "fails": null}"#;
+    let plain = Kinds {
+        failing: false,
+        cluster: false,
+    };
+    assert_eq!(judged(live, "{}"), Ok(plain));
     let failing = Kinds {
         failing: true,
         cluster: false,
@@ -156,4 +196,19 @@ fn a_status_entry_s_markers_agree_with_the_listing() {
         judged(cluster, r#"{"history": null}"#),
         class("None", "cluster")
     );
+}
+
+#[test]
+fn a_status_without_a_profiles_object_is_a_judge_fault_behind_the_listing_s_verdicts() {
+    let fault = "judge fault: the status holds no profiles object";
+    let cluster = r#"{"class": "cluster", "cluster": true, "fails": null}"#;
+    for status in ["{}", r#"{"profiles": null}"#, r#"{"profiles": []}"#] {
+        let (_run, evidence) = listed(cluster);
+        let refused = kinds(&evidence, &object(status), "alpha").expect_err("a judge fault");
+        assert_eq!(told(&refused), (INVALID, fault.to_owned()), "{status}");
+    }
+    let (_run, evidence) = listed(r#"{"class": "cluster", "cluster": true, "fails": "x"}"#);
+    let refused = kinds(&evidence, &object("{}"), "alpha").expect_err("the declaration's verdict");
+    let sentence = "the listing declares a failure of alpha, whose class is 'cluster', not history";
+    assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
 }

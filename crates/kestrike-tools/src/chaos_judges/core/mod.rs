@@ -1,6 +1,7 @@
-//! The judges' shared core: the verdict forms and the row forms, available on every target, and the
-//! bounded file read, the evidence directory and the run record's readers, which open through `openat`
-//! and build on Linux.
+//! The judges' verdict and row forms build on every target. The bounded file read and the evidence
+//! directory open files relative to a held directory through `openat`. The run record's readers, the
+//! listing's kinds and the agreement of a run's records use `Evidence`. The `read`, `evidence`,
+//! `record`, `listing` and `recorded` modules build on Linux.
 
 #[cfg(target_os = "linux")]
 pub mod evidence;
