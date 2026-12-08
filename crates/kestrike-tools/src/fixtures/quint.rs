@@ -40,9 +40,6 @@ impl fmt::Display for Failure {
     }
 }
 
-/// The timer starts once `spawn` returns. On a status-read error, `run` leaves the child untouched
-/// because it may already have been reaped.
-///
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
 /// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
 ///
