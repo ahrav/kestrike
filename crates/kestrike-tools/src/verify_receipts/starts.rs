@@ -58,9 +58,10 @@ impl Limit {
 pub const REJUDGE: Limit = Limit::new(NonZeroU32::new(300).unwrap(), 64 << 20);
 
 /// The end of a tool that exited by itself inside its bounds, as the supervisor passed it on: the
-/// tool's exit code, its standard output whole, and its standard error, empty or one line of at
-/// most [`crate::bounded_start::LINE`] bytes. An exit other than 0 with a longer standard error is the supervisor's
-/// own refusal of its arguments.
+/// tool's exit code, its standard output, and its standard error, empty or one line of at most
+/// [`crate::bounded_start::LINE`] bytes. Under exit 0 the standard output is whole. Exit 2 with
+/// more than one line is the supervisor's refusal of its own arguments, and exit 125 is the
+/// tool's own or a write of the supervisor that failed part way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
     code: u8,
@@ -124,15 +125,16 @@ impl Starts {
     ///   `bounded-start: `. The supervisor ends that way when the tool runs past
     ///   `limit.seconds()`, writes more than `limit.bytes()` to standard output, writes a second
     ///   line or a line of more than [`crate::bounded_start::LINE`] bytes to standard error,
-    ///   leaves a stream open in a
-    ///   descendant, or a signal ends the tool. The supervisor also reports a refused start this
-    ///   way.
+    ///   leaves a stream open in a descendant, or a signal ends the tool. The supervisor also
+    ///   reports a refused start this way.
     /// - A signal ends the supervisor.
     /// - The supervisor passes on more than `limit.bytes()` of standard output.
     /// - The supervisor still runs after `limit.seconds()` seconds plus [`SLACK`]. `run` kills
     ///   and reaps the supervisor; the tool's session can outlive that kill.
-    /// - A poll of the supervisor fails. `run` then closes the write end of the supervisor's
-    ///   standard input and returns; a supervisor that still runs stops its tool at that close.
+    /// - A poll of the supervisor, a read of one of its streams, the start of a reader thread, or
+    ///   the kill or the wait at that deadline fails. `run` then closes the write end of the
+    ///   supervisor's standard input and returns; a supervisor that still runs stops its tool at
+    ///   that close, and stays unreaped behind a failed poll.
     pub fn run(
         &self,
         tool: &str,

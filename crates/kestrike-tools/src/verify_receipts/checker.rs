@@ -89,9 +89,9 @@ impl Run {
         }
     }
 
-    /// `variables` names this run in the judge's environment as a workflow run: the run's id and
-    /// attempt in the two variables of [`CI_RUN`], and [`HOST_RUN`] removed, since a judge
-    /// refuses an environment that names a run of each kind.
+    /// `variables` names this run in a judge's environment as a workflow run: the run's id and
+    /// attempt in the two variables of [`CI_RUN`], and [`HOST_RUN`] removed, since
+    /// [`crate::judge_quint::shard_run`] refuses a host run beside either of the two.
     pub(super) fn variables(&self) -> [Variable<'_>; 3] {
         [
             (CI_RUN[0], Some(&self.id)),
@@ -152,10 +152,9 @@ fn pair(printed: &[u8]) -> Result<(Value, Value), String> {
 
 /// `derive_checker_receipt` starts `<tool> derive --evidence=<evidence>` under `limit`, with
 /// `--revision=<revision>` for a given revision and `--profile=<module>` for a given module of a
-/// job in [`PROFILED`], and then reads `report.json` of `evidence` once. A Quint judge started
-/// with a `run` judges the shard runs of that run through its environment, as
-/// [`Run::variables`] sets it; with no `run`, and for every other job, the judge has this
-/// process's environment.
+/// job in [`PROFILED`], and then reads `report.json` of `evidence` once. The judge of the job
+/// `quint` started with a `run` has this process's environment changed by [`Run::variables`];
+/// with no `run`, and for every other job, the judge has this process's environment.
 ///
 /// # Errors
 ///
