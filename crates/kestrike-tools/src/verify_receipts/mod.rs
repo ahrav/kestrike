@@ -4,7 +4,9 @@
 //! before submitting those inputs.
 
 mod arguments;
+mod completion;
 mod contract;
+mod controls;
 mod entry;
 mod evidence;
 mod fault;
@@ -30,6 +32,7 @@ pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
     names_record,
 };
+pub use controls::{control_gaps, control_runs};
 pub use entry::run;
 pub use fault::Fault;
 pub use intake::{Lookups, intake_judgment};
@@ -52,7 +55,10 @@ pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure
 pub use world_tests::rule_texts;
 
 #[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod controls_tests;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
