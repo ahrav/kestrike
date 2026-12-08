@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{self, Value};
 
-use super::role::{RUN, TOKEN, expected_cache};
+use super::role::{CALLS, RUN, TOKEN, expected_cache};
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
 use crate::rust_lane::fixture::{copy_with_cpu, git, git_env, stop_at};
@@ -45,6 +46,7 @@ pub(super) struct Plants {
     pub(super) head: String,
     pub(super) tree: Tree,
     campaign: File,
+    calls: File,
     token: String,
     store: Store,
 }
@@ -64,7 +66,7 @@ impl Plants {
         let path = expected_cache().join("debug/campaign");
         let (parent, leaf) = lane.tree().parent(&path, true).unwrap();
         let campaign = parent.create_held(&leaf, b"").unwrap();
-        lane.tree().create(Path::new("cargo-calls"), b"").unwrap();
+        let calls = lane.tree().create_held(Path::new(CALLS), b"").unwrap();
         let token = marker();
         lane.tree()
             .create(Path::new(TOKEN), token.as_bytes())
@@ -75,6 +77,7 @@ impl Plants {
             head: String::new(),
             tree,
             campaign,
+            calls,
             token,
             store: store.clone(),
         };
@@ -112,6 +115,15 @@ impl Plants {
         parent.remove(&leaf).unwrap();
     }
 
+    pub(super) fn calls(&self) -> io::Result<String> {
+        let bytes = self.lane.tree().owned_bytes(
+            Path::new(CALLS),
+            &child_access(&self.calls),
+            EVIDENCE_LIMIT,
+        )?;
+        String::from_utf8(bytes).map_err(io::Error::other)
+    }
+
     pub(super) fn bind_role(&self, command: &mut Command) {
         command
             .env("STUB_FIXTURE", self.lane.dir())
@@ -119,6 +131,7 @@ impl Plants {
             .env("STUB_TREE_ID", self.lane.tree().identity().unwrap())
             .env("STUB_PLANT_TOKEN", &self.token)
             .env("STUB_CAMPAIGN_FD", child_access(&self.campaign))
+            .env("STUB_CALLS_FD", child_access(&self.calls))
             .env("STUB_TEST", std::env::current_exe().unwrap())
             .env("STUB_TEST_CASE", RUN);
     }
@@ -256,7 +269,7 @@ impl Plants {
             step,
             read_evidence: settings.read_evidence.unwrap_or(&evidence).to_owned(),
             evidence,
-            lane: &self.lane,
+            plants: self,
         }
     }
 }
@@ -280,7 +293,7 @@ pub(super) struct PlantRun<'a> {
     step: Run,
     pub(super) evidence: PathBuf,
     read_evidence: PathBuf,
-    lane: &'a Lane,
+    plants: &'a Plants,
 }
 
 impl PlantRun<'_> {
@@ -290,7 +303,7 @@ impl PlantRun<'_> {
     }
 
     pub(super) fn read(&self, file: &str) -> String {
-        self.lane.read_path(&self.read_evidence.join(file))
+        self.plants.lane.read_path(&self.read_evidence.join(file))
     }
 
     pub(super) fn args(&self) -> Vec<String> {
@@ -302,7 +315,8 @@ impl PlantRun<'_> {
     }
 
     fn words(&self, file: &str) -> Vec<String> {
-        self.lane
+        self.plants
+            .lane
             .read(file)
             .strip_suffix('\0')
             .unwrap()
@@ -311,13 +325,11 @@ impl PlantRun<'_> {
             .collect()
     }
 
+    #[track_caller]
     pub(super) fn calls(&self) -> String {
-        let bytes = self
-            .lane
-            .tree()
-            .optional(Path::new("cargo-calls"), EVIDENCE_LIMIT)
-            .unwrap_or_else(|error| panic!("cargo-calls: {error}"));
-        String::from_utf8(bytes.unwrap_or_default()).expect("cargo-calls holds UTF-8")
+        self.plants
+            .calls()
+            .unwrap_or_else(|error| panic!("{CALLS}: {error}"))
     }
 
     #[track_caller]
@@ -331,7 +343,7 @@ impl PlantRun<'_> {
                 )
             })
             .unwrap_or_else(|| panic!("campaign build missing: {log}"));
-        let expected = self.lane.dir().join(expected_cache());
+        let expected = self.plants.lane.dir().join(expected_cache());
         assert_eq!(Path::new(target), expected, "{log}");
         expected
     }

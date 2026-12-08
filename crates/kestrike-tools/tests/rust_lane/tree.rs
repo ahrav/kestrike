@@ -153,23 +153,9 @@ impl Tree {
         self.create(name, contents)
     }
 
-    /// `name` must identify a regular file with a link count of one.
-    pub(crate) fn append(&self, name: &Path, contents: &[u8]) -> io::Result<()> {
-        single(name.as_os_str())?;
-        let held = self.open(name, libc::O_PATH as u64)?;
-        let info = held.metadata()?;
-        if !info.is_file() || info.nlink() != 1 {
-            return Err(io::Error::other("log is not a private regular file"));
-        }
-        OpenOptions::new()
-            .append(true)
-            .open(format!("/proc/self/fd/{}", held.as_raw_fd()))?
-            .write_all(contents)
-    }
-
     /// `name` must identify a regular file with a link count of one and the device and inode of
     /// the file `owned` leads to.
-    pub(crate) fn rewrite(&self, name: &Path, owned: &Path, contents: &[u8]) -> io::Result<()> {
+    fn owned_entry(&self, name: &Path, owned: &Path) -> io::Result<File> {
         let held = self.open(name, libc::O_PATH as u64)?;
         let info = held.metadata()?;
         let identity = fs::metadata(owned)?;
@@ -177,13 +163,30 @@ impl Tree {
             || info.nlink() != 1
             || (info.dev(), info.ino()) != (identity.dev(), identity.ino())
         {
-            return Err(io::Error::other("entry is not the private campaign file"));
+            return Err(io::Error::other("entry is not the held private file"));
         }
+        Ok(held)
+    }
+
+    pub(crate) fn append(&self, name: &Path, owned: &Path, contents: &[u8]) -> io::Result<()> {
+        let held = self.owned_entry(name, owned)?;
+        OpenOptions::new()
+            .append(true)
+            .open(format!("/proc/self/fd/{}", held.as_raw_fd()))?
+            .write_all(contents)
+    }
+
+    pub(crate) fn rewrite(&self, name: &Path, owned: &Path, contents: &[u8]) -> io::Result<()> {
+        let held = self.owned_entry(name, owned)?;
         OpenOptions::new()
             .write(true)
             .truncate(true)
             .open(format!("/proc/self/fd/{}", held.as_raw_fd()))?
             .write_all(contents)
+    }
+
+    pub(crate) fn owned_bytes(&self, name: &Path, owned: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        bounded(&self.owned_entry(name, owned)?, limit)
     }
 
     pub(crate) fn symlink(&self, source: &Path, dest: &Path) -> io::Result<()> {
@@ -197,12 +200,7 @@ impl Tree {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let info = held.metadata()?;
-        if !info.is_file() || info.len() > limit {
-            return Err(io::Error::other("expected a bounded regular file"));
-        }
-        let file = File::open(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
-        measured(file, info.len()).map(Some)
+        bounded(&held, limit).map(Some)
     }
 
     /// # Panics
@@ -242,6 +240,15 @@ impl Tree {
         }
         fs::remove_dir(at)
     }
+}
+
+fn bounded(held: &File, limit: u64) -> io::Result<Vec<u8>> {
+    let info = held.metadata()?;
+    if !info.is_file() || info.len() > limit {
+        return Err(io::Error::other("expected a bounded regular file"));
+    }
+    let file = File::open(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+    measured(file, info.len())
 }
 
 /// `reader` must yield exactly `length` bytes, the length its file had when it was measured.

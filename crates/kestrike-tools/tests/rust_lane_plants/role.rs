@@ -9,6 +9,7 @@ use crate::rust_lane::{marker, tree::Tree};
 
 pub(super) const RUN: &str = "rust_lane_plants::role::plant_stand_in";
 pub(super) const TOKEN: &str = "role-token";
+pub(super) const CALLS: &str = "cargo-calls";
 const CAMPAIGN_LIMIT: u64 = 4096;
 
 pub(super) fn expected_cache() -> PathBuf {
@@ -113,7 +114,11 @@ fn stand_in(operation: &str) -> io::Result<()> {
     let root = PathBuf::from(required("STUB_FIXTURE")?);
     match operation {
         "build" => {
-            tree.append(Path::new("cargo-calls"), text("PLANT_LOG")?.as_bytes())?;
+            tree.append(
+                Path::new(CALLS),
+                Path::new(&required("STUB_CALLS_FD")?),
+                text("PLANT_LOG")?.as_bytes(),
+            )?;
             write_campaign(&tree, &root, b"#!/bin/sh\n")
         }
         "allocate" => allocate(&tree, &root),

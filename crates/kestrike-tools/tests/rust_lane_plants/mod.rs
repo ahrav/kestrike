@@ -723,8 +723,7 @@ fn both_build_and_rebuild_refuse_a_replacement_for_the_held_campaign() {
     let run = f.lane.run(build);
     assert_eq!(run.code, Some(101), "{run:?}");
     assert!(
-        run.stderr
-            .contains("entry is not the private campaign file"),
+        run.stderr.contains("entry is not the held private file"),
         "{run:?}"
     );
     assert_eq!(f.lane.read_path(&campaign), "replacement inode");
@@ -739,13 +738,48 @@ fn both_build_and_rebuild_refuse_a_replacement_for_the_held_campaign() {
     let run = f.lane.run(handoff);
     assert_eq!(run.code, Some(101), "{run:?}");
     assert!(
-        run.stderr
-            .contains("entry is not the private campaign file"),
+        run.stderr.contains("entry is not the held private file"),
         "{run:?}"
     );
     assert_eq!(f.lane.read_path(&campaign), "replacement inode");
     assert_eq!(f.lane.read_path(&original), "#!/bin/sh\n");
     assert!(!f.lane.path("campaign-ran").exists());
+}
+
+#[test]
+fn the_build_and_the_fixture_s_reader_refuse_a_replacement_for_the_held_cargo_log() {
+    let f = Plants::new(&store(), false);
+    let cache = f.lane.dir().join(role::expected_cache());
+    let build = |record: &str| {
+        let mut build = plant_role(&f, "build");
+        build
+            .env("CARGO_TARGET_DIR", &cache)
+            .env("PLANT_LOG", record);
+        f.lane.run(build)
+    };
+    let run = build("first build\n");
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(f.calls().unwrap(), "first build\n");
+    let log = f.lane.path(role::CALLS);
+    let original = f.lane.path("original-calls");
+    fs::rename(&log, &original).unwrap();
+    assert!(f.calls().is_err(), "read a missing log");
+    new_file(&log, b"replacement log\n");
+    let campaign = cache.join("debug/campaign");
+    fs::write(&campaign, "kept campaign\n").unwrap();
+    let run = build("second build\n");
+    assert_eq!(run.code, Some(101), "{run:?}");
+    assert!(
+        run.stderr.contains("entry is not the held private file"),
+        "{run:?}"
+    );
+    assert!(f.calls().is_err(), "read a replaced log");
+    assert_eq!(f.lane.read_path(&log), "replacement log\n");
+    assert_eq!(f.lane.read_path(&original), "first build\n");
+    assert_eq!(f.lane.read_path(&campaign), "kept campaign\n");
+    fs::remove_file(&log).unwrap();
+    fs::rename(&original, &log).unwrap();
+    assert_eq!(f.calls().unwrap(), "first build\n");
 }
 
 #[test]
