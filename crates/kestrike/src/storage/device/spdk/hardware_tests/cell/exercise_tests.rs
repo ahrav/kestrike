@@ -1274,6 +1274,13 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
 }
 
 #[test]
+fn the_usage_text_says_stop_can_recover_state_paths_with_control_characters() {
+    assert!(USAGE.contains(
+        "stop accepts control characters in the state path for recovery; other commands refuse them."
+    ));
+}
+
+#[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
         USAGE.contains("The owner runs from the kestrike test build under a fixture authority")

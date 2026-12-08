@@ -81,7 +81,16 @@ fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
 const NOT_ROOT: &str = "the command runs as root";
 const NOT_HOST_PID: &str = "the command runs in the host's PID namespace";
 
+enum StatePath {
+    UnitEnvironment,
+    Recovery,
+}
+
 pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
+    state_path_ruled(base, owner, StatePath::UnitEnvironment)
+}
+
+fn state_path_ruled(base: &Base, owner: u32, form: StatePath) -> Result<(), String> {
     let stated = |why: String| format!("{}: {why}", Reader::name("STATE"));
     let spelled: std::path::PathBuf = base.state.components().collect();
     if spelled.as_os_str() != base.state.as_os_str() {
@@ -94,14 +103,16 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
     {
         return Err(stated("a path with no parent step".to_owned()));
     }
-    let spaced = |text: &str| text.chars().any(char::is_whitespace);
-    if base.state.to_str().is_none_or(spaced) {
+    let Some(text) = base
+        .state
+        .to_str()
+        .filter(|text| !text.chars().any(char::is_whitespace))
+    else {
         return Err(stated(
             "a path of UTF-8 text with no white space".to_owned(),
         ));
-    }
-    let controlled = |text: &str| text.chars().any(char::is_control);
-    if base.state.to_str().is_some_and(controlled) {
+    };
+    if matches!(form, StatePath::UnitEnvironment) && text.chars().any(char::is_control) {
         return Err(stated("a path with no control character".to_owned()));
     }
     state_rule(&base.state, owner).map_err(stated)?;
@@ -112,14 +123,19 @@ pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
         .map_err(|shared| stated(format!("{} is writable by another user", shared.display())))
 }
 
-/// `ruled` requires effective UID 0 in the initial PID namespace before reading `base.state`.
-pub(crate) fn ruled(base: &Base, owner: u32, (euid, host): (u32, &Host)) -> Result<(), String> {
+fn caller_ruled((euid, host): (u32, &Host)) -> Result<(), String> {
     if euid != 0 {
         return Err(NOT_ROOT.to_owned());
     }
     if !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return Err(NOT_HOST_PID.to_owned());
     }
+    Ok(())
+}
+
+/// Requires effective UID 0 in the initial PID namespace before reading `base.state`.
+pub(crate) fn ruled(base: &Base, owner: u32, caller: (u32, &Host)) -> Result<(), String> {
+    caller_ruled(caller)?;
     ruled_by(base, owner)
 }
 
@@ -1706,8 +1722,7 @@ pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     stop_by(&base, (0, caller), kind, &mut units, &mut clock_us)
 }
 
-/// `stop_by` returns exit 2 where `ruled` refuses the caller or `kind` refuses the binder, ahead of any call of
-/// `units` or of the release.
+/// Recovery uses the cycle's unit names and reads the state path directly.
 pub(crate) fn stop_by(
     base: &Base,
     (owner, caller): (u32, (u32, &Host)),
@@ -1715,7 +1730,9 @@ pub(crate) fn stop_by(
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> i32 {
-    if let Err(reason) = ruled(base, owner, caller) {
+    if let Err(reason) =
+        caller_ruled(caller).and_then(|()| state_path_ruled(base, owner, StatePath::Recovery))
+    {
         return usage(&reason);
     }
     let binder = match kind(binder(base), None) {

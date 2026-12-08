@@ -7488,9 +7488,8 @@ fn stop_settles_its_release_through_the_value_its_kind_s_factory_returns() {
 
 #[test]
 fn stop_releases_a_mapping_of_the_current_boot_on_the_value_its_kind_s_factory_returns() {
-    use super::binding::{Binder, Host, held, mappings_path};
+    use super::binding::{Binder, Host, mappings_path};
     use super::commands::{Owner, stop_by};
-    use super::measure_steps_tests::made_host;
     let _quiet = super::binding::spawn_quiet();
     let scratch = private_scratch();
     let state = scratch.path().join("state");
@@ -7503,16 +7502,7 @@ fn stop_releases_a_mapping_of_the_current_boot_on_the_value_its_kind_s_factory_r
         eprintln!("skipped: an accepted factory needs a caller the guard admits: {why}");
         return;
     }
-    let sample = Record::sample();
-    let pair = sample.pair();
-    let rooted = made_host(scratch.path(), pair.0, pair.1);
-    sample.approved_on(&rooted).write(&state);
-    let (record, current) = held(&locked(&state), pair).unwrap().unwrap();
-    assert!(current && record.serial() == SERIAL);
-    planted(&rooted, "nvme1", record.bdf(), SERIAL, EBS);
-    let restored = on_driver(&rooted, record.bdf(), "nvme");
-    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
-    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let (rooted, restored) = releasable_stop_fixture(scratch.path(), &base);
     let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let kind = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
         let binder = Binder::new(rooted.clone(), state.clone());
@@ -7542,6 +7532,91 @@ fn stop_releases_a_mapping_of_the_current_boot_on_the_value_its_kind_s_factory_r
         exit, 1,
         "no node of the fixture's serial returns inside the settle's window"
     );
+}
+
+fn releasable_stop_fixture(
+    root: &Path,
+    base: &super::inputs::Base,
+) -> (super::binding::Host, std::path::PathBuf) {
+    use super::binding::held;
+    use super::measure_steps_tests::made_host;
+    let state = &base.state;
+    let sample = Record::sample();
+    let pair = sample.pair();
+    let rooted = made_host(root, pair.0, pair.1);
+    sample.approved_on(&rooted).write(state);
+    let (record, current) = held(&locked(state), pair).unwrap().unwrap();
+    assert!(current && record.serial() == SERIAL);
+    planted(&rooted, "nvme1", record.bdf(), SERIAL, EBS);
+    let restored = on_driver(&rooted, record.bdf(), "nvme");
+    let identity = super::record::identity(base, SERIAL, "nvme1n1");
+    state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    (rooted, restored)
+}
+
+#[test]
+fn stop_recovers_a_backspace_state_path_that_start_refuses() {
+    stop_recovers_a_state_path_that_start_refuses("s\u{8}");
+}
+
+fn stop_recovers_a_state_path_that_start_refuses(leaf: &str) {
+    use super::binding::{Binder, Host, mappings_path};
+    use super::commands::{Owner, stop_by};
+    let system = Host::system();
+    if system.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start and stop guards need the host's PID namespace");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    assert_eq!(started_as(&vars, &system, Counted(0)), (7, 1, 1));
+    let state = scratch.path().join(leaf);
+    std::fs::rename(scratch.path().join("state"), &state).unwrap();
+    vars.insert(
+        "KESTRIKE_CELL_STATE".to_owned(),
+        state.to_str().unwrap().to_owned(),
+    );
+    let before = tree(scratch.path());
+    let snapshots = SNAPSHOTS.get();
+    assert_eq!(started_as(&vars, &system, Counted(0)), (2, 0, 0));
+    assert_eq!(SNAPSHOTS.get(), snapshots, "start reads no workload");
+    assert_eq!(tree(scratch.path()), before, "start writes nothing");
+
+    let mut base = base(&state);
+    base.limit_s = 1;
+    let (rooted, restored) = releasable_stop_fixture(scratch.path(), &base);
+    let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let kind = |_: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        assert_eq!(word, None, "stop does not select by workload kind");
+        let binder = Binder::new(rooted.clone(), state.clone());
+        Ok(Box::new(Told(
+            binder,
+            Ok(None),
+            steps.clone(),
+            Seams::default(),
+        )))
+    };
+    let unit = "made-run-1-4-1".to_owned();
+    let mut units = Fake {
+        live: vec![unit.clone()],
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let exit = stop_by(
+        &base,
+        (euid(), (0, &system)),
+        &kind,
+        &mut units,
+        &mut stepping(100_000),
+    );
+    assert_eq!(units.stopped, [unit], "stop ends the unit from the census");
+    assert!(units.live.is_empty());
+    let steps = steps.borrow();
+    let releases = steps.iter().filter(|step| step.starts_with("release"));
+    assert_eq!(releases.collect::<Vec<_>>(), [&"release whole"]);
+    assert!(!mappings_path(&state).exists(), "stop releases the mapping");
+    assert_eq!(std::fs::read_to_string(restored).unwrap(), RESTORED);
+    assert_eq!(exit, 1, "the fixture has no returning block node");
 }
 
 #[test]
