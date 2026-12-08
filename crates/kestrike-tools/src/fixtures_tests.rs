@@ -301,8 +301,7 @@ fn a_step_count_of_usize_max_fails_the_state_count_check() {
     );
 }
 
-/// The models of one writer of each style: `gate` with `Style::Format`, `grace` with `Style::Record`,
-/// `settle` with `Style::FormatRecord` and `binder` with `Style::Recipe`.
+/// `gate` uses `Style::Format`, `grace` uses `Style::Record`, and `settle` uses `Style::FormatRecord`.
 fn models() -> [Model; 3] {
     [
         tools::gate_fixtures::MODEL,
