@@ -312,7 +312,7 @@ fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
             "  [[ $line == '?? '* ]] || continue\n",
             "  path=${line:3}\n",
             "  [[ $path == \"$artifacts/\"* ]] || stray+=$path$'\\n'\n",
-            "done <<< \"$status\"\nstray=${stray%$'\\n'}\n",
+            "done <<< \"$status\" || exit 1\nstray=${stray%$'\\n'}\n",
             "echo \"stray [$stray]\"\n[ -z \"$stray\" ]\n",
         ));
         for args in [
