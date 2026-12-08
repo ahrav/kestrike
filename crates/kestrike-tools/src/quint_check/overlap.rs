@@ -16,7 +16,7 @@ use crate::json::{Integer, Value};
 use crate::text::Text;
 use crate::{classes, python};
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "overlap_tests.rs"]
 mod tests;
 

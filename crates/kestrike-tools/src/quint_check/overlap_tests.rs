@@ -370,10 +370,14 @@ fn record(catalog: &Value) -> Result<Record, String> {
     Ok(Record { tests, controls })
 }
 
+fn catalog(text: &str) -> Result<Value, String> {
+    crate::json::parse_strict(text).map_err(|e| e.to_string())
+}
+
 static CATALOG: LazyLock<Value> = LazyLock::new(|| {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/obligations.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    crate::json::parse_unique(&text).unwrap()
+    catalog(&text).unwrap()
 });
 
 fn checked(case: &Case) -> Option<(Option<String>, String)> {
@@ -800,6 +804,12 @@ fn the_record_s_five_target_searches_stand_and_each_held_invariant_has_a_control
 #[test]
 fn a_record_held_twice_absent_or_with_a_list_of_another_shape_fails_the_rule() {
     record(&CATALOG).unwrap();
+    for constant in ["NaN", "Infinity"] {
+        assert_eq!(
+            catalog(&format!(r#"{{"records":[],"weight":{constant}}}"#)).unwrap_err(),
+            format!("the constant {constant} is no number")
+        );
+    }
     let Value::Object(catalog) = &*CATALOG else {
         panic!("the catalog is an object")
     };
