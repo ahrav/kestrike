@@ -79,6 +79,7 @@ const PREFIXES: [(&str, &[&str]); 3] = [
 const HEALTHY: [&str; 8] = [
     "beat(1, 1, true)", WINDOW, "beat(2, 1, true)", WINDOW, "beat(3, 1, true)", WINDOW, "beat(4, 1, true)", WINDOW,
 ];
+/// A gray nomination requires a second class of evidence.
 const GRAY_RULE: &str =
     r#"else if ((p.kind == "Gray" or e.grayVotes) and not(e.second)) "GrayNeedsSecondClass""#;
 /// Each fault's name and the fields its nomination overrides in `ready`.
@@ -383,17 +384,21 @@ fn mutants() -> Result<Vec<Case>, Refusal> {
     let gray_masked = GRAY_RULE.replace("e.grayVotes", "(e.grayVotes and not(e.declaredVotes))");
     let ordered_binder = "val ordered = newest and s == binder";
     vec![
+        // The mutant declares on the third healthy flat window.
         detect("healthy-flat-window-declares", "HealthyWindowNeverDeclares", owned(&HEALTHY[..6]), &[
             ("pure def declaring(p: Peer): bool = p.seen and not(p.affirmed)", "pure def declaring(p: Peer): bool = p.seen"),
             ("val kept = if (p.affirmed) 0 else p.declared", "val kept = p.declared"),
         ]),
+        // The mutant declares after two declaring windows, one window before the onset count.
         detect("early-declared-onset", "DeclaredNeedsOnsetCount", owned(&DECLARED[..4]), &[
             ("val declares = declaring(p) and declared >= 3", "val declares = declaring(p) and declared >= 2"),
         ]),
+        // The mutant resets the declared count when an observed window closes with no heartbeat.
         detect("empty-close-resets-declared", "DeclaredCountFollowsWindows", owned(&["beat(1, 1, false)", WINDOW, WINDOW]), &[(
             "val declared = if (declaring(p)) cap(kept + 1, 3) else kept",
             "val declared = if (declaring(p)) cap(kept + 1, 3) else if (observed and not(p.seen)) 0 else kept",
         )]),
+        // The mutant reads an unobserved window after a declaration as declared.
         detect("gap-reads-declared", "DeclaredReadingIsFresh",
             owned(&[&DECLARED[..], &["beat(4, 1, false)", "closeWindow(false, false)"]].concat()),
             &[(r#"not(declaring(peer) and observed)) "Gray""#, r#"not(declaring(peer))) "Gray""#)]),
