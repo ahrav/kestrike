@@ -980,9 +980,11 @@ fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
 #[ignore = "generated binder traces; the quint lane runs it with Quint on PATH"]
 fn generated_traces_replay() {
     let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o700);
+    let out = std::path::absolute(&out).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = status_quiet(
         std::process::Command::new("bash")
+            .current_dir(&root)
             .arg(root.join("scripts/tool.sh"))
             .arg("binder_fixtures")
             .args(["--quint", "quint"])
