@@ -262,12 +262,13 @@ fn laid(scratch: &Scratch, row: &Value) -> (PathBuf, PathBuf) {
         edit if string(edit) == "baseline" => {
             document.insert("baseline", Value::String(Text::from("0".repeat(40))));
         }
-        _ => {
+        edit if string(edit) == "no-hardware" => {
             let Some(Value::Array(rows)) = document.get_mut("rows") else {
                 panic!("the registry lists its rows")
             };
             rows.retain(|row| string(at(row, "class")) != CLASS);
         }
+        edit => panic!("no registry edit {edit:?}"),
     }
     written(
         &root.join("scripts/test-registry.json"),
@@ -281,14 +282,17 @@ fn laid(scratch: &Scratch, row: &Value) -> (PathBuf, PathBuf) {
     match at(row, "inventory") {
         Value::Null => written(&inventory, json::text(&fixture("inventory")).as_bytes()),
         edit if string(edit) == "cut" => written(&inventory, b"{"),
-        _ => {}
+        edit if string(edit) == "absent" => {}
+        edit => panic!("no inventory edit {edit:?}"),
     }
-    let given = if matches!(at(row, "link"), Value::Bool(true)) {
-        let link = scratch.0.join("link");
-        std::os::unix::fs::symlink(&root, &link).expect("the link is made");
-        link
-    } else {
-        root.clone()
+    let given = match at(row, "link") {
+        Value::Bool(true) => {
+            let link = scratch.0.join("link");
+            std::os::unix::fs::symlink(&root, &link).expect("the link is made");
+            link
+        }
+        Value::Bool(false) => root.clone(),
+        link => panic!("the row's link is {link:?}"),
     };
     (root, given)
 }
