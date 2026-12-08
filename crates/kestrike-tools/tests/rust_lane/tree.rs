@@ -170,14 +170,8 @@ impl Tree {
         if !info.is_file() || info.len() > limit {
             return Err(io::Error::other("expected a bounded regular file"));
         }
-        let mut bytes = Vec::new();
-        File::open(format!("/proc/self/fd/{}", held.as_raw_fd()))?
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
-            return Err(io::Error::other("file exceeds the read limit"));
-        }
-        Ok(Some(bytes))
+        let file = File::open(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+        measured(file, info.len()).map(Some)
     }
 
     /// # Panics
@@ -217,6 +211,20 @@ impl Tree {
         }
         fs::remove_dir(at)
     }
+}
+
+/// `reader` must yield exactly `length` bytes, the length its file had when it was measured.
+fn measured(reader: impl Read, length: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(length.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).ok() != Some(length) {
+        return Err(io::Error::other(
+            "file changed between its measure and its read",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn single(name: &OsStr) -> io::Result<()> {
@@ -288,6 +296,22 @@ mod tests {
                 .raw_os_error(),
             Some(libc::EXDEV)
         );
+    }
+
+    #[test]
+    fn a_file_truncated_or_grown_between_its_measure_and_its_read_is_refused() {
+        let lane = Lane::new();
+        let tree = lane.tree();
+        let file = tree.create_held(Path::new("measured"), b"1234").unwrap();
+        let length = file.metadata().unwrap().len();
+        let read = || measured(File::open(lane.path("measured")).unwrap(), length);
+        assert_eq!(read().unwrap(), b"1234");
+        file.set_len(2).unwrap();
+        assert!(read().is_err(), "accepted a truncated file");
+        file.set_len(5).unwrap();
+        assert!(read().is_err(), "accepted a grown file");
+        file.set_len(4).unwrap();
+        assert_eq!(read().unwrap(), b"12\0\0");
     }
 
     #[test]
