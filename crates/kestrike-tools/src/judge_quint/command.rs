@@ -412,7 +412,7 @@ fn loaded<T>(top: &Path, made: Result<T, Error>) -> Result<T, Error> {
     made.map_err(|error| match error {
         Error::Refusal(_) => error,
         other => tool_failure(format!(
-            "{} fails to load: {other}",
+            "the runner {} gives no cases: {other}",
             top.join("quint/check.py").display()
         )),
     })

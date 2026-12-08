@@ -126,23 +126,20 @@ fn variable(environ: &Environ, name: &str) -> Option<Text> {
 struct Bound<'a> {
     top: &'a Path,
     environ: &'a Environ,
-    listed: Option<Result<(Vec<PathBuf>, Listing), Error>>,
+    listed: Option<Result<Listing, Error>>,
 }
 
 impl Bound<'_> {
-    fn listing(&mut self) -> Result<&(Vec<PathBuf>, Listing), Error> {
+    fn listing(&mut self) -> Result<&Listing, Error> {
         let (top, environ) = (self.top, self.environ);
         let listed = self.listed.get_or_insert_with(|| {
-            model_files(top, environ).map(|files| {
-                let listing = model_digests(top, &files);
-                (files, listing)
-            })
+            model_files(top, environ).map(|files| model_digests(top, &files))
         });
         listed.as_ref().map_err(rebuilt)
     }
 
     fn digests(&mut self) -> Result<Object, Error> {
-        self.listing()?.1.digests()
+        self.listing()?.digests()
     }
 }
 
@@ -282,7 +279,7 @@ fn second_turn(
     }
     taken.inputs = named;
     let top = bound.top;
-    let (_, listing) = bound.listing()?;
+    let listing = bound.listing()?;
     for record in RECORDS {
         let below = Path::new(record);
         if regular(&top.join(below))? {
