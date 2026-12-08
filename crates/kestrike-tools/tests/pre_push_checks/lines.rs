@@ -651,10 +651,15 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
     let traced = std::fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = traced
         .lines()
-        .filter(|line| line.contains("cat-file") && line.contains(" -e "))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
+    let named = |verb: &str, name: &str| {
+        lookups
+            .iter()
+            .any(|line| line.contains(verb) && line.contains(name))
+    };
     assert!(
-        lookups.iter().any(|line| line.contains("^{commit}")),
+        named("cat-file -e", "^{commit}") && named("ls-tree", "verification/models/links.json"),
         "{traced}"
     );
     assert!(
@@ -716,11 +721,11 @@ fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts(
         let traced = std::fs::read_to_string(&trace).expect("the trace reads");
         let lookups: Vec<&str> = traced
             .lines()
-            .filter(|line| line.contains("trace: built-in: git cat-file -e"))
+            .filter(|line| line.contains("trace: built-in: git "))
             .collect();
         assert!(
             !lookups.is_empty(),
-            "{name}: the trace records the plan's presence reads: {traced}"
+            "{name}: the trace records the plan's reads: {traced}"
         );
         assert_eq!(
             lookups

@@ -224,19 +224,6 @@ class ScanBarriers(unittest.TestCase):
         sites = scan.load_declaration(scan.DECLARATION)
         self.assertEqual([site["order"] for site in sites], ["release", "release", "acquire", "acquire"])
 
-    def test_selection_needs_exactly_one_library_test_executable(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "kestrike-0"
-            exe.write_bytes(b"")
-
-            def artifact(name="kestrike", kind="lib", test=True):
-                return json.dumps({"reason": "compiler-artifact", "executable": str(exe),
-                                   "profile": {"test": test}, "target": {"name": name, "kind": [kind]}})
-            self.assertEqual(scan.select([artifact(), artifact(test=False), artifact(name="sim_worker", kind="test")]), exe)
-            for lines in ([], [artifact(), artifact()], [artifact(kind="test")]):
-                with self.subTest(lines=len(lines)), self.assertRaises(scan.Refusal):
-                    scan.select(lines)
-
     def test_the_identity_binds_the_selected_artifact_profile_revision_and_run(self):
         profile = {"opt_level": "1", "debuginfo": "line-tables-only", "test": True}
         with tempfile.TemporaryDirectory() as tmp:

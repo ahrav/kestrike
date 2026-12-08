@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::push::{BINARY, Fixture, Run, Tool, ZERO, finished};
 
-const SYSCALL_STOP: libc::c_int = libc::SIGTRAP | 0x80;
+pub(crate) const SYSCALL_STOP: libc::c_int = libc::SIGTRAP | 0x80;
 
 /// [`validating`] sets one deadline before `spawn` and compares the clock with it at each empty poll
 /// and at each stop through the stop it returns. A blocked `spawn` can outlast the deadline. The
@@ -127,9 +127,36 @@ fn released(fx: &Fixture, input: &str, signal: Option<libc::c_int>) -> Run {
     finished(Tool::from(tool.0.take().expect("the tool is held")))
 }
 
-fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
-    // SAFETY: glibc reads the two operands behind the tracee's id as `void *`; the request takes a
-    // null address and `data` as an integer value in that slot, and dereferences neither.
+/// [`try_trace`] accepts these requests. `PTRACE_INTERRUPT` ignores the data operand. For the other
+/// requests, the kernel interprets `data` as an integer: the options of a seize or of
+/// `PTRACE_SETOPTIONS`, or the signal a resumed or detached tracee takes. The kernel reads no
+/// memory through either operand of these requests.
+const BY_VALUE: [libc::c_uint; 5] = [
+    libc::PTRACE_SEIZE,
+    libc::PTRACE_INTERRUPT,
+    libc::PTRACE_SETOPTIONS,
+    libc::PTRACE_SYSCALL,
+    libc::PTRACE_DETACH,
+];
+
+/// `try_trace` makes one request of [`BY_VALUE`] on `pid` with a null address and `data` in the
+/// data slot.
+///
+/// # Errors
+///
+/// `try_trace` returns the kernel's refusal of the request.
+///
+/// # Panics
+///
+/// `try_trace` panics before the call where `request` is outside [`BY_VALUE`].
+pub(crate) fn try_trace(request: libc::c_uint, pid: libc::pid_t, data: usize) -> io::Result<()> {
+    assert!(
+        BY_VALUE.contains(&request),
+        "ptrace {request} takes its operands by value"
+    );
+    // SAFETY: glibc reads the two operands behind the tracee's id as `void *`; a request of
+    // `BY_VALUE` takes a null address and an integer in the data slot, and the kernel
+    // dereferences neither.
     let done = unsafe {
         libc::ptrace(
             request,
@@ -138,12 +165,23 @@ fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
             data as *mut libc::c_void,
         )
     };
-    assert_eq!(
-        done,
-        0,
-        "ptrace {request}: {}",
-        std::io::Error::last_os_error()
-    );
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// `trace` is [`try_trace`] for a request whose refusal fails the case.
+///
+/// # Panics
+///
+/// `trace` panics before the call where `request` is outside [`BY_VALUE`], and with the request
+/// and the kernel's error where the kernel refuses the request.
+pub(crate) fn trace(request: libc::c_uint, pid: libc::pid_t, data: usize) {
+    if let Err(error) = try_trace(request, pid, data) {
+        panic!("ptrace {request}: {error}");
+    }
 }
 
 /// The traced tool, which drop ends with SIGKILL and reaps while this process has not reaped it.
