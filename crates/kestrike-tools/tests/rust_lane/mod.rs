@@ -31,6 +31,7 @@ mod records;
 pub(crate) mod scan;
 pub(crate) mod suite;
 mod support;
+pub(crate) mod tool;
 pub(crate) mod tree;
 
 use std::ffi::{OsStr, OsString};
