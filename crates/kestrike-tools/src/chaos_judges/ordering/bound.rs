@@ -9,8 +9,6 @@
 
 use std::cmp::Ordering;
 
-use crate::hit_gate::Refusal;
-use crate::natural::Natural;
 use crate::python::{format_g, repr_float};
 
 const LANCZOS_G: f64 = 6.024_680_040_776_73;
@@ -188,72 +186,109 @@ pub(super) fn written(value: f64, rounding: Rounding) -> f64 {
         .expect("digits and a power of ten read as a float")
 }
 
-/// `natural` reads the decimal digits of an integer of at least 0.
-fn natural(digits: &str) -> Result<Natural, Refusal> {
-    let mut value = Natural::zero();
-    for chunk in digits.as_bytes().chunks(18) {
-        let part = chunk
-            .iter()
-            .fold(0_u64, |part, digit| part * 10 + u64::from(digit - b'0'));
-        let scale = 10_u64.pow(chunk.len() as u32);
-        value = value.product(scale)?.sum(&Natural::from_u64(part)?)?;
+/// `limbs` reads the decimal digits of an integer of at least 0 as 32-bit limbs, least significant
+/// first, with a nonzero last limb; zero is the empty list.
+fn limbs(digits: &str) -> Vec<u32> {
+    let mut limbs: Vec<u32> = Vec::new();
+    for digit in digits.bytes() {
+        let mut carry = u64::from(digit - b'0');
+        for limb in &mut limbs {
+            let wide = u64::from(*limb) * 10 + carry;
+            (*limb, carry) = (wide as u32, wide >> 32);
+        }
+        if carry > 0 {
+            limbs.push(carry as u32);
+        }
     }
-    Ok(value)
+    limbs
+}
+
+/// `product` multiplies two integers in [`limbs`] format and returns their product in the same format.
+fn product(left: &[u32], right: &[u32]) -> Vec<u32> {
+    let mut product = vec![0_u32; left.len() + right.len()];
+    for (at, &a) in left.iter().enumerate() {
+        let mut carry = 0_u64;
+        for (by, &b) in right.iter().enumerate() {
+            // (2^32 - 1)^2 + 2 (2^32 - 1) = 2^64 - 1, so the sum fits a u64.
+            let wide = u64::from(a) * u64::from(b) + u64::from(product[at + by]) + carry;
+            (product[at + by], carry) = (wide as u32, wide >> 32);
+        }
+        product[at + right.len()] = carry as u32;
+    }
+    while product.last() == Some(&0) {
+        product.pop();
+    }
+    product
+}
+
+/// Given `rest < orders`, `step` sets `rest` to `(2 * rest) % orders`. `step` returns the next
+/// quotient bit: `true` if twice the original `rest` is at least `orders`.
+fn step(rest: &mut Vec<u32>, orders: &[u32]) -> bool {
+    let mut carry = 0;
+    for limb in rest.iter_mut() {
+        (*limb, carry) = (*limb << 1 | carry, *limb >> 31);
+    }
+    if carry > 0 {
+        rest.push(carry);
+    }
+    let lengths = rest.len().cmp(&orders.len());
+    if lengths.then_with(|| rest.iter().rev().cmp(orders.iter().rev())) == Ordering::Less {
+        return false;
+    }
+    let mut borrow = false;
+    for (at, limb) in rest.iter_mut().enumerate() {
+        let (partial, first) = limb.overflowing_sub(orders.get(at).copied().unwrap_or(0));
+        let (total, second) = partial.overflowing_sub(u32::from(borrow));
+        (*limb, borrow) = (total, first || second);
+    }
+    while rest.last() == Some(&0) {
+        rest.pop();
+    }
+    true
 }
 
 /// `yardstick` returns the double nearest `1 / (n * k^max(depth - 1, 0))`, with a tie rounded to the
 /// even double, which is the quotient Python's `/` gives for two integers of any size. `n` and `k` are
-/// the decimal digits of integers of at least 1. A product of 2^1075 or more gives 0.
+/// the ASCII decimal digits of integers of at least 1. A product of 2^1075 or more gives 0.
 ///
-/// # Errors
+/// # Panics
 ///
-/// `yardstick` returns the fault of [`Natural`] when the allocator refuses an integer's limbs.
-pub(super) fn yardstick(n: &str, k: &str, depth: u64) -> Result<f64, Refusal> {
-    let (mut orders, k) = (natural(n)?, natural(k)?);
+/// `yardstick` panics when the product is 0.
+pub(super) fn yardstick(n: &str, k: &str, depth: u64) -> f64 {
+    let (mut orders, k) = (limbs(n), limbs(k));
     for _ in 1..depth {
-        orders = orders.times(&k)?;
+        orders = product(&orders, &k);
     }
-    let one = Natural::from_u64(1)?;
+    let last = *orders.last().expect("n and k are at least 1");
+    // `length` is the product's bit length: 2^(length - 1) <= orders < 2^length.
+    let length = orders.len() as u64 * 32 - u64::from(last.leading_zeros());
     // The reciprocal of 2^1075 is half the least positive double, a tie that rounds to 0, and the
     // reciprocal of every greater product lies below it.
-    let (mut low, mut high) = (1_u64, 1075);
-    if one.shifted(high)? <= orders {
-        return Ok(0.0);
+    if length > 1075 {
+        return 0.0;
     }
-    // `length` is the product's bit length: 2^(length - 1) <= orders < 2^length.
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if orders < one.shifted(middle)? {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    let length = low;
-    let top = one.shifted(length - 1)?;
+    // `power` returns `2^exponent` for `-1074 <= exponent <= 0`.
+    let power = |exponent: i64| match exponent < -1022 {
+        true => f64::from_bits(1 << (exponent + 1074)),
+        false => f64::from_bits(((exponent + 1023) as u64) << 52),
+    };
     let scale = |bits: u64| 1 - i64::try_from(length + bits).expect("at most 1128");
-    if top == orders {
-        return one.nearest(1, scale(0));
+    let mut rest = vec![0_u32; ((length - 1) / 32) as usize + 1];
+    *rest.last_mut().expect("one limb or more") = 1 << ((length - 1) % 32);
+    if rest == orders {
+        return power(scale(0));
     }
     // The reciprocal is `t * 2^-length` with `1 < t < 2`. A double keeps 53 bits of `t`, and fewer
     // below 2^-1022, where its least unit is 2^-1074.
     let kept = (1075 - length).min(53);
-    let step = |rest: Natural| -> Result<(bool, Natural), Refusal> {
-        let doubled = rest.shifted(1)?;
-        match doubled >= orders {
-            true => Ok((true, doubled.difference(&orders)?)),
-            false => Ok((false, doubled)),
-        }
-    };
-    let (mut bits, mut rest) = (0_u64, top);
+    let mut bits = 0_u64;
     for _ in 0..kept {
-        let (bit, next) = step(rest)?;
-        bits = bits << 1 | u64::from(bit);
-        rest = next;
+        bits = bits << 1 | u64::from(step(&mut rest, &orders));
     }
-    let (half, rest) = step(rest)?;
-    let up = half && (rest != Natural::zero() || bits & 1 == 1);
-    Natural::from_u64(bits + u64::from(up))?.nearest(1, scale(kept))
+    let half = step(&mut rest, &orders);
+    let up = half && (!rest.is_empty() || bits & 1 == 1);
+    // The rounded bits are at most 2^53 and lie on the double's grid, so the product is exact.
+    (bits + u64::from(up)) as f64 * power(scale(kept))
 }
 
 /// `fixed` writes `digits` with the first digit at the power of ten `first` in plain notation.

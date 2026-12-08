@@ -954,3 +954,10 @@ fn the_ledger_row_s_depth_n_and_k_equal_the_supervisor_s_control_table() {
         Some(controls.join(",").as_str())
     );
 }
+
+/// Under Python 3.9.25, `chaos/judges/ordering/figure.py` reads a sweep status of 990 nested arrays:
+/// 994 less the call depth the family names.
+#[test]
+fn the_figure_names_the_call_depth_at_which_its_script_first_reads_the_status() {
+    assert_eq!(Figure::default().status_frame(), 4);
+}

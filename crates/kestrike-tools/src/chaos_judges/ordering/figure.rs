@@ -301,8 +301,7 @@ fn measured(
         );
         return Err(Verdict::new(INVALID, text!(id, tail)));
     };
-    let reciprocal = yardstick(&n.to_string(), &k.to_string(), depth)
-        .map_err(|_| fault("the allocator grants no memory for the yardstick's integers"))?;
+    let reciprocal = yardstick(&n.to_string(), &k.to_string(), depth);
     let sampled = runs > 0 && unaccounted == 0;
     let not_found = (sampled && caught == 0).then(|| {
         let (ceiling, percent) = (ceiling(confidence), percent(confidence));
@@ -401,6 +400,12 @@ impl Family for Figure {
 
     fn key(&self) -> Object {
         self.measured.clone()
+    }
+
+    /// `chaos/judges/ordering/figure.py` first calls `Evidence.status` at depth 4 of the interpreter's
+    /// call stack, so it reads a sweep status of 990 nested arrays.
+    fn status_frame(&self) -> usize {
+        4
     }
 
     fn decide(
