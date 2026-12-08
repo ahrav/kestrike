@@ -315,6 +315,7 @@ fn the_registry_key_query_takes_the_forms_the_run_s_reader_takes() {
     let help = String::from_utf8_lossy(&out).into_owned();
     assert_eq!((code, err), (0, Vec::new()));
     assert!(help.starts_with("usage: reproduce-test [-h] "), "{help}");
+    assert!(help.contains(include_str!("help.md")), "{help}");
 }
 
 #[test]

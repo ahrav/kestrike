@@ -766,17 +766,32 @@ fn each_end_of_the_key_query_but_its_credited_one_is_an_unusable_recipe() {
         assert_eq!(quarantine.file("builds.txt"), None, "{fragment}");
         assert_eq!(quarantine.file("runs.txt"), None, "{fragment}");
     }
-    fs::remove_file(&query).expect("the fragment is removed");
+    let valid = format!(
+        r#"printf '{{"target": "store_history", "id": "{HISTORY}", "reported": {{}}}}\n'; exit 0"#
+    );
     let others = [
-        format!(
-            "python3 scripts/reproduce-test.py --package kestrike --target store_history --test {HISTORY} --attempts 2"
+        (
+            Some(&valid),
+            format!(
+                "python3 scripts/reproduce-test.py --package kestrike --target store_history --test {HISTORY} --attempts 2"
+            ),
         ),
-        format!(
-            "bash scripts/tool.sh red-green --package kestrike --target store_history --test {HISTORY} --attempts 2"
+        (
+            Some(&valid),
+            format!(
+                "bash scripts/tool.sh red-green --package kestrike --target store_history --test {HISTORY} --attempts 2"
+            ),
         ),
-        recipe.replace("--target store_history", "--target lib"),
+        (
+            None,
+            recipe.replace("--target store_history", "--target lib"),
+        ),
     ];
-    for other in &others {
+    for (fragment, other) in &others {
+        match fragment {
+            Some(fragment) => fs::write(&query, fragment).expect("the fragment is written"),
+            None => fs::remove_file(&query).expect("the fragment is removed"),
+        }
         let laned = quarantine.lane(&[(HISTORY, other)], &[]);
         assert_eq!(laned.code, Some(1), "{other}: {}", laned.shown());
         let line = format!("::error::{HISTORY}: unusable recipe");
