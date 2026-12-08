@@ -787,8 +787,8 @@ def checker_inputs(job):
         return judge_call(job, lambda judge: judge.committed())
     if job == "quint":
         out = quint_tool("model-files")
-        paths = out[:-1].split("\n") if out[:-1] else []
-        if not out.endswith("\n") or len(set(paths)) != len(paths) or not all(repo_relative(path) for path in paths):
+        paths = out[:-1].split("\n")
+        if not out.endswith("\n") or len(set(paths)) != len(paths) or not all(repo_relative(path) and not {"", ".", ".."} & set(path.split("/")) for path in paths):
             raise Crash(f"judge-quint model-files printed {out[:200]!r}, which is no list of repository paths")
         return [CHECKER_JOBS[job], *(ROOT / path for path in paths)]
     if job == "tlc":
@@ -1927,12 +1927,10 @@ CATCH_FIELDS = ("history", "rule", "tally")
 FIX_STATES = ("merged", "not-delivered")
 ACTION_PLACES = ("obligation", "rule", "model")
 MODEL_SUFFIXES = {"tla": ".tla", "quint": ".qnt"}
-MODEL_JOBS = {"tla": "tlc", "quint": "quint"}
 WORLD_TESTS = ROOT / "crates/kestrike/src/net/world_tests"
 TEST_ID = re.compile(r"[A-Za-z_]\w{0,199}(?:::[A-Za-z_]\w{0,199})*")
 DIGEST = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{64}(?![0-9A-Za-z])")
 RUN_RANGE = re.compile(r"([0-9]{1,18})\.\.([0-9]{1,18})")
-NAME = re.compile(r"[A-Za-z_]\w*")
 
 
 def nonblank(value):
@@ -2043,9 +2041,8 @@ def history_names():
 
 @cache
 def model_runner(root):
-    """Return the runner `root/check.py` of the models under `root`, `tla` or `quint`, as the judge of its lane loads
-    it, once; a runner that cannot load is a crash."""
-    job = MODEL_JOBS[root]
+    """Return the TLC runner `tla/check.py`, the runner of the models under `root`, as the TLC judge loads it, once;
+    a runner that cannot load is a crash."""
     try:
         return load_tlc_runner(RuntimeError)
     except Crash:

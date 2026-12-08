@@ -193,24 +193,6 @@ class VerifyReceipts(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.dir = Path(self.temp.name)
 
-    def quint_credit(self, evidence, run):
-        """Run `credit --job quint --receipt --read-only` in-process on `evidence` under an environment that names
-        `run`, a GitHub run and attempt, a host run or none, with the catalog admission and the census, which this
-        evidence does not reach, left out; return (code, report)."""
-        kept = {key: value for key, value in os.environ.items()
-                if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN")}
-        with mock.patch.dict(os.environ, {**kept, **run}, clear=True), mock.patch.object(verify, "admit", return_value=[]), \
-                mock.patch.object(verify, "census_judgment", return_value=([], [])), \
-                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
-            code = verify.main(["credit", "--job", "quint", "--receipt", str(evidence / "receipt.json"),
-                                "--evidence", str(evidence), "--revision", REVISION, "--read-only"])
-        try:
-            return code, json.loads(stdout.getvalue())
-        except ValueError:
-            self.fail(f"no JSON report: {stdout.getvalue()!r}")
-
-    HOST = {"QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"}
-
     def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
         for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
             manifest = self.dir / "expected.json"
@@ -5397,15 +5379,6 @@ class Intake(unittest.TestCase):
     def judged_model(self, model, reference):
         """Judges the contract change with `reference` added in the model file `model`."""
         return self.edited("change", lambda row: row["property_action"].update(place="model", model=model, reference=reference))
-
-    def stubbed_runner(self, root, edit):
-        """Returns a patch of the `root` runner whose cases are the real ones passed through `edit`, with the
-        property index cleared."""
-        runner = verify.model_runner(root)
-        stub = types.SimpleNamespace(**{name: getattr(runner, name) for name in dir(runner) if not name.startswith("__")})
-        stub.cases = lambda: [changed for case in runner.cases() if (changed := edit(case)) is not None]
-        self.cleared(verify.model_properties)
-        return mock.patch.object(verify, "model_runner", lambda name: stub if name == root else runner)
 
     def test_a_model_that_is_nested_or_no_utf8_text_is_refused(self):
         root = self.scratch({"quint/bad.qnt": b"\xff\xfe", "quint/nested/suffix.qnt": (verify.ROOT / "quint/suffix.qnt").read_text(),
