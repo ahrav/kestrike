@@ -13,6 +13,9 @@ use crate::hit_gate::test_support::replay_support::used;
 const REQUESTS: u64 = 25_200;
 const CONTROL: &str = "a scheduled campaign whose first run's receipts name main";
 
+#[path = "command_rule_tests.rs"]
+mod rules;
+
 fn manifest() -> Value {
     let mut manifest = json::parse_unique(&document_text("supported")).expect("manifest JSON");
     let q = at_mut(&mut manifest, "qualification");
@@ -74,9 +77,8 @@ fn receipt(
 fn samples(
     variant: &str,
     index: u64,
-    arm: &str,
-    null: bool,
-    records: &str,
+    (arm, null): (&str, bool),
+    (workload, spec): (&str, &Value),
     seed: &str,
     previous: &str,
 ) -> (String, u64) {
@@ -109,29 +111,67 @@ fn samples(
     } else {
         previous
     };
-    let mut samples = format!(
-        "{{\"workload\":\"request-weighted\",\"records\":{records},\"weights\":[1,0,0,0],\"rate\":{rate},\"requests\":{REQUESTS},\"seed\":{seed},\"previous\":\"{previous}\",\"slots\":{slots},\"source\":0,\"started_unix_ms\":0}}\n"
+    let records = json::text(node(spec, "records"));
+    let weights = json::text(node(spec, "weights"));
+    let header = format!(
+        "{{\"workload\":\"{workload}\",\"records\":{records},\"weights\":{weights},\"rate\":{rate},\"requests\":{REQUESTS},\"seed\":{seed},\"previous\":\"{previous}\",\"slots\":{slots},\"source\":0,\"started_unix_ms\":0}}\n"
     );
-    for i in 0..REQUESTS {
+    let mut samples = if first {
+        rules::header_change(variant, header)
+    } else {
+        header
+    };
+    for i in 0..REQUESTS - u64::from(variant == "file-count" && first) {
+        if first && i == 1 {
+            match variant {
+                "sample-json" => {
+                    samples.push_str("!\n");
+                    continue;
+                }
+                "sample-shape" => {
+                    samples.push_str("[0]\n");
+                    continue;
+                }
+                _ => (),
+            }
+        }
         let t = offset + i * 500 + u64::from(variant == "interval" && first && i == 1);
         let a = t + if variant == "lag" && first && i == 0 {
             1001
         } else {
             0
         };
-        let record = u64::from(variant == "draw" && first && i == 1);
-        let source = u64::from(variant == "min-hits" && b && i < 300);
+        let record = if workload == "large-object" {
+            2
+        } else {
+            u64::from(variant == "draw" && first && i == 1)
+        };
+        let (wait, extra, other) = rules::timing(variant, b, i);
+        let admitted = a + wait;
+        let source = other + u64::from(variant == "min-hits" && b && i < 300);
         let stratum = if i < misses { "miss" } else { "hit" };
         writeln!(
             samples,
-            "[{t},{a},{a},{},{record},\"{stratum}\",{source}]",
-            a + latency
+            "[{t},{a},{admitted},{},{record},\"{stratum}\",{source}]",
+            admitted + latency + extra
         )
         .expect("write sample");
+    }
+    if variant == "last-line-feed" && first {
+        samples.push('!');
     }
     (samples, misses)
 }
 fn arranged(manifest: &Value, digest: &str, schedule: &str, variant: &str) -> Arranged {
+    arranged_cells(manifest, digest, &[("request-weighted", schedule)], variant)
+}
+
+fn arranged_cells(
+    manifest: &Value,
+    digest: &str,
+    cells: &[(&str, &str)],
+    variant: &str,
+) -> Arranged {
     let scratch = scratch("hit-gate-credit");
     let mut written = Vec::new();
     let mut put = |name: String, bytes: String| {
@@ -140,64 +180,98 @@ fn arranged(manifest: &Value, digest: &str, schedule: &str, variant: &str) -> Ar
     };
     put("manifest.json".into(), json::text(manifest));
     put("catalog.json".into(), input("catalog"));
-    let spec = node(
-        node(node(manifest, "qualification"), "workloads"),
-        "request-weighted",
-    );
-    let records = json::text(node(spec, "records"));
-    let mut lines = schedule.lines();
-    let first =
-        json::parse_unique(lines.next().expect("the campaign line stands")).expect("schedule JSON");
-    let id = utf8(node(&first, "campaign"));
-    let seed = json::text(node(&first, "seed"));
-    let mut previous = "none".to_owned();
+    let q = node(manifest, "qualification");
+    let mut campaign_id = None;
     let mut runs = Vec::new();
-    for (index, line) in (0..).zip(lines) {
-        let position = json::parse_unique(line).expect("a schedule position is JSON");
-        let fields = ["block", "slot", "repeat"].map(|field| node(&position, field));
-        let [block, slot, repeat] = fields.map(json::text);
-        let episode = format!("{id}-request-weighted-idle-x0-b{block}-s{slot}-r{repeat}");
-        let arm = utf8(node(&position, "arm"));
-        let null = match node(&position, "null") {
-            Value::Bool(null) => *null,
-            _ => panic!("the schedule names whether this is a null block"),
-        };
-        let revision = if !null && arm == "B" { CANDIDATE } else { MAIN };
-        let (mut samples, misses) = samples(variant, index, &arm, null, &records, &seed, &previous);
-        previous = python::hexdigest(samples.as_bytes());
-        if variant == "digest" && index == 0 {
-            samples.push('\n');
-        }
-        let artifact = format!("{index}.samples");
-        put(artifact.clone(), samples);
-        let receipts = ["owner", "client"].map(|role| {
-            let name = format!("{index}.{role}.json");
-            put(
-                name.clone(),
-                receipt(role, &episode, revision, digest, (&previous, misses)),
+    for &(workload, schedule) in cells {
+        let spec = node(node(q, "workloads"), workload);
+        let mut lines = schedule.lines();
+        let first = json::parse_unique(lines.next().expect("the campaign line stands"))
+            .expect("schedule JSON");
+        let id = utf8(node(&first, "campaign"));
+        let seed = json::text(node(&first, "seed"));
+        assert_eq!(campaign_id.get_or_insert_with(|| id.clone()), &id);
+        let mut previous = "none".to_owned();
+        let offset = runs.len() as u64;
+        for (index, line) in (offset..).zip(lines) {
+            let position = json::parse_unique(line).expect("a schedule position is JSON");
+            let fields = ["block", "slot", "repeat"].map(|field| node(&position, field));
+            let [block, slot, repeat] = fields.map(json::text);
+            let episode = format!("{id}-{workload}-idle-x0-b{block}-s{slot}-r{repeat}");
+            let arm = utf8(node(&position, "arm"));
+            let null = match node(&position, "null") {
+                Value::Bool(null) => *null,
+                _ => panic!("the schedule names whether this is a null block"),
+            };
+            let revision = if !null && arm == "B" { CANDIDATE } else { MAIN };
+            let (mut samples, misses) = samples(
+                variant,
+                index,
+                (&arm, null),
+                (workload, spec),
+                &seed,
+                &previous,
             );
-            text(&name)
-        });
-        runs.push(object_of(vec![
-            ("workload", text("request-weighted")),
-            ("phase", text("idle")),
-            ("permille", integer(0)),
-            ("block", fields[0].clone()),
-            ("slot", fields[1].clone()),
-            ("repeat", fields[2].clone()),
-            ("receipts", Value::Array(receipts.to_vec())),
-            ("samples", text(&artifact)),
-        ]));
+            previous = python::hexdigest(samples.as_bytes());
+            if variant == "digest" && index == 0 {
+                samples.push('\n');
+            }
+            let artifact = format!("{index}.samples");
+            if variant != "samples-missing" || index != 0 {
+                put(artifact.clone(), samples);
+            }
+            let receipts = ["owner", "client"].map(|role| {
+                let name = format!("{index}.{role}.json");
+                if !(variant == "receipt-missing" && index == 0 && role == "owner") {
+                    let mut source = receipt(role, &episode, revision, digest, (&previous, misses));
+                    if (index == 0 && variant != "cross-cell-host")
+                        || (variant == "cross-cell-host" && workload == "large-object")
+                    {
+                        source = rules::receipt_change(variant, role, source);
+                    }
+                    put(name.clone(), source);
+                }
+                text(&name)
+            });
+            runs.push(object_of(vec![
+                ("workload", text(workload)),
+                ("phase", text("idle")),
+                ("permille", integer(0)),
+                ("block", fields[0].clone()),
+                ("slot", fields[1].clone()),
+                ("repeat", fields[2].clone()),
+                ("receipts", Value::Array(receipts.to_vec())),
+                ("samples", text(&artifact)),
+            ]));
+        }
+        assert_eq!(runs.len() as u64 - offset, 16, "{workload}");
     }
-    assert_eq!(runs.len(), 16);
+    if variant == "publish-blocked" {
+        for share in items(node(node(q, "pacing"), "ladder_permille")) {
+            runs.push(object_of(vec![
+                ("workload", text("request-weighted")),
+                ("phase", text("publish")),
+                ("permille", share.clone()),
+                ("block", integer(0)),
+                ("slot", integer(0)),
+                ("repeat", integer(0)),
+                ("receipts", Value::Array(Vec::new())),
+            ]));
+        }
+    }
+    let id = campaign_id.expect("at least one cell supplies the campaign ID");
     let mut safety = members(&json::parse_unique(r#"{"tag":null,"owner":"qa","budget_usd":1,"deadline":"2031-01-01T00:00:00Z","teardown_on_failure":true,"resources":[],"teardown":[],"preexisting":[],"standing":[],"residue":[]}"#).expect("safety JSON")).clone();
     safety.insert(
         "tag",
         object_of(vec![("key", text("gate")), ("value", text(&id))]),
     );
-    let standing = ["i-owner", "i-client", "vol-1"]
+    let standing = ["i-owner", "i-client", "vol-1", "i-owner-2"]
         .into_iter()
-        .filter(|id| variant != "standing" || *id != "vol-1")
+        .filter(|id| match *id {
+            "vol-1" => variant != "standing",
+            "i-owner-2" => matches!(variant, "same-cell-identity" | "cross-cell-host"),
+            _ => true,
+        })
         .map(text)
         .collect();
     safety.insert("standing", Value::Array(standing));
