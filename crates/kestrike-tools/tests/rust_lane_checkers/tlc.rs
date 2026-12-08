@@ -59,7 +59,7 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
         tool("python3")
     );
     let bash = format!(
-        "#!{0}\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  \"scripts/tool.sh judge-tlc identity\") exec {sleep} {identity} ;;\n  \"scripts/tool.sh judge-tlc judge\") exec {sleep} {judgment} ;;\nesac\nexec {0} \"$@\"\n",
+        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  \"scripts/tool.sh judge-tlc identity\") exec {sleep} {identity} ;;\n  \"scripts/tool.sh judge-tlc judge\") exec {sleep} {judgment} ;;\nesac\nexec {0} \"$@\"\n",
         tool("bash")
     );
     let timer = format!(
