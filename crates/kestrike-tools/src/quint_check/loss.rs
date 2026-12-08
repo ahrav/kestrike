@@ -1,4 +1,4 @@
-//! The `loss` family generates the cases of the Quint volume-loss model, their input texts and their argv.
+//! The `loss` family declares Quint volume-loss cases and the fixture schedule that its replay binds.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -7,14 +7,20 @@ use std::io::Read as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
-use super::dispatch::{Family, Module};
+use super::dispatch::{DETECT_WITNESS_REPLAY, Family, Module};
 use super::{
     Case, CaseFields, Command, Depth, Expected, InputTexts, Refusal, Settings, Traces, forms,
 };
-use crate::fixtures::case::{module, turned};
-use crate::json::Integer;
+use crate::fixtures::{
+    self, PoolStyle, Trace,
+    case::{module, turned},
+};
+use crate::json::{Integer, Object, Value};
 use crate::paths;
 use crate::text::newlines;
+
+#[path = "loss_replay_recipes.rs"]
+mod replay_recipes;
 
 #[cfg(test)]
 #[path = "loss_tests.rs"]
@@ -22,6 +28,9 @@ mod tests;
 
 const REPLAY_TEST: &str = "failover::reconcile_tests::loss_replay::generated_loss_traces_replay";
 const BOUND: &str = "9";
+const DIRECTED_SEED: u64 = 0x79f0;
+const REPLAY_FREE_STEPS: usize = 20;
+pub(crate) const REPLAY_STYLE: PoolStyle = PoolStyle::Standard;
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 
 pub(super) const LOSS: Family = Family {
@@ -32,7 +41,7 @@ pub(super) const LOSS: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: Traces::Pending,
+    binds_traces: Traces::Bound(replay_declaration),
 };
 
 fn acts(actions: &[&str]) -> Vec<String> {
@@ -1372,6 +1381,93 @@ fn generate(
     Ok(cases)
 }
 
+fn frame(limit: &str, extra: &str, recipe: Option<&[&str]>) -> String {
+    let extra = format!("{extra}{}", turned(recipe));
+    module("lossCase", "loss", &format!("BOUND = {limit}"), &extra)
+}
+
+fn replay_declaration(case: &Case) -> Result<super::Declaration, Refusal> {
+    if case.fields().name == DETECT_WITNESS_REPLAY {
+        return Err(Refusal(format!(
+            "{DETECT_WITNESS_REPLAY}: the loss replay requires committed traces"
+        )));
+    }
+    let traces = replay_jobs()?
+        .iter()
+        .map(|trace| {
+            let mut metadata = Object::new();
+            fixtures::trace_fields(&mut metadata, REPLAY_STYLE, trace);
+            super::Trace::new(trace.name(), "loss.qnt", metadata)
+        })
+        .collect::<Result<_, _>>()?;
+    super::Declaration::new(
+        "crates/kestrike/src/failover/loss_replay_fixtures",
+        "loss",
+        traces,
+    )
+}
+
+pub(crate) fn replay_jobs() -> Result<Vec<Trace>, Refusal> {
+    let mut jobs = Vec::new();
+    let directed = runs().into_iter().map(|(name, actions, _)| {
+        let suffix = name
+            .strip_prefix("loss-run-")
+            .expect("a loss run has its family prefix");
+        (format!("run_{}", suffix.replace('-', "_")), actions)
+    });
+    for (name, actions) in directed.chain(
+        replay_recipes::recipes()
+            .into_iter()
+            .map(|(name, actions)| (name.into(), actions)),
+    ) {
+        let recipe: Vec<_> = actions.iter().map(String::as_str).collect();
+        let text = frame(&actions.len().to_string(), "", Some(&recipe));
+        jobs.push(Trace::directed(
+            name,
+            DIRECTED_SEED,
+            actions,
+            text,
+            Vec::new(),
+        ));
+    }
+    for root in roots() {
+        let seeds = match root.name {
+            "issued" | "released" | "failed" => [0x7900, 0x7901, 0x7902, 0x7904],
+            "racing" => [0x7900, 0x7902, 0x7903, 0x7904],
+            _ => [0x7900, 0x7901, 0x7902, 0x7903],
+        };
+        let steps = root
+            .prefix
+            .len()
+            .checked_add(REPLAY_FREE_STEPS)
+            .ok_or_else(|| Refusal(format!("loss: root {} exceeds the step count", root.name)))?;
+        let extra = rooted(&root.prefix, None);
+        let prefix = Value::Array(
+            root.prefix
+                .into_iter()
+                .map(|action| Value::String(action.into()))
+                .collect(),
+        );
+        for seed in seeds {
+            let name = format!("step_{}_{seed:x}", root.name);
+            let metadata = vec![
+                ("root", Value::String(root.name.into())),
+                ("prefix", prefix.clone()),
+            ];
+            let trace = Trace::new(
+                name,
+                seed,
+                None,
+                steps,
+                |steps, _| frame(&steps.to_string(), &extra, None),
+                metadata,
+            );
+            jobs.push(trace.seeded_step("rooted"));
+        }
+    }
+    Ok(jobs)
+}
+
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&paths::join(
         source.as_os_str().as_bytes(),
@@ -1386,14 +1482,13 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let model = forms::mutate(case, newlines(text))?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let extra = format!("{}{}", f.extra, turned(Some(&recipe)));
     let limit = f
         .settings
         .entries()
         .iter()
         .find(|(key, _)| key == "BOUND")
         .map_or(BOUND, |(_, value)| value.as_str());
-    let instance = module("lossCase", "loss", &format!("BOUND = {limit}"), &extra);
+    let instance = frame(limit, &f.extra, Some(&recipe));
     Ok(vec![
         ("loss.qnt".into(), model),
         ("case.qnt".into(), instance),

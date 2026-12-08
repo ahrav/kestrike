@@ -25,7 +25,11 @@ mod args_tests;
 #[path = "../fixtures_tests.rs"]
 pub(crate) mod tests;
 
+mod pooled;
 mod write;
+
+pub(crate) use pooled::trace_fields;
+pub use pooled::{OutputPolicy, PoolStyle, Pooled, Validate, accept, write_pooled};
 
 // A module compiled for every target calls `close`.
 pub(crate) use write::close;
