@@ -8,7 +8,7 @@ use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use super::{Failure, Links, Started, start};
 use crate::text::{Text, text};
-use crate::tla_check::{Case, definitions, exit_status, identifiers};
+use crate::tla_check::{Case, completes, definitions, identifiers};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -79,6 +79,8 @@ pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
 /// The judge blanks each comment, each string and character literal behind its opening quote, and
 /// each raw literal behind its `r`; a `b` or `c` prefix stays. In every other file, `check` counts
 /// each occurrence of the quote.
+///
+/// `check` combines coverage from `cases` whose expected exit status is zero.
 #[must_use]
 pub fn check(
     root: &Path,
@@ -261,21 +263,21 @@ fn actions(asker: &mut Asker<'_>, module: &str) -> Result<Option<NextBody>, End>
     if asker.stopped() {
         return Err(End::Stopped);
     }
-    let definitions = definitions(module).map_err(|error| {
+    let parsed = definitions(module).map_err(|error| {
         End::Line(text!(
             "the definition reader of tla/check.py refuses the model: ",
             error.to_string()
         ))
     })?;
-    Ok(definitions.get("Next").map(|next| {
-        let defined = definitions
+    Ok(parsed.get("Next").map(|body| {
+        let defined = parsed
             .ordered()
             .iter()
             .filter(|d| d.name != "Next")
             .map(|d| Text::from(d.name.as_str()))
             .collect();
         (
-            next::unquoted(&next::points(&Text::from(next.body.as_str()))),
+            next::unquoted(&next::points(&Text::from(body.body.as_str()))),
             defined,
         )
     }))
@@ -313,13 +315,13 @@ fn coverage(asker: &mut Asker<'_>, name: &Text, cases: &[Case]) -> Result<BTreeS
     }
     let mut covered = BTreeSet::new();
     for case in cases.iter().filter(|case| *name == case.target.as_str()) {
-        let status = exit_status(&case.expected).map_err(|error| {
+        let completes = completes(case).map_err(|error| {
             End::Line(text!(
                 "tla/check.py cannot list its cases: ",
                 error.to_string()
             ))
         })?;
-        if status == 0 {
+        if completes {
             covered.extend(
                 case.coverage
                     .iter()
