@@ -49,7 +49,10 @@ mod workspace;
 mod world_tests;
 
 #[cfg(target_os = "linux")]
-pub use checker::{CHECKERS, Checker, Derived, PROFILED, Run, TAG_COMPARE, derive_checker_receipt};
+pub use checker::{
+    CHECKERS, Checker, Derived, PROFILED, Run, TAG_COMPARE, checker_declaration, checker_inputs,
+    derive_checker_receipt, kani_declaration,
+};
 pub use completion::Completion;
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
@@ -92,8 +95,9 @@ pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure
 pub use world_tests::rule_texts;
 
 #[cfg(all(test, target_os = "linux"))]
-#[cfg(all(test, target_os = "linux"))]
 mod catalog_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod checker_inputs_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod checker_tests;
 #[cfg(test)]
