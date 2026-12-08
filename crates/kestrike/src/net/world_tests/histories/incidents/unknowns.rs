@@ -80,11 +80,7 @@ fn u2_close_undecided(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// with its client. They judge through the rules
 /// "an upload resolved its unknown outcome before its RESULT was received"
 /// and "a delayed matching RESULT left the unknown upload unresolved",
-/// which `i3-put-late` already judges. They realize the `NoHeldUnknown`
-/// witness of `tla/Lifecycle.tla` (`lifecycle_cases` in `tla/check.py`,
-/// inverted invariant in `tla/LifecycleMC.tla`): the client is `Unknown`,
-/// not abandoned and not closed, with the owner's fill ended, because the
-/// model's `CClose` needs `Known`; `CResult` then decides it `Published`.
+/// which `i3-put-late` judges.
 /// The client keeps the upload in `UploadCore::close`, whose
 /// `Upload::known` is false for an `Unknown` upload that was not
 /// abandoned. The control `u2-put-unknown-released-before-result`

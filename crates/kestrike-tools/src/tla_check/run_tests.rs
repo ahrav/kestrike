@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::*;
 use crate::paths::tests::Scratch;
-use crate::tla_check::recorded_support::{case_of, named, object_of, rows, text_of, top};
+use crate::tla_check::recorded_support::{case_of, object_of, rows, text_of};
 
 pub(in crate::tla_check) fn directory(path: &Path) {
     DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -73,26 +73,20 @@ fn failure(error: &RunFailure, output: &Path) -> Object {
 #[test]
 fn each_recorded_run_matches_its_result_progress_and_retained_files() {
     let recording = rows("run_recorded.json", include_str!("run_recorded.json"));
-    assert!(!recording.is_empty());
+    assert_eq!(recording.len(), 8);
     for row in recording {
         assert_eq!(row.function, "run_case");
-        let [name, replaced, script, Value::Integer(workers), files @ ..] = &row.arguments[..]
+        let [Value::Null, fields, script, Value::Integer(workers), files] = &row.arguments[..]
         else {
-            panic!("a case run holds the case, stand-in, workers and optional source files");
+            panic!("a case run holds a made case, stand-in, workers and source files");
         };
         let scratch = Scratch::new("tlc-run");
         let output = scratch.0.join("output");
         directory(&output);
-        let (case, source) = match files {
-            [files] => {
-                let source = scratch.0.join("source");
-                directory(&source);
-                plant_sources(&source, object_of(files));
-                (case_of(object_of(replaced)), source)
-            }
-            [] => (named(&[name.clone(), replaced.clone()]), top().join("tla")),
-            _ => panic!("a case run has at most one source map"),
-        };
+        let source = scratch.0.join("source");
+        directory(&source);
+        plant_sources(&source, object_of(files));
+        let case = case_of(object_of(fields));
         let mut out = Vec::new();
         let result = run_case(
             &case,

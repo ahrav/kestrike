@@ -81,7 +81,7 @@ block device.
   each of them on the pushed tips that need it; no CI job runs them. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
-  enrolls, a file one of its rows names, `tla/check.py`,
+  enrolls, a file one of its rows names,
   `scripts/judge-verus.py`, `scripts/judge-rc11.py` or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run
   `bash scripts/tool.sh model-links check`. After a change to the links module

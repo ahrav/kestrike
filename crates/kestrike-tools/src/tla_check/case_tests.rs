@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -14,8 +13,8 @@ use crate::red_green::tree::blob_id;
 use crate::text::Text;
 use crate::tla_check::Error;
 use crate::tla_check::recorded_support::{
-    self, Raised, Row, SCRIPT, case_of, fields, member, named, object_of, replay, text_of, top,
-    unescaped, value, values,
+    self, Raised, Row, SCRIPT, case_of, fields, member, object_of, replay, text_of, top, value,
+    values,
 };
 use crate::tla_check::{device, identity, lifecycle, recovery};
 
@@ -51,49 +50,10 @@ fn arguments_of<'r>(rows: &'r [Row], function: &str) -> Vec<&'r [Value]> {
         .collect()
 }
 
-/// `covers_each_case` asserts that the rows of `function` name each case of [`cases`] once and in
-/// order, and that each later row holds a name and an object of replaced fields, each such row once.
-fn covers_each_case(rows: &[Row], function: &str) {
-    let arguments = arguments_of(rows, function);
-    let declared = cases();
-    let (plain, made) = arguments.split_at(declared.len().min(arguments.len()));
-    let names: Vec<&str> = plain.iter().map(|named| one(function, named)).collect();
-    let expected: Vec<&str> = declared.iter().map(|case| case.name.as_str()).collect();
-    assert_eq!(names, expected, "{function}: the rows name the cases");
-    let lines: BTreeSet<String> = made
-        .iter()
-        .map(|made| json::line(&Value::Array(made.to_vec())))
-        .collect();
-    assert_eq!(
-        lines.len(),
-        made.len(),
-        "{function}: a made case stands twice"
-    );
-    for made in made {
-        assert!(
-            matches!(made, [Value::String(_), Value::Object(_)]),
-            "{function}: {} is no made case",
-            json::line(&Value::Array(made.to_vec()))
-        );
-    }
-}
-
-fn first_difference(case: &Case, held: &Object) -> Option<String> {
-    let made = fields(case);
-    if made.len() != held.len() {
-        return Some(format!("the row holds {} fields", held.len()));
-    }
-    made.iter()
-        .zip(held.iter())
-        .find(|(field, recorded)| field != recorded)
-        .map(|(field, _)| field.0.to_string())
-}
-
 #[test]
 fn every_row_names_one_of_the_recorded_functions_and_constants() {
     let functions: BTreeSet<String> = recorded().into_iter().map(|row| row.function).collect();
     let expected = [
-        "Case",
         "DEVICE_ACTIONS",
         "DEVICE_PARTS",
         "ENDING_ACTIONS",
@@ -103,67 +63,10 @@ fn every_row_names_one_of_the_recorded_functions_and_constants() {
         "PUT_ACTIONS",
         "READ_ACTIONS",
         "RECOVERY_ACTIONS",
-        "cases",
-        "completes",
         "exit_status",
-        "killing",
         "violation",
     ];
     assert_eq!(functions, expected.into_iter().map(str::to_owned).collect());
-}
-
-#[test]
-fn the_cases_equal_the_recorded_rows_field_by_field_and_in_order() {
-    let families = [
-        lifecycle::cases().len(),
-        identity::cases().len(),
-        recovery::cases().len(),
-        device::cases().len(),
-    ];
-    assert_eq!(families, [47, 52, 43, 20]);
-    let declared = cases();
-    let rows: Vec<Row> = recorded()
-        .into_iter()
-        .filter(|row| row.function == "cases")
-        .collect();
-    assert_eq!((declared.len(), rows.len()), (162, 162));
-    for (index, (case, row)) in declared.iter().zip(&rows).enumerate() {
-        assert_eq!(
-            row.arguments,
-            [Value::Integer(Integer::from(index))],
-            "row {index} names its index"
-        );
-        let Ok(Value::Object(held)) = &row.result else {
-            panic!("row {index} returns no object: {:?}", row.result);
-        };
-        let made = fields(case);
-        let Some(Value::Object(settings)) = made.get("settings") else {
-            panic!("{}: the fields hold no settings", case.name);
-        };
-        assert_eq!(
-            settings.len(),
-            case.settings.len(),
-            "{}: a setting's name stands twice",
-            case.name
-        );
-        assert_eq!(
-            first_difference(case, held),
-            None,
-            "{}: the first field that differs",
-            case.name
-        );
-    }
-}
-
-#[test]
-fn the_field_comparison_names_the_first_field_that_differs() {
-    let case = &cases()[0];
-    let held = fields(case);
-    assert_eq!(first_difference(case, &held), None);
-    let mut changed = case.clone();
-    changed.module.push('x');
-    changed.expected.push('x');
-    assert_eq!(first_difference(&changed, &held), Some("module".to_owned()));
 }
 
 #[test]
@@ -173,160 +76,16 @@ fn exit_status_gives_each_recorded_status() {
         exit_status(one("exit_status", arguments)).map(integer)
     });
     assert_eq!(count, 126);
-    let mut outcomes: Vec<&str> = Vec::new();
-    let declared = cases();
-    for case in &declared {
-        if !outcomes.contains(&case.expected.as_str()) {
-            outcomes.push(&case.expected);
-        }
-    }
-    let read: Vec<&str> = arguments_of(&rows, "exit_status")
+    let made: Vec<&str> = arguments_of(&rows, "exit_status")
         .into_iter()
-        .map(|arguments| one("exit_status", arguments))
+        .map(|args| one("exit_status", args))
         .collect();
-    let (declared_outcomes, made) = read.split_at(outcomes.len());
-    assert_eq!(declared_outcomes, outcomes);
     let distinct: BTreeSet<&str> = made.iter().copied().collect();
     assert_eq!(distinct.len(), made.len(), "a made outcome stands twice");
     for (prefix, _) in EXIT_STATUS {
         assert!(distinct.contains(prefix), "no row records {prefix:?}");
     }
     assert!(distinct.contains(""), "no row records the empty text");
-}
-
-#[test]
-fn completes_gives_each_recorded_answer() {
-    let rows = recorded();
-    let count = replay(&rows, "completes", as_recorded, |arguments| {
-        completes(&named(arguments)).map(Value::Bool)
-    });
-    assert_eq!(count, 185);
-    covers_each_case(&rows, "completes");
-}
-
-const UNASSIGNED: [char; 2] = ['\u{378}', '\u{870}'];
-
-/// Python's `repr` writes each code point of [`UNASSIGNED`], which Unicode 13.0 leaves unassigned, as a
-/// `\u` escape, and [`Text::repr`] writes the code point itself. A refusal of `Case::checked` and of
-/// `killing` opens with the case's name as it stands, then holds fixed words and at most one `repr`;
-/// `as_written` keeps the name and turns each such escape behind it back into the code point.
-fn as_written(row: &Row) -> Result<Value, Raised> {
-    let opening = format!("{}: ", named(&row.arguments).name);
-    row.result.clone().map_err(|raised| Raised {
-        sentence: raised.sentence.map(|sentence| {
-            let rest = sentence
-                .strip_prefix(&opening)
-                .unwrap_or_else(|| panic!("the sentence {sentence:?} opens with no {opening:?}"));
-            format!("{opening}{}", unescaped(rest, &UNASSIGNED))
-        }),
-        ..raised
-    })
-}
-
-fn value_error(sentence: &str) -> Result<Value, Raised> {
-    Err(Raised {
-        class: "ValueError".to_owned(),
-        sentence: Some(sentence.to_owned()),
-    })
-}
-
-fn refusal_row(function: &str, case: &str, replaced: &[(&str, Value)], sentence: &str) -> Row {
-    let mut fields = Object::new();
-    for &(field, ref held) in replaced {
-        fields.insert(field, held.clone());
-    }
-    Row {
-        function: function.to_owned(),
-        arguments: vec![value(case), Value::Object(fields)],
-        result: value_error(sentence),
-    }
-}
-
-#[test]
-fn as_written_turns_the_escape_of_the_code_point_and_keeps_an_escaped_backslash() {
-    let killed = refusal_row(
-        "killing",
-        "admit-over-share",
-        &[("expected", value("A\u{378}\\u0378"))],
-        r"admit-over-share: the kill rules read no violated property in the outcome 'A\u0378\\u0378'",
-    );
-    assert_eq!(
-        as_written(&killed),
-        value_error(&format!(
-            "admit-over-share: the kill rules read no violated property in the outcome 'A\u{378}{}'",
-            r"\\u0378"
-        ))
-    );
-    let built = refusal_row(
-        "Case",
-        "successor-keeps-label",
-        &[("coverage", values(&["Serve\u{378}", "\u{870}\\u0870"]))],
-        r"successor-keeps-label: coverage ('Serve\u0378', '\u0870\\u0870') is not a tuple of action names",
-    );
-    assert_eq!(
-        as_written(&built),
-        value_error(&format!(
-            "successor-keeps-label: coverage ('Serve\u{378}', '\u{870}{}') is not a tuple of action names",
-            r"\\u0870"
-        ))
-    );
-}
-
-/// The first made case's name holds U+0378 and the six characters `\u0378`, and its `coverage` holds
-/// U+0378: the recorded sentence writes the name as it stands and escapes the code point in the tuple.
-/// The second refusal holds no `repr` and stays whole.
-#[test]
-fn as_written_keeps_a_case_s_name_as_it_stands() {
-    let literal = r"\u0378";
-    let row = refusal_row(
-        "Case",
-        "successor-keeps-label",
-        &[
-            ("name", value(&format!("\u{378}{literal}"))),
-            ("coverage", values(&["Serve\u{378}"])),
-        ],
-        &format!("\u{378}{literal}: coverage ('Serve{literal}',) is not a tuple of action names"),
-    );
-    assert_eq!(
-        as_written(&row),
-        value_error(&format!(
-            "\u{378}{literal}: coverage ('Serve\u{378}',) is not a tuple of action names"
-        ))
-    );
-    let lasso = refusal_row(
-        "Case",
-        "successor-keeps-label",
-        &[("name", value(literal)), ("liveness", Value::Bool(true))],
-        &format!("{literal}: ends names a last step, and a temporal counterexample is a lasso"),
-    );
-    assert_eq!(as_written(&lasso), lasso.result);
-    let count = replay(&[row, lasso], "Case", as_written, |arguments| {
-        named(arguments)
-            .checked()
-            .map(|case| Value::Object(fields(&case)))
-    });
-    assert_eq!(count, 2);
-}
-
-#[test]
-#[should_panic(expected = "opens with no \"successor-keeps-label: \"")]
-fn as_written_refuses_a_sentence_that_opens_with_another_name() {
-    let _ = as_written(&refusal_row(
-        "Case",
-        "successor-keeps-label",
-        &[("coverage", values(&["Serve\u{378}"]))],
-        r"put: coverage ('Serve\u0378',) is not a tuple of action names",
-    ));
-}
-
-#[test]
-fn killing_gives_each_recorded_property_or_sentence() {
-    let rows = recorded();
-    let count = replay(&rows, "killing", as_written, |arguments| {
-        killing(&named(arguments)).map(|found| found.map_or(Value::Null, |name| value(&name)))
-    });
-    assert_eq!(count, 185);
-    covers_each_case(&rows, "killing");
 }
 
 #[test]
@@ -581,57 +340,11 @@ fn refusal(text: &str, top: &Path) -> String {
 }
 
 #[test]
-fn the_reader_reads_the_recorded_document_at_the_checkout_s_top() {
-    let rows = recorded_support::read(NAME, DOCUMENT, &top())
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 685);
-}
-
-#[test]
-fn the_reader_refuses_the_document_with_one_digit_of_its_blob_changed() {
-    let blob = recorded_blob();
-    let first = if blob.starts_with('0') { '1' } else { '0' };
-    let changed = format!("{first}{}", &blob[1..]);
-    let text = DOCUMENT.replacen(
-        &format!("\"blob\": \"{blob}\""),
-        &format!("\"blob\": \"{changed}\""),
-        1,
-    );
-    assert_ne!(text, DOCUMENT);
-    let refused = refusal(&text, &top());
-    assert!(
-        refused.ends_with(&format!(
-            "{SCRIPT} was recorded as {changed}, and the tree holds {blob}"
-        )),
-        "{refused}"
-    );
-}
-
-#[test]
-fn the_reader_refuses_a_top_whose_script_is_edited() {
-    let (scratch, bytes) = scratch_top("tla-check-edited", b"\n");
-    let found = blob_id::<sha1::Sha1>(&bytes);
-    let refused = refusal(DOCUMENT, &scratch.0);
-    assert!(
-        refused.ends_with(&format!(
-            "{SCRIPT} was recorded as {}, and the tree holds {found}",
-            recorded_blob()
-        )),
-        "{refused}"
-    );
-}
-
-#[test]
-fn the_reader_refuses_a_top_that_lacks_the_script() {
-    let scratch = Scratch::new("tla-check-absent");
-    let refused = refusal(DOCUMENT, &scratch.0);
-    assert!(
-        refused.contains(&format!(
-            "{SCRIPT} was recorded as {}, and its read fails: ",
-            recorded_blob()
-        )),
-        "{refused}"
-    );
+fn the_recording_reads_with_no_runner_script() {
+    let scratch = Scratch::new("recorded-without-script");
+    let rows = recorded_support::read(NAME, DOCUMENT, &scratch.0).expect("a historical recording");
+    assert_eq!(rows.len(), 136);
+    assert!(!scratch.0.join(SCRIPT).exists());
 }
 
 #[test]
@@ -647,7 +360,6 @@ fn the_reader_refuses_each_made_document_of_another_form() {
     let inputs = |members: &str| {
         head(&good.replace("\"inputs\": {}", &format!("\"inputs\": {{{members}}}")))
     };
-    let wrong = "0".repeat(40);
     let made = [
         ("[]".to_owned(), "the text is no JSON object".to_owned()),
         ("{\"recorded\": {}, \"recorded\": {}}".to_owned(), "the text is no JSON: ".to_owned()),
@@ -659,8 +371,6 @@ fn the_reader_refuses_each_made_document_of_another_form() {
         (head(&good.replace("\"inputs\": {}", "\"inputs\": []")), "inputs is no object".to_owned()),
         (inputs("\"../x\": \"0\""), "the path ../x is no relative path under the top".to_owned()),
         (inputs(&format!("\"{declared}\": 0")), format!("the id of the input {declared} is no text")),
-        (inputs(&format!("\"{declared}\": \"{wrong}\"")), format!("{declared} was recorded as {wrong}, and the tree holds {declared_id}")),
-        (inputs(&format!("\"tla/absent.json\": \"{wrong}\"")), format!("tla/absent.json was recorded as {wrong}, and its read fails: ")),
         (format!("{{\"recorded\": {{{good}}}, \"rows\": {{}}}}"), "rows is no array".to_owned()),
         ("{\"recorded\": [], \"rows\": []}".to_owned(), "recorded is no object".to_owned()),
         (head(&good.replace(&format!("\"script\": \"{SCRIPT}\""), "\"script\": 1")), "script is no text".to_owned()),
@@ -707,53 +417,26 @@ fn each_case_rebuilds_from_its_fields() {
 }
 
 #[test]
-fn the_reader_reads_a_scratch_top_that_holds_the_script_s_recorded_bytes() {
-    let (scratch, _) = scratch_top("tla-check-copy", b"");
-    let rows = recorded_support::read(NAME, DOCUMENT, &scratch.0)
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert_eq!(rows.len(), 685);
-}
-
-fn scratch_top(label: &str, suffix: &[u8]) -> (Scratch, Vec<u8>) {
-    let scratch = Scratch::new(label);
-    DirBuilder::new()
-        .mode(0o700)
-        .create(scratch.0.join("tla"))
-        .expect("the scratch tla directory is made");
-    let mut bytes = fs::read(top().join(SCRIPT)).expect("the script reads");
-    bytes.extend_from_slice(suffix);
-    let mut copy = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(scratch.0.join(SCRIPT))
-        .expect("the copy is made");
-    copy.write_all(&bytes).expect("the copy is written");
-    (scratch, bytes)
-}
-
-#[test]
-fn checked_gives_each_recorded_case_or_sentence() {
-    let rows = recorded();
-    let count = replay(&rows, "Case", as_written, |arguments| {
-        named(arguments)
-            .checked()
-            .map(|case| Value::Object(fields(&case)))
-    });
-    assert_eq!(count, 17);
-    let turned: Vec<&[Value]> = rows
-        .iter()
-        .filter(|row| row.function == "Case" && as_written(row) != row.result)
-        .map(|row| row.arguments.as_slice())
-        .collect();
-    let coverage = |name: &str| {
-        let mut replaced = Object::new();
-        replaced.insert("coverage", values(&[name]));
-        [value("successor-keeps-label"), Value::Object(replaced)]
-    };
+fn a_made_case_checks_coverage_liveness_and_the_mutation_outcome() {
+    let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &["Act"]);
+    assert_eq!(case.clone().checked().unwrap(), case);
+    assert!(completes(&case).unwrap());
+    assert_eq!(killing(&case).unwrap(), None);
+    case.mutation = Some(("1".into(), "2".into()));
+    case.expected = violation("Safe");
+    assert!(!completes(&case).unwrap());
+    assert_eq!(killing(&case).unwrap().as_deref(), Some("Safe"));
+    case.coverage = vec!["Act with spaces".into()];
     assert_eq!(
-        turned,
-        [coverage("Serve\u{378}"), coverage("Serve\u{870}")],
-        "the rows of Case whose recorded sentence holds an escape the replay turns"
+        case.clone().checked().unwrap_err().to_string(),
+        "made: coverage ('Act with spaces',) is not a tuple of action names"
+    );
+    case.coverage = vec!["Act".into()];
+    case.ends = vec!["Act".into()];
+    case.liveness = true;
+    assert_eq!(
+        case.checked().unwrap_err().to_string(),
+        "made: ends names a last step, and a temporal counterexample is a lasso"
     );
 }
 

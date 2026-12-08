@@ -12,7 +12,7 @@ and cases.
 
 ## Finite verification suite
 
-[check.py](check.py) runs SANY, exhaustive TLC checks, reachability witnesses,
+`tla-check` runs SANY, exhaustive TLC checks, reachability witnesses,
 and fault injections. Positive checks have no state or action constraints and
 keep deadlock checking enabled.
 
@@ -23,12 +23,12 @@ modifies the committed specification.
 
 ## Running and retaining evidence
 
-Install Python 3.9 or later, a JDK, and `tla2tools.jar` from the
+Install a JDK and `tla2tools.jar` from the
 [TLA+ releases](https://github.com/tlaplus/tlaplus/releases). From the repository
 root:
 
 ```sh
-python3 tla/check.py --jar /absolute/path/to/tla2tools.jar
+bash scripts/tool.sh tla-check --jar /absolute/path/to/tla2tools.jar
 ```
 
 `TLA_TOOLS_JAR` can supply the jar path. `--workers` defaults to `8`;
@@ -140,10 +140,9 @@ GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr
 bash scripts/tool.sh judge-tlc pins --evidence evidence
 ```
 
-`pins` reads the evidence directory a `scripts/rust-lane.sh tlc` run wrote, at
-the path the run recorded in `tlc.argv` (`$EVIDENCE`, by default `evidence`),
-and output that `tla/check.py` writes alone lacks the lane's identity and
-command records. It reads the profile from `tlc.argv`, applies every check of
+`pins` reads the lane's evidence directory (`$EVIDENCE`, default `evidence`).
+The TLC lane writes the runner evidence, identity and command records. `pins`
+reads the profile from `tlc.argv`, applies every check of
 `judge` except the comparisons with the `cases` map, and prints each entry,
 with the count of each completing case derived from its log, only for a run
 those checks credit. Every other section of the registry must already hold,
@@ -405,7 +404,7 @@ whether the model matches the code stay outside the check.
 | `ReadHeld` | A read has at most `1 + Ahead` commands issued and not handed off, and so as many outstanding at most. |
 | `ClosedIsFinal` | Close releases the upload, so a closed client's outcome is final. |
 
-Each case in [check.py](check.py) enables only the faults its obligation
+Each lifecycle case enables only the faults its obligation
 needs, over two fragments, two write ranges (three in `put-three-ranges`),
 a grant window of one fragment and two read commands. `put-zero-bytes` is a
 header-only upload. `get-seven-ahead` is a header-only upload and a read of
@@ -715,8 +714,7 @@ model states rather than checks; the bound is declared here and in the
 catalog records. The model covers one crash, taken while the incarnation
 runs. [RecoveryMC.tla](RecoveryMC.tla) holds inverted-invariant witnesses
 of the terminals and of the states the invariants constrain, and each
-invariant has a unique-anchor mutation in
-[check.py](check.py); a mutation case checks `TypeOK` and its named
+invariant has a unique-anchor mutation in the recovery case catalog; a mutation case checks `TypeOK` and its named
 invariant, so another invariant a mutation also breaks goes unreported
 there (`crash-clears-exclusions` also breaks `AckAfterX`). `ServeFresh` has a
 second mutation, `feed-trims-acknowledged`, in which `FreshAck` drops the
@@ -919,7 +917,7 @@ read, which is the loser of two deciders on one read version (`Lose`). Each
 mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
 alone. Each violation case, witness or mutation, declares in the `ends`
-field of its case in [check.py](check.py) the action that takes its
+field of its case the action that takes its
 counterexample's last step, and the runner and the judge refuse a
 counterexample that ends with another action or with a header they cannot
 read, as the suite's rule above states. The parentheses above give each witness's action,

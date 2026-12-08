@@ -1828,7 +1828,7 @@
         {"test": "retained-unknown", "violation": "Releases"},
         {"test": "unproven-stop", "violation": "Drains"}
       ],
-      "reference": "tla/check.py's liveness cases, checked with -lncheck final, no symmetry or constraints, and deadlock checking on with the named Finished and Held stutters; live-drain's Decides and Drains rest on the always-enabled owner deadline under Clock, and live-publish is the deadline-free check"
+      "reference": "The liveness cases in crates/kestrike-tools/src/tla_check/lifecycle.rs, checked with -lncheck final, no symmetry or constraints, and deadlock checking on with the named Finished and Held stutters; live-drain's Decides and Drains rest on the always-enabled owner deadline under Clock, and live-publish is the deadline-free check"
     },
     {
       "id": "fill-end-disposes-then-departs-under-revocation-and-loss",

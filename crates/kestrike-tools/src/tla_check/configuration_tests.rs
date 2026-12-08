@@ -13,7 +13,6 @@ use super::{
 use crate::fixtures;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::python;
 use crate::text::Text;
 use crate::tla_check::recorded_support::{
     self, Raised, Row, member, named, object_of, replay, text_of, top, unescaped, value, values,
@@ -210,8 +209,6 @@ fn every_row_names_one_of_the_recorded_functions_and_constants() {
         "CONFIG_KEYWORDS",
         "PRUNING",
         "checked",
-        "configuration",
-        "generated",
         "statements",
         "uncommented",
         "unchecked",
@@ -436,12 +433,6 @@ fn library_sentence(case: &Case, row: &Row) -> String {
             json::line(&Value::Array(row.arguments.clone()))
         );
     }
-}
-
-#[test]
-fn configuration_gives_each_recorded_text_or_sentence() {
-    let count = replay(recorded(), "configuration", as_generated, generated_from);
-    assert_eq!(count, 100);
 }
 
 #[test]
@@ -782,28 +773,29 @@ fn an_empty_source_and_an_empty_base_read_the_working_directory() {
     }
 }
 
-fn digest(text: &str) -> Result<Value, Error> {
-    let mut digest = Object::new();
-    digest.insert("sha256", value(&python::hexdigest(text.as_bytes())));
-    digest.insert("checked", lists(&checked(text)?));
-    Ok(Value::Object(digest))
-}
-
 #[test]
-fn each_generated_configuration_has_its_recorded_digest_and_checked_lists() {
-    let rows = recorded();
-    let names: Vec<&str> = rows
-        .iter()
-        .filter(|row| row.function == "generated")
-        .map(|row| text_argument(&row.arguments))
-        .collect();
-    let declared: Vec<String> = cases().into_iter().map(|case| case.name).collect();
-    assert_eq!(names, declared);
-    let refused = |row: &Row| as_refused(&named(&row.arguments), row);
-    let count = replay(rows, "generated", refused, |arguments| {
-        digest(&configuration(&named(arguments), &top().join("tla"))?)
-    });
-    assert_eq!(count, 162);
+fn made_configurations_check_selectors_and_pruning() {
+    let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\n";
+    let derive = |case: &Case| super::from_text(case, base.to_owned()).map_err(|e| e.to_string());
+    assert_eq!(derive(&case), Ok(base.to_owned()));
+    case.extra = "CONSTRAINT x\n".into();
+    assert_eq!(
+        derive(&case),
+        Err(
+            "made: search pruning, a view or a deadlock override is not allowed: ['CONSTRAINT']"
+                .into()
+        )
+    );
+    case.extra = "NEXT Next\n".into();
+    assert_eq!(derive(&case), Err("made: the configuration selects ['SPECIFICATION Spec', 'NEXT Next'], not SPECIFICATION Spec alone".into()));
+    case.extra.clear();
+    case.symmetry = true;
+    case.liveness = true;
+    assert_eq!(
+        derive(&case),
+        Err("made: a liveness check under symmetry can miss a violating cycle".into())
+    );
 }
 
 /// The test treats a missing registry `properties` field as an empty list.
