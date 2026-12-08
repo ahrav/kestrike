@@ -1,1 +1,579 @@
+//! The Kani judge checks the manifests and Rust sources used to build `kestrike` for syntax that
+//! configures Kani or references its crate. The checks also cover the harness listing and the
+//! cargo configuration the lane records.
+//!
+//! Each check returns its first refusal as a tool failure that names the manifest or the source
+//! and its 1-based line. Each check counts source lines in the comment-blanked view, which keeps
+//! every newline of the source.
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
+
+use super::declaration::Declaration;
+use super::{COMPILED, MANIFESTS};
+use crate::classes::{SPACE, WORD, captures_bounded, compiled, is_word};
+use crate::genmc::refusal::{Error, read_json, tool_failure};
+use crate::json::{self, Value};
+use crate::python::{iterated, repr, returncode, sorted, truthy, type_name};
+use crate::rust_text::{Unreadable, code_text, lexemes, source_text, utf8_text};
+use crate::text::Text;
+
+/// The names a `kani::` path in a declared source may continue with.
+const ADMITTED: [&str; 5] = ["proof", "any", "assume", "cover", "unwind"];
+/// The manifest tables `cargo kani` reads verification flags from.
+const KANI_TABLES: [&[&str]; 3] = [
+    &["workspace", "metadata", "kani"],
+    &["package", "metadata", "kani"],
+    &["kani"],
+];
+const DEPENDENCY_TABLES: [&str; 5] = [
+    "dependencies",
+    "dev-dependencies",
+    "dev_dependencies",
+    "build-dependencies",
+    "build_dependencies",
+];
+/// The stack of the thread that parses a manifest and drops its tree. Dotted keys inside nested
+/// inline tables build a tree thousands of tables deep, and its drop takes one call per table.
+const STACK: usize = 64 << 20;
+
+/// Rust whitespace between tokens: Python's `\s` with U+200E and U+200F.
+static GAP: LazyLock<String> =
+    LazyLock::new(|| format!(r"[{}\x{{200E}}\x{{200F}}]", &SPACE[1..SPACE.len() - 1]));
+static KANI_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    let gap = GAP.as_str();
+    compiled(&format!(r"(?s)kani{gap}*::{gap}*({WORD}+|.)"))
+});
+static KANI_ALIAS: LazyLock<Regex> = LazyLock::new(|| {
+    let gap = GAP.as_str();
+    compiled(&format!(r"kani{gap}+as{gap}+{WORD}"))
+});
+static KANI_CRATE: LazyLock<Regex> = LazyLock::new(|| {
+    let gap = GAP.as_str();
+    compiled(&format!(r"extern{gap}+crate{gap}+((?:r#)?kani{WORD}*)"))
+});
+static KANITOOL: LazyLock<Regex> = LazyLock::new(|| compiled("kanitool"));
+
+/// `compiled_sources` gives `top` joined with each of [`MANIFESTS`], then each file that
+/// `git -C <top> ls-files -z` tracks under the [`COMPILED`] packages, joined with `top` and sorted
+/// component by component. The child inherits standard input, and `compiled_sources` captures
+/// both of its output streams.
+///
+/// # Errors
+///
+/// `compiled_sources` returns a tool failure if `git` fails to start, exits unsuccessfully, or
+/// lists a name that holds invalid UTF-8.
+pub fn compiled_sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
+    let roots: Vec<PathBuf> = COMPILED.iter().map(|root| top.join(root)).collect();
+    let listed = Command::new("git")
+        .arg("-C")
+        .arg(top)
+        .args(["ls-files", "-z", "--"])
+        .args(&roots)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| unlisted(&started(&error)))?;
+    if !listed.status.success() {
+        return Err(unlisted(&format!(
+            "Command '{}' {}",
+            argv(top, &roots),
+            ended(listed.status)
+        )));
+    }
+    let names = std::str::from_utf8(&listed.stdout).map_err(|error| {
+        tool_failure(format!(
+            "git ls-files lists a compiled path that is not UTF-8: {error}"
+        ))
+    })?;
+    let mut tracked: Vec<PathBuf> = names
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(|name| top.join(name))
+        .collect();
+    tracked.sort();
+    Ok(MANIFESTS
+        .iter()
+        .map(|manifest| top.join(manifest))
+        .chain(tracked)
+        .collect())
+}
+fn unlisted(error: &str) -> Error {
+    tool_failure(format!(
+        "git ls-files cannot list the compiled packages: {error}"
+    ))
+}
+
+/// `started` returns `[Errno N] <message>: 'git'` for OS error code `N`; otherwise it returns the
+/// error's display text.
+fn started(error: &std::io::Error) -> String {
+    let shown = error.to_string();
+    match error.raw_os_error() {
+        Some(code) => {
+            let words = shown
+                .strip_suffix(&format!(" (os error {code})"))
+                .unwrap_or(&shown);
+            format!("[Errno {code}] {words}: 'git'")
+        }
+        None => shown,
+    }
+}
+
+fn ended(status: ExitStatus) -> String {
+    let code = returncode(status);
+    if code < 0 {
+        format!("died with signal {}.", code.unsigned_abs())
+    } else {
+        format!("returned non-zero exit status {code}.")
+    }
+}
+
+fn argv(top: &Path, roots: &[PathBuf]) -> String {
+    let mut words: Vec<Text> = vec![Text::from("git"), Text::from("-C"), text_of(top)];
+    words.extend(["ls-files", "-z", "--"].map(Text::from));
+    words.extend(roots.iter().map(|root| text_of(root)));
+    let quoted: Vec<String> = words.iter().map(Text::repr).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+fn text_of(path: &Path) -> Text {
+    Text::from_os(path.as_os_str())
+}
+
+fn unreadable(error: Unreadable) -> Error {
+    match error {
+        Unreadable::Io(error) => Error::Os(error.into_error()),
+        Unreadable::NotUtf8(refusal) => tool_failure(refusal.to_string()),
+    }
+}
+
+/// `check_manifests` refuses a manifest of [`MANIFESTS`] under `top` that configures Kani. A line
+/// may contain `kani` in any letter case before its first `#` if that prefix contains the exact
+/// text `cfg(kani)`. `check_manifests` rejects any table in [`KANI_TABLES`] and any dependency
+/// that [`kani_dependency`] reports.
+///
+/// # Errors
+///
+/// A read error yields [`Error::Os`]. Invalid UTF-8, a line or table that configures Kani, and
+/// text that does not parse as TOML are tool failures.
+pub fn check_manifests(top: &Path) -> Result<(), Error> {
+    for manifest in MANIFESTS {
+        let path = top.join(manifest);
+        let text = utf8_text(&path).map_err(unreadable)?;
+        let name = path.file_name().map_or_else(Text::new, Text::from_os);
+        for (number, line) in Text::from(text.as_str()).splitlines().iter().enumerate() {
+            let line = line.to_str().expect("a line of a UTF-8 text is UTF-8");
+            let code = line.split_once('#').map_or(line, |(code, _)| code);
+            if code.to_lowercase().contains("kani") && !code.contains("cfg(kani)") {
+                return Err(tool_failure(format!(
+                    "{name}:{} configures Kani: {}",
+                    number + 1,
+                    Text::from(code).strip().repr()
+                )));
+            }
+        }
+        on_stack(|| parsed_manifest(&text, &name)).map_err(Error::Os)??;
+    }
+    Ok(())
+}
+/// `on_stack` runs `work` on a scoped thread with a stack of [`STACK`] bytes and joins it. The
+/// caller receives the returned `T` or resumes the thread's panic.
+fn on_stack<T: Send>(work: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(scope, work)?;
+        Ok(worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    })
+}
+
+/// `parsed_manifest` refuses as unparsed a text that opens with U+FEFF and an integer with a radix
+/// prefix and an empty digit text, both of which [`DeTable::parse`] returns as parsed.
+fn parsed_manifest(text: &str, name: &Text) -> Result<(), Error> {
+    let unparsed = |error: &str| tool_failure(format!("{name} does not parse: {error}"));
+    if text.starts_with('\u{feff}') {
+        return Err(unparsed("a byte order mark opens the document"));
+    }
+    let document = DeTable::parse(text).map_err(|error| unparsed(error.message()))?;
+    let parsed = document.get_ref();
+    if parsed.values().any(|value| digitless(value.get_ref())) {
+        return Err(unparsed("an integer has no digit after its radix prefix"));
+    }
+    for keys in KANI_TABLES {
+        if nested(parsed, keys).is_some() {
+            return Err(tool_failure(format!(
+                "{name} configures Kani in {}",
+                keys.join(".")
+            )));
+        }
+    }
+    if let Some(renamed) = kani_dependency(parsed) {
+        return Err(tool_failure(format!(
+            "{name} configures Kani in {renamed}: a dependency whose name or package starts with \
+             kani gives a crate a name the source rule reads as another crate"
+        )));
+    }
+    Ok(())
+}
+
+fn digitless(value: &DeValue<'_>) -> bool {
+    match value {
+        DeValue::Integer(integer) => integer.as_str().is_empty(),
+        DeValue::Array(items) => items.into_iter().any(|item| digitless(item.get_ref())),
+        DeValue::Table(table) => table.values().any(|item| digitless(item.get_ref())),
+        _ => false,
+    }
+}
+
+/// `nested` follows `keys` from `parsed` through tables and gives the value at the last key.
+fn nested<'a, 'i>(parsed: &'a DeTable<'i>, keys: &[&str]) -> Option<&'a DeValue<'i>> {
+    let (first, rest) = keys.split_first()?;
+    let mut value = parsed.get(*first)?.get_ref();
+    for key in rest {
+        let DeValue::Table(table) = value else {
+            return None;
+        };
+        value = table.get(*key)?.get_ref();
+    }
+    Some(value)
+}
+
+/// `members` gives the entries of `value` where it is a table, ordered by the offset of each key
+/// in the text, and an empty list for any other value.
+type Entries<'a, 'i> = Vec<(&'a str, &'a DeValue<'i>)>;
+
+fn members<'a, 'i>(value: Option<&'a Spanned<DeValue<'i>>>) -> Entries<'a, 'i> {
+    let Some(DeValue::Table(table)) = value.map(Spanned::get_ref) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by_key(|(key, _)| key.span().start);
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.get_ref().as_ref(), value.get_ref()))
+        .collect()
+}
+
+fn holder<'a, 'i>(value: Option<&'a DeValue<'i>>) -> Option<&'a DeTable<'i>> {
+    match value {
+        Some(DeValue::Table(table)) => Some(table),
+        _ => None,
+    }
+}
+
+/// `kani_dependency` gives `TABLE.NAME` for the first dependency whose name, or whose `package`
+/// where that is a string, starts with `kani` in any letter case. The tables are those of
+/// [`DEPENDENCY_TABLES`] at top level, under `workspace` and under each `target`, then each source
+/// of `patch`. Cargo binds a dependency's crate name to its key, so `k = { package = "kani" }`
+/// lets a source spell Kani's crate `k::`.
+fn kani_dependency<'i>(parsed: &DeTable<'i>) -> Option<String> {
+    let mut holders: Vec<(Vec<&str>, Option<&DeTable<'i>>)> = vec![
+        (Vec::new(), Some(parsed)),
+        (
+            vec!["workspace"],
+            holder(parsed.get("workspace").map(Spanned::get_ref)),
+        ),
+    ];
+    for (name, spec) in members(parsed.get("target")) {
+        holders.push((vec!["target", name], holder(Some(spec))));
+    }
+    let mut tables: Vec<(Vec<&str>, Entries<'_, '_>)> = Vec::new();
+    for (scope, table) in &holders {
+        for kind in DEPENDENCY_TABLES {
+            let entries = members(table.and_then(|table| table.get(kind)));
+            tables.push(([scope.as_slice(), &[kind]].concat(), entries));
+        }
+    }
+    if let Some(DeValue::Table(patch)) = parsed.get("patch").map(Spanned::get_ref) {
+        let mut sources: Vec<_> = patch.iter().collect();
+        sources.sort_by_key(|(key, _)| key.span().start);
+        for (source, entries) in sources {
+            tables.push((
+                vec!["patch", source.get_ref().as_ref()],
+                members(Some(entries)),
+            ));
+        }
+    }
+    let kani = |text: &str| text.to_lowercase().starts_with("kani");
+    for (scope, entries) in tables {
+        for (name, spec) in entries {
+            let package = match spec {
+                DeValue::Table(spec) => match spec.get("package").map(Spanned::get_ref) {
+                    Some(DeValue::String(package)) => kani(package),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if kani(name) || package {
+                return Some([scope.as_slice(), &[name]].concat().join("."));
+            }
+        }
+    }
+    None
+}
+pub fn check_surface(top: &Path, expected: &Declaration) -> Result<(), Error> {
+    let declared: Vec<PathBuf> = expected
+        .sources
+        .iter()
+        .filter_map(Text::to_os)
+        .map(|name| top.join(name))
+        .collect();
+    for path in compiled_sources(top)? {
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        let raw = source_text(&path).map_err(unreadable)?;
+        if !raw.contains("kani") {
+            continue;
+        }
+        let relative = path.strip_prefix(top).unwrap_or(&path);
+        let source = text_of(relative);
+        let opening = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        if opening.starts_with("#!") && !opening.starts_with("#![") {
+            return Err(tool_failure(format!(
+                "{source}:1 starts with a `#!` line other than `#![`, which rustc can drop as a \
+                 shebang while the comment lexer reads it as code"
+            )));
+        }
+        if let Some((_, begin, _)) = lexemes(&raw)
+            .into_iter()
+            .find(|&(_, begin, _)| glued(&raw, begin))
+        {
+            return Err(tool_failure(format!(
+                "{} opens a raw string directly after a quote, `#` or non-ASCII character, where \
+                 rustc can read the `r` as the end of the token before it and the comment lexer \
+                 reads a raw string",
+                located(&source, &raw, begin)
+            )));
+        }
+        let text = code_text(&raw, relative).map_err(|error| tool_failure(error.to_string()))?;
+        check_spellings(&source, &text, declared.contains(&path))?;
+    }
+    Ok(())
+}
+/// `glued` is true where a raw string opens at `begin`, an `r` before `#*"`, directly after a quote,
+/// a `#` or a character outside ASCII, alone or behind a `b` or `c` prefix.
+fn glued(raw: &str, begin: usize) -> bool {
+    let rest = &raw[begin..];
+    let Some(after) = rest.strip_prefix('r') else {
+        return false;
+    };
+    if !after.trim_start_matches('#').starts_with('"') {
+        return false;
+    }
+    let joins = |c: Option<char>| c.is_some_and(|c| matches!(c, '"' | '\'' | '#') || !c.is_ascii());
+    let mut before = raw[..begin].chars().rev();
+    match before.next() {
+        Some('b' | 'c') => joins(before.next()),
+        previous => joins(previous),
+    }
+}
+fn located(source: &Text, text: &str, at: usize) -> String {
+    format!("{source}:{}", text[..at].matches('\n').count() + 1)
+}
+
+/// `word_start` gives the first match of `regex` in `text` at or after `at` whose start follows a
+/// character outside Python's word class or the start of `text`. Each pattern passed in opens with
+/// a word character, so the check is Python's `\b` at the match's start.
+fn word_start<'h>(regex: &Regex, text: &'h str, mut at: usize) -> Option<Captures<'h>> {
+    loop {
+        let found = regex.captures_at(text, at)?;
+        let start = found.get_match().start();
+        if !text[..start].chars().next_back().is_some_and(is_word) {
+            return Some(found);
+        }
+        at = start + text[start..].chars().next().map_or(1, char::len_utf8);
+    }
+}
+
+/// `check_spellings` reads the comment-blanked `text` of `source`; `declared` is whether the
+/// declaration names the source.
+fn check_spellings(source: &Text, text: &str, declared: bool) -> Result<(), Error> {
+    let at = |found: &Captures<'_>| located(source, text, found.get_match().start());
+    if let Some(tool) = captures_bounded(&KANITOOL, text, 0) {
+        return Err(tool_failure(format!(
+            "{} spells kanitool, the attribute namespace Kani's macros expand to, which reaches \
+             Kani without an admitted kani:: name",
+            at(&tool)
+        )));
+    }
+    if let Some(krate) = word_start(&KANI_CRATE, text, 0) {
+        return Err(tool_failure(format!(
+            "{} declares extern crate {}, which can import Kani's macros without a kani:: path",
+            at(&krate),
+            &krate[1]
+        )));
+    }
+    if let Some(alias) = word_start(&KANI_ALIAS, text, 0) {
+        return Err(tool_failure(format!(
+            "{} spells `kani as NAME`, which imports the crate under another name",
+            at(&alias)
+        )));
+    }
+    let mut from = 0;
+    while let Some(path) = word_start(&KANI_PATH, text, from) {
+        from = path.get_match().end();
+        if !declared {
+            return Err(tool_failure(format!(
+                "{} uses kani:: outside the declared sources",
+                at(&path)
+            )));
+        }
+        if !ADMITTED.contains(&&path[1]) {
+            return Err(tool_failure(format!(
+                "{} uses kani::{}, outside the admitted {}",
+                at(&path),
+                &path[1],
+                ADMITTED.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `check_kani_config` refuses a recorded cargo configuration, `evidence/cargo-config.json`, that
+/// sets `alias.kani`, which Cargo runs in place of the `cargo-kani` subcommand, or an `env` name
+/// that starts with `KANI`, which reaches the Kani processes Cargo starts. A configuration that
+/// parses to a JSON value other than an object passes.
+///
+/// # Errors
+///
+/// The check returns a tool failure for an unreadable configuration, a non-object `alias`, or
+/// either prohibited setting. It returns [`Error::Type`] if a truthy `env` cannot be iterated, its
+/// names cannot be sorted, or it meets a non-string name.
+pub fn check_kani_config(evidence: &Path) -> Result<(), Error> {
+    let config = read_json(&evidence.join("cargo-config.json"))?;
+    let Value::Object(config) = &config else {
+        return Ok(());
+    };
+    let empty = Value::Object(json::Object::new());
+    let alias = config.get("alias").unwrap_or(&empty);
+    let Value::Object(alias) = alias else {
+        return Err(tool_failure(format!(
+            "malformed evidence: the cargo configuration's alias is {}, where Cargo records a table",
+            type_name(alias)
+        )));
+    };
+    if let Some(kani) = alias.get("kani") {
+        return Err(tool_failure(format!(
+            "the cargo configuration sets alias.kani = {}, which runs in place of cargo-kani",
+            repr(kani)
+        )));
+    }
+    let env = config
+        .get("env")
+        .filter(|env| truthy(env))
+        .unwrap_or(&empty);
+    let names = iterated(env).ok_or_else(|| {
+        Error::Type(format!(
+            "the cargo configuration's env is a {}, which does not iterate",
+            type_name(env)
+        ))
+    })?;
+    let names = sorted(names.into_owned()).map_err(|_| {
+        Error::Type("the cargo configuration's env holds names that do not order".to_owned())
+    })?;
+    for name in &names {
+        let Value::String(name) = name else {
+            return Err(Error::Type(format!(
+                "the cargo configuration's env holds the {} {}, which has no startswith",
+                type_name(name),
+                repr(name)
+            )));
+        };
+        if name.starts_with(&Text::from("KANI")) {
+            return Err(tool_failure(format!(
+                "the cargo configuration sets env.{name}, which redirects the Cargo-launched Kani \
+                 processes"
+            )));
+        }
+    }
+    Ok(())
+}
+/// `check_inventory` refuses a `kani-list.json` listing of another shape than `cargo kani list
+/// --format json` writes, one that reports a contract harness, and one whose standard harnesses,
+/// sorted with repeats kept, differ from the declared harnesses.
+///
+/// # Errors
+///
+/// Each refusal is a tool failure.
+pub fn check_inventory(expected: &Declaration, listing: &Value) -> Result<(), Error> {
+    let Value::Object(listing) = listing else {
+        return Err(tool_failure(format!(
+            "kani-list.json holds a {}, where `cargo kani list` writes an object",
+            type_name(listing)
+        )));
+    };
+    let contracts = harnesses(listing, "contract-harnesses")?;
+    if !contracts.is_empty() {
+        return Err(tool_failure(format!(
+            "the package lists the contract harnesses {}; the declaration names standard \
+             harnesses only",
+            listed(contracts.iter().take(3))
+        )));
+    }
+    let found = harnesses(listing, "standard-harnesses")?;
+    let declared: Vec<Text> = expected
+        .harnesses
+        .keys()
+        .map(|name| Text::from(name.as_str()))
+        .collect();
+    if found != declared {
+        let found_set: BTreeSet<&Text> = found.iter().collect();
+        let declared_set: BTreeSet<&Text> = declared.iter().collect();
+        return Err(tool_failure(format!(
+            "the package's harnesses differ from the declaration: missing {}, undeclared {}",
+            listed(declared_set.difference(&found_set).copied()),
+            listed(found_set.difference(&declared_set).copied())
+        )));
+    }
+    Ok(())
+}
+
+/// `harnesses` gives the sorted harness names of every file the listing's `key` maps, an empty
+/// list where the key is absent.
+fn harnesses(listing: &json::Object, key: &str) -> Result<Vec<Text>, Error> {
+    let empty = Value::Object(json::Object::new());
+    let found = listing.get(key).unwrap_or(&empty);
+    let mut names = Vec::new();
+    let shaped = match found {
+        Value::Object(files) => files.iter().all(|(_, file)| match file {
+            Value::Array(items) => items.iter().all(|item| {
+                let Value::String(name) = item else {
+                    return false;
+                };
+                names.push(name.clone());
+                true
+            }),
+            _ => false,
+        }),
+        _ => false,
+    };
+    if !shaped {
+        let shown: String = json::line(found).chars().take(80).collect();
+        return Err(tool_failure(format!(
+            "kani-list.json's {key} is {shown}, where `cargo kani list` writes a map of files to \
+             lists of harness names"
+        )));
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn listed<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
+    let quoted: Vec<String> = names.into_iter().map(Text::repr).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+#[cfg(test)]
+#[path = "surface_tests.rs"]
+mod tests;
