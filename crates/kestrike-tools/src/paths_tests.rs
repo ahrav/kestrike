@@ -842,7 +842,7 @@ fn a_spelled_entry_refuses_a_text_without_bytes_and_walks_a_nul_as_a_name() {
 /// `in_directory` runs `call` on a thread whose working directory is `directory`, which leaves the
 /// test process's own working directory as it is.
 #[cfg(target_os = "linux")]
-fn in_directory<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
+pub(crate) fn in_directory<T: Send>(directory: &Path, call: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {

@@ -1,3 +1,6 @@
+//! This module provides Linux tests with a scratch run directory and a complete record for one scenario
+//! row.
+
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -152,14 +155,19 @@ impl Run {
         record
     }
 
+    /// `record_with` is [`Run::record`] with each member of `changes` inserted as given, `null` included.
     pub(crate) fn record_with(&self, changes: &str) -> Object {
         let mut record = self.record();
         for (key, change) in object(changes).into_members() {
-            match (key.to_str(), change) {
-                (Some(key), Value::Null) => drop(record.remove(key)),
-                (_, change) => record.insert(key, change),
-            }
+            record.insert(key, change);
         }
+        record
+    }
+
+    /// `record_less` is [`Run::record`] without the member `key`.
+    pub(crate) fn record_less(&self, key: &str) -> Object {
+        let mut record = self.record();
+        drop(record.remove(key));
         record
     }
 

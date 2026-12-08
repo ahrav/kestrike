@@ -9,17 +9,23 @@ use crate::text::text;
 
 use super::evidence::Evidence;
 use super::rows::{is_digest, is_name};
-use super::values::{cut, equals, held, is_text, named, object, shown, string, whole};
-use super::{INCOMPLETE, INVALID, Verdict, row_digest, same, stamp, without_wall_clock};
+use super::values::{cut, equals, held, is_text, member, named, object, shown, string, whole};
+use super::{
+    INCOMPLETE, INVALID, Verdict, WALL_CLOCK_KEYS, row_digest, same, stamp, without_wall_clock,
+};
 
 fn invalid(detail: Text) -> Verdict {
     Verdict::new(INVALID, detail)
 }
 
+/// `recorded_exit` returns the sweep's recorded exit where it is the integer 0 or 1.
+///
 /// # Errors
 ///
-/// `recorded_exit` returns `INCOMPLETE` for a recorded sweep exit of 3, 4 or a negative number, and
-/// `INVALID` for every other value than the integers 0 and 1.
+/// `recorded_exit` returns `INCOMPLETE` for the integer 3, where another sweep held the root, for the
+/// integer 4, a held record, and for a negative integer, a sweep that a signal ended. It returns
+/// `INVALID` for every other value, including integer 2 (refused input) and any value that is no JSON
+/// integer.
 pub fn recorded_exit(evidence: &Evidence) -> Result<u8, Verdict> {
     let code = held(evidence.run(), "sweep_exit");
     let exit = whole(code).map(Integer::to_string);
@@ -65,7 +71,9 @@ impl Evidence {
     }
 
     /// `check` holds the run record to its form, to a run that ended by itself, to the scenario row as
-    /// it stands and to each command's recorded exit, in that order.
+    /// it stands, to each command's recorded exit, to an emptied confirm dispatch and to one digest of
+    /// the campaign binary before the first command and after the last, in that order. `scenario` is
+    /// the ledger row that the caller resolved from the record's `scenario`.
     ///
     /// # Errors
     ///
@@ -180,8 +188,8 @@ impl Evidence {
             )));
         }
         let binary = get("campaign_binary");
-        let first = string(super::values::member(binary, "sha256")).filter(|text| is_digest(text));
-        let after = |key| string(super::values::member(binary, key));
+        let first = string(member(binary, "sha256")).filter(|text| is_digest(text));
+        let after = |key| string(member(binary, key));
         if first.is_none()
             || after("sha256_after") != first
             || after("source_sha256_after") != first
@@ -212,9 +220,12 @@ impl Evidence {
             let detail = "sweep-status.json is unreadable: it names no campaign and no profiles";
             return Err(Verdict::new(INVALID, detail));
         }
-        let Value::Object(status) = without_wall_clock(&Value::Object((*read).clone())) else {
-            unreachable!("an object without some members is an object");
-        };
+        let mut status = Object::new();
+        for (key, value) in read.iter() {
+            if !WALL_CLOCK_KEYS.iter().any(|clock| *key == *clock) {
+                status.insert(key.clone(), without_wall_clock(value));
+            }
+        }
         let (campaign, counts) = (held(&status, "campaign"), held(&status, "counts"));
         let (swept, set) = (held(&self.run, "campaign"), held(&self.run, "counts"));
         if campaign != swept || !same(counts, set) {
@@ -258,9 +269,10 @@ impl Evidence {
         Ok(records)
     }
 
-    /// `findings` gives the rows of the copied findings, each in the verified form (an object
-    /// `verified` with a string `kind`, and the booleans `resolved` and `blocker`) or the held form (the
-    /// strings `held` and `held_code`, and `blocker` true).
+    /// `findings` gives the rows of the copied findings, each with a nonempty string `id` and in the
+    /// verified form (no member `held`, an object `verified` with a string `kind`, and the booleans
+    /// `resolved` and `blocker`) or the held form (no member `verified`, the strings `held` and
+    /// `held_code`, and `blocker` true). A verified row and a held row may share an id.
     ///
     /// # Errors
     ///
@@ -278,17 +290,16 @@ impl Evidence {
             exits.1
         );
         let read = self.json("findings.json", INVALID, &reason)?;
-        let rows = match held(&read, "findings") {
-            Value::Array(rows) if rows.iter().all(|row| object(row).is_some()) => rows.clone(),
-            _ => {
-                return Err(Verdict::new(
-                    INVALID,
-                    "findings.json holds no list of findings",
-                ));
-            }
+        let listed = match held(&read, "findings") {
+            Value::Array(rows) => rows.iter().map(object).collect::<Option<Vec<&Object>>>(),
+            _ => None,
+        };
+        let Some(rows) = listed else {
+            let detail = "findings.json holds no list of findings";
+            return Err(Verdict::new(INVALID, detail));
         };
         let mut seen = BTreeSet::new();
-        for row in rows.iter().filter_map(object) {
+        for row in rows.iter().copied() {
             let Some(id) = string(held(row, "id")).filter(|id| !id.is_empty()) else {
                 let detail = "findings.json holds a finding without its id";
                 return Err(Verdict::new(INVALID, detail));
@@ -296,7 +307,7 @@ impl Evidence {
             let flag = |key| matches!(held(row, key), Value::Bool(_));
             let text_at = |key| string(held(row, key)).is_some();
             let verified = held(row, "verified");
-            let kind = string(super::values::member(verified, "kind")).is_some();
+            let kind = string(member(verified, "kind")).is_some();
             let quoted = cut(id, 80).repr();
             let form = if object(verified).is_some()
                 && row.get("held").is_none()
@@ -324,7 +335,8 @@ impl Evidence {
                 return Err(invalid(detail));
             }
         }
-        Ok(rows)
+        let owned = |row: &Object| Value::Object(row.clone());
+        Ok(rows.into_iter().map(owned).collect())
     }
 
     /// # Errors

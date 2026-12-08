@@ -4,12 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{File, FileType};
 use std::io;
 use std::os::fd::AsFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::json::{Object, Text, Value};
@@ -19,7 +19,9 @@ use crate::text::text;
 
 use super::read::entry_of;
 use super::values::{cut, fault};
-use super::{Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ReadError, Verdict, parse, read_regular};
+use super::{
+    Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse, read_regular,
+};
 
 const NO_RECORD: &str = "the run wrote no run.json, so it stopped before campaign started";
 
@@ -29,11 +31,14 @@ pub(super) enum Unread {
     Refused(ReadError),
 }
 
+/// One run's evidence directory, opened and listed once. `open` keeps the first listed name in code
+/// point order that the listing did not identify as a regular file as an `INVALID` verdict, which
+/// [`Evidence::problem`] gives and [`Evidence::check`] returns ahead of its rules.
 #[derive(Debug)]
 pub struct Evidence {
     directory: File,
     name: Text,
-    pub(super) run: Object,
+    pub(super) run: Rc<Object>,
     pub(super) problem: Option<Verdict>,
     regular: Vec<Text>,
     links: Vec<Text>,
@@ -41,6 +46,7 @@ pub struct Evidence {
     refused: BTreeSet<Text>,
     objects: BTreeMap<String, Rc<Object>>,
     lines: BTreeMap<String, Rc<Vec<Value>>>,
+    /// [`Evidence::judged_as`] overrides the copied sweep status for `body` when given `Some(status)`.
     pub(super) status: Option<Object>,
 }
 
@@ -49,28 +55,57 @@ fn unreadable(name: &str, class: &str, words: &Text) -> Verdict {
     Verdict::new(INVALID, detail)
 }
 
+fn absent(error: &ReadError) -> bool {
+    matches!(error, ReadError::System(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 fn refused(name: &str, error: &ReadError) -> Verdict {
-    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    let class = match error {
-        ReadError::System(error) if absent(error) => "FileNotFoundError",
-        _ => "OSError",
+    let class = if absent(error) {
+        "FileNotFoundError"
+    } else {
+        "OSError"
     };
     unreadable(name, class, &error.sentence())
 }
 
-/// `listed` gives each entry's name with whether it is a regular file and whether it is a link, in code
-/// point order of the names.
-fn listed(directory: &File) -> io::Result<Vec<(Text, bool, bool)>> {
+fn unparsed(name: &str, error: &ParseError) -> Verdict {
+    unreadable(name, error.class(), &Text::from(error.to_string()))
+}
+
+/// `kind` is an entry's kind as the listing read it, and `None` for an entry that left the directory
+/// before its kind was read.
+fn kind(read: io::Result<FileType>) -> io::Result<Option<FileType>> {
+    match read {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    }
+}
+
+/// `listed` gives each entry's name with its kind, read without following a link, in code point order
+/// of the names. It lists the entry of `directory` under procfs (`entry_of`), the directory that
+/// `directory` holds open, so it needs `/proc`.
+fn listed(directory: &File) -> io::Result<Vec<(Text, Option<FileType>)>> {
     let through = entry_of(directory.as_fd());
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(through)? {
         let entry = entry?;
-        let kind = entry.file_type()?;
-        let name = Text::from_os(&entry.file_name());
-        entries.push((name, kind.is_file(), kind.is_symlink()));
+        entries.push((Text::from_os(&entry.file_name()), kind(entry.file_type())?));
     }
-    entries.sort();
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(entries)
+}
+
+/// `run_name` is the last name of `pure` once it is absolute and folded as text. `here` gives the working
+/// directory. `run_name` calls `here` only when `pure` is relative.
+fn run_name(pure: &[u8], here: impl FnOnce() -> io::Result<PathBuf>) -> Result<Text, Verdict> {
+    let absolute = if pure.starts_with(b"/") {
+        normalize(pure)
+    } else {
+        let here = here()
+            .map_err(|error| fault(&format!("the working directory does not resolve: {error}")))?;
+        normalize(&join(here.as_os_str().as_bytes(), pure))
+    };
+    Ok(Text::from_os(&OsString::from_vec(split(&absolute).1)))
 }
 
 impl Evidence {
@@ -78,15 +113,12 @@ impl Evidence {
     ///
     /// `open` returns `INCOMPLETE` if the directory or its `run.json` is absent, and `INVALID` if the
     /// directory open fails for a reason other than `NotFound`, listing fails, or `run.json` is listed
-    /// as nonregular, is unreadable, or fails to parse as a JSON object. A working directory that fails
-    /// to resolve gives the `INVALID` verdict of a judge fault.
+    /// as nonregular, is unreadable, or fails to parse as a JSON object. A relative `directory` under a
+    /// working directory that fails to resolve gives the `INVALID` verdict of a judge fault.
     pub fn open(directory: &Path) -> Result<Self, Verdict> {
         let missing = || Verdict::new(INCOMPLETE, NO_RECORD);
         let pure = pure_os(directory.as_os_str().as_bytes());
-        let here = std::env::current_dir()
-            .map_err(|error| fault(&format!("the working directory does not resolve: {error}")))?;
-        let absolute = normalize(&join(here.as_os_str().as_bytes(), &pure));
-        let name = Text::from_os(&OsString::from_vec(split(&absolute).1));
+        let name = run_name(&pure, std::env::current_dir)?;
         let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
         let opened = File::options()
             .read(true)
@@ -103,39 +135,43 @@ impl Evidence {
             let rule = "the evidence directory is unreadable: ";
             Verdict::new(INVALID, text!(rule, error.to_string()))
         })?;
-        let problem = entries.iter().find(|entry| !entry.1).map(|(other, _, _)| {
+        let is = |entry: &(Text, Option<FileType>), kind: fn(&FileType) -> bool| {
+            entry.1.as_ref().is_some_and(kind)
+        };
+        let nonregular = |entry: &&(Text, Option<FileType>)| !is(entry, FileType::is_file);
+        let problem = entries.iter().find(nonregular).map(|(other, _)| {
             let (rule, kind) = (
                 "the evidence directory holds ",
                 ", which is no regular file",
             );
             Verdict::new(INVALID, text!(rule, other.repr(), kind))
         });
-        match entries.iter().find(|(name, _, _)| *name == "run.json") {
+        match entries.iter().find(|(name, _)| *name == "run.json") {
             None => return Err(missing()),
-            Some((_, false, _)) => {
+            Some(entry) if nonregular(&entry) => {
                 let rule = "the evidence directory's run.json is no regular file";
                 return Err(Verdict::new(INVALID, rule));
             }
             Some(_) => {}
         }
-        let names = |pick: fn(&(Text, bool, bool)) -> bool| -> Vec<Text> {
-            let picked = entries.iter().filter(|entry| pick(entry));
+        let names = |kind: fn(&FileType) -> bool| -> Vec<Text> {
+            let picked = entries.iter().filter(|entry| is(entry, kind));
             picked.map(|entry| entry.0.clone()).collect()
         };
         let mut evidence = Self {
             directory,
             name,
-            run: Object::new(),
+            run: Rc::default(),
             problem,
-            regular: names(|entry| entry.1),
-            links: names(|entry| entry.2),
+            regular: names(FileType::is_file),
+            links: names(FileType::is_symlink),
             digests: BTreeMap::new(),
             refused: BTreeSet::new(),
             objects: BTreeMap::new(),
             lines: BTreeMap::new(),
             status: None,
         };
-        evidence.run = (*evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD))?).clone();
+        evidence.run = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD))?;
         Ok(evidence)
     }
 
@@ -148,13 +184,15 @@ impl Evidence {
         &self.run
     }
 
+    /// `problem` is the kept verdict of a listed entry that is no regular file.
     pub fn problem(&self) -> Option<&Verdict> {
         self.problem.as_ref()
     }
 
     /// Only a `read_regular` error marks `name` as refused. The first successful read fixes its digest.
     pub(super) fn read(&mut self, name: &Text) -> Result<Vec<u8>, Unread> {
-        let path = name.to_os().filter(|_| self.regular.contains(name));
+        let listed = |_: &_| self.regular.binary_search(name).is_ok();
+        let path = name.to_os().filter(listed);
         let Some(path) = path else {
             return Err(Unread::Absent);
         };
@@ -188,14 +226,12 @@ impl Evidence {
         if let Some(kept) = self.objects.get(name) {
             return Ok(Rc::clone(kept));
         }
-        let absent = |error: &ReadError| matches!(error, ReadError::System(error) if error.kind() == io::ErrorKind::NotFound);
         let data = match self.read(&Text::from(name)) {
             Ok(data) => data,
             Err(Unread::Refused(error)) if !absent(&error) => return Err(refused(name, &error)),
             Err(_) => return Err(Verdict::new(missing, reason.clone())),
         };
-        let value = parse(&data)
-            .map_err(|error| unreadable(name, error.class(), &Text::from(error.to_string())))?;
+        let value = parse(&data).map_err(|error| unparsed(name, &error))?;
         let Value::Object(value) = value else {
             return Err(Verdict::new(INVALID, text!(name, " is not a JSON object")));
         };
@@ -235,7 +271,7 @@ impl Evidence {
         let records = frames
             .map(parse)
             .collect::<Result<Vec<Value>, _>>()
-            .map_err(|error| unreadable(name, error.class(), &Text::from(error.to_string())))?;
+            .map_err(|error| unparsed(name, &error))?;
         let kept = Rc::new(records);
         self.lines.insert(name.to_owned(), Rc::clone(&kept));
         Ok(kept)
@@ -261,33 +297,49 @@ impl Evidence {
     ///
     /// # Errors
     ///
-    /// The first failed read ends the pass, and the files after it stay unread.
+    /// `digests` continues after `Unread::Absent` and returns on the first `Unread::Refused`. A system
+    /// error's text ends with the quoted name of the file.
     pub fn digests(&mut self) -> Result<Object, ReadError> {
         for name in self.regular.clone() {
             if self.digests.contains_key(&name) || self.refused.contains(&name) {
                 continue;
             }
-            if let Err(Unread::Refused(error)) = self.read(&name) {
-                return Err(error);
+            match self.read(&name) {
+                Err(Unread::Refused(ReadError::System(error))) => {
+                    let named = format!("{error}: {}", name.repr());
+                    return Err(ReadError::System(io::Error::new(error.kind(), named)));
+                }
+                Err(Unread::Refused(error)) => return Err(error),
+                _ => {}
             }
         }
         Ok(self.read_digests())
     }
 
     /// `judged_as` runs `body` with `run` as the run record and, where `status` is given, with it as the
-    /// answer of [`Evidence::status`], and then puts the read record back.
+    /// answer of [`Evidence::status`]; with no `status` the body keeps the answer in force at the call.
+    /// When `body` returns or unwinds, `judged_as` restores the previous run record, and the previous
+    /// answer where `status` was given. `judged_as` takes a given `status` as it is: the caller derives
+    /// it from the answer of [`Evidence::status`] on this evidence.
     pub fn judged_as<T>(
         &mut self,
         run: Object,
         status: Option<Object>,
         body: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let read = std::mem::replace(&mut self.run, run);
-        self.status = status;
-        let result = body(self);
-        self.run = read;
-        self.status = None;
-        result
+        struct Outer<'a>(&'a mut Evidence, Rc<Object>, Option<Option<Object>>);
+        impl Drop for Outer<'_> {
+            fn drop(&mut self) {
+                std::mem::swap(&mut self.0.run, &mut self.1);
+                if let Some(status) = self.2.take() {
+                    self.0.status = status;
+                }
+            }
+        }
+        let run = std::mem::replace(&mut self.run, Rc::new(run));
+        let status = status.map(|given| self.status.replace(given));
+        let outer = Outer(self, run, status);
+        body(&mut *outer.0)
     }
 }
 
