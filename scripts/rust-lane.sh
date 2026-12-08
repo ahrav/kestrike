@@ -24,6 +24,7 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
@@ -1983,16 +1984,30 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked
   local -a argv identity=() artifact=()
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    rm -f "$EVIDENCE/failure.txt"
     quint_judge
     return
   fi
+  [ ! -L "$EVIDENCE" ] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  [[ /$EVIDENCE/ != */../* ]] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+  [ ! "$EVIDENCE" -ef . ] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
+  resolved=$(cd "$EVIDENCE" && pwd -P) || fail "EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+  if [[ $resolved/ == "$(pwd -P)"/* ]]; then
+    tracked=$(git ls-files -- "$resolved") || fail "git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+    [ -z "$tracked" ] || fail "a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+  fi
+  if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+    [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+    fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+  fi
+  rm -rf "$EVIDENCE/quint" "$EVIDENCE"/{results.json,quint.exit,quint.argv,report.json,receipt.json,exit.txt,failure.txt}
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
@@ -2016,7 +2031,14 @@ quint() {
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"
+  [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+  changed=$(git -c core.fsmonitor=false status --porcelain -z --untracked-files=all -- crates/kestrike-tools crates/kept-threads \
+    crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
+  [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
+  hidden=$(git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
+    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
+  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+  step quint-tools deadline 30m bash scripts/tool.sh binder_fixtures --help
   argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then

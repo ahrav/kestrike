@@ -268,7 +268,9 @@ const EIGHT: [&str; 8] = [
     "burst", "gate", "grace", "lookup", "reclaim", "register", "settle", "watchdog",
 ];
 
-const MODEL_WITNESSES: [&str; 5] = ["grace", "lookup", "reclaim", "register", "report"];
+const MODEL_WITNESSES: [&str; 7] = [
+    "extent", "grace", "lookup", "pool", "reclaim", "register", "report",
+];
 
 const SEVEN: [&str; 7] = [
     "episode",
@@ -878,7 +880,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     for &(name, family) in DISPATCH.0 {
         assert_eq!(
             matches!(family.binds_traces, Traces::None),
-            !matches!(name, "creation" | "loss"),
+            !matches!(name, "binder" | "creation" | "loss"),
             "{name}"
         );
     }

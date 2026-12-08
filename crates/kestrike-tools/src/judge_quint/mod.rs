@@ -45,7 +45,7 @@ pub use derive::{Runner, derive, pins};
 pub use identity::{Paths, Shard, identity};
 pub use installation::{check_identity, trees};
 pub use models::{
-    ENDINGS, JUDGE, Listing, MODELS, bound_files, judge_files, model_digests, model_files,
+    ENDINGS, JUDGE, Listing, MODELS, WRITER, bound_files, judge_files, model_digests, model_files,
     with_judge,
 };
 pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};

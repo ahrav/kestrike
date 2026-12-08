@@ -843,7 +843,9 @@ when the step's test selection or the nightly pin changes.
   the tool inside that deadline. Its self-tests
   run in the fast tier. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
-  worker count. Each job has a 360-minute deadline. The Quint judge credits
+  worker count. In each job the lane step gives the runner a 360-minute
+  deadline inside the step's own 450-minute limit, and the job's limit is 475
+  minutes. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
   The `quint` job runs after every shard result except a skip, so a shard
   that failed a case or passed its deadline yields the lane's refused
@@ -969,7 +971,8 @@ when the step's test selection or the nightly pin changes.
   runs under its quota the 32 cases before `safety` took 0.7 to 0.8 times
   their workstation seconds, and `quint/README.md` records the rate `safety`
   reached there. The lane step holds five ten-minute tool-install deadlines, the
-  run deadline, and ten minutes of margin; the job adds the toolchain step and
+  thirty-minute build of the tools binary, the run deadline, and ten minutes of
+  margin; the job adds the toolchain step and
   fifteen minutes. Re-measure on the runner at the lane's first complete run
   and whenever the suite grows, and resize the three limits together. The 407
   cases of the board, mempool, custody, episode, claims, window, watermark,
@@ -4289,7 +4292,9 @@ pull request that cites a mutation report, follow
   starts in. `scripts/rust-lane.sh` anchors a relative value to that
   directory and folds the `..` steps the value starts with against the
   directory's physical path, so `EVIDENCE=../name` names a sibling of the
-  checkout. It hands on every later component as named: a `..` step behind
+  checkout. It strips each trailing `/` and `/.`, so a directory named
+  through a link with either ending is named as the link, and hands on every
+  other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
   of an absolute value. The judges and scans write through
@@ -4298,12 +4303,13 @@ pull request that cites a mutation report, follow
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
   other than the ones a relative value starts with, and a tool's own
-  `--output` or `--evidence` none. A sharded Quint lane,
-  `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
-  the directory's physical path before its judge, the tool `judge-quint`,
-  writes, so there a `..` step and a link at the directory are followed.
-  `rust-lane.sh quint` without a shard and `rust-lane.sh quint join` keep
-  the value the fold left.
+  `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
+  ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
+  holds a `..` step, is the checkout's top or holds a file Git tracks; a
+  sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
+  the directory's physical path for its judge, the tool `judge-quint`.
+  `rust-lane.sh quint join` keeps the value the fold left and ends at an
+  `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as

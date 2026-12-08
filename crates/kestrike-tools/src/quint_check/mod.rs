@@ -5,6 +5,7 @@
 //! its recording stale until registration brings that family's generated names into the comparison.
 
 mod allowance;
+mod binder;
 mod board;
 #[cfg(target_os = "linux")]
 pub mod bridge;
@@ -21,6 +22,7 @@ mod dispatch;
 pub mod endbind;
 mod episode;
 mod escrow;
+pub(crate) mod extent;
 pub mod fill;
 pub mod forms;
 mod gate;
@@ -35,10 +37,12 @@ mod loss;
 mod marklog;
 mod mempool;
 mod parked;
+pub(crate) mod pool;
 mod prefix;
 mod preserve;
 mod projection;
 pub mod put;
+pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
@@ -56,6 +60,7 @@ pub mod standbys;
 mod suffix;
 pub mod tenure;
 mod traces;
+pub(crate) mod visit;
 mod watchdog;
 mod watermark;
 mod window;
@@ -73,6 +78,7 @@ mod served_tests;
 #[cfg(test)]
 mod session_tests;
 
+pub(crate) use binder::{fixture_recipes as binder_recipes, trace_case as binder_trace_case};
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]
 pub use command::{End, RunCase};

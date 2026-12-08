@@ -346,13 +346,14 @@ fn a_second_past_the_calendar_names_no_host_run() {
     assert_eq!(host_run_name(first_of_10000, [0; 4]), None);
 }
 
-/// `registry_recorded.json` names `RECORDED_AT` at `recorded.blobs["scripts/judge-quint.py"]`, every
-/// other `*_recorded.json` file names `BLOB` at that key, and `run_recorded.json` holds the bytes
-/// the cases replay.
+/// Under `recorded.blobs`, `derive_recorded.json` names `BEFORE_WRITER` for `scripts/judge-quint.py`;
+/// every other `*_recorded.json` file names `BLOB` for that script, and `run_recorded.json` holds
+/// the bytes the cases replay. The script at `BLOB` lists the files of `WRITER` under its own
+/// checkout, which Git refuses beside the scratch checkouts the derive recorder judges.
 #[test]
 fn every_recorded_document_names_the_blob_of_the_script() {
-    const BLOB: &str = "a8146c45a0b67fafc84893ae8436b2342a7c36ad";
-    const RECORDED_AT: &str = "07981c88102312de164f6b859935a838e2c31e28";
+    const BLOB: &str = "07981c88102312de164f6b859935a838e2c31e28";
+    const BEFORE_WRITER: &str = "a8146c45a0b67fafc84893ae8436b2342a7c36ad";
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let blob = BLOB;
     let directory = manifest.join("src/judge_quint");
@@ -380,8 +381,8 @@ fn every_recorded_document_names_the_blob_of_the_script() {
             panic!("{name:?} is no JSON object");
         };
         let blobs = object(get(object(get(&document, "recorded")), "blobs"));
-        let wanted = if name.as_os_str() == "registry_recorded.json" {
-            RECORDED_AT
+        let wanted = if name.as_os_str() == "derive_recorded.json" {
+            BEFORE_WRITER
         } else {
             blob
         };

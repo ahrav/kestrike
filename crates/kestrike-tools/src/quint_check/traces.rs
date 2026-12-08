@@ -143,7 +143,8 @@ pub enum Traces {
     /// replays.
     Pending,
     /// The function gives a replay case its declaration, which [`Dispatch::inputs`] verifies before the
-    /// family reads its input texts.
+    /// family reads its input texts. The family `detect` alone binds a replay named
+    /// [`DETECT_WITNESS_REPLAY`].
     Bound(fn(&Case) -> Result<Declaration, Refusal>),
 }
 
@@ -153,16 +154,18 @@ impl Dispatch {
     /// # Errors
     ///
     /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function, and refuses a
-    /// `Traces::Pending` family and a `Traces::None` family's replay named [`DETECT_WITNESS_REPLAY`].
+    /// `Traces::Pending` family's replay. Only a `Traces::Bound` family named `detect` binds a replay
+    /// named [`DETECT_WITNESS_REPLAY`].
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
             return Ok(None);
         }
+        let reserved = f.name == DETECT_WITNESS_REPLAY;
         match self.family_checks(case)?.binds_traces {
-            Traces::Bound(declare) => declare(case).map(Some),
-            Traces::None if f.name != DETECT_WITNESS_REPLAY => Ok(None),
-            Traces::None | Traces::Pending => Err(Refusal(format!(
+            Traces::Bound(declare) if !reserved || f.family == "detect" => declare(case).map(Some),
+            Traces::None if !reserved => Ok(None),
+            Traces::Bound(_) | Traces::None | Traces::Pending => Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
                 f.name, f.family
             ))),
