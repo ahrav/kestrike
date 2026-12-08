@@ -326,7 +326,7 @@ fn invalidated() -> Vec<String> {
     steps(&["fill(0)", "drop(0, \"invalidate\")", "barrier"])
 }
 
-pub(super) struct Run {
+struct Run {
     name: &'static str,
     recipe: Vec<String>,
     outcome: &'static str,
@@ -858,8 +858,11 @@ fn cases_with(runs: &[Run]) -> Result<Vec<Case>, Refusal> {
     for &witness in DAMAGE_WITNESSES {
         cases.push(reach(witness, damage())?);
     }
-    for run in runs {
+    for (at, run) in runs.iter().enumerate() {
         let name = format!("preserve-run-{}", run.name);
+        if runs[..at].iter().any(|earlier| earlier.name == run.name) {
+            return Err(Refusal(format!("{name}: two runs share its name")));
+        }
         let len = i64::try_from(run.recipe.len()).unwrap_or(i64::MAX);
         if run.checks.keys().any(|&at| !(0 < at && at <= len)) {
             return Err(Refusal(format!(
