@@ -699,6 +699,22 @@ fn a_failed_close_of_the_raw_trace_is_reported_ahead_of_the_read() {
         read_trace(&file, &seeded("t", 0).unreadable(), failing).unwrap_err(),
         "t: the trace is unreadable: close failed"
     );
+    let directory = scratch.0.join("d.itf.json");
+    fs::create_dir(&directory).expect("the directory is made");
+    let read = read_trace(
+        &directory,
+        &seeded("t", 0).unreadable(),
+        crate::fixtures::close,
+    );
+    assert!(
+        read.as_ref()
+            .is_err_and(|error| error != "t: the trace is unreadable: close failed"),
+        "a directory opens and fails its read: {read:?}"
+    );
+    assert_eq!(
+        read_trace(&directory, &seeded("t", 0).unreadable(), failing).unwrap_err(),
+        "t: the trace is unreadable: close failed"
+    );
     fs::write(&file, "{}").expect("the trace is written");
     let (data, _) = read_trace(&file, &seeded("t", 0), crate::fixtures::close)
         .unwrap_or_else(|error| panic!("{error}"));
