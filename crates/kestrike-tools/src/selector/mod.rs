@@ -3,7 +3,8 @@
 //! the fleet catalog's run lines disagree with their row. It returns the ignore registry's rows by key,
 //! the policy gaps of its `flaky-quarantine` rows on a given [`Day`], and the judgment of an `--ignored`
 //! listing's tests against the rows, or an error: a refusal with its code and reason, or a fault with
-//! its sentence. `Pattern` compiles a test inventory row's pattern and searches one output line with it.
+//! its sentence. [`Pattern`] compiles a test inventory row's pattern and searches one output line with
+//! it.
 //!
 //! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
 //! [`load_inventory`] reads the inventory's, the registry's and the catalog's files through [`read`].
