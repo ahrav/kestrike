@@ -482,7 +482,7 @@ CHECKER_JOBS = {
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
 CHECKER_JUDGES = {name: ROOT / ("scripts/scan-tag-compare.py" if name in TAG_COMPARE else f"scripts/judge-{name}.py")
                   for name in CHECKER_JOBS if name != "tlc"}
-TLC_RUNNER = ROOT / "tla/check.py"
+TLC_SHARED, TOOL_DEADLINE = True, None
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
@@ -607,35 +607,34 @@ def scan_tool_binary():
 SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(1 << 20))
 
 
-def scan_tool_document(tool, words, accepted=(0,)):
-    """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
-    process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`."""
+def scan_tool_document(tool, words, accepted=(0,), limits=SCAN_TOOL_LIMITS, shared=False):
     done, last = None, ""
     try:
-        with subprocess.Popen([str(scan_tool_binary()), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
+        start = ["bash", str(ROOT / "scripts/tool.sh")] if shared else [str(scan_tool_binary()), str(ROOT)]
+        with subprocess.Popen([*start, "bounded-start", *limits, "--", tool, *words],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
             out, err = done.stdout.read(), done.stderr.read()
             done.wait()
         last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
-        if done.returncode in accepted and not err:
-            return done.returncode, json.loads(out.decode("utf-8"))
+        if done.returncode in accepted and not err and (tool != "tla-check" or out.endswith(b"\n") and b"\n" not in out[:-1]):
+            return done.returncode, (strict_json if tool == "tla-check" else json.loads)(out.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as error:
-        raise Crash(f"{tool} gave no JSON document: {error}; {last}") from error
+        status = f" (exit {getattr(done, 'returncode', None)})" if tool == "tla-check" else ""
+        raise Crash(f"{tool} gave no JSON document{status}: {error}; {last}") from error
     raise Crash(f"{tool} exited {done.returncode}: {last}")
 
 
-def load_tlc_runner(fault=Crash):
-    """Return `TLC_RUNNER` executed as the module `tlc_check`, which `sys.modules` holds ahead of the execution: the
-    runner's dataclasses resolve their postponed annotations through that entry. A `.py` path always has a loader, so
-    an absent file raises `FileNotFoundError` as it executes; an `Exception` there raises `fault` with its repr."""
-    spec = importlib.util.spec_from_file_location("tlc_check", TLC_RUNNER)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    try:
-        spec.loader.exec_module(module)
-    except Exception as error:
-        raise fault(f"{TLC_RUNNER} fails to load: {error!r}") from error
-    return module
+def tla_document(word, *args):
+    seconds = REJUDGE_SECONDS if TOOL_DEADLINE is None else int(TOOL_DEADLINE - time.monotonic()) - 15
+    if seconds <= 0:
+        raise Crash(f"tla-check {word} exited 125: the remaining deadline cannot start the tool")
+    _, doc = scan_tool_document("tla-check", [word, *args], limits=("--seconds", str(seconds), "--bytes", str(RESULT_BYTES)), shared=TLC_SHARED)
+    texts = lambda values: isinstance(values, list) and all(isinstance(value, str) for value in values)
+    if ((word == "profiles" and texts(doc)) or (word == "cases" and isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()))
+            or (word == "properties" and isinstance(doc, dict) and (doc.keys() == {"unreadable"} and isinstance(doc["unreadable"], str)
+                or doc.keys() == {"properties", "sha256"} and texts(doc["properties"]) and isinstance(doc["sha256"], str) and re.fullmatch(r"[a-f0-9]{64}", doc["sha256"])))):
+        return doc
+    raise Crash(f"tla-check {word} exited 0: the document has the wrong shape")
 
 
 def judge_call(job, call):
@@ -708,7 +707,7 @@ def credited_modules(job, module):
         return {module}
     expected = checker_declaration(job)
     if module not in expected["profiles"] and not (
-            job == "tlc" and module in load_tlc_runner().PROFILES):
+            job == "tlc" and module in tla_document("profiles")):
         return {module}
     judged = (set(judge_tlc_names("profile-cases", "--profile", module)) if job == "tlc" else
               set(judge_call(job, lambda judge: judge.profile_cases(expected, module))))
@@ -765,7 +764,7 @@ def checker_inputs(job):
     gap closures are checked against, the workspace and package manifests, which
     can configure Kani, and every tracked file of `kestrike` and its path
     dependency `spdk-sys`, which the harness build compiles. A TLC lane binds
-    its declaration and every model, configuration and the runner under `tla/`,
+    its declaration, models, configurations and the runner's hashed Rust sources,
     and a Quint lane its declaration, the model and the runner under `quint/`,
     and the manifests and tracked package files the Kani judge lists, which its
     replay cases compile.
@@ -1186,7 +1185,7 @@ def control_text(test, job=None, crate="*"):
         if test not in cases:
             return ""
         case = cases[test]
-        return case.expected if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
+        return case if job == "tlc" else f"{case.expected} {case.invariant or case.temporal}"
     if job in TAG_COMPARE:
         return next((site.get("flags", "") for site in read_json(CHECKER_JOBS[job])["sites"] if site["site"] == test), "")
     name = test.rsplit("::", 1)[-1]
@@ -1209,7 +1208,7 @@ def runner_cases(job):
     every call outside one. Callers read the map and its cases. A runner load that raises an `Exception` is a `Crash`."""
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
-    cases = ({case.name: case for case in load_tlc_runner().cases()} if job == "tlc" else
+    cases = (tla_document("cases") if job == "tlc" else
              judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()}))
     if PASS_CASES is not None:
         PASS_CASES[job] = cases
@@ -2026,11 +2025,10 @@ def history_names():
 
 @cache
 def model_runner(root):
-    """Return the runner `root/check.py` of the models under `root`, `tla` or `quint`, as the judge of its lane loads
-    it, once; a runner that cannot load is a crash."""
+    """Return the Quint runner once; a runner that cannot load is a crash."""
     job = MODEL_JOBS[root]
     try:
-        return load_tlc_runner(RuntimeError) if job == "tlc" else load_script(f"judge_{job}", CHECKER_JUDGES[job]).runner()
+        return load_script(f"judge_{job}", CHECKER_JUDGES[job]).runner()
     except Crash:
         raise
     except (Exception, SystemExit) as error:
@@ -2133,31 +2131,6 @@ def quint_properties(file, text):
     return found
 
 
-def tla_properties(file, text):
-    """Return the properties the TLC runner checks in a completing case on committed text whose target or root
-    module is the model `file`, each a definition of `file` as the runner reads them: the invariants and
-    properties of the case's configuration, with the conjuncts of the file's `Safety` when the case checks it, less
-    every name a `<-` of that configuration rebinds."""
-    runner, source = model_runner("tla"), file.parent
-    defined = runner.definitions(text)
-    found, conjuncts = set(), None
-    for case in runner.cases():
-        if case.mutation or not runner.completes(case) or file.name not in (case.target, f"{case.module}.tla"):
-            continue
-        bounded_text(source / case.base, source)
-        config = runner.configuration(case, source)
-        checked = runner.checked(config)
-        rebound = {operands[at - 1] for keyword, operands in runner.statements(config)
-                   if keyword in ("CONSTANT", "CONSTANTS") for at, word in enumerate(operands) if word == "<-" and at}
-        names = {*checked["invariants"], *checked["properties"]} - rebound
-        if "Safety" in names and "Safety" in defined:
-            if conjuncts is None:
-                conjuncts = set(runner.safety(text) or ())
-            names |= conjuncts - rebound
-        found |= names
-    return {name for name in found if name in defined}
-
-
 @cache
 def model_properties(model):
     """Return the properties the runner checks for the model file `model`, a path `<root>/<file>` of a `.tla` file
@@ -2174,8 +2147,15 @@ def model_properties(model):
     text, file = bounded_text(root / parts[1], root)
     if file.parent != root.resolve():
         return None
+    if parts[0] == "tla":
+        answer = tla_document("properties", file.name)
+        if "unreadable" in answer:
+            raise Unreadable(answer["unreadable"])
+        if answer["sha256"] != hashlib.sha256(text.encode("utf-8")).hexdigest():
+            raise Unreadable(f"{model} changed between the verifier and runner reads")
+        return frozenset(answer["properties"])
     try:
-        return frozenset((tla_properties if parts[0] == "tla" else quint_properties)(file, text))
+        return frozenset(quint_properties(file, text))
     except Crash:
         raise
     except (Exception, SystemExit) as error:
@@ -3969,9 +3949,13 @@ def contained(call, what, seconds=None):
     `REJUDGE_BYTES` of address space beyond this process's, or raise `Crash` with the reason it returned none: an
     exception of any class, a child that ran past the deadline or wrote more than `RESULT_BYTES` and was killed, or
     one that ended without a result."""
+    global TOOL_DEADLINE
+    seconds = REJUDGE_SECONDS if seconds is None else seconds
+    deadline = time.monotonic() + seconds
     reader, writer = os.pipe()
     pid = os.fork()
     if pid == 0:
+        TOOL_DEADLINE = deadline
         os.close(reader)
         code = 1
         try:
@@ -3989,8 +3973,7 @@ def contained(call, what, seconds=None):
         finally:
             os._exit(code)
     os.close(writer)
-    seconds = REJUDGE_SECONDS if seconds is None else seconds
-    chunks, read, deadline = [], 0, time.monotonic() + seconds
+    chunks, read = [], 0
     with os.fdopen(reader, "rb") as pipe, selectors.DefaultSelector() as waiting:
         waiting.register(pipe, selectors.EVENT_READ)
         while True:
@@ -4157,6 +4140,7 @@ def aggregate(lanes, event, expected, inventory):
 
 
 def aggregate_command(lanes, event, expected):
+    scan_tool_binary()
     select = load_select_tests()
     inventory = select.load_inventory(select.INVENTORY)
     complete, entries, other = aggregate(lanes, event, expected, inventory)
@@ -4341,4 +4325,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    TLC_SHARED = sys.argv[1:2] not in (["credit"], ["aggregate"])
     sys.exit(main())
