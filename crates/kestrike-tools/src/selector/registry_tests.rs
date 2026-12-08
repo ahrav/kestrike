@@ -637,7 +637,9 @@ fn a_key_listed_twice_is_an_inventory_mismatch() {
 /// writes the registry again with more rows until the parser's array of `rows` `Value`s needs one request
 /// past that limit; `Error::Fault` therefore identifies the parser's allocation failure. The case fails
 /// with the file system's block size where that registry would hold more than `READ_BYTES` bytes. The
-/// control calls `load_registry` with no limit.
+/// control calls `load_registry` with no limit. For a reported block size from 2147483648 to 4294967295,
+/// `read` returns its block-size fault before the parse, and the case asserts that `load_registry` returns
+/// that fault.
 #[test]
 fn a_parse_that_the_allocator_refuses_is_a_fault() {
     let scratch = Scratch::new("selector-registry");
@@ -652,6 +654,17 @@ fn a_parse_that_the_allocator_refuses_is_a_fault() {
         let reported = fs::metadata(&path)
             .expect("the registry's status")
             .blksize();
+        if (1 << 31..1 << 32).contains(&reported) {
+            let fault = load_registry(&path, baseline).expect_err("read refuses the block size");
+            let words = format!(": a block size of {reported} bytes is no length of a buffer");
+            assert!(
+                matches!(&fault, Error::Fault(sentence) if sentence.ends_with(&Text::from(words))),
+                "{fault:?}"
+            );
+            let read = crate::selector::read(&path).expect_err("read refuses the block size");
+            assert_eq!(fault, read);
+            return;
+        }
         let block = usize::try_from(reported.min(READ_BYTES)).expect("a block within usize");
         let limit = (4 * text.len()).max(2 * block);
         if rows * size_of::<Value>() > limit {
