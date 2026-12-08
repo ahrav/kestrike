@@ -159,6 +159,10 @@ fn resolved_in(directory: &Path, spelled: &Text) -> Result<PathBuf, Error> {
     })
 }
 
+fn names(path: &Text) -> Vec<&[u8]> {
+    parts_os(path.as_bytes()).1
+}
+
 /// `produced` returns the output directory, the executable and the launcher that the identity
 /// record of shard `index` names, once the record's `shard` names this index, the join's `run` and,
 /// under a host run, the registry digest `registry_digest`.
@@ -170,7 +174,7 @@ fn produced(
 ) -> Result<(Text, Text, Text), Error> {
     let marker = match record.get("shard") {
         Some(Value::Object(marker))
-            if matches!(marker.get("index"), Some(Value::Integer(found)) if *found == Integer::from(index))
+            if marker.get("index") == Some(&Value::Integer(Integer::from(index)))
                 && equal(&named_run(marker), &run_record(run)) =>
         {
             marker
@@ -196,15 +200,12 @@ fn produced(
     let output = producer_path(named("output"))?;
     let executable = producer_path(named("executable"))?;
     let launcher = producer_path(member(subscript(record, "quint")?, "path")?)?;
-    let names = |path: &Text| parts_os(path.as_bytes()).1.len();
-    let tree = names(&launcher).checked_sub(2);
-    let within = tree.is_some_and(|kept| {
-        let launcher = parts_os(launcher.as_bytes()).1;
-        parts_os(executable.as_bytes())
-            .1
-            .starts_with(&launcher[..kept])
-    });
-    if parts_os(output.as_bytes()).1.last() != Some(&&b"quint"[..]) || !within {
+    let (tree, held) = (names(&launcher), names(&executable));
+    let within = tree
+        .len()
+        .checked_sub(2)
+        .is_some_and(|kept| held.starts_with(&tree[..kept]));
+    if names(&output).last() != Some(&&b"quint"[..]) || !within {
         return Err(tool_failure(format!(
             "Quint shard {index} has a foreign output or Quint executable"
         )));
@@ -356,20 +357,23 @@ pub fn run_checks(
     }
     if exit != Integer::from(0u64) {
         let failure = failure(evidence, reads)?;
-        let refused = match &failure {
-            Some(Value::Object(failure)) => failure.get("case").filter(|case| truthy(case)),
+        let named = match &failure {
+            Some(Value::Object(failure)) => failure
+                .get("case")
+                .filter(|case| truthy(case))
+                .map(|case| (case, failure.get("reason").unwrap_or(NULL))),
             _ => None,
         };
-        return Err(match (refused, &failure) {
-            (Some(case), Some(Value::Object(failure))) => Error::Refusal(Refusal::new(
+        return Err(match named {
+            Some((case, reason)) => Error::Refusal(Refusal::new(
                 Code::Mismatch,
                 format!(
                     "the runner exited {exit}: it refused {} by its outcome: {}",
                     str_of(case),
-                    str_of(failure.get("reason").unwrap_or(NULL))
+                    str_of(reason)
                 ),
             )),
-            _ => tool_failure(format!(
+            None => tool_failure(format!(
                 "the runner exited {exit} before recording a case outcome"
             )),
         });
