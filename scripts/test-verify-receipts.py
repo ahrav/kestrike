@@ -912,9 +912,8 @@ class VerifyReceipts(unittest.TestCase):
                     mock.patch.object(verify, "load_script", load_script), mock.patch.dict(sys.modules), \
                     self.assertRaisesRegex(verify.Crash, "the judge refuses its inputs"):
                 read()
-        refuses = ["sh", "-c", "echo 'judge-genmc: the judge refuses its inputs' >&2; exit 2", "sh"]
         for read in (lambda: verify.credited_modules("genmc", "pr"), lambda: verify.lane_domains("schedule", INVENTORY), lambda: verify.checker_inputs("genmc")):
-            with self.subTest(job="genmc"), mock.patch.object(verify, "GENMC", refuses), self.assertRaisesRegex(verify.Crash, r"exit 2 and standard error 'judge-genmc: the judge refuses its inputs\\n'"):
+            with self.subTest(job="genmc"), mock.patch.object(verify, "GENMC", ["sh", "-c", "echo 'judge-genmc: the judge refuses its inputs' >&2; exit 2", "sh"]), self.assertRaisesRegex(verify.Crash, r"exit 2 and standard error 'judge-genmc: the judge refuses its inputs\\n'"):
                 read()
 
     def test_violation_text_binds_to_the_named_control_not_its_module(self):
