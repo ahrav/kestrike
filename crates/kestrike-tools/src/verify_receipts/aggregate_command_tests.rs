@@ -223,9 +223,7 @@ fn a_refused_inventory_ends_the_command_with_exit_1_and_the_refusal_on_standard_
         run: &run,
         attempt: &attempt,
     };
-    let ran = |top: &Path| {
-        commanded(top, &lanes, "pull_request", expected, None, &mut Honest)
-    };
+    let ran = |top: &Path| commanded(top, &lanes, "pull_request", expected, None, &mut Honest);
     let refused = ran(&copied_top(&scratch, true));
     assert_eq!((refused.code, refused.stdout.as_str()), (1, ""));
     assert!(
@@ -236,5 +234,9 @@ fn a_refused_inventory_ends_the_command_with_exit_1_and_the_refusal_on_standard_
     assert_eq!(refused.stderr.lines().count(), 1, "{}", refused.stderr);
     let control = ran(&copied_top(&scratch, false));
     assert!(!control.stdout.is_empty(), "{}", control.stderr);
-    assert!(!control.stderr.starts_with("select_tests."), "{}", control.stderr);
+    assert!(
+        !control.stderr.starts_with("select_tests."),
+        "{}",
+        control.stderr
+    );
 }
