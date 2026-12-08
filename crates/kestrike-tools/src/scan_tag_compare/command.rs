@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use super::record::record_extents;
@@ -158,7 +159,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 }
 
 struct Done {
-    out: String,
+    out: Vec<u8>,
     err: String,
     code: u8,
 }
@@ -172,8 +173,8 @@ fn shown(text: &Text) -> String {
         .collect()
 }
 
-fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
-    stream.write_all(text.as_bytes())?;
+fn written(stream: &mut dyn Write, text: &[u8]) -> io::Result<()> {
+    stream.write_all(text)?;
     stream.flush()
 }
 
@@ -217,12 +218,12 @@ pub(super) fn command(
     ];
     let done = match Commands::new(TOOL, usage(HELP), HELP, &words).parse(head) {
         Parsed::Help(text) => Done {
-            out: text,
+            out: text.into_bytes(),
             err: String::new(),
             code: 0,
         },
         Parsed::Refused { code, text } => Done {
-            out: String::new(),
+            out: Vec::new(),
             err: text,
             code,
         },
@@ -230,12 +231,12 @@ pub(super) fn command(
             match commanded(top, words[at].word, &values, names, environ) {
                 Ok(done) => done,
                 Err(Stop::Refused(refusal)) => Done {
-                    out: String::new(),
+                    out: Vec::new(),
                     err: format!("{TOOL}: refused: {}\n", shown(refusal.sentence())),
                     code: 2,
                 },
                 Err(Stop::Fault(fault)) => Done {
-                    out: String::new(),
+                    out: Vec::new(),
                     err: format!("{TOOL}: {}\n", shown(fault.statement())),
                     code: 1,
                 },
@@ -245,10 +246,13 @@ pub(super) fn command(
     if !done.out.is_empty()
         && let Err(error) = written(out, &done.out)
     {
-        let _ = written(err, &format!("{TOOL}: standard output: {error}\n"));
+        let _ = written(
+            err,
+            format!("{TOOL}: standard output: {error}\n").as_bytes(),
+        );
         return STREAM_FAILED;
     }
-    if !done.err.is_empty() && written(err, &done.err).is_err() {
+    if !done.err.is_empty() && written(err, done.err.as_bytes()).is_err() {
         return STREAM_FAILED;
     }
     done.code
@@ -301,7 +305,7 @@ fn commanded(
     environ: &Environ,
 ) -> Result<Done, Stop> {
     let printed = |out: String| Done {
-        out,
+        out: out.into_bytes(),
         err: String::new(),
         code: 0,
     };
@@ -311,8 +315,16 @@ fn commanded(
             let lines = lossy_lines(Path::new(&given(values, "--cargo-json")))?;
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
             let chosen = select(&lines)?;
-            let bytes = chosen.to_os().expect("a selected path has its bytes");
-            Ok(printed(format!("{}\n", Text::from_os(&bytes))))
+            let mut bytes = chosen
+                .to_os()
+                .expect("a selected path has its bytes")
+                .into_vec();
+            bytes.push(b'\n');
+            Ok(Done {
+                out: bytes,
+                err: String::new(),
+                code: 0,
+            })
         }
         "identity" => {
             let lines = lossy_lines(Path::new(&given(values, "--cargo-json")))?;
@@ -437,7 +449,7 @@ fn judgment(
         _ => 2,
     };
     Ok(Done {
-        out: String::new(),
+        out: Vec::new(),
         err,
         code,
     })
