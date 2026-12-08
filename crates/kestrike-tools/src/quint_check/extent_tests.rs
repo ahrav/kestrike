@@ -157,7 +157,7 @@ pub(in super::super) fn refusals_follow(family: &str, document: &str) {
                     assert_eq!(array(get(row, "argv")).last(), Some(&Value::Null));
                     assert_eq!(
                         argv.unwrap_err().to_string(),
-                        format!("stray: the {family} command names no invariant")
+                        format!("stray: the {family} command needs an invariant")
                     );
                 } else {
                     assert_eq!(words(argv.unwrap()), texts(get(row, "argv")));
@@ -174,7 +174,7 @@ pub(in super::super) fn witnesses_follow(family: &str, document: &str) {
     let any = forms::safety(family).unwrap();
     assert_eq!(
         DISPATCH.family_cases(&any, None).unwrap_err().to_string(),
-        format!("{family}: the cases need the witness model's text")
+        format!("{family}: the cases need the model's text")
     );
     for row in &rows {
         let row = object(row);

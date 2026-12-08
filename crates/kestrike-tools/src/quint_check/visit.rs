@@ -1,13 +1,12 @@
-use std::path::Path;
-
-use super::dispatch::{Family, Module};
-use super::extent::{Run, argv, groups, mutant, texts};
-use super::{Case, InputTexts, Refusal, Settings, Traces};
+use super::dispatch::Module;
+use super::{Case, Family, Refusal, Traces, forms};
+use crate::fixtures::case::grouped;
 
 #[cfg(test)]
 #[path = "visit_tests.rs"]
 mod tests;
 
+const FAMILY_NAME: &str = "visit";
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", "8")];
 
 pub(super) const FAMILY: Family = Family {
@@ -16,8 +15,13 @@ pub(super) const FAMILY: Family = Family {
         witness_model: None,
         cases,
     },
-    inputs,
-    argv: |case, quint, directory, port, _| argv("visit", case, quint, directory, port),
+    inputs: |case, source| {
+        let bindings = forms::bindings(CONSTANTS, case);
+        forms::framed(case, source, FAMILY_NAME, &bindings, grouped)
+    },
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
+    },
     binds_traces: Traces::None,
 };
 
@@ -37,21 +41,15 @@ const RIGHT_HELD: &[&str] =
     &["publish(0, 2, true)", "invalidate(0)", "certify", "visit", "read", "release", "visit", "visit"];
 
 #[rustfmt::skip]
-pub(crate) const RUNS: [Run; 2] = [
-    ("visit-run-three-extents", THREE_EXTENTS, "st.ev.res == \"Idle\" and st.ret.ver == 0 and st.charge == 0"),
-    ("visit-run-right-held", RIGHT_HELD, "st.ev.res == \"Returned\" and st.charge == 0"),
+const RUNS: [forms::Run; 2] = [
+    (("three_extents", THREE_EXTENTS), "st.ev.res == \"Idle\" and st.ret.ver == 0 and st.charge == 0"),
+    (("right_held", RIGHT_HELD), "st.ev.res == \"Returned\" and st.charge == 0"),
 ];
-
-type MutantRow = (
-    &'static str,
-    &'static [&'static str],
-    (&'static str, &'static str),
-);
 
 /// Each row holds the invariant that rejects the mutant `visit-mutant-<invariant>`, the recipe that
 /// reaches the violation, and the original and replacement model fragments, in that order.
 #[rustfmt::skip]
-const MUTANTS: [MutantRow; 4] = [
+const MUTANTS: [(&str, &[&str], forms::Mutation); 4] = [
     ("OneExtentPerVisit", &["publish(0, 3, false)", "invalidate(0)", "certify", "visit"],
      ("{...st, ret: {...st.ret, held: st.ret.held - 1}, charge: st.charge - 1,\n          \
        ev: event(\"visit\", \"Partial\", 0, st.ret.n, st.ret.held - 1)}",
@@ -78,32 +76,23 @@ const DIRECT: &[&str] = &[
     "invalidate(1)", "release", "visit", "certify", "visit",
 ];
 
-#[rustfmt::skip]
 pub(crate) fn recipes() -> Vec<(&'static str, &'static [&'static str])> {
-    vec![("three_extents", THREE_EXTENTS), ("right_held", RIGHT_HELD), ("beside", BESIDE), ("direct", DIRECT)]
+    let runs = RUNS.iter().map(|&(row, _)| row);
+    runs.chain([("beside", BESIDE), ("direct", DIRECT)])
+        .collect()
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let mut cases = groups("visit", &WITNESSES, &RUNS)?;
+    let mut cases = forms::checked(FAMILY_NAME, WITNESSES, &RUNS)?;
     for (invariant, recipe, mutation) in MUTANTS {
-        let name = format!("visit-mutant-{invariant}");
-        cases.push(mutant("visit", &name, invariant, recipe, mutation)?);
+        cases.push(forms::mutant(
+            FAMILY_NAME,
+            format!("visit-mutant-{invariant}"),
+            invariant,
+            &[recipe],
+            mutation,
+            None,
+        )?);
     }
     Ok(cases)
-}
-
-fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let mut bound = Settings::default();
-    for &(key, value) in CONSTANTS {
-        bound.insert(key.into(), value.into());
-    }
-    for (key, value) in case.fields().settings.entries() {
-        bound.insert(key.clone(), value.clone());
-    }
-    let bindings: Vec<_> = bound
-        .entries()
-        .iter()
-        .map(|(k, v)| format!("{k} = {v}"))
-        .collect();
-    texts("visit", &bindings.join(", "), case, source)
 }

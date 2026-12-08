@@ -1,5 +1,4 @@
 use super::super::extent::tests::{cases_follow, refusals_follow, source};
-use super::super::extent::witnesses;
 use super::super::{DISPATCH, forms};
 use super::*;
 use crate::paths::tests::Scratch;
@@ -19,7 +18,7 @@ fn the_visit_refusals_settings_and_reads_are_the_recorded_rows() {
 #[test]
 fn the_witness_table_is_the_models_declarations_in_file_order() {
     let model = std::fs::read_to_string(source().join("visit.qnt")).unwrap();
-    assert_eq!(witnesses("visit", Some(&model)).unwrap(), WITNESSES);
+    assert_eq!(forms::witnesses(&model).collect::<Vec<_>>(), WITNESSES);
 }
 
 #[test]
@@ -42,9 +41,13 @@ fn the_visit_cases_list_with_no_model_text_and_from_a_source_without_the_model()
 #[test]
 fn the_writer_reads_each_named_trace_from_the_run_of_that_name() {
     let recipe = |name: &str| recipes().into_iter().find(|(n, _)| *n == name).unwrap().1;
-    let run = |name: &str| RUNS.iter().find(|(n, _, _)| *n == name).unwrap().1;
-    assert_eq!(recipe("three_extents"), run("visit-run-three-extents"));
-    assert_eq!(recipe("right_held"), run("visit-run-right-held"));
+    let cases = cases(None).unwrap();
+    let run = |name: &str| {
+        let case = cases.iter().find(|case| case.fields().name == name);
+        case.unwrap().fields().recipe.clone()
+    };
+    assert_eq!(run("visit-run-three-extents"), recipe("three_extents"));
+    assert_eq!(run("visit-run-right-held"), recipe("right_held"));
     assert_ne!(recipe("three_extents"), recipe("right_held"));
     let names: Vec<_> = recipes().into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["three_extents", "right_held", "beside", "direct"]);

@@ -1,11 +1,12 @@
-use super::dispatch::{Family, Module};
-use super::extent::{MutantRow, Run, argv, bounded, groups, mutant, witnesses};
-use super::{Case, Refusal, Traces};
+use super::dispatch::Module;
+use super::{Case, Family, Refusal, Traces, forms};
+use crate::fixtures::case::grouped;
 
 #[cfg(test)]
 #[path = "pool_tests.rs"]
 mod tests;
 
+const FAMILY_NAME: &str = "pool";
 const BOUND: &str = "11";
 
 pub(super) const FAMILY: Family = Family {
@@ -14,33 +15,35 @@ pub(super) const FAMILY: Family = Family {
         witness_model: Some("pool.qnt"),
         cases,
     },
-    inputs: |case, source| bounded("pool", BOUND, case, source),
-    argv: |case, quint, directory, port, _| argv("pool", case, quint, directory, port),
+    inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
+    argv: |case, quint, directory, port, _| {
+        forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
+    },
     binds_traces: Traces::None,
 };
 
 #[rustfmt::skip]
-pub(crate) const RUNS: [Run; 5] = [
-    ("pool-run-heldThroughDrop",
-     &["acquire", "give(0)", "give(0)", "drop(0)", "acquire", "ret(0, 0)", "ret(0, 0)", "acquire"],
+const RUNS: [forms::Run; 5] = [
+    (("heldThroughDrop",
+      &["acquire", "give(0)", "give(0)", "drop(0)", "acquire", "ret(0, 0)", "ret(0, 0)", "acquire"]),
      "st.ev.res == \"\" and st.ev.buf == 0 and st.ev.inc == 1 and st.ended == 1 and st.mismatched == 0"),
-    ("pool-run-olderIncarnation",
-     &["acquire", "give(0)", "drop(0)", "ret(0, 0)", "acquire", "give(0)", "ret(0, 0)", "view(0)"],
+    (("olderIncarnation",
+      &["acquire", "give(0)", "drop(0)", "ret(0, 0)", "acquire", "give(0)", "ret(0, 0)", "view(0)"]),
      "st.ev.res == \"Refused\" and st.mismatched == 1 and st.bufs.get(0) == {set: \"App\", nic: 1, inc: 1}"),
-    ("pool-run-retire",
-     &["acquire", "drop(0)", "acquire", "drop(0)", "acquire", "drop(0)", "acquire", "drop(0)", "acquire"],
+    (("retire",
+      &["acquire", "drop(0)", "acquire", "drop(0)", "acquire", "drop(0)", "acquire", "drop(0)", "acquire"]),
      "st.bufs.get(0) == {set: \"Retired\", nic: 0, inc: 3} and st.retired == 1 and st.ev.buf == 1 and \
       st.stack == []"),
-    ("pool-run-quarantine", &["acquire", "store(0)", "detach(0)", "discard(0)", "acquire"],
+    (("quarantine", &["acquire", "store(0)", "detach(0)", "discard(0)", "acquire"]),
      "st.ev.buf == 0 and st.ev.inc == 1 and st.bufs.get(0).set == \"App\""),
-    ("pool-run-posting", &["post", "complete(0)", "lend(0)", "drop(0)", "unlend(0)", "post", "unpost(0)"],
+    (("posting", &["post", "complete(0)", "lend(0)", "drop(0)", "unlend(0)", "post", "unpost(0)"]),
      "st.stack == [1, 0] and st.bufs.get(0) == {set: \"Free\", nic: 0, inc: 2} and st.ended == 1"),
 ];
 
 /// Each row holds a mutant's name, the invariant that rejects it and the recipe that reaches the violation.
 /// The final pair specifies the model fragment to replace and its replacement.
 #[rustfmt::skip]
-const MUTANTS: [MutantRow; 5] = [
+const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 5] = [
     ("pool-mutant-drop-frees-held", "HeldStaysOffStack", &["acquire", "give(0)", "drop(0)"],
      ("if (s.bufs.get(b).nic > 0) moved(s, b, \"Nic\") else freed(s, b)", "freed(s, b)")),
     ("pool-mutant-return-ignores-incarnation", "ReferencesCounted",
@@ -62,16 +65,25 @@ const EXHAUSTED: &[&str] = &[
 ];
 
 pub(crate) fn recipes() -> Vec<(&'static str, &'static [&'static str])> {
-    let runs = RUNS
-        .iter()
-        .map(|&(name, recipe, _)| (name.strip_prefix("pool-run-").unwrap_or(name), recipe));
+    let runs = RUNS.iter().map(|&(row, _)| row);
     runs.chain([("exhausted", EXHAUSTED)]).collect()
 }
 
 fn cases(model: Option<&str>) -> Result<Vec<Case>, Refusal> {
-    let mut cases = groups("pool", &witnesses("pool", model)?, &RUNS)?;
+    let mut cases = forms::checked(
+        FAMILY_NAME,
+        forms::model_witnesses(FAMILY_NAME, model)?,
+        &RUNS,
+    )?;
     for (name, invariant, recipe, mutation) in MUTANTS {
-        cases.push(mutant("pool", name, invariant, recipe, mutation)?);
+        cases.push(forms::mutant(
+            FAMILY_NAME,
+            name.into(),
+            invariant,
+            &[recipe],
+            mutation,
+            None,
+        )?);
     }
     Ok(cases)
 }
