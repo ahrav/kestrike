@@ -435,11 +435,12 @@ pub(super) fn check_held<'b>(
     }
     let listed = sources(top, expected, false);
     let kept = read_later(top, &names, &rows, listed.as_deref().unwrap_or_default());
-    let mut texts = digested(top, digests, &held, |path| kept.contains(path.as_os_str()))?;
+    let (mut texts, unkept) =
+        digested(top, digests, &held, |path| kept.contains(path.as_os_str()))?;
     let spans = trusted(top, &digested_names, &rows, &mut texts)?;
     let mut scanned = Sources::new();
     for source in sources(top, expected, false)? {
-        let text = text(&mut texts, &source)?;
+        let text = checked_text(&mut texts, &unkept, &source)?;
         let resolved = resolve_spelled_text(&source.spelled).map_err(os)?;
         let code = code_text(text, &source.path).map_err(|error| {
             tool_failure(format!(
@@ -493,17 +494,22 @@ fn read_later(
         .collect()
 }
 
-/// `Held` is one joined path's digest, with its bytes where a later step reads them.
+/// `Held` is one joined path's digest and the first name that joins there, with its bytes where a later
+/// step reads them.
 struct Held<'d> {
     digest: String,
+    name: Text,
     bytes: Option<Cow<'d, [u8]>>,
 }
+
+/// `Unkept` maps each joined path whose bytes `digested` dropped to its checked digest and its name.
+type Unkept = HashMap<OsString, (String, Text)>;
 
 /// `digested` checks each name of `digests`, in ascending order, joins `top` at a regular file whose
 /// SHA-256 matches its digest. An entry of `given` gives its bytes to the name that joins `top` at the
 /// entry's path. `digested` hashes each joined path once, from the bytes of its first read. The
 /// returned `Texts` holds the decoded text or the [`NotUtf8`] refusal of each joined path for which
-/// `kept` is true; where `kept` is false, `digested` retains only that path's digest.
+/// `kept` is true, and the returned [`Unkept`] the digest of each other path.
 ///
 /// # Errors
 ///
@@ -515,7 +521,7 @@ fn digested<'d>(
     digests: &Object,
     given: &'d Given<'_>,
     kept: impl Fn(&Path) -> bool,
-) -> Result<Texts, Error> {
+) -> Result<(Texts, Unkept), Error> {
     let mut read: HashMap<OsString, Held<'d>> = HashMap::new();
     let mut names: Vec<&(Text, Value)> = digests.iter().collect();
     names.sort_by(|(left, _), (right, _)| left.cmp(right));
@@ -565,20 +571,27 @@ fn digested<'d>(
                         held
                     }
                 };
-                entry.insert(Held { digest, bytes })
+                entry.insert(Held {
+                    digest,
+                    name: name.clone(),
+                    bytes,
+                })
             }
         };
         if !matches!(digest, Value::String(digest) if *digest == held.digest.as_str()) {
             return Err(changed());
         }
     }
-    Ok(read
-        .into_iter()
-        .filter_map(|(path, held)| {
-            let text = source_decoded(Path::new(&path), held.bytes?.into_owned());
-            Some((path, text))
-        })
-        .collect())
+    let (mut texts, mut unkept) = (Texts::new(), Unkept::new());
+    for (path, held) in read {
+        if let Some(bytes) = held.bytes {
+            let text = source_decoded(Path::new(&path), bytes.into_owned());
+            texts.insert(path, text);
+        } else {
+            unkept.insert(path, (held.digest, held.name));
+        }
+    }
+    Ok((texts, unkept))
 }
 
 /// `blocks` hands each read of `file` to `each` until the end of the file, through one buffer of 64 KiB:
@@ -680,6 +693,36 @@ fn trusted(
             .push((start, end));
     }
     Ok(spans)
+}
+
+/// `checked_text` is [`text`] for a scanned source. For a path of `unkept` that `texts` lacks, it reads
+/// the bytes once and holds their text in `texts` only where their SHA-256 is the digest `unkept` holds.
+///
+/// # Errors
+///
+/// `checked_text` returns the refusal `inventory source <name> changed since its digest was reviewed`
+/// for other bytes, [`Error::Os`] for a failed open, read or close, and the errors of [`text`].
+fn checked_text<'t>(
+    texts: &'t mut Texts,
+    unkept: &Unkept,
+    source: &Source,
+) -> Result<&'t str, Error> {
+    let key = source.path.as_os_str();
+    if let Some((digest, name)) = unkept.get(key).filter(|_| !texts.contains_key(key)) {
+        let failed = |error: io::Error| spelled_os(source, &error);
+        let mut file = File::open(&source.path).map_err(failed)?;
+        let mut bytes = Vec::new();
+        let read = blocks(&mut file, |block| bytes.extend_from_slice(block));
+        close(file).map_err(failed)?;
+        read.map_err(failed)?;
+        if hexdigest(&bytes) != *digest {
+            return Err(tool_failure(format!(
+                "inventory source {name} changed since its digest was reviewed"
+            )));
+        }
+        texts.insert(key.to_owned(), source_decoded(&source.path, bytes));
+    }
+    text(texts, source)
 }
 
 /// `text` returns the text `texts` holds for the path of `source`, reading the file by [`source_text`]

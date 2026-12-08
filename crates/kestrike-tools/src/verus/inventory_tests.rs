@@ -623,9 +623,9 @@ fn each_digest_quote_and_scan_is_of_the_bytes_of_one_read() {
     let (digests, rows) = shape(inventory.value()).expect("the inventory has its shape");
     let names: HashSet<&Text> = digests.iter().map(|(name, _)| name).collect();
     let documents = [&declaration, &inventory];
-    let mut texts =
+    let (mut texts, _) =
         digested(&top, digests, &bytes_of(&documents), |_| true).expect("the digests match");
-    let mut unkept =
+    let (mut unkept, _) =
         digested(&top, digests, &bytes_of(&documents), |_| false).expect("the digests match");
     for (name, replacement) in [
         (
@@ -876,6 +876,97 @@ fn the_scan_lists_the_package_again_behind_a_digest_s_wait() {
     );
 }
 
+/// The test creates `late.rs` after `broken(&first)` returns and replaces its contents after
+/// `broken(&second)` returns. `checked` rejects the replacement because its bytes differ from the
+/// reviewed digest.
+#[test]
+fn a_source_the_scan_lists_late_is_read_against_its_checked_digest() {
+    let placed = placed(row("inventory-base-tree-passes"));
+    let top = placed.scratch.0.join("top");
+    let late = "verification/verus/src/late.rs";
+    let digest = crate::python::hexdigest(b"fn late() {}\n");
+    let document = fs::read_to_string(top.join(INVENTORY)).expect("the inventory reads");
+    let document = document
+        .replacen(
+            "\"sources\": {\n",
+            &format!("\"sources\": {{\n  \"{late}\": \"{digest}\",\n"),
+            1,
+        )
+        .replacen(
+            "\"rows\": [\n",
+            &format!(
+                "\"rows\": [\n  {{\"item\": \"late::late\", \"class\": \"tested\", \"source\": \"{late}\"}},\n"
+            ),
+            1,
+        );
+    fs::remove_file(top.join(INVENTORY)).expect("the inventory is removed");
+    fs::write(top.join(INVENTORY), document).expect("the inventory is written");
+    let declaration = read_document(&top.join(DECLARATION)).expect("the declaration reads");
+    let inventory = read_document(&top.join(INVENTORY)).expect("the inventory reads");
+    let leased = |name: &str| {
+        let held = fs::File::open(top.join(name)).expect("the source opens");
+        // SAFETY: the descriptor is that of `held`, which outlives each `fcntl` call on it.
+        unsafe {
+            assert_eq!(
+                libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK),
+                0,
+                "{}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(libc::fcntl(held.as_raw_fd(), libc::F_SETOWN, 0), 0);
+        }
+        held
+    };
+    let broken = |held: &fs::File| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // SAFETY: the descriptor is that of `held`, which outlives this `fcntl` call.
+        while unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETLEASE) } == libc::F_WRLCK {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the open breaks the lease within 10 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let released = |held: fs::File| {
+        // SAFETY: the descriptor is that of `held`, which outlives this `fcntl` call.
+        let unlocked = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+        assert_eq!(unlocked, 0);
+    };
+    let first = leased("crates/kestrike/src/arithmetic.rs");
+    let second = leased("verification/verus/src/proof.rs");
+    let written = |body: &str| {
+        let path = top.join(late);
+        if fs::symlink_metadata(&path).is_ok() {
+            fs::remove_file(&path).expect("the source is removed");
+        }
+        place(
+            &top,
+            &Text::from(late),
+            &text(body),
+            &top,
+            &placed.scratch.0,
+        );
+    };
+    let result = std::thread::scope(|scope| {
+        let checking = scope
+            .spawn(|| checked(&top, &declaration, &inventory).map_err(|error| error.to_string()));
+        broken(&first);
+        written("fn late() {}\n");
+        released(first);
+        broken(&second);
+        written("fn late() { assume(false); }\n");
+        released(second);
+        checking.join().expect("the check returns")
+    });
+    assert_eq!(
+        result,
+        Err(format!(
+            "inventory source {late} changed since its digest was reviewed"
+        ))
+    );
+}
+
 #[test]
 fn digested_keeps_the_bytes_of_the_listed_sources_alone() {
     let placed = placed(row("inventory-base-tree-passes"));
@@ -912,11 +1003,18 @@ fn digested_keeps_the_bytes_of_the_listed_sources_alone() {
         .expect("JSON")
     };
     let digests = digests_of(crate::python::hexdigest(large.as_bytes()));
-    let texts = digested(&top, members(&digests), &Given::new(), |path| {
+    let (texts, unkept) = digested(&top, members(&digests), &Given::new(), |path| {
         kept.contains(path.as_os_str())
     })
     .expect("the digests match");
     assert!(!texts.contains_key(behind.as_os_str()));
+    assert_eq!(
+        unkept.get(behind.as_os_str()),
+        Some(&(
+            crate::python::hexdigest(large.as_bytes()),
+            Text::from("verification/verus/src/linked/x.rs")
+        ))
+    );
     assert!(texts.contains_key(proof.as_os_str()));
     let first_block = digests_of(crate::python::hexdigest(&large.as_bytes()[..65_536]));
     assert_eq!(
