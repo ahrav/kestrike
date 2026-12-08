@@ -11,6 +11,7 @@ pub mod bounded_start;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;
 pub mod classes;
+pub mod classify_atomics;
 pub mod control_text;
 pub mod cpuinfo;
 pub mod decimal;
