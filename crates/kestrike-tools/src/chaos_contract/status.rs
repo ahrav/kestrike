@@ -3,11 +3,11 @@
 //! from the broken build's readings.
 
 use crate::chaos_contract::Checker;
-use crate::chaos_contract::receipts::{detail, shown, valid};
+use crate::chaos_contract::receipts::{detail, valid};
 use crate::chaos_contract::run::{Reading, Run};
 use crate::chaos_contract::values::{as_dict, get, is_string, names, one_of, text};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::python::{equal, repr_3_9, str_of};
+use crate::python::{equal, repr_3_9, str_3_9, str_of};
 use crate::text::text;
 
 fn first(value: &Text, count: usize) -> Text {
@@ -105,7 +105,7 @@ impl Checker {
             Some(receipt) => {
                 let why = receipt
                     .get("detail")
-                    .map_or_else(|| Text::from("no validity detail"), shown);
+                    .map_or_else(|| Text::from("no validity detail"), str_3_9);
                 text!(
                     "; ",
                     unsound.len().to_string(),
@@ -345,7 +345,7 @@ impl Checker {
             let missing = text(&expect)
                 && counted.iter().any(|run| {
                     let receipt = run.receipt(name).cloned().unwrap_or_default();
-                    !detail(&receipt).contains(&shown(&expect))
+                    !detail(&receipt).contains(&str_3_9(&expect))
                 });
             if missing {
                 let detail = text!(
