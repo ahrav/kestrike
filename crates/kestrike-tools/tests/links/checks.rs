@@ -129,7 +129,7 @@ fn action_removed_from_next_keeps_its_definition() {
     assert_eq!(
         tree.check(),
         lines(&[
-            "tla/Lifecycle.tla: coverage name CAbandon in tla/check.py is no action of Next",
+            "tla/Lifecycle.tla: coverage name CAbandon in the TLC runner is no action of Next",
             "tla/Lifecycle.tla action CAbandon: the row names no action of tla/Lifecycle.tla",
         ])
     );
@@ -306,7 +306,7 @@ fn runner_coverage_that_omits_an_action() {
         "omits",
         "runner-omits",
         &[
-            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in tla/check.py",
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in the TLC runner",
         ],
     );
 }
@@ -316,7 +316,7 @@ fn runner_coverage_that_names_no_action() {
     runner_case(
         "ghost",
         "runner-ghost",
-        &["tla/Lifecycle.tla: coverage name Ghost in tla/check.py is no action of Next"],
+        &["tla/Lifecycle.tla: coverage name Ghost in the TLC runner is no action of Next"],
     );
 }
 
@@ -332,7 +332,7 @@ fn a_case_with_no_exit_status_ends_the_check_at_the_cases_line() {
     assert_eq!(
         tree.check(),
         ended(
-            "tla/check.py cannot list its cases: no exit status opens the outcome 'unrecognized outcome'"
+            "the TLC runner cannot list its cases: no exit status opens the outcome 'unrecognized outcome'"
         )
     );
     tree.asked();
@@ -466,8 +466,8 @@ fn refusals_of_several_models_and_names_come_sorted() {
         "sorted-coverage",
         "runner-omits-two",
         &[
-            "tla/Lifecycle.tla: action CAbandon of Next is in no completing case's coverage in tla/check.py",
-            "tla/Lifecycle.tla: action CExpire of Next is in no completing case's coverage in tla/check.py",
+            "tla/Lifecycle.tla: action CAbandon of Next is in no completing case's coverage in the TLC runner",
+            "tla/Lifecycle.tla: action CExpire of Next is in no completing case's coverage in the TLC runner",
         ],
     );
 }
@@ -606,8 +606,8 @@ fn refusals_of_one_model_come_in_the_order_of_its_rules_and_the_rows_follow() {
     assert_eq!(
         tree.check(),
         lines(&[
-            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in tla/check.py",
-            "tla/Lifecycle.tla: coverage name CAbandon in tla/check.py is no action of Next",
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in the TLC runner",
+            "tla/Lifecycle.tla: coverage name CAbandon in the TLC runner is no action of Next",
             "tla/Lifecycle.tla action CAbandon: the row names no action of tla/Lifecycle.tla",
             "tla/Lifecycle.tla action CClose: the action has no row",
         ])

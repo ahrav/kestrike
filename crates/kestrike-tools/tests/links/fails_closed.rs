@@ -126,7 +126,7 @@ fn fails_closed() {
     child_row("no-header", |tree| {
         fs::write(tree.path(MODEL), "Next == A\n").expect("the model is written");
         ended(
-            "the definition reader of tla/check.py refuses the model: module line 'Next == A' precedes the module header",
+            "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
         )
     });
     child_row("no-next", |tree| {

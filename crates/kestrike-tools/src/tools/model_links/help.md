@@ -13,9 +13,9 @@ non-empty list of `{path, quote, digest?}`, or `abstraction`, the stated reason 
 site, and a `note` with the reviewer's reasoning.
 
 `check` refuses, with exit 2 and one line per breach naming the row or the action:
-- an enrolled model whose path is other than `tla/<file>`, the directory `tla/check.py` reads its
+- an enrolled model whose path is other than `tla/<file>`, the directory the TLC runner reads its
   models from, or that resolves outside the tree root, and a model that defines no `Next`;
-- an action set that differs from the union of `Case.coverage` over the cases of `tla/check.py`
+- an action set that differs from the union of `Case.coverage` over the compiled TLC runner cases
   whose `target` is the model and that are expected to complete. The action set is every name the
   model defines at column 0 with `==`, read by the runner's `definitions`, that the body of `Next`
   names once comments, string literals and the bound part of each `\E` or `\A` quantifier are
@@ -26,7 +26,7 @@ site, and a `note` with the reviewer's reasoning.
   or `UNCHANGED`. A `\/` inside a guard also splits, so such a guard belongs in a named definition.
   A disjunct that names a definition and takes no step of its own passes whatever its branches, so
   a definition named only as a guard enters the action set; the TLC lane's coverage rule
-  (`uncovered` in `tla/check.py`) then fails its completing cases, which report no step of that
+  then fails its completing cases, which report no step of that
   name;
 - an action without a row, a row for a name that is no action, a model that is not enrolled or a
   kind the model does not enroll, two rows for one name, and a row with both or neither of an anchor

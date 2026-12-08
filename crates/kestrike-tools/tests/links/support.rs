@@ -427,7 +427,7 @@ impl Tree {
     }
 }
 
-pub(super) const OUTSIDE: &str = ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where tla/check.py reads its models";
+pub(super) const OUTSIDE: &str = ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where the TLC runner reads its models";
 
 pub(super) fn models_of(data: &mut Value) -> &mut Vec<Value> {
     match object(data).get_mut("models") {

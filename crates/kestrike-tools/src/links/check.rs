@@ -129,7 +129,7 @@ fn judge(
             refusals.push(text!(
                 path,
                 ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
-                 tla/check.py reads its models"
+                 the TLC runner reads its models"
             ));
             continue;
         };
@@ -167,7 +167,7 @@ fn judge(
                 path,
                 ": action ",
                 action,
-                " of Next is in no completing case's coverage in tla/check.py"
+                " of Next is in no completing case's coverage in the TLC runner"
             ));
         }
         for action in covered.difference(&defined) {
@@ -175,7 +175,7 @@ fn judge(
                 path,
                 ": coverage name ",
                 action,
-                " in tla/check.py is no action of Next"
+                " in the TLC runner is no action of Next"
             ));
         }
         known.insert(path.clone(), defined);
@@ -263,7 +263,7 @@ fn actions(asker: &mut Asker<'_>, module: &str) -> Result<Option<NextBody>, End>
     }
     let definitions = definitions(module).map_err(|error| {
         End::Line(text!(
-            "the definition reader of tla/check.py refuses the model: ",
+            "the TLC runner refuses the model: ",
             error.to_string()
         ))
     })?;
@@ -315,7 +315,7 @@ fn coverage(asker: &mut Asker<'_>, name: &Text, cases: &[Case]) -> Result<BTreeS
     for case in cases.iter().filter(|case| *name == case.target.as_str()) {
         let status = exit_status(&case.expected).map_err(|error| {
             End::Line(text!(
-                "tla/check.py cannot list its cases: ",
+                "the TLC runner cannot list its cases: ",
                 error.to_string()
             ))
         })?;

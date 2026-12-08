@@ -63,7 +63,7 @@ fn a_model_path_with_a_nul_reads_as_outside_the_tree() {
     tree.enroll(string("tla/\u{0}.tla"), false);
     tree.models("runner", &ALL);
     let refusal = "tla/\u{0}.tla: an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
-                   tla/check.py reads its models";
+                   the TLC runner reads its models";
     assert_eq!(tree.check(), lines(&[refusal]));
     tree.asked();
     let mut control = Tree::new("nul-control");
