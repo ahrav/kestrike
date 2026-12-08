@@ -191,10 +191,8 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
     );
     let refused =
         rows_of(&shared.top, Section::Invariants, &Text::from("b")).expect_err("a shared id");
-    assert_eq!(
-        told(&refused).1,
-        "chaos/ledger.json gives the id 'a' to more than one row"
-    );
+    let sentence = "chaos/ledger.json gives the id 'a' to more than one row";
+    assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
     let numbers = Tree::new(
         r#"{"fences": [{"id": [1]}, {"id": true}], "invariants": [{"id": 1.0}, {"id": "b"}],
             "scenarios": [{"id": null}]}"#,
@@ -202,7 +200,7 @@ fn a_ledger_of_another_form_is_unreadable_with_its_class() {
     let refused =
         rows_of(&numbers.top, Section::Invariants, &Text::from("b")).expect_err("a shared id");
     let sentence = "chaos/ledger.json gives the id '1.0' to more than one row";
-    assert_eq!(told(&refused).1, sentence);
+    assert_eq!(told(&refused), (INVALID, sentence.to_owned()));
     let single = Tree::new(
         r#"{"fences": [{"id": [1]}], "invariants": [{"id": 1.0}, {"id": "b"}],
             "scenarios": [{"id": null}]}"#,

@@ -1,5 +1,5 @@
-use super::super::INVALID;
 use super::super::evidence_support::{CONTROL, Run, merged, object, scenario, sweep, told};
+use super::super::{INCOMPLETE, INVALID};
 use super::{SWEEP_FLAGS, held_run, reached, trusted, validity, witnessed};
 use crate::json::{Object, Value};
 
@@ -119,7 +119,7 @@ fn a_control_run_swept_its_defect_with_runs_a_replay_no_miss_and_violations_alon
     let sentence = "the control d-one has a suspect of class 'limit': a run or replay of it ended other than \
                     by its own exit, so it is no replay of the control";
     assert_eq!(ended, Err(sentence.to_owned()));
-    let class = format!("{}\u{e9}", "c".repeat(120));
+    let class = format!("\u{e9}{}d", "c".repeat(119));
     let long = control(
         "{}",
         &format!(
@@ -127,8 +127,8 @@ fn a_control_run_swept_its_defect_with_runs_a_replay_no_miss_and_violations_alon
         ),
     );
     let cut = format!(
-        "the control d-one has a suspect of class '{}': ",
-        "c".repeat(120)
+        "the control d-one has a suspect of class '\u{e9}{}': ",
+        "c".repeat(119)
     );
     assert!(long.expect_err("a long class").starts_with(&cut));
     let violations = r#"{"suspects": 1, "suspect_keys": {"violation: z": 1}}"#;
@@ -195,15 +195,15 @@ fn each_profile_meets_the_minimum_of_its_kind_with_a_replay_and_violations_alone
     let other = witnessed(&scenario(), &evidence, &status).expect_err("another class");
     let sentence = "alpha has a suspect of another class than violation: limit: a";
     assert_eq!(told(&other), (INVALID, sentence.to_owned()));
-    let key = format!("limit: {}\u{e9}", "k".repeat(193));
+    let key = format!("limit: \u{e9}{}z", "k".repeat(192));
     let long = format!(
         r#"{{"profiles": {{"alpha": {{"covered": 8, "replays": 1, "suspect_keys": {{"{key}": 1}}}}}}}}"#
     );
     let other = witnessed(&scenario(), &evidence, &object(&long)).expect_err("a long key");
     let cut = format!(
-        "{}limit: {}",
+        "{}limit: \u{e9}{}",
         &sentence[..sentence.len() - 8],
-        "k".repeat(193)
+        "k".repeat(192)
     );
     assert_eq!(told(&other), (INVALID, cut));
     let absent =
@@ -327,6 +327,9 @@ fn trusted_returns_the_status_that_recorded_gave() {
         trusted(&scenario(), &mut evidence).map_err(|v| told(&v)),
         Ok(run.status())
     );
+    let (_run, mut stopped) = sweep(r#"{"complete": false}"#, "{}", &[]);
+    let unfinished = validity(&scenario(), &mut stopped).expect_err("an unfinished run");
+    assert_eq!(unfinished.code(), INCOMPLETE);
     let build = format!(r#"{{"root_build": "{}"}}"#, "b".repeat(64));
     let sentence = format!(
         "the root names build '{}' and the archive's build is {}",

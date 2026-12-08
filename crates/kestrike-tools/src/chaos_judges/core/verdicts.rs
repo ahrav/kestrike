@@ -311,12 +311,16 @@ pub fn held_run(scenario: &Object, evidence: &Evidence, status: &Object) -> Resu
     Ok(text!("valid: ", Text::join("; ", &parts)))
 }
 
-/// The run record of `evidence` has passed [`Evidence::check`] for `scenario` before the call.
+/// `validity` checks the run record of `evidence` against `scenario` ([`Evidence::check`]) ahead of
+/// [`trusted`] and [`held_run`], so a call outside a judge's run rests on a checked record too.
 ///
 /// # Errors
 ///
-/// `validity` returns the verdict of [`trusted`] or of [`held_run`].
+/// `validity` returns `INCOMPLETE` when the first failing rule in [`Evidence::check`] finds that the
+/// run lacks a completion mark, was stopped, or has a sweep exit that `recorded_exit` classifies as
+/// incomplete. A run that fails another rule gets that rule's verdict.
 pub fn validity(scenario: &Object, evidence: &mut Evidence) -> Result<Text, Verdict> {
+    evidence.check(scenario)?;
     let status = trusted(scenario, evidence)?;
     held_run(scenario, evidence, &status)
 }

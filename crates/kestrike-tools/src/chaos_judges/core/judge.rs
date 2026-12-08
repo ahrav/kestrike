@@ -1,11 +1,12 @@
 //! A judge's whole run: it reads its arguments, its own row and the scenario row the run names from the
-//! ledger of its tree, checks the run record, decides, reads each listed evidence file its verdict left
-//! unread and binds each file read to its digest, writes the receipt as a new file and prints the
-//! verdict line. The receipt's map names each file the judge read with its digest.
+//! ledger of its tree, checks the run record, decides, reads the listed evidence files its verdict left
+//! unread, in the listing's order up to the first failed read, and binds each file read to its digest,
+//! writes the receipt as a new file if `--receipt` names a nonempty path, and prints the verdict line.
+//! The receipt's map names each file the judge read with its digest.
 //!
 //! Every start that is no judgement of a row exits 2: a refused argument, a request for help and a
 //! refused receipt path. `judge` returns 2 if writing the receipt or printing the verdict fails, and
-//! removes any receipt it created by name in the opened receipt directory.
+//! tries once to remove any receipt it created by name in the opened receipt directory.
 //!
 //! The caller catches `SIGXFSZ` with [`crate::stream::catch_file_size_signal`], ignores it or blocks it
 //! ahead of [`judge`]. Under the signal's default action a write of the receipt or of the verdict line
@@ -298,8 +299,8 @@ fn filed(folder: &File, name: &OsStr, text: &str, created: &mut Option<PathBuf>)
 /// `judge` writes the reader's `<tool>: error: <words>` line and then the start line to `err`, each
 /// refusal line in one write. When `args` request a receipt, `judge` creates it exclusively, writes it
 /// and closes it before writing the verdict. `judge` writes the whole verdict line to `out` and flushes
-/// `out`. If any step fails after receipt creation, `judge` removes the receipt's name from the opened
-/// receipt directory and returns 2.
+/// `out`. If any step fails after receipt creation, `judge` tries once to remove the receipt's name
+/// from the opened receipt directory and returns 2 whether or not the removal succeeds.
 ///
 /// The caller sets the disposition of `SIGXFSZ` as the module states, so that a write past the soft
 /// file size limit fails with `EFBIG` and reaches this removal.
