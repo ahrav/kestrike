@@ -17,31 +17,31 @@ use crate::paths::tests::Scratch;
 use super::module_scopes;
 use super::roots::crate_roots;
 
-fn object(value: &Value) -> &Object {
+pub(super) fn object(value: &Value) -> &Object {
     let Value::Object(v) = value else {
         panic!("expected object: {value:?}")
     };
     v
 }
-fn array(value: &Value) -> &[Value] {
+pub(super) fn array(value: &Value) -> &[Value] {
     let Value::Array(v) = value else {
         panic!("expected array: {value:?}")
     };
     v
 }
-fn string(value: &Value) -> &str {
+pub(super) fn string(value: &Value) -> &str {
     let Value::String(v) = value else {
         panic!("expected string: {value:?}")
     };
     v.to_str().unwrap()
 }
-fn number(value: &Value) -> u64 {
+pub(super) fn number(value: &Value) -> u64 {
     let Value::Integer(v) = value else {
         panic!("expected integer: {value:?}")
     };
     v.to_string().parse().unwrap()
 }
-fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
+pub(super) fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
     object(value).get(name).unwrap()
 }
 fn strings(values: impl IntoIterator<Item = String>) -> Value {
@@ -52,7 +52,7 @@ fn strings(values: impl IntoIterator<Item = String>) -> Value {
             .collect(),
     )
 }
-fn recorded() -> Value {
+pub(super) fn recorded() -> Value {
     json::parse_unique(include_str!("recorded.json")).unwrap()
 }
 
@@ -83,7 +83,7 @@ fn a_sparse_fixture_validates_its_limit_before_creating_the_file() {
     assert_eq!(fs::metadata(&path).unwrap().len(), 8388609);
 }
 
-fn plant(top: &Path, tree: &Value) -> bool {
+pub(super) fn plant(top: &Path, tree: &Value) -> bool {
     let mut reads_mode_zero = false;
     for (path, data) in object(field(tree, "files")).iter() {
         let path = top.join(path.to_str().unwrap());
@@ -249,7 +249,7 @@ fn check(tree: &Value, trees: &[Value]) {
     }
 }
 
-fn checkout() -> &'static Path {
+pub(super) fn checkout() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
