@@ -7,7 +7,10 @@
 //! `identity` trusts the Kani home and the `cargo-kani` path its starter names, which it starts,
 //! hashes and walks by name, and the evidence directory, which it makes and writes.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
@@ -20,7 +23,9 @@ use crate::hit_gate::write_receipt;
 use crate::install_digest::install_digest;
 use crate::json::{self, Object, Value};
 use crate::python::{hexdigest, repr, str_of};
-use crate::text::{Text, strip_str};
+use crate::ownership::PathError;
+use crate::paths::pure_os;
+use crate::text::{Text, newlines, strip_str};
 
 /// `identity` takes `cargo-kani` from its caller and requires the other three under the bundle.
 pub const BINARIES: [&str; 4] = [
@@ -31,7 +36,11 @@ pub const BINARIES: [&str; 4] = [
 ];
 
 pub fn bundle(home: &Path, version: &str) -> PathBuf {
-    home.join(format!("kani-{version}"))
+    pure(&home.join(format!("kani-{version}")))
+}
+
+fn pure(path: &Path) -> PathBuf {
+    PathBuf::from(OsString::from_vec(pure_os(path.as_os_str().as_bytes())))
 }
 
 /// `sha256` reads the file at `path` whole.
@@ -40,7 +49,7 @@ pub fn bundle(home: &Path, version: &str) -> PathBuf {
 ///
 /// [`Error::Os`] for a failed open or read.
 pub fn sha256(path: &Path) -> Result<String, Error> {
-    let bytes = fs::read(path).map_err(Error::Os)?;
+    let bytes = fs::read(path).map_err(|error| os(path, error))?;
     Ok(hexdigest(&bytes))
 }
 
@@ -76,8 +85,14 @@ pub fn identity(
         Ok(())
     })
     .and_then(Child::wait_with_output)
-    .map_err(Error::Os)?;
-    let reported = String::from_utf8_lossy(&reported.stdout).into_owned();
+    .map_err(|error| os(cargo_kani, error))?;
+    let decoded = |bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .map(|text| newlines(text.to_owned()))
+            .map_err(|error| Error::Value(super::judge::decode_error(bytes, &error)))
+    };
+    decoded(&reported.stderr)?;
+    let reported = decoded(&reported.stdout)?;
     let shown = home.display();
     let toolchain = home.join("rust-toolchain-version");
     if !toolchain.is_file() {
@@ -98,7 +113,7 @@ pub fn identity(
             "{shown}/toolchain is no link to an installed toolchain"
         )));
     }
-    let named = fs::read_to_string(&toolchain).map_err(Error::Os)?;
+    let named = fs::read_to_string(&toolchain).map_err(|error| os(&toolchain, error))?;
     let (bundle_sha, bundle_files) = digest(&home)?;
     let (compiler_sha, compiler_files) = digest(&compiler)?;
     let record = object([
@@ -107,7 +122,7 @@ pub fn identity(
         (
             "cargo_kani",
             object([
-                ("path", text(&cargo_kani.to_string_lossy())),
+                ("path", Value::String(Text::from_os(cargo_kani.as_os_str()))),
                 ("sha256", text(&sha256(cargo_kani)?)),
             ]),
         ),
@@ -121,7 +136,7 @@ pub fn identity(
         .recursive(true)
         .create(evidence)
         .map_err(Error::Os)?;
-    let written = evidence.join("identity.json");
+    let written = pure(&evidence.join("identity.json"));
     write(
         &written,
         &format!("{}\n", json::indented_by_nonfinite(&record, 2)),
@@ -130,7 +145,7 @@ pub fn identity(
         &evidence.join("pins.txt"),
         &format!("{}\n", pin_lines(&record)?.join("\n")),
     )?;
-    let line = object([("identity", text(&written.to_string_lossy()))]);
+    let line = object([("identity", Value::String(Text::from_os(written.as_os_str())))]);
     Ok(format!("{}\n", json::line_sorted(&line)).into_bytes())
 }
 
@@ -148,10 +163,14 @@ fn text(value: &str) -> Value {
 
 fn installed(path: &Path, sha256: String, files: usize) -> Value {
     object([
-        ("path", text(&path.to_string_lossy())),
+        ("path", Value::String(Text::from_os(path.as_os_str()))),
         ("sha256", Value::String(Text::from(sha256))),
         ("files", Value::Integer(files.into())),
     ])
+}
+
+fn os(path: &Path, error: io::Error) -> Error {
+    Error::Os(io::Error::new(error.kind(), PathError::new(path, error)))
 }
 
 fn write(path: &Path, text: &str) -> Result<(), Error> {
@@ -206,8 +225,8 @@ pub fn pin_lines(record: &Value) -> Result<Vec<String>, Error> {
 /// `--cargo-kani` the lane provisioned, or away from it, where the record alone is read.
 pub enum Host<'a> {
     Lane {
-        kani_home: Option<&'a Path>,
-        cargo_kani: Option<&'a Path>,
+        kani_home: &'a Path,
+        cargo_kani: &'a Path,
     },
     Away,
 }
@@ -255,25 +274,15 @@ pub fn check_identity(expected: &Declaration, record: &Value, host: &Host) -> Re
             str_of(member(member(record, "cargo_kani")?, "path")?),
             str_of(member(member(record, "bundle")?, "path")?),
         );
-        let matches = match (kani_home, cargo_kani) {
-            (Some(home), Some(cargo))
-                if !home.as_os_str().is_empty() && !cargo.as_os_str().is_empty() =>
-            {
-                recorded.0 == Text::from_os(cargo.as_os_str())
-                    && recorded.1 == Text::from_os(bundle(home, kani).as_os_str())
-            }
-            _ => false,
-        };
+        let matches = recorded.0 == Text::from_os(cargo_kani.as_os_str())
+            && recorded.1 == Text::from_os(bundle(kani_home, kani).as_os_str());
         if !matches {
-            let shown = |path: &Option<&Path>| {
-                path.map_or_else(|| "None".to_owned(), |path| path.display().to_string())
-            };
             return Err(tool_failure(format!(
                 "the Kani identity names {} and {}, not the provisioned {} and {}",
                 recorded.0,
                 recorded.1,
-                shown(cargo_kani),
-                shown(kani_home)
+                cargo_kani.display(),
+                kani_home.display()
             )));
         }
         check_installed(record)?;
@@ -287,7 +296,9 @@ pub fn check_identity(expected: &Declaration, record: &Value, host: &Host) -> Re
         .map(|line| line.to_string())
         .collect();
     let cbmc = cbmc_versions(lines.iter().map(String::as_str));
-    let (bundled, _) = compared(kani).expect("the declaration names a compared release");
+    let Some((bundled, _)) = compared(kani) else {
+        return Err(Error::Key(Text::from(kani.as_str()).repr()));
+    };
     if cbmc != [bundled] {
         return Err(tool_failure(format!(
             "the identified Kani reports CBMC {}; the cbmc arguments were compared under Kani {kani} \

@@ -249,11 +249,7 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
         Err(error) => return Err(error),
     };
     for path in CATALOGS.iter().map(|path| top.join(path)).chain(files) {
-        let key = path
-            .strip_prefix(top)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .into_owned();
+        let key = relative(top, &path)?;
         match sha256(&path) {
             Ok(digest) => digests.insert(key, string(digest)),
             Err(error) if credited => return Err(error),
@@ -261,6 +257,17 @@ pub fn inputs(top: &Path, evidence: &Evidence, credited: bool) -> Result<Object,
         }
     }
     Ok(digests)
+}
+
+pub(crate) fn relative(top: &Path, path: &Path) -> Result<Text, Error> {
+    match path.strip_prefix(top) {
+        Ok(relative) => Ok(Text::from_os(relative.as_os_str())),
+        Err(_) => Err(Error::Value(format!(
+            "'{}' is not in the subpath of '{}' OR one path is relative and the other is absolute.",
+            path.display(),
+            top.display()
+        ))),
+    }
 }
 
 fn string(text: String) -> Value {

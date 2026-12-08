@@ -71,7 +71,8 @@ static KANITOOL: LazyLock<Regex> = LazyLock::new(|| compiled("kanitool"));
 /// `compiled_sources` returns a tool failure if `git` fails to start, exits unsuccessfully, or
 /// lists a name that holds invalid UTF-8.
 pub fn compiled_sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
-    let roots: Vec<PathBuf> = COMPILED.iter().map(|root| top.join(root)).collect();
+    let base = std::path::absolute(top).map_err(|error| unlisted(&started(&error)))?;
+    let roots: Vec<PathBuf> = COMPILED.iter().map(|root| base.join(root)).collect();
     let environ = std::env::vars_os().collect();
     let listed = crate::git::spawned(&environ, "git", |command| {
         command

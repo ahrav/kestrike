@@ -252,8 +252,8 @@ pub(crate) fn command(
                 None => git_revision(top)?,
             };
             let host = Host::Lane {
-                kani_home: Some(&home),
-                cargo_kani: Some(&cargo),
+                kani_home: &home,
+                cargo_kani: &cargo,
             };
             judged(top, &evidence, revision.as_deref(), &profile, &host)
         }
@@ -341,16 +341,11 @@ fn profiles(top: &Path) -> Result<Done, Fault> {
 }
 
 fn committed_document(top: &Path) -> Result<Done, Fault> {
-    let paths: Vec<String> = committed(top)?
+    let paths: Vec<Text> = committed(top)?
         .iter()
-        .map(|path| {
-            path.strip_prefix(top)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    document(&strings(&paths))
+        .map(|path| super::judge::relative(top, path))
+        .collect::<Result<_, _>>()?;
+    document(&Value::Array(paths.into_iter().map(Value::String).collect()))
 }
 
 fn derive_document(

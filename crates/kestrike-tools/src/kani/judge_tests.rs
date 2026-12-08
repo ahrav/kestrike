@@ -67,8 +67,8 @@ impl Fixture {
 
     pub(crate) fn host(&self) -> Host<'_> {
         Host::Lane {
-            kani_home: Some(&self.home),
-            cargo_kani: Some(&self.cargo_kani),
+            kani_home: &self.home,
+            cargo_kani: &self.cargo_kani,
         }
     }
 
@@ -397,8 +397,8 @@ fn a_judgment_away_from_the_host_reads_no_install_and_one_on_the_host_refuses_an
     );
     let other = fixture.scratch.0.join("other");
     let host = Host::Lane {
-        kani_home: Some(&other),
-        cargo_kani: Some(&fixture.cargo_kani),
+        kani_home: &other,
+        cargo_kani: &fixture.cargo_kani,
     };
     let (elsewhere, _) = derive(&top, &fixture.evidence, Some(REVISION), Some("pr"), &host)
         .expect("the judgment derives");
