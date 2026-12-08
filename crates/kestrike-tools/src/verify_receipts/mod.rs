@@ -13,6 +13,7 @@ mod fault;
 mod gate;
 mod intake;
 mod items;
+mod models;
 mod policy;
 mod ratchet;
 mod records;
@@ -37,6 +38,7 @@ pub use entry::run;
 pub use fault::Fault;
 pub use intake::{Lookups, intake_judgment};
 pub use items::{Item, Items, Kind};
+pub use models::model_gap;
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use report::Refusal;
@@ -69,6 +71,8 @@ mod fault_tests;
 mod intake_tests;
 #[cfg(test)]
 mod items_tests;
+#[cfg(test)]
+mod models_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
