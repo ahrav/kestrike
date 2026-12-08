@@ -59,7 +59,12 @@ fn plural_rebinding_and_the_safety_selection_change_the_property_set() {
         let Value::Object(found) = answer(&scratch.0, plan.clone()) else {
             panic!("a properties document");
         };
-        let wanted = Value::Array(expected.iter().map(|name| Value::String((*name).into())).collect());
+        let wanted = Value::Array(
+            expected
+                .iter()
+                .map(|name| Value::String((*name).into()))
+                .collect(),
+        );
         assert_eq!(found.get("properties"), Some(&wanted));
     }
 }
