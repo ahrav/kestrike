@@ -108,6 +108,10 @@ impl Starts {
         }
     }
 
+    pub fn top(&self) -> &Path {
+        &self.top
+    }
+
     /// `run` launches the supervisor for `tool` with `words` under `limit`, reads both supervisor
     /// output streams to EOF, reaps the supervisor and returns the tool's end. The supervisor
     /// inherits this process's working directory and its environment, changed by `environment`.

@@ -4,15 +4,21 @@
 //! the report the tool prints.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 use super::evidence::named;
+use super::fault::Fault;
 use super::register::strict_json;
-use super::shared::{Crash, read_json, same_json};
+use super::shared::{Crash, read_json, same_json, spelled};
 use super::starts::{Limit, Starts, Variable};
-use crate::json::Value;
+use super::values::said;
+use crate::json::{Object, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
 use crate::text::text;
+use crate::{judge_tlc, python};
 
 /// The tag comparison lanes, one for each architecture. Both share one declaration and one judge.
 pub const TAG_COMPARE: [&str; 2] = ["tag-compare-x86-64", "tag-compare-aarch64"];
@@ -195,4 +201,213 @@ pub fn derive_checker_receipt(
         receipt,
         reported: same_json(&report, &saved),
     })
+}
+
+/// `listed_paths` starts `<tool> <command>` under `limit` and reads its output as UTF-8 and as
+/// strict JSON: one array of nonempty strings. Each string is a path, joined to the top level of
+/// `starts`, so an absolute path stands as the judge printed it.
+///
+/// # Errors
+///
+/// `listed_paths` returns a `Crash` fault: the crash of [`Starts::output`], or `<tool> <command>
+/// printed no list of paths: <reason>` for any other output.
+fn listed_paths(
+    starts: &Starts,
+    limit: Limit,
+    tool: &str,
+    command: &str,
+) -> Result<Vec<PathBuf>, Fault> {
+    let printed = starts.output(tool, &[OsString::from(command)], limit, &[])?;
+    let refused = |reason: &str| {
+        let sentence = text!(*tool, " ", *command, " printed no list of paths: ", *reason);
+        Fault::from(Crash::new(sentence))
+    };
+    let text = str::from_utf8(&printed).map_err(|error| refused(&error.to_string()))?;
+    let Value::Array(paths) = strict_json(text).map_err(|reason| refused(&reason))? else {
+        return Err(refused("it holds no JSON array"));
+    };
+    let joined = |path: &Value| match path {
+        Value::String(path) if !path.is_empty() => path.to_os(),
+        _ => None,
+    };
+    paths
+        .iter()
+        .map(|path| {
+            joined(path)
+                .map(|path| starts.top().join(path))
+                .ok_or_else(|| refused(&format!("it holds {}", python::repr_3_9(path))))
+        })
+        .collect()
+}
+
+/// `patches` returns the entries of `folder` whose names end in `.patch`, in ascending order of
+/// their names' bytes. A `folder` that is missing, is no directory, or refuses its listing gives
+/// no entry.
+fn patches(folder: &Path) -> Result<Vec<PathBuf>, Fault> {
+    let listed = fs::read_dir(folder).and_then(|entries| {
+        entries
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<io::Result<Vec<_>>>()
+    });
+    let absent = [
+        libc::ENOENT,
+        libc::ENOTDIR,
+        libc::ELOOP,
+        libc::EACCES,
+        libc::EPERM,
+    ];
+    let mut names = match listed {
+        Ok(names) => names,
+        Err(error)
+            if error
+                .raw_os_error()
+                .is_some_and(|code| absent.contains(&code)) =>
+        {
+            Vec::new()
+        }
+        Err(error) => return Err(Fault::system(folder, &error)),
+    };
+    names.retain(|name| name.as_bytes().ends_with(b".patch"));
+    names.sort();
+    Ok(names.into_iter().map(|name| folder.join(name)).collect())
+}
+
+/// `litmus_tests` resolves `<name>.litmus` against `litmus` for each name (absolute paths retain
+/// their root). It takes the names from `tests`: an object's member names or an array's
+/// elements, in the order [`python::sorted`] gives them. A name that is not a string takes its
+/// Python `str` form.
+fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
+    let names: Vec<Value> = match tests {
+        Value::Object(tests) => tests
+            .iter()
+            .map(|(name, _)| Value::String(name.clone()))
+            .collect(),
+        Value::Array(names) => names.clone(),
+        other => {
+            let kind = python::type_name(other);
+            return Err(Fault::new(
+                "TypeError",
+                format!("the tests are a {kind}, no list"),
+            ));
+        }
+    };
+    let names = python::sorted(names).map_err(|pair| {
+        let (later, earlier) = (
+            python::type_name(&pair.later),
+            python::type_name(&pair.earlier),
+        );
+        let reason = format!("'<' not supported between instances of '{later}' and '{earlier}'");
+        Fault::new("TypeError", reason)
+    })?;
+    names
+        .iter()
+        .map(|name| {
+            let file = text!(said(name), ".litmus");
+            file.to_os().map(|file| litmus.join(file)).ok_or_else(|| {
+                Fault::new("UnicodeEncodeError", text!(file.repr(), " names no file"))
+            })
+        })
+        .collect()
+}
+
+/// `checker_inputs` returns the path of a checker lane's declaration and of each committed input
+/// its receipt binds. `checker_inputs` preserves absolute paths from judge output and absolute
+/// litmus paths. By job:
+///
+/// - `verus` and `kani`: the list `<tool> committed` prints;
+/// - `tlc`: the declaration, then the files of [`judge_tlc::model_files`];
+/// - `quint`: the declaration, then the list `judge-quint model-files` prints;
+/// - a job of [`TAG_COMPARE`]: the declaration, `scripts/scan-tag-compare.py` and
+///   `scripts/scan-barriers.py`;
+/// - every other job, read from its declaration. A declaration with a member `tests` binds
+///   itself and the paths [`litmus_tests`] resolves against the sibling `litmus` directory. A
+///   declaration without `tests` binds itself, the RC11 declaration, `provision.sh` and each
+///   `patches/*.patch` beside it, and the list `<tool> declared-sources` prints.
+///
+/// # Errors
+///
+/// `checker_inputs` returns a `Crash` fault for a judge's list that [`Starts::output`] refuses
+/// or that is no JSON array of nonempty strings, and for a declaration [`read_json`] refuses;
+/// an `OSError` fault if listing `tla` fails; a system fault if listing `patches` fails with an
+/// error other than `ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES`, or `EPERM`; and a `TypeError`
+/// fault for a declaration that is no object, for `tests` that are neither an object nor an
+/// array, and for test names that Python's `<` leaves unordered.
+pub fn checker_inputs(
+    starts: &Starts,
+    limit: Limit,
+    checker: &Checker,
+) -> Result<Vec<PathBuf>, Fault> {
+    let top = starts.top();
+    let declaration = top.join(checker.declaration);
+    let listed = |command: &str| listed_paths(starts, limit, checker.tool, command);
+    let mut inputs = vec![declaration.clone()];
+    match checker.job {
+        "verus" | "kani" => return listed("committed"),
+        "tlc" => inputs.extend(
+            judge_tlc::model_files(top)
+                .map_err(|error| Fault::new("OSError", error.to_string()))?,
+        ),
+        QUINT => inputs.extend(listed("model-files")?),
+        job if TAG_COMPARE.contains(&job) => {
+            inputs.push(top.join(format!("scripts/{}.py", checker.tool)));
+            inputs.push(top.join("scripts/scan-barriers.py"));
+        }
+        _ => {
+            let Value::Object(declared) = read_json(&spelled(&declaration))? else {
+                let reason = text!(*checker.declaration, " holds no JSON object");
+                return Err(Fault::new("TypeError", reason));
+            };
+            if let Some(tests) = declared.get("tests") {
+                let litmus = declaration.with_file_name("litmus");
+                inputs.extend(litmus_tests(&litmus, tests)?);
+            } else {
+                let sources = listed("declared-sources")?;
+                inputs.push(top.join(CHECKERS[0].declaration));
+                inputs.push(declaration.with_file_name("provision.sh"));
+                inputs.extend(patches(&declaration.with_file_name("patches"))?);
+                inputs.extend(sources);
+            }
+        }
+    }
+    Ok(inputs)
+}
+
+/// `kani_declaration` starts `judge-kani profiles` under `limit` and returns an object whose one
+/// member `profiles` holds what the judge printed: each profile's name with the harnesses the
+/// judge expands the declaration's band families into.
+///
+/// # Errors
+///
+/// `kani_declaration` returns the crash of [`Starts::output`], and the crash `judge-kani
+/// profiles printed no profiles: <reason>` for an output that is no UTF-8, no strict JSON, or
+/// no object whose members are arrays of strings.
+pub fn kani_declaration(starts: &Starts, limit: Limit) -> Result<Value, Crash> {
+    const TOOL: &str = "judge-kani";
+    let printed = starts.output(TOOL, &[OsString::from("profiles")], limit, &[])?;
+    let refused =
+        |reason: &str| Crash::new(text!(*TOOL, " profiles printed no profiles: ", *reason));
+    let text = str::from_utf8(&printed).map_err(|error| refused(&error.to_string()))?;
+    let profiles = strict_json(text).map_err(|reason| refused(&reason))?;
+    let lists = |harnesses: &Value| {
+        matches!(harnesses, Value::Array(names)
+            if names.iter().all(|name| matches!(name, Value::String(_))))
+    };
+    match &profiles {
+        Value::Object(members) if members.iter().all(|(_, harnesses)| lists(harnesses)) => {}
+        _ => return Err(refused("it holds no object of string lists")),
+    }
+    let mut declared = Object::new();
+    declared.insert("profiles", profiles);
+    Ok(Value::Object(declared))
+}
+
+pub fn checker_declaration(
+    starts: &Starts,
+    limit: Limit,
+    checker: &Checker,
+) -> Result<Value, Crash> {
+    if checker.job == "kani" {
+        return kani_declaration(starts, limit);
+    }
+    read_json(&spelled(&starts.top().join(checker.declaration)))
 }

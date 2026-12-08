@@ -25,8 +25,6 @@ mod lane;
 mod lane_listings;
 mod models;
 mod module_walk;
-#[cfg(target_os = "linux")]
-mod peak;
 mod policy;
 mod ratchet;
 mod records;
@@ -47,7 +45,10 @@ mod workspace;
 mod world_tests;
 
 #[cfg(target_os = "linux")]
-pub use checker::{CHECKERS, Checker, Derived, PROFILED, Run, TAG_COMPARE, derive_checker_receipt};
+pub use checker::{
+    CHECKERS, Checker, Derived, PROFILED, Run, TAG_COMPARE, checker_declaration, checker_inputs,
+    derive_checker_receipt, kani_declaration,
+};
 pub use completion::Completion;
 pub use contract::{
     Base, Change, Compared, UNCOMPARED, base_contract, contract_command, contract_judgment,
@@ -75,8 +76,6 @@ pub use lane::{
 pub use lane_listings::{LaneJudge, libtest_roots};
 pub use models::model_gap;
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
-#[cfg(target_os = "linux")]
-pub use peak::peak_gap;
 pub use ratchet::ratchet_judgment;
 pub use register::{Files, REGISTER_BYTES, Sink, register_rows};
 pub use regression::Regressions;
@@ -98,6 +97,8 @@ pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, tree_targets, w
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};
 pub use world_tests::rule_texts;
 
+#[cfg(all(test, target_os = "linux"))]
+mod checker_inputs_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod checker_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -127,8 +128,6 @@ mod lane_tests;
 mod models_tests;
 #[cfg(test)]
 mod module_walk_tests;
-#[cfg(all(test, target_os = "linux"))]
-mod peak_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
