@@ -284,7 +284,7 @@ pub(crate) fn generate_closing(
         let directory = output.join(&trace.name);
         create(&directory).map_err(at(&directory))?;
         let text = copy.as_deref().map_err(at(&source))?;
-        write_inputs(model, trace, &directory, text)?;
+        write_inputs(model, trace, &directory, text, &mut close)?;
         clear(&file).map_err(at(&file))?;
         let args = arguments(model, trace, &Path::new("..").join(&leaf), None, None);
         quint::run(
@@ -351,6 +351,7 @@ pub(super) fn write_inputs(
     trace: &Trace,
     dir: &Path,
     text: &str,
+    mut close: impl FnMut(File) -> io::Result<()>,
 ) -> Result<(), String> {
     for (path, text) in [
         (dir.join(format!("{}.qnt", model.name)), text),
