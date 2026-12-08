@@ -133,6 +133,40 @@ fn trace(job: &Value) -> Trace {
     )
 }
 
+#[test]
+fn the_pool_stops_claiming_after_failure_and_reports_the_first_declared_failure() {
+    use std::sync::mpsc;
+    let traces: Vec<_> = ["first", "second", "unclaimed"]
+        .map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), Vec::new()))
+        .into();
+    let (finished, ready) = mpsc::channel();
+    let ready = Mutex::new(ready);
+    let seen = Mutex::new(BTreeSet::new());
+    let result: Result<Vec<()>, _> = scheduled(&traces, 2, |trace| {
+        seen.lock().unwrap().insert(trace.name().to_owned());
+        match trace.name() {
+            "first" => {
+                ready
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
+                Err("first".into())
+            }
+            "second" => {
+                finished.send(()).unwrap();
+                Err("second".into())
+            }
+            other => panic!("unexpected job {other}"),
+        }
+    });
+    assert_eq!(result.unwrap_err(), "first");
+    assert_eq!(
+        seen.into_inner().unwrap(),
+        BTreeSet::from(["first".into(), "second".into()])
+    );
+}
+
 const QUINT: &str = r#"#!/bin/sh
 set -eu
 name=${PWD##*/}
@@ -283,6 +317,59 @@ fn replay(document: &Object) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn pooled_option_and_executable_refusals_match_the_recording() {
+    let data = corpus(DOCUMENT);
+    for row in array(field(&data, "options")).iter().map(object) {
+        let tool = word(row, "family");
+        let argv: Vec<_> = ["--quint", "/no-such-quint", "--output", "never-created"]
+            .into_iter()
+            .chain(array(field(row, "args")).iter().map(text))
+            .map(OsString::from)
+            .collect();
+        let Parsed::Refused { code, text } =
+            parse_pooled(tool, "", &argv, Duration::from_secs(300))
+        else {
+            panic!("{tool} accepted {argv:?}");
+        };
+        assert_eq!(
+            Value::Integer(Integer::from(u64::from(code))),
+            *field(row, "exit")
+        );
+        assert_eq!(
+            text.lines().last().unwrap(),
+            format!("{tool}: error: {}", word(row, "stderr"))
+        );
+        assert_eq!(word(row, "stdout"), "");
+    }
+    let scratch = Scratch::new("pooled-which");
+    for dir in ["one", "two", "two/directory"] {
+        fs::create_dir(scratch.0.join(dir)).unwrap();
+    }
+    super::super::tests::script(&scratch.0.join("one/q"), "#!/bin/sh\nexit 0\n");
+    std::os::unix::fs::symlink(scratch.0.join("one/q"), scratch.0.join("two/q")).unwrap();
+    fs::write(scratch.0.join("two/denied"), "").unwrap();
+    for row in array(field(&data, "binaries")).iter().map(object) {
+        let given = word(row, "given");
+        let named = if given.contains('/') {
+            scratch.0.join(given).into_os_string()
+        } else {
+            given.into()
+        };
+        let search = word(row, "search");
+        let search = if search.is_empty() {
+            OsString::new()
+        } else {
+            std::env::join_paths(search.split(':').map(|part| scratch.0.join(part))).unwrap()
+        };
+        let got = executable(&named, Some(&search));
+        match row.get("found") {
+            Some(found) => assert_eq!(got.unwrap(), scratch.0.join(text(found))),
+            None => assert_eq!(got.unwrap_err(), word(row, "refusal")),
+        }
+    }
 }
 
 #[test]

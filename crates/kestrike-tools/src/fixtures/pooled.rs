@@ -217,10 +217,15 @@ fn scheduled<T: Send>(
                 }
             }
         }
+        let mut panicked = false;
         for handle in handles {
-            handle.join().map_err(|_| "a Quint worker panicked")?;
+            panicked |= handle.join().is_err();
         }
-        Ok(())
+        if panicked {
+            Err("a Quint worker panicked".to_owned())
+        } else {
+            Ok(())
+        }
     })?;
     let (_, mut done, _) = queue.into_inner().expect("queue operations do not panic");
     done.sort_unstable_by_key(|(at, _)| *at);
@@ -260,7 +265,7 @@ impl Job<'_> {
             .mode(0o700)
             .create(&directory)
             .map_err(at(&directory))?;
-        write::write_inputs(model, trace, &directory, self.text)?;
+        write::write_inputs(model, trace, &directory, self.text, close)?;
         let (main, init) = match self.pool.style {
             PoolStyle::Standard => (None, None),
             PoolStyle::Tenure => (Some("coreCase"), Some("caseInit")),
