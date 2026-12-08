@@ -1,6 +1,9 @@
 //! The detect and route families check `quint/detect.qnt` and `quint/route.qnt`. One generator
-//! interleaves detect and route cases. Each recipe is defined once, in `recipes` or `fixture_recipes`,
-//! and the reach cases, the mutants and both trace declarations read it from there.
+//! interleaves detect and route cases. The reach cases read `recipes`; the declaration shared by
+//! `detect-replay` and `route-replay` reads `fixture_recipes`; the witness declaration reads
+//! `witness_recipes`, which replaces `NotSuspect` with `ExhaustedThenSilent` and keeps the other
+//! detect rows of `recipes`. The mutants and the prefixed cases compose their schedules from the
+//! named prefix constants, so an edit of a `recipes` row leaves them unchanged.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -10,7 +13,7 @@ use std::path::Path;
 use super::dispatch::{Family, InputTexts, Module};
 use super::traces::{Declaration, Trace, Traces};
 use super::{Case, CaseFields, Command, Expected, Refusal, forms};
-use crate::fixtures::{self, case};
+use crate::fixtures;
 use crate::json::{Integer, Object, Value};
 use crate::text::newlines;
 
@@ -21,8 +24,9 @@ mod tests;
 /// The default action bound of both models.
 pub const BOUND: &str = "7";
 
-/// `WITNESS_REPLAY` selects the witness traces; `detect-replay` and `route-replay` use their models'
-/// traces from `FIXTURES`.
+/// `WITNESS_REPLAY` binds the witness traces of `WITNESS_FIXTURES`. `detect-replay` and
+/// `route-replay` both bind the whole declaration of `FIXTURES`, the traces of both models; each
+/// counts the steps of its own model's traces and runs its own family's replay test.
 const WITNESS_REPLAY: &str = "detect-witness-replay";
 const WITNESS_REPLAY_TEST: &str =
     "failover::detect_route_replay_tests::witness::generated_detect_witness_traces_replay";
@@ -33,19 +37,39 @@ const FIXTURES: &str = "crates/kestrike/src/failover/detect_route_fixtures";
 const FREE: usize = 3;
 const WINDOW: &str = "closeWindow(true, false)";
 const EXHAUSTED: &str = "closeWindow(true, true)";
+const fn join<const N: usize>(head: &[&'static str], tail: &[&'static str]) -> [&'static str; N] {
+    assert!(head.len() + tail.len() == N, "N is the joined length");
+    let mut joined = [""; N];
+    let mut at = 0;
+    while at < N {
+        joined[at] = if at < head.len() {
+            head[at]
+        } else {
+            tail[at - head.len()]
+        };
+        at += 1;
+    }
+    joined
+}
+
 const SUSPECT: [&str; 3] = [WINDOW; 3];
-const PROBED: [&str; 5] = [WINDOW, WINDOW, WINDOW, r#"probe("a")"#, r#"probe("b")"#];
-#[rustfmt::skip]
-const NOMINATE: [&str; 6] = [WINDOW, WINDOW, WINDOW, r#"probe("a")"#, r#"probe("b")"#, r#"nominate("a", ready)"#];
+const PROBED: [&str; 5] = join(&SUSPECT, &[r#"probe("a")"#, r#"probe("b")"#]);
+const NOMINATE: [&str; 6] = join(&PROBED, &[r#"nominate("a", ready)"#]);
+/// Three observed windows after new-peer grace, each holding one heartbeat that reports the
+/// sender unhealthy.
 #[rustfmt::skip]
 const DECLARED: [&str; 6] = ["beat(1, 1, false)", WINDOW, "beat(2, 1, false)", WINDOW, "beat(3, 1, false)", WINDOW];
+/// A window that progressed, two windows with no heartbeat and one with a healthy flat heartbeat:
+/// three stalled windows read gray. The prefix ends at sequence 1, so the free scheduler can
+/// admit a heartbeat of sequence 2, 3 or 4 after it.
 #[rustfmt::skip]
 const GRAY: [&str; 6] = ["beat(0, 1, true)", WINDOW, WINDOW, WINDOW, "beat(1, 1, true)", WINDOW];
-#[rustfmt::skip]
-const GRAY_DECLARING: [&str; 10] = [
-    "beat(0, 1, true)", WINDOW, WINDOW, WINDOW, "beat(1, 1, true)", WINDOW,
-    "beat(2, 1, false)", WINDOW, "beat(3, 1, false)", WINDOW,
-];
+/// The gray peer after two declaring windows, one short of the onset count, so a heartbeat of
+/// sequence 4 that reports the sender unhealthy and a close promote it to declared.
+const GRAY_DECLARING: [&str; 10] = join(
+    &GRAY,
+    &["beat(2, 1, false)", WINDOW, "beat(3, 1, false)", WINDOW],
+);
 const PREFIXES: [(&str, &[&str]); 3] = [
     ("declared", &DECLARED),
     ("gray", &GRAY),
@@ -67,7 +91,6 @@ const FAULTS: [(&str, &str); 13] = [
     ("ClockUntrusted", "clock: false"),
 ];
 
-#[derive(Clone, Copy)]
 struct Frame {
     g: u8,
     a: u8,
@@ -165,13 +188,12 @@ fn recipes(family: &str) -> Recipes {
 
 #[rustfmt::skip]
 fn route_recipes() -> Recipes {
-    let r = |f: Frame| receive(f);
+    let r = receive;
     let bound = vec![r(F)];
     let candidate = vec![r(Frame { bound: false, ..F })];
     let opened = [candidate.clone(), owned(&["ready(1, 1)"])].concat();
     let conflict = [bound.clone(), vec![r(Frame { x: 2, ..F })]].concat();
     let then = |head: &[String], tail: &[String]| [head, tail].concat();
-    let acts = |tail: &[&str]| owned(tail);
     vec![
         ("Candidate", candidate.clone()),
         ("Bound", bound.clone()),
@@ -183,17 +205,17 @@ fn route_recipes() -> Recipes {
         ("Stale", then(&bound, &[r(Frame { a: 1, ..F })])),
         ("Flip", vec![r(Frame { a: 3, ..F }), r(Frame { g: 2, a: 1, ..F })]),
         ("Duplicate", then(&bound, &bound)),
-        ("Request", then(&bound, &acts(&["request"]))),
-        ("RequestWithheld", then(&conflict, &acts(&["request"]))),
+        ("Request", then(&bound, &owned(&["request"]))),
+        ("RequestWithheld", then(&conflict, &owned(&["request"]))),
         ("Accepted", then(&bound, &[response(F)])),
         ("Rejected", then(&bound, &[response(Frame { a: 1, ..F })])),
         ("ConflictExit", then(&conflict, &[r(Frame { a: 3, ..F })])),
-        ("Withdrawn", then(&opened, &acts(&["withdraw(1, 2)"]))),
-        ("WithdrawalOvertaken", then(&candidate, &acts(&["ready(1, 2)", "withdraw(1, 1)"]))),
-        ("ReadyOnBound", then(&opened, &acts(&["ready(2, 3)"]))),
-        ("WithdrawalAfterOtherReady", then(&opened, &acts(&["ready(2, 3)", "withdraw(1, 4)"]))),
-        ("ReopenedWithdraws", then(&opened, &acts(&["ready(2, 2)", "withdraw(2, 3)"]))),
-        ("Rebound", then(&opened, &acts(&["withdraw(1, 2)", "ready(2, 3)"]))),
+        ("Withdrawn", then(&opened, &owned(&["withdraw(1, 2)"]))),
+        ("WithdrawalOvertaken", then(&candidate, &owned(&["ready(1, 2)", "withdraw(1, 1)"]))),
+        ("ReadyOnBound", then(&opened, &owned(&["ready(2, 3)"]))),
+        ("WithdrawalAfterOtherReady", then(&opened, &owned(&["ready(2, 3)", "withdraw(1, 4)"]))),
+        ("ReopenedWithdraws", then(&opened, &owned(&["ready(2, 2)", "withdraw(2, 3)"]))),
+        ("Rebound", then(&opened, &owned(&["withdraw(1, 2)", "ready(2, 3)"]))),
     ]
 }
 
@@ -294,17 +316,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         }
     }
     cases.extend(temporal()?);
-    for (family, name, invariant, recipe, mutations) in mutants() {
-        let len = recipe.len();
-        let f = CaseFields {
-            invariant: Some(invariant.into()),
-            expected: Expected::Violation,
-            recipe,
-            mutations,
-            ..fields(family, format!("{family}-mutant-{name}"))
-        };
-        cases.push(Case::try_from(bounded(f, len + 1))?);
-    }
+    cases.extend(mutants()?);
     cases.extend(after_prefixes()?);
     Ok(cases)
 }
@@ -345,25 +357,28 @@ fn temporal() -> Result<Vec<Case>, Refusal> {
     rows.into_iter().map(Case::try_from).collect()
 }
 
-type Mutant = (
-    &'static str,
-    &'static str,
-    &'static str,
-    Vec<String>,
-    Vec<(String, String)>,
-);
-
 #[rustfmt::skip]
-fn mutants() -> Vec<Mutant> {
+fn mutants() -> Result<Vec<Case>, Refusal> {
+    let mutant = |family: &str, name: &str, invariant: &str, recipe: Vec<String>, mutations: &[(&str, &str)]| {
+        let len = recipe.len();
+        let f = CaseFields {
+            invariant: Some(invariant.into()),
+            expected: Expected::Violation,
+            recipe,
+            mutations: pairs(mutations),
+            ..fields(family, format!("{family}-mutant-{name}"))
+        };
+        bounded(f, len + 1)
+    };
     let gray = |tail: &[&str]| owned(&[&HEALTHY[..], tail].concat());
-    let detect = |name, invariant, recipe, mutations: &[(&str, &str)]| ("detect", name, invariant, recipe, pairs(mutations));
-    let route = |name, invariant, recipe, mutations: &[(&str, &str)]| ("route", name, invariant, recipe, pairs(mutations));
+    let detect = |name, invariant, recipe, mutations: &[(&str, &str)]| mutant("detect", name, invariant, recipe, mutations);
+    let route = |name, invariant, recipe, mutations: &[(&str, &str)]| mutant("route", name, invariant, recipe, mutations);
     let monotonic = |name, recipe, mutation| route(name, "RouteMonotonic", recipe, &[mutation]);
     let ordered = |name, tail: &[&str], mutation| {
         let recipe = [vec![receive(Frame { bound: false, ..F })], owned(tail)].concat();
         route(name, "WithdrawalOrdered", recipe, &[mutation])
     };
-    let r = |f: Frame| receive(f);
+    let r = receive;
     let kept_on_older = "else if (below({ g: f.g, a: f.a }, { g: old.g, a: old.a })) old";
     let gray_masked = GRAY_RULE.replace("e.grayVotes", "(e.grayVotes and not(e.declaredVotes))");
     let ordered_binder = "val ordered = newest and s == binder";
@@ -421,6 +436,9 @@ fn mutants() -> Vec<Mutant> {
         ordered("ready-on-bound-keeps-binder", &["ready(1, 1)", "ready(2, 3)", "withdraw(1, 2)"],
             ("turn' = turn + 1, binder' = s,", "turn' = turn + 1, binder' = if (binds(hw, merged)) s else binder,")),
     ]
+    .into_iter()
+    .map(Case::try_from)
+    .collect()
 }
 
 fn after_prefixes() -> Result<Vec<Case>, Refusal> {
@@ -428,35 +446,39 @@ fn after_prefixes() -> Result<Vec<Case>, Refusal> {
         let f = CaseFields {
             invariant: Some(invariant.into()),
             step: Some("prefixed".into()),
-            extra: prefixed(prefix),
+            extra: prefixed(prefix)?,
             ..fields("detect", name)
         };
-        bounded(f, prefix.len() + FREE)
+        Ok::<_, Refusal>(bounded(f, prefix.len() + FREE))
     };
     let reach = |name: String, prefix: &[&str], reached: &str| {
-        let mut f = run(name, prefix, "unreached");
+        let mut f = run(name, prefix, "unreached")?;
         f.expected = Expected::Violation;
         f.after = Some(Integer::from(prefix.len() + 1));
         f.extra.push_str(&format!(
             "  val unreached = not(turn > {} and {reached})\n",
             prefix.len()
         ));
-        f
+        Ok::<_, Refusal>(f)
     };
     let mut rows = Vec::new();
     for (name, prefix) in PREFIXES {
-        rows.push(run(format!("detect-safety-after-{name}"), prefix, "safety"));
+        rows.push(run(
+            format!("detect-safety-after-{name}"),
+            prefix,
+            "safety",
+        )?);
         rows.push(reach(
             format!("detect-reach-heartbeat-after-{name}"),
             prefix,
             r#"ev.act == "window" and prior.seen"#,
-        ));
+        )?);
     }
     rows.push(reach(
         "detect-reach-promotion-after-gray-declaring".into(),
         &GRAY_DECLARING,
         "witnessGrayPromoted",
-    ));
+    )?);
     rows.push(CaseFields {
         expected: Expected::Violation,
         after: Some(Integer::from(DECLARED.len())),
@@ -468,21 +490,28 @@ fn after_prefixes() -> Result<Vec<Case>, Refusal> {
             "detect-mutant-declared-kept-on-healthy".into(),
             &DECLARED,
             "HealthyWindowNeverDeclares",
-        )
+        )?
     });
     rows.into_iter().map(Case::try_from).collect()
 }
 
-fn prefixed(prefix: &[&str]) -> String {
-    let grouped = case::grouped(Some(prefix));
-    let branches = grouped
-        .strip_prefix("  action recipe = any {\n")
-        .and_then(|body| body.strip_suffix("  }\n"))
-        .unwrap_or_default();
-    format!(
+/// `prefixed` schedules each action of `prefix` at its turns and the model's `step` from the
+/// prefix's end on. It returns a `Refusal` when the recipe text of a nonempty prefix lacks the
+/// `recipe` frame it strips.
+fn prefixed(prefix: &[&str]) -> Result<String, Refusal> {
+    let grouped = fixtures::case::grouped(Some(prefix));
+    let branches = if prefix.is_empty() {
+        ""
+    } else {
+        grouped
+            .strip_prefix("  action recipe = any {\n")
+            .and_then(|body| body.strip_suffix("  }\n"))
+            .ok_or_else(|| Refusal(format!("the recipe text lacks its frame: {grouped:?}")))?
+    };
+    Ok(format!(
         "  action prefixed = any {{\n{branches}    all {{ turn >= {}, step }},\n  }}\n",
         prefix.len()
-    )
+    ))
 }
 
 fn read(path: &Path) -> Result<String, Refusal> {
@@ -499,7 +528,7 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let file = format!("{}.qnt", f.family);
     let text = forms::mutate(case, read(&source.join(&file))?)?;
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let extra = format!("{}{}", f.extra, case::grouped(Some(&recipe)));
+    let extra = format!("{}{}", f.extra, fixtures::case::grouped(Some(&recipe)));
     let bound = f
         .settings
         .entries()
@@ -507,7 +536,7 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         .find(|(key, _)| key == "BOUND")
         .map_or(BOUND, |(_, value)| value.as_str());
     let bindings = format!("BOUND = {bound}");
-    let instance = case::module("coreCase", &f.family, &bindings, &extra);
+    let instance = fixtures::case::module("coreCase", &f.family, &bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
 }
 
