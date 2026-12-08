@@ -1,0 +1,999 @@
+{
+ "recorded": {
+  "commit": "30285f48c1002cecc0c3e4be54d483a33e0fb142",
+  "release": "3.9.25",
+  "locale": "en_US.UTF-8",
+  "scripts": {
+   "scripts/judge-genmc.py": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "scripts/judge-rc11.py": "760007728e15658de02779c576dee08de4b85a9a",
+   "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65"
+  },
+  "inputs": {
+   "commit": "fb1849eee6299c668f6c89a39a70c1b782026542",
+   "documents": {
+    "crates/kestrike-tools/src/genmc/command_recorded.json": "c4df153277bff98bb3dc2fae1d15d9644d0296eb",
+    "crates/kestrike-tools/src/genmc/derive_recorded.json": "96f6d5d51773fed6e17aa3a34f3004b227c5aa67",
+    "crates/kestrike-tools/src/genmc/identity_recorded.json": "2d36c6bfaefd6de7fd6c969fe12f72822a2fa792",
+    "crates/kestrike-tools/src/genmc/judgment_recorded.json": "9bcbecfb27ebf09c9b7527a84d988746fd8bcbb7"
+   }
+  },
+  "recorder": {
+   "sha256": "8dd620cadee7bbf41ea6d053da7e9c2715f6a415a65541cd1830cd21f3f709d9"
+  },
+  "starts": {
+   "lane": {
+    "script": "python3 scripts/judge-genmc.py <args> from the top, as scripts/rust-lane.sh starts it",
+    "tool": "bash scripts/tool.sh judge-genmc <args> from the top"
+   },
+   "kani": {
+    "script": "the script loaded by its path and check_config(Path(evidence)) called, as scripts/judge-kani.py does; the end in the command's form by the rule of the script's main",
+    "tool": "bash scripts/tool.sh judge-genmc config --evidence=<evidence> from the top"
+   },
+   "verifier": {
+    "script": "the script loaded by its path and the row's call made, as scripts/verify-receipts.py does: derive(Path(evidence), revision, profile, host=False), profile_cases(declaration, profile) or declared_sources(declaration); the end in the command's form by the rule of the script's main",
+    "tool": "bash scripts/tool.sh judge-genmc <args> from the top, each value in its option's word"
+   }
+  },
+  "places": {
+   "{top}": "the path of the row's top, in a file, an argument, a variable and an output",
+   "{sha256 <path>}": "in an output, the SHA-256 of the file at <path> under the top once the start has ended, where that file's bytes hold the top's path"
+  },
+  "top": {
+   "verification/genmc/patches/0001-first.patch": "--- a/one\n+++ b/one\n",
+   "verification/genmc/patches/0002-second.patch": "--- a/two\n+++ b/two\n",
+   "verification/genmc/provision.sh": "#!/usr/bin/env bash\necho provision\n",
+   "verification/genmc/patches/README": "the patches the recipe applies\n",
+   "toolchain/build/bin/genmc": "genmc\n",
+   "toolchain/genmc-std/src/lib.rs": "pub use std::*;\n",
+   "lib64/libLLVM.so.22.1": "libLLVM 22.1.8-1131\n",
+   "bin/ldd": {
+    "mode": 493,
+    "text": "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = \"$STUB_LDD_BINARY\" ] || exit 3\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibc.so.6 => /lib64/libc.so.6 (0x00007e00)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n"
+   },
+   "rust/sysroot/bin/rustc": {
+    "mode": 493,
+    "text": "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = -vV ] || exit 3\ncat <<'VV'\nrustc 1.99.0-nightly (dc3f85158 2026-07-26)\nbinary: rustc\ncommit-hash: dc3f85158a955a87a6e4363af1fbe9cf2d063cce\ncommit-date: 2026-07-26\nhost: aarch64-unknown-linux-gnu\nrelease: 1.99.0-nightly\nLLVM version: 22.1.8\nVV\n"
+   },
+   "toolchain/identity.json": "{\"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"b8992c56296bbfe98040417b5ba8121bd7c94f1f50f06bd4155f47999c17145e\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}",
+   "verification/genmc/expected.json": "{\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\",\n  \"llvm\": \"22.1.8\",\n  \"rustc\": {\n    \"release\": \"1.99.0-nightly\",\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\"\n  },\n  \"options\": [\n    \"-rc11\",\n    \"--disable-estimation\"\n  ],\n  \"package\": \"verification/genmc/packages/kernels\",\n  \"transcribed\": [\n    \"crates/kestrike/src/cell.rs\"\n  ],\n  \"strengths\": [],\n  \"bindings\": [\n    {\n      \"id\": \"cell-store\",\n      \"obligation\": \"mc-cell\",\n      \"kind\": \"store\",\n      \"operands\": [\n        \"1\"\n      ],\n      \"orderings\": [\n        \"SeqCst\"\n      ],\n      \"production\": {\n        \"file\": \"crates/kestrike/src/cell.rs\",\n        \"scope\": [\n          \"fn publish\"\n        ],\n        \"call\": \"CELL.store\"\n      },\n      \"kernel\": {\n        \"file\": \"src/cell_kernel.rs\",\n        \"scope\": [\n          \"fn publish\"\n        ],\n        \"call\": \"CELL.store\"\n      }\n    }\n  ],\n  \"cases\": {\n    \"grace1-weakpin\": {\n      \"expect\": \"violation\",\n      \"file\": \"src/grace.rs\",\n      \"checks\": [\n        \"anchor released under a pinned reader\",\n        \"a pinned reader's retain refused\"\n      ],\n      \"litmus\": [\n        \"L2-sometimes\"\n      ]\n    },\n    \"grace2-seq\": {\n      \"expect\": \"positive\",\n      \"litmus\": [\n        \"L1-never\"\n      ]\n    },\n    \"intrinsic_boundaries\": {\n      \"expect\": \"positive\",\n      \"intrinsics\": [\n        \"llvm.umax.i64\",\n        \"llvm.umin.i64\"\n      ],\n      \"litmus\": []\n    },\n    \"sb_sc\": {\n      \"expect\": \"positive\",\n      \"litmus\": [\n        \"L1-never\"\n      ]\n    },\n    \"wrap_falsifier\": {\n      \"expect\": \"violation\",\n      \"file\": \"src/qualification.rs\",\n      \"checks\": [\n        \"the sum wraps\"\n      ],\n      \"litmus\": [\n        \"L2-sometimes\"\n      ]\n    }\n  },\n  \"profiles\": {\n    \"pr\": [\n      \"grace1-weakpin\",\n      \"intrinsic_boundaries\",\n      \"sb_sc\",\n      \"wrap_falsifier\"\n    ],\n    \"scheduled\": [\n      \"grace2-seq\"\n    ]\n  }\n}\n",
+   "verification/genmc/packages/kernels/Cargo.toml": "[package]\nname = \"kernels\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+   "verification/genmc/packages/kernels/src/lib.rs": "#[path = \"../../../../../crates/kestrike/src/word.rs\"]\nmod word;\nmod cell_kernel;\nmod grace;\nmod qualification;\n",
+   "verification/genmc/packages/kernels/src/qualification.rs": "pub fn wrap(value: u64) {\n    check!(value.wrapping_add(1) > value, c\"the sum wraps\");\n}\n",
+   "verification/genmc/packages/kernels/src/grace.rs": "pub fn reader(pinned: bool, retained: bool) {\n    check!(pinned, c\"anchor released under a pinned reader\");\n    check!(retained, c\"a pinned reader's retain refused\");\n}\n",
+   "verification/genmc/packages/kernels/src/cell_kernel.rs": "use std::sync::atomic::{AtomicU64, Ordering};\n\nstatic CELL: AtomicU64 = AtomicU64::new(0);\n\npub fn publish() {\n    CELL.store(1, Ordering::SeqCst);\n}\n",
+   "crates/kestrike/src/cell.rs": "use std::sync::atomic::{AtomicU64, Ordering};\n\npub static CELL: AtomicU64 = AtomicU64::new(0);\n\npub fn publish() {\n    CELL.store(1, Ordering::SeqCst);\n}\n",
+   "crates/kestrike/src/word.rs": "pub const ERA_TERMINAL: u64 = 1 << 63;\n",
+   "verification/rc11/expected.json": "{\"tests\": {\"L1-never\": {\"outcome\": \"Never\"}, \"L2-sometimes\": {\"outcome\": \"Sometimes\"}}}\n",
+   "scripts/test-inventory.json": "{\"tests\": []}\n",
+   "scripts/test-registry.json": "{\"registry\": []}\n",
+   "verification/obligations.json": "{\"records\": [{\"id\": \"mc-cell\", \"job\": \"genmc\"}]}\n",
+   "evidence/identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"b8992c56296bbfe98040417b5ba8121bd7c94f1f50f06bd4155f47999c17145e\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+   "evidence/pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n",
+   "evidence/cargo-config.json": "{}\n",
+   "evidence/genmc-grace1-weakpin.txt": "GenMC v0.19.0 (LLVM 22.1.8)\n*** Compilation complete.\n*** Transformation complete.\nError: Safety violation!\nEvent (0, 4) in graph:\n<-1, 0>:\n\t(0, 4): ERROR grace.rs:2\n*** Verification unsuccesful.\nNumber of complete executions explored: 0\nTotal wall-clock time: 0.44s\n",
+   "evidence/genmc-grace1-weakpin.exit": "42\n",
+   "evidence/genmc-grace1-weakpin.argv": "{top}/toolchain/build/bin/genmc\n-rc11\n--disable-estimation\n--dump-error-graph={top}/evidence/genmc-grace1-weakpin.dot\n{top}/verification/genmc/packages/run-grace1-weakpin/Cargo.toml\n",
+   "evidence/genmc-grace1-weakpin.env": "CASE=grace1-weakpin\nRUSTUP_TOOLCHAIN=nightly-2026-07-27\nRUSTC={top}/rust/sysroot/bin/rustc\nRUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n",
+   "evidence/genmc-grace1-weakpin.dot": "strict digraph {\n\t\"(0, 4)\" [label=<ERROR <FONT COLOR=\"gray\"> grace.rs:2</FONT>>, tooltip=\"(0, 4)\"]\n}\n",
+   "evidence/genmc-intrinsic_boundaries.txt": "GenMC v0.19.0 (LLVM 22.1.8)\n*** Compilation complete.\n*** Transformation complete.\n*** Verification complete.\nNo errors were detected.\nNumber of complete executions explored: 3\nTotal wall-clock time: 0.49s\n",
+   "evidence/genmc-intrinsic_boundaries.exit": "0\n",
+   "evidence/genmc-intrinsic_boundaries.argv": "{top}/toolchain/build/bin/genmc\n-rc11\n--disable-estimation\n--dump-error-graph={top}/evidence/genmc-intrinsic_boundaries.dot\n{top}/verification/genmc/packages/run-intrinsic_boundaries/Cargo.toml\n",
+   "evidence/genmc-intrinsic_boundaries.env": "CASE=intrinsic_boundaries\nRUSTUP_TOOLCHAIN=nightly-2026-07-27\nRUSTC={top}/rust/sysroot/bin/rustc\nRUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n",
+   "evidence/genmc-intrinsic_boundaries.intrinsics": "llvm.umax.i64\nllvm.umin.i64\n",
+   "evidence/genmc-sb_sc.txt": "GenMC v0.19.0 (LLVM 22.1.8)\n*** Compilation complete.\n*** Transformation complete.\n*** Verification complete.\nNo errors were detected.\nNumber of complete executions explored: 3\nTotal wall-clock time: 0.49s\n",
+   "evidence/genmc-sb_sc.exit": "0\n",
+   "evidence/genmc-sb_sc.argv": "{top}/toolchain/build/bin/genmc\n-rc11\n--disable-estimation\n--dump-error-graph={top}/evidence/genmc-sb_sc.dot\n{top}/verification/genmc/packages/run-sb_sc/Cargo.toml\n",
+   "evidence/genmc-sb_sc.env": "CASE=sb_sc\nRUSTUP_TOOLCHAIN=nightly-2026-07-27\nRUSTC={top}/rust/sysroot/bin/rustc\nRUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n",
+   "evidence/genmc-wrap_falsifier.txt": "GenMC v0.19.0 (LLVM 22.1.8)\n*** Compilation complete.\n*** Transformation complete.\nError: Safety violation!\nEvent (0, 4) in graph:\n<-1, 0>:\n\t(0, 4): ERROR qualification.rs:2\n*** Verification unsuccesful.\nNumber of complete executions explored: 0\nTotal wall-clock time: 0.44s\n",
+   "evidence/genmc-wrap_falsifier.exit": "42\n",
+   "evidence/genmc-wrap_falsifier.argv": "{top}/toolchain/build/bin/genmc\n-rc11\n--disable-estimation\n--dump-error-graph={top}/evidence/genmc-wrap_falsifier.dot\n{top}/verification/genmc/packages/run-wrap_falsifier/Cargo.toml\n",
+   "evidence/genmc-wrap_falsifier.env": "CASE=wrap_falsifier\nRUSTUP_TOOLCHAIN=nightly-2026-07-27\nRUSTC={top}/rust/sysroot/bin/rustc\nRUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n",
+   "evidence/genmc-wrap_falsifier.dot": "strict digraph {\n\t\"(0, 4)\" [label=<ERROR <FONT COLOR=\"gray\"> qualification.rs:2</FONT>>, tooltip=\"(0, 4)\"]\n}\n"
+  },
+  "differs": {
+   "1": "an unreadable configuration holds the tool's words behind `the recorded cargo configuration is unreadable: `, where the script held the interpreter's",
+   "6": "a fault of the judgment behind the receipt that the loaded derive raised as a Python exception is the tool's exit 2 with its own line",
+   "7": "a revision the verifier holds as None reaches derive as an empty --revision=, which the tool refuses as a usage fault; the loaded derive returned a receipt with a null revision"
+  }
+ },
+ "rows": [
+  {
+   "name": "lane-identity-admitted",
+   "starter": "lane",
+   "subcommand": "identity",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "identity_recorded.json",
+     "row": "admitted",
+     "takes": "the toolchain, the arguments and the environment"
+    }
+   ],
+   "edits": {
+    "evidence/identity.json": null,
+    "evidence/pins.txt": null
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc"
+   },
+   "exit": 0,
+   "stdout": "{\"identity\": \"{top}/evidence/identity.json\"}\n",
+   "stderr": "",
+   "written": {
+    "evidence/identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"b8992c56296bbfe98040417b5ba8121bd7c94f1f50f06bd4155f47999c17145e\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
+    "evidence/pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   }
+  },
+  {
+   "name": "lane-identity-drift-upstream",
+   "starter": "lane",
+   "subcommand": "identity",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "identity_recorded.json",
+     "row": "drift-upstream",
+     "takes": "the toolchain, the arguments and the environment"
+    }
+   ],
+   "edits": {
+    "evidence/identity.json": null,
+    "evidence/pins.txt": null,
+    "toolchain/identity.json": "{\"upstream\": \"0000000000000000000000000000000000000000\", \"llvm\": \"22.1.8\", \"clang\": \"clang version 22.1.8\", \"cxx\": \"g++ (GCC) 14.2.1 20250110\", \"rustc\": {\"release\": \"1.99.0-nightly\", \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\", \"llvm\": \"22.1.8\", \"name\": \"nightly-2026-07-27\", \"toolchain\": \"{top}/rust/sysroot\", \"sha256\": \"b8992c56296bbfe98040417b5ba8121bd7c94f1f50f06bd4155f47999c17145e\"}, \"patches\": {\"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"}, \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"binary\": {\"path\": \"{top}/toolchain/build/bin/genmc\", \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"}, \"libllvm\": {\"path\": \"{top}/lib64/libLLVM.so.22.1\", \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"}, \"genmc_std\": {\"path\": \"{top}/toolchain/genmc-std\", \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"}}"
+   },
+   "args": [
+    "identity",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the toolchain builds GenMC 0000000000000000000000000000000000000000, declared 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\n",
+   "written": {}
+  },
+  {
+   "name": "lane-options-declared",
+   "starter": "lane",
+   "subcommand": "options",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "options-declared",
+     "takes": "the arguments"
+    }
+   ],
+   "edits": {},
+   "args": [
+    "options"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "exit": 0,
+   "stdout": "-rc11\n--disable-estimation\n",
+   "stderr": "",
+   "written": {}
+  },
+  {
+   "name": "lane-options-missing",
+   "starter": "lane",
+   "subcommand": "options",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "options-missing",
+     "takes": "the arguments and the declaration"
+    }
+   ],
+   "edits": {
+    "verification/genmc/expected.json": "{\"profiles\": {\"pr\": []}}\n"
+   },
+   "args": [
+    "options"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: 'options'\n",
+   "written": {}
+  },
+  {
+   "name": "lane-cases-pr",
+   "starter": "lane",
+   "subcommand": "cases",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "cases-pr",
+     "takes": "the arguments"
+    }
+   ],
+   "edits": {},
+   "args": [
+    "cases",
+    "--profile",
+    "pr"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "exit": 0,
+   "stdout": "grace1-weakpin\nintrinsic_boundaries\nsb_sc\nwrap_falsifier\n",
+   "stderr": "",
+   "written": {}
+  },
+  {
+   "name": "lane-cases-not-declared",
+   "starter": "lane",
+   "subcommand": "cases",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "cases-not-declared",
+     "takes": "the arguments"
+    }
+   ],
+   "edits": {},
+   "args": [
+    "cases",
+    "--profile",
+    "nightly"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: profile 'nightly' is not declared\n",
+   "written": {}
+  },
+  {
+   "name": "lane-config-default",
+   "starter": "lane",
+   "subcommand": "config",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "config-default",
+     "takes": "the arguments and the configuration"
+    }
+   ],
+   "edits": {
+    "evidence/cargo-config.json": "{}\n"
+   },
+   "args": [
+    "config",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "exit": 0,
+   "stdout": "",
+   "stderr": "",
+   "written": {}
+  },
+  {
+   "name": "lane-config-shaping-build-rustc",
+   "starter": "lane",
+   "subcommand": "config",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "config-shaping-build.rustc",
+     "takes": "the arguments and the configuration"
+    }
+   ],
+   "edits": {
+    "evidence/cargo-config.json": "{\"build\": {\"rustc\": \"/usr/bin/rustc\"}}"
+   },
+   "args": [
+    "config",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the cargo configuration sets build.rustc\n",
+   "written": {}
+  },
+  {
+   "name": "lane-judge-credited",
+   "starter": "lane",
+   "subcommand": "judge",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "judgment_recorded.json",
+     "row": "revision-from-git",
+     "takes": "the arguments, the environment and the stand-in git"
+    },
+    {
+     "document": "judgment_recorded.json",
+     "row": "credited",
+     "takes": "the evidence and the sources"
+    }
+   ],
+   "edits": {
+    "bin/git": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 6 ] && [ \"$1\" = -C ] && [ \"$2\" = \"$STUB_GIT_TOP\" ] && [ \"$3\" = rev-parse ] && [ \"$4\" = --verify ] && [ \"$5\" = --quiet ] && [ \"$6\" = 'HEAD^{commit}' ] || exit 3\nprintf '%s\\n' \"$STUB_GIT_ID\"\nexit \"${STUB_GIT_EXIT:-0}\"\n"
+    }
+   },
+   "args": [
+    "judge",
+    "--profile",
+    "pr",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc",
+    "STUB_PROBE": "{top}/started",
+    "STUB_GIT_TOP": "{top}",
+    "STUB_GIT_ID": "1234567890abcdef1234567890abcdef12345678"
+   },
+   "exit": 0,
+   "stdout": "{\"cases\": {\"grace1-weakpin\": {\"at\": \"grace.rs:2\", \"executions\": 0, \"result\": \"violation\"}, \"intrinsic_boundaries\": {\"executions\": 3, \"result\": \"positive\"}, \"sb_sc\": {\"executions\": 3, \"result\": \"positive\"}, \"wrap_falsifier\": {\"at\": \"qualification.rs:2\", \"executions\": 0, \"result\": \"violation\"}}, \"code\": 0, \"credited\": true, \"profile\": \"pr\", \"reason\": null, \"verdict\": \"credited\"}\n",
+   "stderr": "",
+   "written": {
+    "evidence/receipt.json": "{\n  \"assumptions\": [\n    \"finite RC11 exploration of the standalone cases under GenMC's experimental Rust frontend\",\n    \"no exploration bound and no loop unrolling option; loops run as compiled\"\n  ],\n  \"bounds\": {\n    \"cases\": {\n      \"grace1-weakpin\": {\n        \"at\": \"grace.rs:2\",\n        \"executions\": 0,\n        \"result\": \"violation\"\n      },\n      \"intrinsic_boundaries\": {\n        \"executions\": 3,\n        \"result\": \"positive\"\n      },\n      \"sb_sc\": {\n        \"executions\": 3,\n        \"result\": \"positive\"\n      },\n      \"wrap_falsifier\": {\n        \"at\": \"qualification.rs:2\",\n        \"executions\": 0,\n        \"result\": \"violation\"\n      }\n    },\n    \"options\": [\n      \"-rc11\",\n      \"--disable-estimation\"\n    ]\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"completed\",\n  \"detail\": null,\n  \"executed\": [\n    \"grace1-weakpin\",\n    \"intrinsic_boundaries\",\n    \"sb_sc\",\n    \"wrap_falsifier\"\n  ],\n  \"executions\": 8,\n  \"failed\": [],\n  \"inputs\": {\n    \"cargo-config.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"crates/kestrike/src/cell.rs\": \"1509990d59b81822571fcbb4e7adfc99bd2356be0b3c179cc175e1edc28aeee9\",\n    \"crates/kestrike/src/word.rs\": \"8500a88c1168bf83d3fa671d32c4e80c8c5529c9f5d87d2fc973bb310063a7bd\",\n    \"genmc-grace1-weakpin.argv\": \"{sha256 evidence/genmc-grace1-weakpin.argv}\",\n    \"genmc-grace1-weakpin.dot\": \"1a96eab9ab5b778768ec8f6255dcfd5592624357db999f6ff0083d65f010575d\",\n    \"genmc-grace1-weakpin.env\": \"{sha256 evidence/genmc-grace1-weakpin.env}\",\n    \"genmc-grace1-weakpin.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-grace1-weakpin.txt\": \"bdb4a5361bb7120cf102671b582294489e119a7bc38595a50a29e35d468d938a\",\n    \"genmc-intrinsic_boundaries.argv\": \"{sha256 evidence/genmc-intrinsic_boundaries.argv}\",\n    \"genmc-intrinsic_boundaries.env\": \"{sha256 evidence/genmc-intrinsic_boundaries.env}\",\n    \"genmc-intrinsic_boundaries.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"genmc-intrinsic_boundaries.intrinsics\": \"415ca1193f1799a96d83a0944b5eef48ba8c302cb22a5ca87a31809bdd5d1744\",\n    \"genmc-intrinsic_boundaries.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\",\n    \"genmc-sb_sc.argv\": \"{sha256 evidence/genmc-sb_sc.argv}\",\n    \"genmc-sb_sc.env\": \"{sha256 evidence/genmc-sb_sc.env}\",\n    \"genmc-sb_sc.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"genmc-sb_sc.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\",\n    \"genmc-wrap_falsifier.argv\": \"{sha256 evidence/genmc-wrap_falsifier.argv}\",\n    \"genmc-wrap_falsifier.dot\": \"ca730dbed7c5bb6147527c5dec8c710f929235250c45a7c9952030bb57babea2\",\n    \"genmc-wrap_falsifier.env\": \"{sha256 evidence/genmc-wrap_falsifier.env}\",\n    \"genmc-wrap_falsifier.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-wrap_falsifier.txt\": \"82cceb3353d58666c3f0217debd78c9abdd9e54c322ca4093dc69084a42aa6e5\",\n    \"identity.json\": \"{sha256 evidence/identity.json}\",\n    \"pins.txt\": \"{sha256 evidence/pins.txt}\",\n    \"report.json\": \"f51aa65485315b15316dc54267a1517126a4d849752430d3170ea4a62b2a8ba8\",\n    \"scripts/test-inventory.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\",\n    \"scripts/test-registry.json\": \"80e6cabdc27fb046cad467365d6e15a0aa00723c1cf1ad6691828ee28580ae7e\",\n    \"verification/genmc/expected.json\": \"104a1333bebafbe562d49805db07ac21c06c6b73ef8c74d223bdd28d82cf666b\",\n    \"verification/genmc/packages/kernels/Cargo.toml\": \"61ab1e333f3395459a1697e7b3d36235077bcf80dad76041587f906fe2fe77b1\",\n    \"verification/genmc/packages/kernels/src/cell_kernel.rs\": \"7383971ef64e620479ca2f2b3aa41f9aee864660ea5cc258286671231bf367d7\",\n    \"verification/genmc/packages/kernels/src/grace.rs\": \"71d36183766ae9f68f59664802df58cacf8af1061fd1fe7455dba70f4a52b498\",\n    \"verification/genmc/packages/kernels/src/lib.rs\": \"f5a9e0956001dd9a5e3d744e13fc79b3ae69ec897292140892857d94abba5c2e\",\n    \"verification/genmc/packages/kernels/src/qualification.rs\": \"add1ffd9fa88265066ba53b673c4011aada07b9ad3bec70db306de0ac9a9e624\",\n    \"verification/genmc/patches/0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"verification/genmc/patches/0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\",\n    \"verification/genmc/provision.sh\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n    \"verification/obligations.json\": \"fa765e22b87ea41abd91fb8c218a529778ce643250488b270ec777a6930ef911\",\n    \"verification/rc11/expected.json\": \"77aa610b83c3222d6576c4497d1462fdedb44b70fa21ac784e1e79a87b3e7c7e\"\n  },\n  \"job\": \"genmc\",\n  \"lane\": \"genmc pr\",\n  \"module\": \"pr\",\n  \"replay\": \"bash scripts/rust-lane.sh genmc pr\",\n  \"revision\": \"1234567890abcdef1234567890abcdef12345678\",\n  \"selection\": {\n    \"credited\": true,\n    \"reason\": null\n  },\n  \"tool\": {\n    \"name\": \"genmc\",\n    \"provenance\": [\n      \"- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\",\n      \"- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\",\n      \"- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n      \"- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\",\n      \"- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\",\n      \"- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\"\n    ]\n  },\n  \"violation\": null\n}\n",
+    "evidence/report.json": "{\n  \"cases\": {\n    \"grace1-weakpin\": {\n      \"at\": \"grace.rs:2\",\n      \"executions\": 0,\n      \"result\": \"violation\"\n    },\n    \"intrinsic_boundaries\": {\n      \"executions\": 3,\n      \"result\": \"positive\"\n    },\n    \"sb_sc\": {\n      \"executions\": 3,\n      \"result\": \"positive\"\n    },\n    \"wrap_falsifier\": {\n      \"at\": \"qualification.rs:2\",\n      \"executions\": 0,\n      \"result\": \"violation\"\n    }\n  },\n  \"code\": 0,\n  \"credited\": true,\n  \"profile\": \"pr\",\n  \"reason\": null,\n  \"verdict\": \"credited\"\n}\n"
+   }
+  },
+  {
+   "name": "lane-judge-case-failed",
+   "starter": "lane",
+   "subcommand": "judge",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "judgment_recorded.json",
+     "row": "revision-from-git",
+     "takes": "the arguments, the environment and the stand-in git"
+    },
+    {
+     "document": "judgment_recorded.json",
+     "row": "positive-exits-42",
+     "takes": "the evidence and the sources"
+    }
+   ],
+   "edits": {
+    "bin/git": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 6 ] && [ \"$1\" = -C ] && [ \"$2\" = \"$STUB_GIT_TOP\" ] && [ \"$3\" = rev-parse ] && [ \"$4\" = --verify ] && [ \"$5\" = --quiet ] && [ \"$6\" = 'HEAD^{commit}' ] || exit 3\nprintf '%s\\n' \"$STUB_GIT_ID\"\nexit \"${STUB_GIT_EXIT:-0}\"\n"
+    },
+    "evidence/genmc-sb_sc.txt": "GenMC v0.19.0 (LLVM 22.1.8)\n*** Compilation complete.\n*** Transformation complete.\nError: Safety violation!\nEvent (0, 4) in graph:\n<-1, 0>:\n\t(0, 4): ERROR qualification.rs:2\n*** Verification unsuccesful.\nNumber of complete executions explored: 0\nTotal wall-clock time: 0.44s\n",
+    "evidence/genmc-sb_sc.exit": "42\n"
+   },
+   "args": [
+    "judge",
+    "--profile",
+    "pr",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc",
+    "STUB_PROBE": "{top}/started",
+    "STUB_GIT_TOP": "{top}",
+    "STUB_GIT_ID": "1234567890abcdef1234567890abcdef12345678"
+   },
+   "exit": 1,
+   "stdout": "{\"cases\": {}, \"code\": 1, \"credited\": false, \"profile\": \"pr\", \"reason\": \"sb_sc exited 42, declared positive\", \"verdict\": \"outcome mismatch\"}\n",
+   "stderr": "judge-genmc: sb_sc exited 42, declared positive\n",
+   "written": {
+    "evidence/receipt.json": "{\n  \"assumptions\": [\n    \"finite RC11 exploration of the standalone cases under GenMC's experimental Rust frontend\",\n    \"no exploration bound and no loop unrolling option; loops run as compiled\"\n  ],\n  \"bounds\": {\n    \"cases\": {},\n    \"options\": [\n      \"-rc11\",\n      \"--disable-estimation\"\n    ]\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"completed\",\n  \"detail\": \"sb_sc exited 42, declared positive\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"cargo-config.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"crates/kestrike/src/cell.rs\": \"1509990d59b81822571fcbb4e7adfc99bd2356be0b3c179cc175e1edc28aeee9\",\n    \"crates/kestrike/src/word.rs\": \"8500a88c1168bf83d3fa671d32c4e80c8c5529c9f5d87d2fc973bb310063a7bd\",\n    \"genmc-grace1-weakpin.argv\": \"{sha256 evidence/genmc-grace1-weakpin.argv}\",\n    \"genmc-grace1-weakpin.dot\": \"1a96eab9ab5b778768ec8f6255dcfd5592624357db999f6ff0083d65f010575d\",\n    \"genmc-grace1-weakpin.env\": \"{sha256 evidence/genmc-grace1-weakpin.env}\",\n    \"genmc-grace1-weakpin.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-grace1-weakpin.txt\": \"bdb4a5361bb7120cf102671b582294489e119a7bc38595a50a29e35d468d938a\",\n    \"genmc-intrinsic_boundaries.argv\": \"{sha256 evidence/genmc-intrinsic_boundaries.argv}\",\n    \"genmc-intrinsic_boundaries.env\": \"{sha256 evidence/genmc-intrinsic_boundaries.env}\",\n    \"genmc-intrinsic_boundaries.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"genmc-intrinsic_boundaries.intrinsics\": \"415ca1193f1799a96d83a0944b5eef48ba8c302cb22a5ca87a31809bdd5d1744\",\n    \"genmc-intrinsic_boundaries.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\",\n    \"genmc-sb_sc.argv\": \"{sha256 evidence/genmc-sb_sc.argv}\",\n    \"genmc-sb_sc.env\": \"{sha256 evidence/genmc-sb_sc.env}\",\n    \"genmc-sb_sc.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-sb_sc.txt\": \"82cceb3353d58666c3f0217debd78c9abdd9e54c322ca4093dc69084a42aa6e5\",\n    \"genmc-wrap_falsifier.argv\": \"{sha256 evidence/genmc-wrap_falsifier.argv}\",\n    \"genmc-wrap_falsifier.dot\": \"ca730dbed7c5bb6147527c5dec8c710f929235250c45a7c9952030bb57babea2\",\n    \"genmc-wrap_falsifier.env\": \"{sha256 evidence/genmc-wrap_falsifier.env}\",\n    \"genmc-wrap_falsifier.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-wrap_falsifier.txt\": \"82cceb3353d58666c3f0217debd78c9abdd9e54c322ca4093dc69084a42aa6e5\",\n    \"identity.json\": \"{sha256 evidence/identity.json}\",\n    \"pins.txt\": \"{sha256 evidence/pins.txt}\",\n    \"report.json\": \"c3cf4786896fb372570991437ec24d6e727e1abe3267ef7b5e22bb2f10b30022\",\n    \"scripts/test-inventory.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\",\n    \"scripts/test-registry.json\": \"80e6cabdc27fb046cad467365d6e15a0aa00723c1cf1ad6691828ee28580ae7e\",\n    \"verification/genmc/expected.json\": \"104a1333bebafbe562d49805db07ac21c06c6b73ef8c74d223bdd28d82cf666b\",\n    \"verification/genmc/packages/kernels/Cargo.toml\": \"61ab1e333f3395459a1697e7b3d36235077bcf80dad76041587f906fe2fe77b1\",\n    \"verification/genmc/packages/kernels/src/cell_kernel.rs\": \"7383971ef64e620479ca2f2b3aa41f9aee864660ea5cc258286671231bf367d7\",\n    \"verification/genmc/packages/kernels/src/grace.rs\": \"71d36183766ae9f68f59664802df58cacf8af1061fd1fe7455dba70f4a52b498\",\n    \"verification/genmc/packages/kernels/src/lib.rs\": \"f5a9e0956001dd9a5e3d744e13fc79b3ae69ec897292140892857d94abba5c2e\",\n    \"verification/genmc/packages/kernels/src/qualification.rs\": \"add1ffd9fa88265066ba53b673c4011aada07b9ad3bec70db306de0ac9a9e624\",\n    \"verification/genmc/patches/0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"verification/genmc/patches/0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\",\n    \"verification/genmc/provision.sh\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n    \"verification/obligations.json\": \"fa765e22b87ea41abd91fb8c218a529778ce643250488b270ec777a6930ef911\",\n    \"verification/rc11/expected.json\": \"77aa610b83c3222d6576c4497d1462fdedb44b70fa21ac784e1e79a87b3e7c7e\"\n  },\n  \"job\": \"genmc\",\n  \"lane\": \"genmc pr\",\n  \"module\": \"pr\",\n  \"replay\": \"bash scripts/rust-lane.sh genmc pr\",\n  \"revision\": \"1234567890abcdef1234567890abcdef12345678\",\n  \"selection\": {\n    \"credited\": false,\n    \"reason\": \"sb_sc exited 42, declared positive\"\n  },\n  \"tool\": {\n    \"name\": \"genmc\",\n    \"provenance\": [\n      \"- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\",\n      \"- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\",\n      \"- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n      \"- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\",\n      \"- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\",\n      \"- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\"\n    ]\n  },\n  \"violation\": null\n}\n",
+    "evidence/report.json": "{\n  \"cases\": {},\n  \"code\": 1,\n  \"credited\": false,\n  \"profile\": \"pr\",\n  \"reason\": \"sb_sc exited 42, declared positive\",\n  \"verdict\": \"outcome mismatch\"\n}\n"
+   }
+  },
+  {
+   "name": "lane-judge-drift",
+   "starter": "lane",
+   "subcommand": "judge",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "judgment_recorded.json",
+     "row": "revision-from-git",
+     "takes": "the arguments, the environment and the stand-in git"
+    },
+    {
+     "document": "judgment_recorded.json",
+     "row": "production-binding-weakened",
+     "takes": "the evidence and the sources"
+    }
+   ],
+   "edits": {
+    "bin/git": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 6 ] && [ \"$1\" = -C ] && [ \"$2\" = \"$STUB_GIT_TOP\" ] && [ \"$3\" = rev-parse ] && [ \"$4\" = --verify ] && [ \"$5\" = --quiet ] && [ \"$6\" = 'HEAD^{commit}' ] || exit 3\nprintf '%s\\n' \"$STUB_GIT_ID\"\nexit \"${STUB_GIT_EXIT:-0}\"\n"
+    },
+    "crates/kestrike/src/cell.rs": "use std::sync::atomic::{AtomicU64, Ordering};\n\npub static CELL: AtomicU64 = AtomicU64::new(0);\n\npub fn publish() {\n    CELL.store(1, Ordering::Relaxed);\n}\n"
+   },
+   "args": [
+    "judge",
+    "--profile",
+    "pr",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc",
+    "STUB_PROBE": "{top}/started",
+    "STUB_GIT_TOP": "{top}",
+    "STUB_GIT_ID": "1234567890abcdef1234567890abcdef12345678"
+   },
+   "exit": 2,
+   "stdout": "{\"cases\": {}, \"code\": 2, \"credited\": false, \"profile\": \"pr\", \"reason\": \"correspondence drift: cell-store: the production orderings are ['Relaxed'], bound ['SeqCst']\", \"verdict\": \"correspondence drift\"}\n",
+   "stderr": "judge-genmc: correspondence drift: cell-store: the production orderings are ['Relaxed'], bound ['SeqCst']\n",
+   "written": {
+    "evidence/receipt.json": "{\n  \"assumptions\": [\n    \"finite RC11 exploration of the standalone cases under GenMC's experimental Rust frontend\",\n    \"no exploration bound and no loop unrolling option; loops run as compiled\"\n  ],\n  \"bounds\": {\n    \"cases\": {},\n    \"options\": [\n      \"-rc11\",\n      \"--disable-estimation\"\n    ]\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"correspondence drift\",\n  \"detail\": \"correspondence drift: cell-store: the production orderings are ['Relaxed'], bound ['SeqCst']\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"cargo-config.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"crates/kestrike/src/cell.rs\": \"3da5ce682c881932a64e89e211d7ad607d5d23b07c20dc4a81400acade511f9f\",\n    \"crates/kestrike/src/word.rs\": \"8500a88c1168bf83d3fa671d32c4e80c8c5529c9f5d87d2fc973bb310063a7bd\",\n    \"genmc-grace1-weakpin.argv\": \"{sha256 evidence/genmc-grace1-weakpin.argv}\",\n    \"genmc-grace1-weakpin.dot\": \"1a96eab9ab5b778768ec8f6255dcfd5592624357db999f6ff0083d65f010575d\",\n    \"genmc-grace1-weakpin.env\": \"{sha256 evidence/genmc-grace1-weakpin.env}\",\n    \"genmc-grace1-weakpin.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-grace1-weakpin.txt\": \"bdb4a5361bb7120cf102671b582294489e119a7bc38595a50a29e35d468d938a\",\n    \"genmc-intrinsic_boundaries.argv\": \"{sha256 evidence/genmc-intrinsic_boundaries.argv}\",\n    \"genmc-intrinsic_boundaries.env\": \"{sha256 evidence/genmc-intrinsic_boundaries.env}\",\n    \"genmc-intrinsic_boundaries.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"genmc-intrinsic_boundaries.intrinsics\": \"415ca1193f1799a96d83a0944b5eef48ba8c302cb22a5ca87a31809bdd5d1744\",\n    \"genmc-intrinsic_boundaries.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\",\n    \"genmc-sb_sc.argv\": \"{sha256 evidence/genmc-sb_sc.argv}\",\n    \"genmc-sb_sc.env\": \"{sha256 evidence/genmc-sb_sc.env}\",\n    \"genmc-sb_sc.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"genmc-sb_sc.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\",\n    \"genmc-wrap_falsifier.argv\": \"{sha256 evidence/genmc-wrap_falsifier.argv}\",\n    \"genmc-wrap_falsifier.dot\": \"ca730dbed7c5bb6147527c5dec8c710f929235250c45a7c9952030bb57babea2\",\n    \"genmc-wrap_falsifier.env\": \"{sha256 evidence/genmc-wrap_falsifier.env}\",\n    \"genmc-wrap_falsifier.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-wrap_falsifier.txt\": \"82cceb3353d58666c3f0217debd78c9abdd9e54c322ca4093dc69084a42aa6e5\",\n    \"identity.json\": \"{sha256 evidence/identity.json}\",\n    \"pins.txt\": \"{sha256 evidence/pins.txt}\",\n    \"report.json\": \"dd2dea4a1e08b49d40a261a1a4c3df18b652b59f0ebb03d441423a11cb32cb02\",\n    \"scripts/test-inventory.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\",\n    \"scripts/test-registry.json\": \"80e6cabdc27fb046cad467365d6e15a0aa00723c1cf1ad6691828ee28580ae7e\",\n    \"verification/genmc/expected.json\": \"104a1333bebafbe562d49805db07ac21c06c6b73ef8c74d223bdd28d82cf666b\",\n    \"verification/genmc/packages/kernels/Cargo.toml\": \"61ab1e333f3395459a1697e7b3d36235077bcf80dad76041587f906fe2fe77b1\",\n    \"verification/genmc/packages/kernels/src/cell_kernel.rs\": \"7383971ef64e620479ca2f2b3aa41f9aee864660ea5cc258286671231bf367d7\",\n    \"verification/genmc/packages/kernels/src/grace.rs\": \"71d36183766ae9f68f59664802df58cacf8af1061fd1fe7455dba70f4a52b498\",\n    \"verification/genmc/packages/kernels/src/lib.rs\": \"f5a9e0956001dd9a5e3d744e13fc79b3ae69ec897292140892857d94abba5c2e\",\n    \"verification/genmc/packages/kernels/src/qualification.rs\": \"add1ffd9fa88265066ba53b673c4011aada07b9ad3bec70db306de0ac9a9e624\",\n    \"verification/genmc/patches/0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"verification/genmc/patches/0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\",\n    \"verification/genmc/provision.sh\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n    \"verification/obligations.json\": \"fa765e22b87ea41abd91fb8c218a529778ce643250488b270ec777a6930ef911\",\n    \"verification/rc11/expected.json\": \"77aa610b83c3222d6576c4497d1462fdedb44b70fa21ac784e1e79a87b3e7c7e\"\n  },\n  \"job\": \"genmc\",\n  \"lane\": \"genmc pr\",\n  \"module\": \"pr\",\n  \"replay\": \"bash scripts/rust-lane.sh genmc pr\",\n  \"revision\": \"1234567890abcdef1234567890abcdef12345678\",\n  \"selection\": {\n    \"credited\": false,\n    \"reason\": \"correspondence drift: cell-store: the production orderings are ['Relaxed'], bound ['SeqCst']\"\n  },\n  \"tool\": {\n    \"name\": \"genmc\",\n    \"provenance\": [\n      \"- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\",\n      \"- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\",\n      \"- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n      \"- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\",\n      \"- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\",\n      \"- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\"\n    ]\n  },\n  \"violation\": null\n}\n",
+    "evidence/report.json": "{\n  \"cases\": {},\n  \"code\": 2,\n  \"credited\": false,\n  \"profile\": \"pr\",\n  \"reason\": \"correspondence drift: cell-store: the production orderings are ['Relaxed'], bound ['SeqCst']\",\n  \"verdict\": \"correspondence drift\"\n}\n"
+   }
+  },
+  {
+   "name": "lane-judge-interrupted",
+   "starter": "lane",
+   "subcommand": "judge",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "judgment_recorded.json",
+     "row": "revision-from-git",
+     "takes": "the arguments, the environment and the stand-in git"
+    },
+    {
+     "document": "judgment_recorded.json",
+     "row": "positive-interrupted",
+     "takes": "the evidence and the sources"
+    }
+   ],
+   "edits": {
+    "bin/git": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 6 ] && [ \"$1\" = -C ] && [ \"$2\" = \"$STUB_GIT_TOP\" ] && [ \"$3\" = rev-parse ] && [ \"$4\" = --verify ] && [ \"$5\" = --quiet ] && [ \"$6\" = 'HEAD^{commit}' ] || exit 3\nprintf '%s\\n' \"$STUB_GIT_ID\"\nexit \"${STUB_GIT_EXIT:-0}\"\n"
+    },
+    "evidence/genmc-sb_sc.exit": "124\n"
+   },
+   "args": [
+    "judge",
+    "--profile",
+    "pr",
+    "--toolchain",
+    "{top}/toolchain",
+    "--evidence",
+    "{top}/evidence"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc",
+    "STUB_PROBE": "{top}/started",
+    "STUB_GIT_TOP": "{top}",
+    "STUB_GIT_ID": "1234567890abcdef1234567890abcdef12345678"
+   },
+   "exit": 3,
+   "stdout": "{\"cases\": {}, \"code\": 3, \"credited\": false, \"profile\": \"pr\", \"reason\": \"sb_sc was interrupted (exit 124)\", \"verdict\": \"incomplete\"}\n",
+   "stderr": "judge-genmc: sb_sc was interrupted (exit 124)\n",
+   "written": {
+    "evidence/receipt.json": "{\n  \"assumptions\": [\n    \"finite RC11 exploration of the standalone cases under GenMC's experimental Rust frontend\",\n    \"no exploration bound and no loop unrolling option; loops run as compiled\"\n  ],\n  \"bounds\": {\n    \"cases\": {},\n    \"options\": [\n      \"-rc11\",\n      \"--disable-estimation\"\n    ]\n  },\n  \"ci\": {\n    \"GITHUB_JOB\": null,\n    \"GITHUB_RUN_ATTEMPT\": null,\n    \"GITHUB_RUN_ID\": null\n  },\n  \"completion\": \"timeout\",\n  \"detail\": \"sb_sc was interrupted (exit 124)\",\n  \"executed\": [],\n  \"executions\": 0,\n  \"failed\": [],\n  \"inputs\": {\n    \"cargo-config.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n    \"crates/kestrike/src/cell.rs\": \"1509990d59b81822571fcbb4e7adfc99bd2356be0b3c179cc175e1edc28aeee9\",\n    \"crates/kestrike/src/word.rs\": \"8500a88c1168bf83d3fa671d32c4e80c8c5529c9f5d87d2fc973bb310063a7bd\",\n    \"genmc-grace1-weakpin.argv\": \"{sha256 evidence/genmc-grace1-weakpin.argv}\",\n    \"genmc-grace1-weakpin.dot\": \"1a96eab9ab5b778768ec8f6255dcfd5592624357db999f6ff0083d65f010575d\",\n    \"genmc-grace1-weakpin.env\": \"{sha256 evidence/genmc-grace1-weakpin.env}\",\n    \"genmc-grace1-weakpin.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-grace1-weakpin.txt\": \"bdb4a5361bb7120cf102671b582294489e119a7bc38595a50a29e35d468d938a\",\n    \"genmc-intrinsic_boundaries.argv\": \"{sha256 evidence/genmc-intrinsic_boundaries.argv}\",\n    \"genmc-intrinsic_boundaries.env\": \"{sha256 evidence/genmc-intrinsic_boundaries.env}\",\n    \"genmc-intrinsic_boundaries.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\",\n    \"genmc-intrinsic_boundaries.intrinsics\": \"415ca1193f1799a96d83a0944b5eef48ba8c302cb22a5ca87a31809bdd5d1744\",\n    \"genmc-intrinsic_boundaries.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\",\n    \"genmc-sb_sc.argv\": \"{sha256 evidence/genmc-sb_sc.argv}\",\n    \"genmc-sb_sc.env\": \"{sha256 evidence/genmc-sb_sc.env}\",\n    \"genmc-sb_sc.exit\": \"ca2ebdf97d7469496b1f4b78958f9dc8447efdcb623953fee7b6996b762f6fff\",\n    \"genmc-sb_sc.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\",\n    \"genmc-wrap_falsifier.argv\": \"{sha256 evidence/genmc-wrap_falsifier.argv}\",\n    \"genmc-wrap_falsifier.dot\": \"ca730dbed7c5bb6147527c5dec8c710f929235250c45a7c9952030bb57babea2\",\n    \"genmc-wrap_falsifier.env\": \"{sha256 evidence/genmc-wrap_falsifier.env}\",\n    \"genmc-wrap_falsifier.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\",\n    \"genmc-wrap_falsifier.txt\": \"82cceb3353d58666c3f0217debd78c9abdd9e54c322ca4093dc69084a42aa6e5\",\n    \"identity.json\": \"{sha256 evidence/identity.json}\",\n    \"pins.txt\": \"{sha256 evidence/pins.txt}\",\n    \"report.json\": \"8a995681df7131f439410d391125a31d0dfb6c5108cf6b5a95b3ba2a2a49884a\",\n    \"scripts/test-inventory.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\",\n    \"scripts/test-registry.json\": \"80e6cabdc27fb046cad467365d6e15a0aa00723c1cf1ad6691828ee28580ae7e\",\n    \"verification/genmc/expected.json\": \"104a1333bebafbe562d49805db07ac21c06c6b73ef8c74d223bdd28d82cf666b\",\n    \"verification/genmc/packages/kernels/Cargo.toml\": \"61ab1e333f3395459a1697e7b3d36235077bcf80dad76041587f906fe2fe77b1\",\n    \"verification/genmc/packages/kernels/src/cell_kernel.rs\": \"7383971ef64e620479ca2f2b3aa41f9aee864660ea5cc258286671231bf367d7\",\n    \"verification/genmc/packages/kernels/src/grace.rs\": \"71d36183766ae9f68f59664802df58cacf8af1061fd1fe7455dba70f4a52b498\",\n    \"verification/genmc/packages/kernels/src/lib.rs\": \"f5a9e0956001dd9a5e3d744e13fc79b3ae69ec897292140892857d94abba5c2e\",\n    \"verification/genmc/packages/kernels/src/qualification.rs\": \"add1ffd9fa88265066ba53b673c4011aada07b9ad3bec70db306de0ac9a9e624\",\n    \"verification/genmc/patches/0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"verification/genmc/patches/0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\",\n    \"verification/genmc/provision.sh\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n    \"verification/obligations.json\": \"fa765e22b87ea41abd91fb8c218a529778ce643250488b270ec777a6930ef911\",\n    \"verification/rc11/expected.json\": \"77aa610b83c3222d6576c4497d1462fdedb44b70fa21ac784e1e79a87b3e7c7e\"\n  },\n  \"job\": \"genmc\",\n  \"lane\": \"genmc pr\",\n  \"module\": \"pr\",\n  \"replay\": \"bash scripts/rust-lane.sh genmc pr\",\n  \"revision\": \"1234567890abcdef1234567890abcdef12345678\",\n  \"selection\": {\n    \"credited\": false,\n    \"reason\": \"sb_sc was interrupted (exit 124)\"\n  },\n  \"tool\": {\n    \"name\": \"genmc\",\n    \"provenance\": [\n      \"- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\",\n      \"- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\",\n      \"- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n      \"- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\",\n      \"- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\",\n      \"- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\"\n    ]\n  },\n  \"violation\": null\n}\n",
+    "evidence/report.json": "{\n  \"cases\": {},\n  \"code\": 3,\n  \"credited\": false,\n  \"profile\": \"pr\",\n  \"reason\": \"sb_sc was interrupted (exit 124)\",\n  \"verdict\": \"incomplete\"\n}\n"
+   }
+  },
+  {
+   "name": "kani-config-lse-admitted",
+   "starter": "kani",
+   "subcommand": "config",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "config-lse-admitted",
+     "takes": "the configuration"
+    }
+   ],
+   "edits": {
+    "evidence/cargo-config.json": "{\"target\":{\"cfg(target_arch = \\\"aarch64\\\")\":{\"rustdocflags\":[\"-C\",\"target-feature=+lse\"],\"rustflags\":[\"-C\",\"target-feature=+lse\"]}}}\n"
+   },
+   "args": [
+    "config",
+    "--evidence={top}/evidence"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "call": {
+    "function": "check_config",
+    "evidence": "{top}/evidence"
+   },
+   "exit": 0,
+   "stdout": "",
+   "stderr": "",
+   "written": {}
+  },
+  {
+   "name": "kani-config-shaping-env-case",
+   "starter": "kani",
+   "subcommand": "config",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "config-shaping-env.CASE",
+     "takes": "the configuration"
+    }
+   ],
+   "edits": {
+    "evidence/cargo-config.json": "{\"env\": {\"CASE\": {\"value\": \"sb_sc\", \"force\": true}}}"
+   },
+   "args": [
+    "config",
+    "--evidence={top}/evidence"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "call": {
+    "function": "check_config",
+    "evidence": "{top}/evidence"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the cargo configuration sets env.CASE\n",
+   "written": {},
+   "raised": "Refusal"
+  },
+  {
+   "name": "kani-config-no-json",
+   "starter": "kani",
+   "subcommand": "config",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "config-no-json",
+     "takes": "the configuration"
+    }
+   ],
+   "edits": {
+    "evidence/cargo-config.json": "not json\n"
+   },
+   "args": [
+    "config",
+    "--evidence={top}/evidence"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "call": {
+    "function": "check_config",
+    "evidence": "{top}/evidence"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: the recorded cargo configuration is unreadable: Expecting value: line 1 column 1 (char 0)\n",
+   "written": {},
+   "raised": "Refusal",
+   "differs": 1,
+   "tool": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "judge-genmc: the recorded cargo configuration is unreadable: expected a value at byte 0\n",
+    "written": {}
+   }
+  },
+  {
+   "name": "verifier-derive-credited",
+   "starter": "verifier",
+   "subcommand": "derive",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "derive_recorded.json",
+     "row": "credited",
+     "takes": "the tree, the call and the environment"
+    }
+   ],
+   "edits": {
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = \"$STUB_LDD_BINARY\" ] || exit 3\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibc.so.6 => /lib64/libc.so.6 (0x00007e00)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\" \"$STUB_LDD_SECOND\"\n"
+    },
+    "scripts/test-registry.json": "{\"tests\": []}\n"
+   },
+   "args": [
+    "derive",
+    "--profile=pr",
+    "--evidence={top}/evidence",
+    "--revision=0000000000000000000000000000000000000000"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc"
+   },
+   "call": {
+    "function": "derive",
+    "evidence": "{top}/evidence",
+    "revision": "0000000000000000000000000000000000000000",
+    "profile": "pr"
+   },
+   "exit": 0,
+   "stdout": "{\"receipt\": {\"assumptions\": [\"finite RC11 exploration of the standalone cases under GenMC's experimental Rust frontend\", \"no exploration bound and no loop unrolling option; loops run as compiled\"], \"bounds\": {\"cases\": {\"grace1-weakpin\": {\"at\": \"grace.rs:2\", \"executions\": 0, \"result\": \"violation\"}, \"intrinsic_boundaries\": {\"executions\": 3, \"result\": \"positive\"}, \"sb_sc\": {\"executions\": 3, \"result\": \"positive\"}, \"wrap_falsifier\": {\"at\": \"qualification.rs:2\", \"executions\": 0, \"result\": \"violation\"}}, \"options\": [\"-rc11\", \"--disable-estimation\"]}, \"ci\": {\"GITHUB_JOB\": null, \"GITHUB_RUN_ATTEMPT\": null, \"GITHUB_RUN_ID\": null}, \"completion\": \"completed\", \"detail\": null, \"executed\": [\"grace1-weakpin\", \"intrinsic_boundaries\", \"sb_sc\", \"wrap_falsifier\"], \"executions\": 8, \"failed\": [], \"inputs\": {\"cargo-config.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\", \"crates/kestrike/src/cell.rs\": \"1509990d59b81822571fcbb4e7adfc99bd2356be0b3c179cc175e1edc28aeee9\", \"crates/kestrike/src/word.rs\": \"8500a88c1168bf83d3fa671d32c4e80c8c5529c9f5d87d2fc973bb310063a7bd\", \"genmc-grace1-weakpin.argv\": \"{sha256 evidence/genmc-grace1-weakpin.argv}\", \"genmc-grace1-weakpin.dot\": \"1a96eab9ab5b778768ec8f6255dcfd5592624357db999f6ff0083d65f010575d\", \"genmc-grace1-weakpin.env\": \"{sha256 evidence/genmc-grace1-weakpin.env}\", \"genmc-grace1-weakpin.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\", \"genmc-grace1-weakpin.txt\": \"bdb4a5361bb7120cf102671b582294489e119a7bc38595a50a29e35d468d938a\", \"genmc-intrinsic_boundaries.argv\": \"{sha256 evidence/genmc-intrinsic_boundaries.argv}\", \"genmc-intrinsic_boundaries.env\": \"{sha256 evidence/genmc-intrinsic_boundaries.env}\", \"genmc-intrinsic_boundaries.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\", \"genmc-intrinsic_boundaries.intrinsics\": \"415ca1193f1799a96d83a0944b5eef48ba8c302cb22a5ca87a31809bdd5d1744\", \"genmc-intrinsic_boundaries.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\", \"genmc-sb_sc.argv\": \"{sha256 evidence/genmc-sb_sc.argv}\", \"genmc-sb_sc.env\": \"{sha256 evidence/genmc-sb_sc.env}\", \"genmc-sb_sc.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\", \"genmc-sb_sc.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\", \"genmc-wrap_falsifier.argv\": \"{sha256 evidence/genmc-wrap_falsifier.argv}\", \"genmc-wrap_falsifier.dot\": \"ca730dbed7c5bb6147527c5dec8c710f929235250c45a7c9952030bb57babea2\", \"genmc-wrap_falsifier.env\": \"{sha256 evidence/genmc-wrap_falsifier.env}\", \"genmc-wrap_falsifier.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\", \"genmc-wrap_falsifier.txt\": \"82cceb3353d58666c3f0217debd78c9abdd9e54c322ca4093dc69084a42aa6e5\", \"identity.json\": \"{sha256 evidence/identity.json}\", \"pins.txt\": \"{sha256 evidence/pins.txt}\", \"scripts/test-inventory.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\", \"scripts/test-registry.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\", \"verification/genmc/expected.json\": \"104a1333bebafbe562d49805db07ac21c06c6b73ef8c74d223bdd28d82cf666b\", \"verification/genmc/packages/kernels/Cargo.toml\": \"61ab1e333f3395459a1697e7b3d36235077bcf80dad76041587f906fe2fe77b1\", \"verification/genmc/packages/kernels/src/cell_kernel.rs\": \"7383971ef64e620479ca2f2b3aa41f9aee864660ea5cc258286671231bf367d7\", \"verification/genmc/packages/kernels/src/grace.rs\": \"71d36183766ae9f68f59664802df58cacf8af1061fd1fe7455dba70f4a52b498\", \"verification/genmc/packages/kernels/src/lib.rs\": \"f5a9e0956001dd9a5e3d744e13fc79b3ae69ec897292140892857d94abba5c2e\", \"verification/genmc/packages/kernels/src/qualification.rs\": \"add1ffd9fa88265066ba53b673c4011aada07b9ad3bec70db306de0ac9a9e624\", \"verification/genmc/patches/0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"verification/genmc/patches/0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\", \"verification/genmc/provision.sh\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"verification/obligations.json\": \"fa765e22b87ea41abd91fb8c218a529778ce643250488b270ec777a6930ef911\", \"verification/rc11/expected.json\": \"77aa610b83c3222d6576c4497d1462fdedb44b70fa21ac784e1e79a87b3e7c7e\"}, \"job\": \"genmc\", \"lane\": \"genmc pr\", \"module\": \"pr\", \"replay\": \"bash scripts/rust-lane.sh genmc pr\", \"revision\": \"0000000000000000000000000000000000000000\", \"selection\": {\"credited\": true, \"reason\": null}, \"tool\": {\"name\": \"genmc\", \"provenance\": [\"- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\", \"- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\", \"- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\", \"- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\", \"- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\"]}, \"violation\": null}, \"report\": {\"cases\": {\"grace1-weakpin\": {\"at\": \"grace.rs:2\", \"executions\": 0, \"result\": \"violation\"}, \"intrinsic_boundaries\": {\"executions\": 3, \"result\": \"positive\"}, \"sb_sc\": {\"executions\": 3, \"result\": \"positive\"}, \"wrap_falsifier\": {\"at\": \"qualification.rs:2\", \"executions\": 0, \"result\": \"violation\"}}, \"code\": 0, \"credited\": true, \"profile\": \"pr\", \"reason\": null, \"verdict\": \"credited\"}}\n",
+   "stderr": "",
+   "written": {}
+  },
+  {
+   "name": "verifier-derive-pins-contradict",
+   "starter": "verifier",
+   "subcommand": "derive",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "derive_recorded.json",
+     "row": "away-pins-contradict",
+     "takes": "the tree, the call and the environment"
+    }
+   ],
+   "edits": {
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = \"$STUB_LDD_BINARY\" ] || exit 3\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibc.so.6 => /lib64/libc.so.6 (0x00007e00)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\" \"$STUB_LDD_SECOND\"\n"
+    },
+    "evidence/pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 0700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n",
+    "scripts/test-registry.json": "{\"tests\": []}\n"
+   },
+   "args": [
+    "derive",
+    "--profile=pr",
+    "--evidence={top}/evidence",
+    "--revision=0000000000000000000000000000000000000000"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc"
+   },
+   "call": {
+    "function": "derive",
+    "evidence": "{top}/evidence",
+    "revision": "0000000000000000000000000000000000000000",
+    "profile": "pr"
+   },
+   "exit": 0,
+   "stdout": "{\"receipt\": {\"assumptions\": [\"finite RC11 exploration of the standalone cases under GenMC's experimental Rust frontend\", \"no exploration bound and no loop unrolling option; loops run as compiled\"], \"bounds\": {\"cases\": {}, \"options\": [\"-rc11\", \"--disable-estimation\"]}, \"ci\": {\"GITHUB_JOB\": null, \"GITHUB_RUN_ATTEMPT\": null, \"GITHUB_RUN_ID\": null}, \"completion\": \"tool failure\", \"detail\": \"pins.txt is not the provenance identity.json records\", \"executed\": [], \"executions\": 0, \"failed\": [], \"inputs\": {\"cargo-config.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\", \"crates/kestrike/src/cell.rs\": \"1509990d59b81822571fcbb4e7adfc99bd2356be0b3c179cc175e1edc28aeee9\", \"crates/kestrike/src/word.rs\": \"8500a88c1168bf83d3fa671d32c4e80c8c5529c9f5d87d2fc973bb310063a7bd\", \"genmc-grace1-weakpin.argv\": \"{sha256 evidence/genmc-grace1-weakpin.argv}\", \"genmc-grace1-weakpin.dot\": \"1a96eab9ab5b778768ec8f6255dcfd5592624357db999f6ff0083d65f010575d\", \"genmc-grace1-weakpin.env\": \"{sha256 evidence/genmc-grace1-weakpin.env}\", \"genmc-grace1-weakpin.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\", \"genmc-grace1-weakpin.txt\": \"bdb4a5361bb7120cf102671b582294489e119a7bc38595a50a29e35d468d938a\", \"genmc-intrinsic_boundaries.argv\": \"{sha256 evidence/genmc-intrinsic_boundaries.argv}\", \"genmc-intrinsic_boundaries.env\": \"{sha256 evidence/genmc-intrinsic_boundaries.env}\", \"genmc-intrinsic_boundaries.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\", \"genmc-intrinsic_boundaries.intrinsics\": \"415ca1193f1799a96d83a0944b5eef48ba8c302cb22a5ca87a31809bdd5d1744\", \"genmc-intrinsic_boundaries.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\", \"genmc-sb_sc.argv\": \"{sha256 evidence/genmc-sb_sc.argv}\", \"genmc-sb_sc.env\": \"{sha256 evidence/genmc-sb_sc.env}\", \"genmc-sb_sc.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\", \"genmc-sb_sc.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\", \"genmc-wrap_falsifier.argv\": \"{sha256 evidence/genmc-wrap_falsifier.argv}\", \"genmc-wrap_falsifier.dot\": \"ca730dbed7c5bb6147527c5dec8c710f929235250c45a7c9952030bb57babea2\", \"genmc-wrap_falsifier.env\": \"{sha256 evidence/genmc-wrap_falsifier.env}\", \"genmc-wrap_falsifier.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\", \"genmc-wrap_falsifier.txt\": \"82cceb3353d58666c3f0217debd78c9abdd9e54c322ca4093dc69084a42aa6e5\", \"identity.json\": \"{sha256 evidence/identity.json}\", \"pins.txt\": \"{sha256 evidence/pins.txt}\", \"scripts/test-inventory.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\", \"scripts/test-registry.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\", \"verification/genmc/expected.json\": \"104a1333bebafbe562d49805db07ac21c06c6b73ef8c74d223bdd28d82cf666b\", \"verification/genmc/packages/kernels/Cargo.toml\": \"61ab1e333f3395459a1697e7b3d36235077bcf80dad76041587f906fe2fe77b1\", \"verification/genmc/packages/kernels/src/cell_kernel.rs\": \"7383971ef64e620479ca2f2b3aa41f9aee864660ea5cc258286671231bf367d7\", \"verification/genmc/packages/kernels/src/grace.rs\": \"71d36183766ae9f68f59664802df58cacf8af1061fd1fe7455dba70f4a52b498\", \"verification/genmc/packages/kernels/src/lib.rs\": \"f5a9e0956001dd9a5e3d744e13fc79b3ae69ec897292140892857d94abba5c2e\", \"verification/genmc/packages/kernels/src/qualification.rs\": \"add1ffd9fa88265066ba53b673c4011aada07b9ad3bec70db306de0ac9a9e624\", \"verification/genmc/patches/0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"verification/genmc/patches/0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\", \"verification/genmc/provision.sh\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"verification/obligations.json\": \"fa765e22b87ea41abd91fb8c218a529778ce643250488b270ec777a6930ef911\", \"verification/rc11/expected.json\": \"77aa610b83c3222d6576c4497d1462fdedb44b70fa21ac784e1e79a87b3e7c7e\"}, \"job\": \"genmc\", \"lane\": \"genmc pr\", \"module\": \"pr\", \"replay\": \"bash scripts/rust-lane.sh genmc pr\", \"revision\": \"0000000000000000000000000000000000000000\", \"selection\": {\"credited\": false, \"reason\": \"pins.txt is not the provenance identity.json records\"}, \"tool\": {\"name\": \"genmc\", \"provenance\": [\"- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 0700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\", \"- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\", \"- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\", \"- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\", \"- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\"]}, \"violation\": null}, \"report\": {\"cases\": {}, \"code\": 2, \"credited\": false, \"profile\": \"pr\", \"reason\": \"pins.txt is not the provenance identity.json records\", \"verdict\": \"tool failure\"}}\n",
+   "stderr": "",
+   "written": {}
+  },
+  {
+   "name": "verifier-derive-pins-a-directory",
+   "starter": "verifier",
+   "subcommand": "derive",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "derive_recorded.json",
+     "row": "receipt-pins-a-directory",
+     "takes": "the tree, the call and the environment"
+    }
+   ],
+   "edits": {
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = \"$STUB_LDD_BINARY\" ] || exit 3\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibc.so.6 => /lib64/libc.so.6 (0x00007e00)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\" \"$STUB_LDD_SECOND\"\n"
+    },
+    "evidence/pins.txt": {
+     "directory": true
+    },
+    "scripts/test-registry.json": "{\"tests\": []}\n"
+   },
+   "args": [
+    "derive",
+    "--profile=pr",
+    "--evidence={top}/evidence",
+    "--revision=0000000000000000000000000000000000000000"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc"
+   },
+   "call": {
+    "function": "derive",
+    "evidence": "{top}/evidence",
+    "revision": "0000000000000000000000000000000000000000",
+    "profile": "pr"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: [Errno 21] Is a directory: '{top}/evidence/pins.txt'\n",
+   "written": {},
+   "raised": "IsADirectoryError",
+   "differs": 6,
+   "tool": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "judge-genmc: Is a directory (os error 21)\n",
+    "written": {}
+   }
+  },
+  {
+   "name": "verifier-derive-revision-none",
+   "starter": "verifier",
+   "subcommand": "derive",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "derive_recorded.json",
+     "row": "credited",
+     "takes": "the tree and the environment"
+    }
+   ],
+   "edits": {
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = \"$STUB_LDD_BINARY\" ] || exit 3\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibc.so.6 => /lib64/libc.so.6 (0x00007e00)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\" \"$STUB_LDD_SECOND\"\n"
+    },
+    "scripts/test-registry.json": "{\"tests\": []}\n"
+   },
+   "args": [
+    "derive",
+    "--profile=pr",
+    "--evidence={top}/evidence",
+    "--revision="
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc"
+   },
+   "call": {
+    "function": "derive",
+    "evidence": "{top}/evidence",
+    "revision": null,
+    "profile": "pr"
+   },
+   "exit": 0,
+   "stdout": "{\"receipt\": {\"assumptions\": [\"finite RC11 exploration of the standalone cases under GenMC's experimental Rust frontend\", \"no exploration bound and no loop unrolling option; loops run as compiled\"], \"bounds\": {\"cases\": {\"grace1-weakpin\": {\"at\": \"grace.rs:2\", \"executions\": 0, \"result\": \"violation\"}, \"intrinsic_boundaries\": {\"executions\": 3, \"result\": \"positive\"}, \"sb_sc\": {\"executions\": 3, \"result\": \"positive\"}, \"wrap_falsifier\": {\"at\": \"qualification.rs:2\", \"executions\": 0, \"result\": \"violation\"}}, \"options\": [\"-rc11\", \"--disable-estimation\"]}, \"ci\": {\"GITHUB_JOB\": null, \"GITHUB_RUN_ATTEMPT\": null, \"GITHUB_RUN_ID\": null}, \"completion\": \"completed\", \"detail\": null, \"executed\": [\"grace1-weakpin\", \"intrinsic_boundaries\", \"sb_sc\", \"wrap_falsifier\"], \"executions\": 8, \"failed\": [], \"inputs\": {\"cargo-config.json\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\", \"crates/kestrike/src/cell.rs\": \"1509990d59b81822571fcbb4e7adfc99bd2356be0b3c179cc175e1edc28aeee9\", \"crates/kestrike/src/word.rs\": \"8500a88c1168bf83d3fa671d32c4e80c8c5529c9f5d87d2fc973bb310063a7bd\", \"genmc-grace1-weakpin.argv\": \"{sha256 evidence/genmc-grace1-weakpin.argv}\", \"genmc-grace1-weakpin.dot\": \"1a96eab9ab5b778768ec8f6255dcfd5592624357db999f6ff0083d65f010575d\", \"genmc-grace1-weakpin.env\": \"{sha256 evidence/genmc-grace1-weakpin.env}\", \"genmc-grace1-weakpin.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\", \"genmc-grace1-weakpin.txt\": \"bdb4a5361bb7120cf102671b582294489e119a7bc38595a50a29e35d468d938a\", \"genmc-intrinsic_boundaries.argv\": \"{sha256 evidence/genmc-intrinsic_boundaries.argv}\", \"genmc-intrinsic_boundaries.env\": \"{sha256 evidence/genmc-intrinsic_boundaries.env}\", \"genmc-intrinsic_boundaries.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\", \"genmc-intrinsic_boundaries.intrinsics\": \"415ca1193f1799a96d83a0944b5eef48ba8c302cb22a5ca87a31809bdd5d1744\", \"genmc-intrinsic_boundaries.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\", \"genmc-sb_sc.argv\": \"{sha256 evidence/genmc-sb_sc.argv}\", \"genmc-sb_sc.env\": \"{sha256 evidence/genmc-sb_sc.env}\", \"genmc-sb_sc.exit\": \"9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa\", \"genmc-sb_sc.txt\": \"2b27f2fe592019ebfa7911e37e0f63a5143aca42f47e502fbb816fba4d2ec119\", \"genmc-wrap_falsifier.argv\": \"{sha256 evidence/genmc-wrap_falsifier.argv}\", \"genmc-wrap_falsifier.dot\": \"ca730dbed7c5bb6147527c5dec8c710f929235250c45a7c9952030bb57babea2\", \"genmc-wrap_falsifier.env\": \"{sha256 evidence/genmc-wrap_falsifier.env}\", \"genmc-wrap_falsifier.exit\": \"084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0\", \"genmc-wrap_falsifier.txt\": \"82cceb3353d58666c3f0217debd78c9abdd9e54c322ca4093dc69084a42aa6e5\", \"identity.json\": \"{sha256 evidence/identity.json}\", \"pins.txt\": \"{sha256 evidence/pins.txt}\", \"scripts/test-inventory.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\", \"scripts/test-registry.json\": \"be885584a6b1c46ea2a7f93126db58530ba36a13b01b677f00ce180647a71fe1\", \"verification/genmc/expected.json\": \"104a1333bebafbe562d49805db07ac21c06c6b73ef8c74d223bdd28d82cf666b\", \"verification/genmc/packages/kernels/Cargo.toml\": \"61ab1e333f3395459a1697e7b3d36235077bcf80dad76041587f906fe2fe77b1\", \"verification/genmc/packages/kernels/src/cell_kernel.rs\": \"7383971ef64e620479ca2f2b3aa41f9aee864660ea5cc258286671231bf367d7\", \"verification/genmc/packages/kernels/src/grace.rs\": \"71d36183766ae9f68f59664802df58cacf8af1061fd1fe7455dba70f4a52b498\", \"verification/genmc/packages/kernels/src/lib.rs\": \"f5a9e0956001dd9a5e3d744e13fc79b3ae69ec897292140892857d94abba5c2e\", \"verification/genmc/packages/kernels/src/qualification.rs\": \"add1ffd9fa88265066ba53b673c4011aada07b9ad3bec70db306de0ac9a9e624\", \"verification/genmc/patches/0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"verification/genmc/patches/0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\", \"verification/genmc/provision.sh\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\", \"verification/obligations.json\": \"fa765e22b87ea41abd91fb8c218a529778ce643250488b270ec777a6930ef911\", \"verification/rc11/expected.json\": \"77aa610b83c3222d6576c4497d1462fdedb44b70fa21ac784e1e79a87b3e7c7e\"}, \"job\": \"genmc\", \"lane\": \"genmc pr\", \"module\": \"pr\", \"replay\": \"bash scripts/rust-lane.sh genmc pr\", \"revision\": null, \"selection\": {\"credited\": true, \"reason\": null}, \"tool\": {\"name\": \"genmc\", \"provenance\": [\"- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\", \"- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\", \"- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\", \"- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\", \"- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\", \"- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\"]}, \"violation\": null}, \"report\": {\"cases\": {\"grace1-weakpin\": {\"at\": \"grace.rs:2\", \"executions\": 0, \"result\": \"violation\"}, \"intrinsic_boundaries\": {\"executions\": 3, \"result\": \"positive\"}, \"sb_sc\": {\"executions\": 3, \"result\": \"positive\"}, \"wrap_falsifier\": {\"at\": \"qualification.rs:2\", \"executions\": 0, \"result\": \"violation\"}}, \"code\": 0, \"credited\": true, \"profile\": \"pr\", \"reason\": null, \"verdict\": \"credited\"}}\n",
+   "stderr": "",
+   "written": {},
+   "differs": 7,
+   "tool": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "usage: judge-genmc [-h] [--profile PROFILE] [--toolchain TOOLCHAIN]\n                   [--evidence EVIDENCE] [--revision REVISION]\n                   {options,cases,identity,config,judge,derive,declared-sources}\njudge-genmc: error: derive needs --profile, --evidence and --revision\n",
+    "written": {}
+   }
+  },
+  {
+   "name": "verifier-cases-scheduled",
+   "starter": "verifier",
+   "subcommand": "cases",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "cases-shared-name",
+     "takes": "the profile"
+    }
+   ],
+   "edits": {},
+   "args": [
+    "cases",
+    "--profile=scheduled"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "call": {
+    "function": "profile_cases",
+    "profile": "scheduled"
+   },
+   "exit": 0,
+   "stdout": "grace1-weakpin\ngrace2-seq\nintrinsic_boundaries\nsb_sc\nwrap_falsifier\n",
+   "stderr": "",
+   "written": {}
+  },
+  {
+   "name": "verifier-cases-not-declared",
+   "starter": "verifier",
+   "subcommand": "cases",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "command_recorded.json",
+     "row": "cases-not-declared",
+     "takes": "the profile"
+    }
+   ],
+   "edits": {},
+   "args": [
+    "cases",
+    "--profile=nightly"
+   ],
+   "env": {
+    "PATH": "/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8"
+   },
+   "call": {
+    "function": "profile_cases",
+    "profile": "nightly"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: profile 'nightly' is not declared\n",
+   "written": {},
+   "raised": "Refusal"
+  },
+  {
+   "name": "verifier-declared-sources",
+   "starter": "verifier",
+   "subcommand": "declared-sources",
+   "kind": "passing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "derive_recorded.json",
+     "row": "declared",
+     "takes": "the tree, the call and the environment"
+    }
+   ],
+   "edits": {
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = \"$STUB_LDD_BINARY\" ] || exit 3\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibc.so.6 => /lib64/libc.so.6 (0x00007e00)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\" \"$STUB_LDD_SECOND\"\n"
+    },
+    "scripts/test-registry.json": "{\"tests\": []}\n"
+   },
+   "args": [
+    "declared-sources"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc"
+   },
+   "call": {
+    "function": "declared_sources"
+   },
+   "exit": 0,
+   "stdout": "[\"{top}/verification/genmc/packages/kernels/Cargo.toml\", \"{top}/verification/genmc/packages/kernels/src/cell_kernel.rs\", \"{top}/verification/genmc/packages/kernels/src/grace.rs\", \"{top}/verification/genmc/packages/kernels/src/lib.rs\", \"{top}/verification/genmc/packages/kernels/src/qualification.rs\", \"{top}/crates/kestrike/src/word.rs\", \"{top}/crates/kestrike/src/cell.rs\"]\n",
+   "stderr": "",
+   "written": {}
+  },
+  {
+   "name": "verifier-declared-sources-no-package",
+   "starter": "verifier",
+   "subcommand": "declared-sources",
+   "kind": "refusing",
+   "script": "73aa6e1bcc6fd38f194ab46b798737695c099707",
+   "source": [
+    {
+     "document": "derive_recorded.json",
+     "row": "declared-no-package",
+     "takes": "the tree, the call and the environment"
+    }
+   ],
+   "edits": {
+    "bin/ldd": {
+     "mode": 493,
+     "text": "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = \"$STUB_LDD_BINARY\" ] || exit 3\nprintf '\\tlinux-vdso.so.1 (0x00007fff)\\n\\tlibc.so.6 => /lib64/libc.so.6 (0x00007e00)\\n\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\" \"$STUB_LDD_SECOND\"\n"
+    },
+    "scripts/test-registry.json": "{\"tests\": []}\n",
+    "verification/genmc/expected.json": "{\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\",\n  \"llvm\": \"22.1.8\",\n  \"rustc\": {\n    \"release\": \"1.99.0-nightly\",\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\"\n  },\n  \"options\": [\n    \"-rc11\",\n    \"--disable-estimation\"\n  ],\n  \"transcribed\": [\n    \"crates/kestrike/src/cell.rs\"\n  ],\n  \"strengths\": [],\n  \"bindings\": [\n    {\n      \"id\": \"cell-store\",\n      \"obligation\": \"mc-cell\",\n      \"kind\": \"store\",\n      \"operands\": [\n        \"1\"\n      ],\n      \"orderings\": [\n        \"SeqCst\"\n      ],\n      \"production\": {\n        \"file\": \"crates/kestrike/src/cell.rs\",\n        \"scope\": [\n          \"fn publish\"\n        ],\n        \"call\": \"CELL.store\"\n      },\n      \"kernel\": {\n        \"file\": \"src/cell_kernel.rs\",\n        \"scope\": [\n          \"fn publish\"\n        ],\n        \"call\": \"CELL.store\"\n      }\n    }\n  ],\n  \"cases\": {\n    \"grace1-weakpin\": {\n      \"expect\": \"violation\",\n      \"file\": \"src/grace.rs\",\n      \"checks\": [\n        \"anchor released under a pinned reader\",\n        \"a pinned reader's retain refused\"\n      ],\n      \"litmus\": [\n        \"L2-sometimes\"\n      ]\n    },\n    \"grace2-seq\": {\n      \"expect\": \"positive\",\n      \"litmus\": [\n        \"L1-never\"\n      ]\n    },\n    \"intrinsic_boundaries\": {\n      \"expect\": \"positive\",\n      \"intrinsics\": [\n        \"llvm.umax.i64\",\n        \"llvm.umin.i64\"\n      ],\n      \"litmus\": []\n    },\n    \"sb_sc\": {\n      \"expect\": \"positive\",\n      \"litmus\": [\n        \"L1-never\"\n      ]\n    },\n    \"wrap_falsifier\": {\n      \"expect\": \"violation\",\n      \"file\": \"src/qualification.rs\",\n      \"checks\": [\n        \"the sum wraps\"\n      ],\n      \"litmus\": [\n        \"L2-sometimes\"\n      ]\n    }\n  },\n  \"profiles\": {\n    \"pr\": [\n      \"grace1-weakpin\",\n      \"intrinsic_boundaries\",\n      \"sb_sc\",\n      \"wrap_falsifier\"\n    ],\n    \"scheduled\": [\n      \"grace2-seq\"\n    ]\n  }\n}\n"
+   },
+   "args": [
+    "declared-sources"
+   ],
+   "env": {
+    "PATH": "{top}/bin:/usr/bin:/bin",
+    "LC_ALL": "en_US.UTF-8",
+    "STUB_LDD_LIBLLVM": "{top}/lib64/libLLVM.so.22.1",
+    "STUB_LDD_SECOND": "{top}/elsewhere/libLLVM.so.22.1",
+    "STUB_LDD_BINARY": "{top}/toolchain/build/bin/genmc"
+   },
+   "call": {
+    "function": "declared_sources"
+   },
+   "exit": 2,
+   "stdout": "",
+   "stderr": "judge-genmc: 'package'\n",
+   "written": {},
+   "raised": "KeyError"
+  }
+ ]
+}
