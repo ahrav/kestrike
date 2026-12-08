@@ -362,4 +362,4 @@ pub fn dep_paths(path: &Path, base: &Path) -> Result<HashSet<Text>, Error> {
 
 #[cfg(test)]
 #[path = "judgment_tests.rs"]
-mod tests;
+pub(in crate::verus) mod tests;

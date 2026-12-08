@@ -11,25 +11,34 @@ use super::declaration::{check_declaration, read_within};
 #[cfg(target_os = "linux")]
 use super::identity::identity;
 use super::inventory::check_inventory;
+use super::receipt::{Derived, committed, derive, judged};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
+use crate::json::{self, Object, Value};
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
 const TOOL: &str = "judge-verus";
 const STREAM_FAILED: u8 = 120;
 const EXPECTED: &str = "verification/verus/expected.json";
-const WORDS: [&str; 3] = ["command", "identity", "reconcile"];
+pub(super) const WORDS: [&str; 6] = [
+    "command",
+    "identity",
+    "judge",
+    "reconcile",
+    "derive",
+    "committed",
+];
 const MATCHED: &[u8] = b"judge-verus: the trust inventory matches its sources\n";
 
 const HELP: &str = concat!(
     "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n",
     "                   [--revision REVISION]\n",
-    "                   {command,identity,reconcile}\n\n",
+    "                   {command,identity,judge,reconcile,derive,committed}\n\n",
     "Pin the Verus installation and judge the verification package run.\n\n",
     "positional arguments:\n",
-    "  {command,identity,reconcile}\n\n",
+    "  {command,identity,judge,reconcile,derive,committed}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --verus VERUS\n",
@@ -130,10 +139,47 @@ pub(crate) fn command(
             return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
     };
-    if values.get("command").is_some_and(|word| word == "identity") {
+    let word = values.get("command").unwrap_or_default();
+    if word == "identity" {
         return identify(top, &values, environ, out, err);
     }
-    let result = if values.get("command").unwrap_or_default() == "reconcile" {
+    let given = |name: &str| values.get(name).unwrap_or_default();
+    if word == "judge" {
+        let revision = values.get("--revision");
+        return match judged(top, Path::new(given("--evidence")), revision, environ) {
+            Ok((code, line, reason)) => match printed(out, err, line.as_bytes()) {
+                0 => reason.map_or(code, |reason| refused(err, code, &reason)),
+                failed => failed,
+            },
+            Err(error) => ended(err, &error, false),
+        };
+    }
+    if word == "derive" {
+        let revision = Value::String(Text::from_os(given("--revision")));
+        return match derive(top, Path::new(given("--evidence")), revision, environ) {
+            Ok(Derived { report, receipt }) => {
+                let mut both = Object::new();
+                both.insert("report", report);
+                both.insert("receipt", receipt);
+                let mut line = json::line_sorted(&Value::Object(both));
+                line.push('\n');
+                printed(out, err, line.as_bytes())
+            }
+            Err(error) => ended(err, &error, true),
+        };
+    }
+    if word == "committed" {
+        return match committed(top) {
+            Ok(files) => {
+                let paths = files.into_iter().map(|(_, spelled)| Value::String(spelled));
+                let mut line = json::line(&Value::Array(paths.collect()));
+                line.push('\n');
+                printed(out, err, line.as_bytes())
+            }
+            Err(error) => ended(err, &error, false),
+        };
+    }
+    let result = if word == "reconcile" {
         check_inventory(top).map(|()| MATCHED.to_vec())
     } else {
         declared(top)
@@ -172,12 +218,14 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
         return reader.refuse(unrecognized(&extras));
     }
     let given = |name: &str| values.get(name).is_some_and(|value| !value.is_empty());
-    if word == "identity" {
-        for option in ["--evidence", "--verus"] {
-            if !given(option) {
-                return reader.refuse(format!("identity needs {option}"));
-            }
-        }
+    let needs: &[&str] = match word.as_bytes() {
+        b"identity" => &["--evidence", "--verus"],
+        b"judge" => &["--evidence"],
+        b"derive" => &["--evidence", "--revision"],
+        _ => &[],
+    };
+    if let Some(option) = needs.iter().find(|option| !given(option)) {
+        return reader.refuse(format!("{} needs {option}", word.display()));
     }
     Parsed::Run(values)
 }
@@ -276,6 +324,15 @@ fn printed(out: &mut dyn Write, err: &mut dyn Write, bytes: &[u8]) -> u8 {
             STREAM_FAILED
         }
     }
+}
+
+fn ended(err: &mut dyn Write, error: &Error, value_is_a_tool_failure: bool) -> u8 {
+    let exit = match error {
+        Error::Refusal(_) | Error::Os(_) | Error::Key(_) => 2,
+        Error::Value(_) if value_is_a_tool_failure => 2,
+        _ => 1,
+    };
+    refused(err, exit, &error.to_string())
 }
 
 fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {

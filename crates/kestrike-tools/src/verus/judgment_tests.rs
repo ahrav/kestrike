@@ -35,15 +35,15 @@ fn text(value: &Value) -> &Text {
     }
 }
 
-fn head() -> &'static Object {
+pub(in crate::verus) fn head() -> &'static Object {
     members(at(&RECORDED, "recorded"))
 }
 
-fn rows() -> impl Iterator<Item = &'static Object> {
+pub(in crate::verus) fn rows() -> impl Iterator<Item = &'static Object> {
     items(at(&RECORDED, "rows")).iter().map(members)
 }
 
-fn name_of(row: &Object) -> &str {
+pub(in crate::verus) fn name_of(row: &Object) -> &str {
     utf8(at(row, "name"))
 }
 
@@ -62,17 +62,17 @@ fn relative(name: &Text) -> PathBuf {
 /// The two directories of a placed row, the row's tree as `top` and `evidence` beside it, under one
 /// scratch directory. In a recorded text, `{top}` names the row's tree and `{parent}` names the
 /// directory that holds `top` and `evidence`.
-struct Placed {
+pub(in crate::verus) struct Placed {
     _scratch: Scratch,
     parent: PathBuf,
 }
 
 impl Placed {
-    fn top(&self) -> PathBuf {
+    pub(in crate::verus) fn top(&self) -> PathBuf {
         self.parent.join("top")
     }
 
-    fn evidence(&self) -> PathBuf {
+    pub(in crate::verus) fn evidence(&self) -> PathBuf {
         self.parent.join("evidence")
     }
 
@@ -92,7 +92,7 @@ impl Placed {
         replaced(&replaced(bytes, b"{top}", &top), b"{parent}", &parent)
     }
 
-    fn shown(&self, words: &str) -> String {
+    pub(in crate::verus) fn shown(&self, words: &str) -> String {
         words
             .replace(&self.top().display().to_string(), "{top}")
             .replace(&self.parent.display().to_string(), "{parent}")
@@ -175,7 +175,7 @@ fn merged<'a>(base: &'a Object, changes: Option<&'a Value>) -> Vec<(&'a Text, &'
     out
 }
 
-fn placed(row: &Object) -> Placed {
+pub(in crate::verus) fn placed(row: &Object) -> Placed {
     let scratch = Scratch::new("verus-judgment");
     let parent = scratch
         .0

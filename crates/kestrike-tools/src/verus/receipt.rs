@@ -1,0 +1,471 @@
+//! [`derive`] judges an evidence directory and builds, in memory, the report and the receipt that
+//! judgment supports; [`committed`] lists the committed files a verdict depends on; and [`judged`] is
+//! the word `judge`, which writes both documents into the evidence directory.
+
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use super::declaration::NESTING;
+use super::inventory::{os, read_document, scanned_sources};
+use super::judgment::{Judged, judge};
+use crate::environ::{self, Environ};
+use crate::genmc::refusal::{Code, Error, lines, tool_failure};
+use crate::git;
+use crate::hit_gate::write_receipt;
+use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
+use crate::paths::{pure_os, resolve_spelled_text};
+use crate::python::hexdigest;
+use crate::text::{Text, newlines};
+
+const DECLARATION: &str = "verification/verus/expected.json";
+const INVENTORY: &str = "verification/verus/inventory.json";
+const EVIDENCE: [&str; 9] = [
+    "identity.json",
+    "pins.txt",
+    "report.json",
+    "verus.argv",
+    "verus.txt",
+    "verus.exit",
+    "verus.d",
+    "cargo.d",
+    "tree.txt",
+];
+pub(super) const BOUND: [&str; 3] = [
+    "scripts/test-inventory.json",
+    "scripts/test-registry.json",
+    "verification/obligations.json",
+];
+const CI: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"];
+const ASSUMPTIONS: [&str; 2] = [
+    "the written contracts of the included production cores; callers outside the package are not verified",
+    "trusted rows of the inventory: the verifier, the solver and vstd's specifications of the standard operations",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Derived {
+    pub report: Value,
+    pub receipt: Value,
+}
+
+fn text(words: &str) -> Value {
+    Value::String(Text::from(words))
+}
+
+fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
+    let mut object = Object::new();
+    for (key, value) in members {
+        object.insert(key, value);
+    }
+    Value::Object(object)
+}
+
+/// `pure` is `path` as Python's `Path` spells it: empty and `.` components dropped.
+fn pure(path: &Path) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(&pure_os(path.as_os_str().as_bytes())))
+}
+
+/// `committed` returns the declaration's path, the inventory's and the scanned sources of the
+/// declaration read from `top`, each joined to `top`, with the text each path is spelled by.
+///
+/// # Errors
+///
+/// `committed` returns the refusal of a declaration that cannot be read and the errors of the reader
+/// and of [`scanned_sources`].
+pub fn committed(top: &Path) -> Result<Vec<(PathBuf, Text)>, Error> {
+    let expected = read_document(&top.join(DECLARATION))?;
+    let mut files = documents(top);
+    files.extend(scanned_sources(top, expected.value())?);
+    Ok(files)
+}
+
+fn documents(top: &Path) -> Vec<(PathBuf, Text)> {
+    [DECLARATION, INVENTORY]
+        .iter()
+        .map(|name| {
+            let path = top.join(name);
+            let spelled = Text::from_os(path.as_os_str());
+            (path, spelled)
+        })
+        .collect()
+}
+
+/// `parts` splits a path's text as `PurePosixPath` does: a root of `//` for exactly two leading
+/// slashes and `/` for one or three or more, and the components with empty and `.` ones dropped.
+fn parts(path: &Text) -> (&'static str, Vec<Text>) {
+    let slashes = path
+        .as_bytes()
+        .iter()
+        .take_while(|&&byte| byte == b'/')
+        .count();
+    let root = match slashes {
+        0 => "",
+        2 => "//",
+        _ => "/",
+    };
+    let mut names = Vec::new();
+    let mut rest = path.clone();
+    while !rest.is_empty() {
+        let (name, after) = rest.partition(b'/');
+        if !name.is_empty() && name != "." {
+            names.push(name);
+        }
+        rest = after;
+    }
+    (root, names)
+}
+
+/// `relative` returns the `/`-joined components of `path` behind those of `base` where both have one
+/// root and the components of `base` lead those of `path`, and `None` otherwise.
+fn relative(path: &Text, base: &Text) -> Option<Text> {
+    let ((root, names), (base_root, base_names)) = (parts(path), parts(base));
+    let rest = names.strip_prefix(base_names.as_slice())?;
+    (root == base_root).then(|| Text::join("/", rest))
+}
+
+/// `inputs` maps a name to the SHA-256 of a file: each name of [`EVIDENCE`] that opens as a regular
+/// file under `evidence`, and each file of [`BOUND`] and of [`committed`] by its path relative to
+/// `top`. When `credited` is false and [`committed`] returns `Error::Refusal`, `inputs` takes the
+/// declaration and the inventory as the committed files. For the files of [`BOUND`] and [`committed`],
+/// `inputs` requires a successful read and a spelled path under `top`; when `credited` is false it
+/// also requires the resolved path to lie under the resolved `top`.
+///
+/// # Errors
+///
+/// `inputs` propagates evidence-file open and read errors and the errors of a path's resolution. When
+/// `credited` is true it also propagates read errors of the files of [`BOUND`] and [`committed`], the
+/// refusals of [`committed`], and returns [`Error::Value`] for a spelled path outside `top`.
+fn inputs(top: &Path, evidence: &Path, credited: bool) -> Result<Object, Error> {
+    let mut digests = Object::new();
+    for name in EVIDENCE {
+        let path = evidence.join(name);
+        let opened = open_regular(&path).map_err(|error| Error::Os(error.into_error()))?;
+        if let Opened::File(mut file) = opened {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(Error::Os)?;
+            digests.insert(name, text(&hexdigest(&bytes)));
+        }
+    }
+    let files = match committed(top) {
+        Ok(files) => files,
+        Err(Error::Refusal(_)) if !credited => documents(top),
+        Err(error) => return Err(error),
+    };
+    let top_text = Text::from_os(top.as_os_str());
+    let root = resolve_spelled_text(&top_text).map_err(os)?;
+    let bound = BOUND.iter().map(|name| {
+        let path = top.join(name);
+        let spelled = Text::from_os(path.as_os_str());
+        (path, spelled)
+    });
+    for (path, spelled) in bound.chain(files) {
+        let Some(name) = relative(&spelled, &top_text) else {
+            if credited {
+                return Err(Error::Value(format!(
+                    "{} is not in the subpath of {} OR one path is relative and the other is absolute.",
+                    spelled.repr(),
+                    top_text.repr()
+                )));
+            }
+            continue;
+        };
+        if !credited {
+            let resolved = resolve_spelled_text(&spelled).map_err(os)?;
+            if relative(&resolved, &root).is_none() {
+                continue;
+            }
+        }
+        match fs::read(&path) {
+            Ok(bytes) => digests.insert(name, text(&hexdigest(&bytes))),
+            Err(error) if credited => return Err(Error::Os(error)),
+            Err(_) => {}
+        }
+    }
+    Ok(digests)
+}
+
+/// `provenance` decodes `pins.txt` with each ill-formed sequence as U+FFFD, trims the whole text and
+/// returns its lines. It returns an empty vector when `File::open` reports `ENOENT`, `ENOTDIR`,
+/// `EBADF` or `ELOOP`.
+fn provenance(path: &Path) -> Result<Vec<Value>, Error> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(Error::Os(error)),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(Error::Os)?;
+    let decoded = newlines(String::from_utf8_lossy(&bytes).into_owned());
+    Ok(lines(
+        Text::from(decoded.as_str())
+            .strip()
+            .to_str()
+            .unwrap_or_default(),
+    )
+    .into_iter()
+    .map(|line| text(&line))
+    .collect())
+}
+
+struct Outcome {
+    code: u8,
+    reason: Option<String>,
+    completion: &'static str,
+    results: Value,
+}
+
+fn refused(code: u8, reason: String, completion: &'static str) -> Outcome {
+    Outcome {
+        code,
+        reason: Some(reason),
+        completion,
+        results: Value::Object(Object::new()),
+    }
+}
+
+/// `outcome` turns the judgment's result into the report's outcome: a refusal by its code, reason
+/// and completion; an operating-system error or a missing key as a tool failure `unreadable evidence:
+/// <words>`; and a document nested past [`NESTING`] levels as a tool failure `malformed evidence:
+/// <words>`.
+///
+/// # Errors
+///
+/// `outcome` returns every other error of the judgment.
+fn outcome(judged: Result<Judged, Error>) -> Result<Outcome, Error> {
+    let nested = format!(" nests deeper than {NESTING} levels");
+    Ok(match judged {
+        Ok(judged) => Outcome {
+            code: 0,
+            reason: None,
+            completion: "completed",
+            results: object([
+                ("verified", Value::Integer(judged.verified().clone())),
+                (
+                    "items",
+                    Value::Array(judged.items().iter().cloned().map(Value::String).collect()),
+                ),
+            ]),
+        },
+        Err(Error::Refusal(refusal)) => refused(
+            refusal.code().exit(),
+            refusal.reason().to_owned(),
+            refusal.completion(),
+        ),
+        Err(error @ (Error::Os(_) | Error::Key(_))) => refused(
+            Code::ToolFailure.exit(),
+            format!("unreadable evidence: {error}"),
+            "tool failure",
+        ),
+        Err(Error::Runtime(words)) if words.ends_with(&nested) => refused(
+            Code::ToolFailure.exit(),
+            format!("malformed evidence: {words}"),
+            "tool failure",
+        ),
+        Err(error) => return Err(error),
+    })
+}
+
+fn verdict(code: u8) -> &'static str {
+    match code {
+        0 => "credited",
+        1 => "verification failure",
+        2 => "tool failure",
+        _ => "incomplete",
+    }
+}
+
+/// `derive` reads the declaration under `top` and `identity.json` under `evidence`, judges the evidence
+/// by [`judge`] and returns the report and the receipt of that judgment, with `revision` the receipt's
+/// revision and `environ` the source of its `ci` member. `derive` uses `pure(evidence)` as the evidence
+/// directory.
+///
+/// # Errors
+///
+/// `derive` returns the errors [`outcome`] passes on and those of the receipt's [`inputs`] and
+/// [`provenance`].
+pub fn derive(
+    top: &Path,
+    evidence: &Path,
+    revision: Value,
+    environ: &Environ,
+) -> Result<Derived, Error> {
+    let evidence = pure(evidence);
+    let mut expected = None;
+    let judged = (|| {
+        let declaration = read_document(&top.join(DECLARATION))?;
+        let declared = expected.insert(declaration.value().clone());
+        let record = read_document(&evidence.join("identity.json"))?;
+        judge(top, &evidence, declared, record.value())
+    })();
+    let outcome = outcome(judged)?;
+    let credited = outcome.code == 0;
+    let reason = outcome.reason.as_deref().map_or(Value::Null, text);
+    let report = object([
+        (
+            "code",
+            Value::Integer(Integer::from(u64::from(outcome.code))),
+        ),
+        ("verdict", text(verdict(outcome.code))),
+        ("credited", Value::Bool(credited)),
+        ("reason", reason.clone()),
+        ("results", outcome.results.clone()),
+    ]);
+    let inputs = inputs(top, &evidence, credited)?;
+    let provenance = provenance(&evidence.join("pins.txt"))?;
+    let executed = match &outcome.results {
+        Value::Object(results) if credited => results.get("items").cloned(),
+        _ => None,
+    }
+    .unwrap_or(Value::Array(Vec::new()));
+    let executions = match &executed {
+        Value::Array(items) => items.len(),
+        _ => 0,
+    };
+    let member = |value: &Option<Value>, key: &str| match value {
+        Some(Value::Object(members)) => members.get(key).cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    let ci = CI.map(|key| {
+        let value = environ::get(environ, key)
+            .map_or(Value::Null, |value| Value::String(Text::from_os(value)));
+        (key, value)
+    });
+    let receipt = object([
+        ("job", text("verus")),
+        ("module", Value::Null),
+        ("lane", text("verus")),
+        ("revision", revision),
+        ("inputs", Value::Object(inputs)),
+        (
+            "tool",
+            object([
+                ("name", text("verus")),
+                ("provenance", Value::Array(provenance)),
+            ]),
+        ),
+        (
+            "assumptions",
+            Value::Array(ASSUMPTIONS.iter().map(|words| text(words)).collect()),
+        ),
+        (
+            "bounds",
+            object([
+                ("command", member(&expected, "command")),
+                (
+                    "verified",
+                    member(&Some(outcome.results.clone()), "verified"),
+                ),
+            ]),
+        ),
+        ("completion", text(outcome.completion)),
+        ("violation", Value::Null),
+        ("detail", reason.clone()),
+        (
+            "selection",
+            object([("credited", Value::Bool(credited)), ("reason", reason)]),
+        ),
+        ("executions", Value::Integer(Integer::from(executions))),
+        ("executed", executed),
+        ("failed", Value::Array(Vec::new())),
+        ("replay", text("bash scripts/rust-lane.sh verus")),
+        ("ci", object(ci)),
+    ]);
+    Ok(Derived { report, receipt })
+}
+
+/// `revision_of` returns the object id from `git -C <top> rev-parse --verify --quiet HEAD^{commit}`, or
+/// null where Git exits other than 0 or its trimmed standard output fails `git::is_object_id`.
+///
+/// # Errors
+///
+/// `revision_of` returns a tool failure where SIGCHLD is ignored or Git does not start.
+fn revision_of(top: &Path, environ: &Environ) -> Result<Value, Error> {
+    crate::process::refuse_ignored_sigchld().map_err(tool_failure)?;
+    let args = [
+        OsStr::new("-C"),
+        top.as_os_str(),
+        OsStr::new("rev-parse"),
+        OsStr::new("--verify"),
+        OsStr::new("--quiet"),
+        OsStr::new("HEAD^{commit}"),
+    ];
+    let ran = git::output(environ, &args).map_err(|error| tool_failure(error.to_string()))?;
+    let printed = String::from_utf8_lossy(&ran.stdout);
+    let revision = printed.trim();
+    Ok(if ran.status.success() && git::is_object_id(revision) {
+        text(revision)
+    } else {
+        Value::Null
+    })
+}
+
+fn write(path: &Path, text: &str) -> Result<(), Error> {
+    write_receipt(path, text).map_err(|refusal| tool_failure(refusal.to_string()))
+}
+
+/// `judged` derives the report and the receipt, using `revision` when it is given and not empty and
+/// [`revision_of`] otherwise, writes `report.json`, puts that text's digest into the receipt's
+/// `inputs`, writes `receipt.json`, and returns the report's code, the report as one line and its
+/// reason.
+///
+/// # Errors
+///
+/// `judged` returns the errors of [`revision_of`] and [`derive`] and a tool failure for a document the
+/// writer refuses.
+pub fn judged(
+    top: &Path,
+    evidence: &Path,
+    revision: Option<&OsStr>,
+    environ: &Environ,
+) -> Result<(u8, String, Option<String>), Error> {
+    let revision = match revision.filter(|revision| !revision.is_empty()) {
+        Some(revision) => Value::String(Text::from_os(revision)),
+        None => revision_of(top, environ)?,
+    };
+    let Derived {
+        report,
+        mut receipt,
+    } = derive(top, evidence, revision, environ)?;
+    let evidence = pure(evidence);
+    let mut written = json::indented_by_nonfinite(&report, 2);
+    written.push('\n');
+    write(&evidence.join("report.json"), &written)?;
+    if let Value::Object(receipt) = &mut receipt
+        && let Some(Value::Object(inputs)) = receipt.get_mut("inputs")
+    {
+        inputs.insert("report.json", text(&hexdigest(written.as_bytes())));
+    }
+    let mut kept = json::indented_by_nonfinite(&receipt, 2);
+    kept.push('\n');
+    write(&evidence.join("receipt.json"), &kept)?;
+    let (code, reason) = match &report {
+        Value::Object(members) => (
+            match members.get("code") {
+                Some(Value::Integer(code)) => code.to_string().parse().unwrap_or(2),
+                _ => 2,
+            },
+            match members.get("reason") {
+                Some(Value::String(reason)) => Some(reason.to_string()),
+                _ => None,
+            },
+        ),
+        _ => (2, None),
+    };
+    let mut line = json::line_sorted(&report);
+    line.push('\n');
+    Ok((code, line, reason))
+}
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod tests;

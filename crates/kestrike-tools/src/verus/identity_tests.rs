@@ -19,7 +19,7 @@ use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 use crate::restart::{Start, runs_its_own_rows, started_again};
 use crate::text::Text;
-use crate::verus::command::command;
+use crate::verus::command::{WORDS, command};
 
 /// The commit whose scripts the recorder ran to write the rows.
 const RECORDED_AT: &str = "ae046691fcc2cc6f92bfa35e0c4aa0830c8c1bc8";
@@ -31,6 +31,10 @@ const SCRIPTS: [&str; 3] = [
 ];
 
 const FILES: [&str; 2] = ["identity.json", "pins.txt"];
+
+/// The recorded usage choices in `entry` text, which `expected` replaces with the entry's current
+/// [`WORDS`].
+const ANNOTATED_WORDS: &str = "{command,identity,reconcile}";
 
 const SIGCHLD_IGNORED: &str =
     "judge-verus: SIGCHLD is ignored, so the child's exit cannot be read\n";
@@ -306,7 +310,15 @@ fn expected(row: &Object) -> Vec<Value> {
                 let value = entry
                     .and_then(|entry| entry.get(key))
                     .unwrap_or_else(|| at(run, key));
-                expected.insert(key, value.clone());
+                let value = match value {
+                    Value::String(text) if entry.is_some() => Value::String(Text::from(
+                        utf8(&Value::String(text.clone()))
+                            .replace(ANNOTATED_WORDS, &format!("{{{}}}", WORDS.join(",")))
+                            .as_str(),
+                    )),
+                    other => other.clone(),
+                };
+                expected.insert(key, value);
             }
             Value::Object(expected)
         })

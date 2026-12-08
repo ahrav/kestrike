@@ -35,6 +35,10 @@ const EDITS: [(&str, &str); 2] = [
 ];
 
 const UNREADABLE: &str = "judge-verus: unreadable {top}/verification/verus/expected.json: ";
+
+/// The words the `entry` members of the recorded rows name in a usage block and a word's refusal, which
+/// `stated` replaces with the entry's current [`WORDS`].
+const ANNOTATED: [&str; 3] = ["command", "identity", "reconcile"];
 const INVENTORY_UNREADABLE: &str =
     "judge-verus: unreadable {top}/verification/verus/inventory.json: ";
 const RECURSION: &[u8] =
@@ -353,12 +357,18 @@ fn entered(row: &Object) -> (Ended, Ended, Scratch) {
 
 fn stated(row: &Object, top: &Path) -> Ended {
     let stated = members(at(row, "entry"));
-    ended(
+    let mut ended = ended(
         at(stated, "exit"),
         at(stated, "stdout"),
         at(stated, "stderr"),
         &shown(top),
-    )
+    );
+    let stderr = String::from_utf8(ended.stderr).expect("a stated stream is UTF-8");
+    ended.stderr = stderr
+        .replace(&usage_choices(&ANNOTATED), &usage_choices(&WORDS))
+        .replace(&refusal_choices(&ANNOTATED), &refusal_choices(&WORDS))
+        .into_bytes();
+    ended
 }
 
 fn traceback(ended: &Ended, last: &[u8]) -> bool {
@@ -471,25 +481,6 @@ fn word_refusal(word: &str) -> String {
     )
 }
 
-/// `deferred_held` holds the script's own result for each word it runs and the entry refuses: a usage
-/// fault that asks for `--evidence` for `judge`.
-fn deferred_held(row: &Object, entry: &Ended, recorded: &Ended, top: &Path) -> bool {
-    let name = utf8(at(row, "name"));
-    let word = name
-        .strip_prefix("arguments-word-")
-        .unwrap_or_else(|| panic!("{name} names no word"));
-    let shown = match word {
-        "judge" => usage_fault(&recorded.stderr)
-            .is_some_and(|(_, reason)| reason == format!("{word} needs --evidence\n").as_bytes()),
-        other => panic!("{other} is no word the script runs and the entry refuses"),
-    };
-    recorded.exit == 2
-        && recorded.stdout.is_empty()
-        && shown
-        && *entry == stated(row, top)
-        && entry.stderr.ends_with(word_refusal(word).as_bytes())
-}
-
 /// `unassigned_held` derives the entry's result from the recorded one: the usage edits for an argument
 /// row, then U+0378 in place of the one `\u0378` escape.
 fn unassigned_held(row: &Object, entry: &Ended, recorded: &Ended, top: &Path) -> bool {
@@ -553,7 +544,7 @@ fn mismatch(row: &Object) -> Option<String> {
                 && traceback(&recorded, RECURSION)
                 && refusal_line(&entry, row, top)
         }
-        Some("s") => deferred_held(row, &entry, &recorded, top),
+        Some("s") => usage_held("u", &entry, &recorded),
         Some("b") => {
             nested_level(name)
                 .is_some_and(|levels| (257..=993).contains(&levels) && spells_nested(row, levels))
@@ -1106,7 +1097,6 @@ fn a_word_outside_the_list_is_refused_with_the_words_the_entry_holds() {
     for (name, word) in [
         ("arguments-unknown-word", "listing"),
         ("arguments-unknown-word-ahead-of-a-fault", "listing"),
-        ("arguments-word-judge", "judge"),
     ] {
         let (entry, _recorded, _scratch) = entered(row(name));
         assert_eq!(entry.exit, 2, "{name}");
