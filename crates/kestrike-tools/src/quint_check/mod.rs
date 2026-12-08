@@ -7,6 +7,7 @@
 mod burst;
 mod case;
 mod dispatch;
+pub mod endbind;
 pub mod forms;
 mod gate;
 mod grace;
@@ -21,6 +22,8 @@ mod session_cases;
 mod settings;
 mod settle;
 pub mod standbys;
+#[cfg_attr(not(test), expect(dead_code))]
+mod suffix;
 pub mod tenure;
 mod traces;
 mod watchdog;

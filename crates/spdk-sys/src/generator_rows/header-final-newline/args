@@ -1,0 +1,11 @@
+macro_closure
+all.h
+kept.h
+^(WANT_SUM)$
+cc
+-E
+-P
+-w
+-x
+c
+-
