@@ -217,8 +217,10 @@ fn document_end(out: &mut dyn Write, err: &mut dyn Write, document: Result<Strin
     }
 }
 
-fn lines(items: impl IntoIterator<Item = String>) -> String {
-    items.into_iter().map(|item| item + "\n").collect()
+fn array(items: impl IntoIterator<Item = Text>) -> String {
+    json::line(&Value::Array(
+        items.into_iter().map(Value::String).collect(),
+    )) + "\n"
 }
 
 fn names(top: &Path, profile: &str) -> Result<String, Error> {
@@ -231,16 +233,16 @@ fn names(top: &Path, profile: &str) -> Result<String, Error> {
         &models,
         &top.join("tla"),
     )?;
-    Ok(lines(selected.into_keys()))
+    Ok(array(selected.into_keys().map(Text::from)))
 }
 
 fn files(top: &Path) -> Result<String, Error> {
     let listed = model_files(top)?;
     let relative = listed.iter().map(|path| {
         let below = path.strip_prefix(top).unwrap_or(path);
-        Text::from_os(below.as_os_str()).to_string()
+        Text::from_os(below.as_os_str())
     });
-    Ok(lines(relative))
+    Ok(array(relative))
 }
 
 fn given(spelled: Option<&OsStr>) -> bool {

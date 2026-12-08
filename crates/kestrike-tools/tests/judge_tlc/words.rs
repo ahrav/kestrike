@@ -317,12 +317,19 @@ fn printed_lines(fixture: &Fixture, words: &[&str]) -> Vec<String> {
     let printed = run(fixture, words);
     assert_eq!((printed.code, printed.err()), (Some(0), String::new()));
     let out = printed.out();
+    assert_eq!(out.matches('\n').count(), 1, "{out:?}");
     assert!(out.ends_with('\n'), "{out:?}");
-    out.lines().map(str::to_owned).collect()
+    match super::fixture::parsed(out.as_bytes()) {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| kestrike_tools::python::str_of(item).to_string())
+            .collect(),
+        other => panic!("{other:?} is a list"),
+    }
 }
 
-/// `profile-cases` prints a profile's case names in name order, one a line: `pr` the `pr` tier's and
-/// `scheduled` both tiers'.
+/// `profile-cases` prints a profile's case names in name order as one JSON array on one line: `pr`
+/// the `pr` tier's and `scheduled` both tiers'.
 #[test]
 fn profile_cases_prints_the_names_of_the_profile_s_tiers() {
     let fixture = Fixture::new();
@@ -338,8 +345,8 @@ fn profile_cases_prints_the_names_of_the_profile_s_tiers() {
     assert_eq!(scheduled, both);
 }
 
-/// `model-files` prints, one a line in name order, each path under `tla/` relative to the top whose
-/// name ends in `.tla` or `.cfg`, plus the runner `tla/check.py`.
+/// `model-files` prints, as one JSON array in name order, each path under `tla/` relative to the top
+/// whose name ends in `.tla` or `.cfg`, plus the runner `tla/check.py`.
 #[test]
 fn model_files_prints_the_committed_model_files_relative_to_the_top() {
     let fixture = Fixture::new();

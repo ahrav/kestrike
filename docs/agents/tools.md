@@ -780,8 +780,9 @@ models are the files of `tla/`, both under the top.
   nothing and exits with the refusal's code.
 - `derive` prints `{"report": ..., "receipt": ...}` on one line with sorted keys, judged away from the
   lane's host, writes no file and exits 0 whatever the report's code. `profile-cases` prints the names
-  of a profile's cases one a line in name order, and `model-files` the paths of `tla/` the receipt
-  binds, one a line relative to the top. The receipt verifier starts these three words.
+  of a profile's cases in name order, and `model-files` the paths of `tla/` the receipt binds, relative
+  to the top, each as one JSON array of strings on one line. The receipt verifier starts these three
+  words through `scan_tool_document` of `scripts/verify-receipts.py`.
 
 A usage fault writes the usage block and a line `judge-tlc: error: <words>` and ends with exit 2. `judge`
 and `pins` end a refused run with the refusal's code, 1, 2 or 3, and one line that opens `judge-tlc: `;
