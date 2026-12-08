@@ -277,6 +277,8 @@ impl ScopeViews {
 /// starting module.
 pub const WITNESS_SCOPES: usize = 1 << 16;
 
+type Read = Result<Rc<ScopeViews>, Fault>;
+
 /// The crate root caches resolved scopes and [`no_scope`] faults by module path. A later lookup
 /// retries the walk after any other fault. The cached results hold while the module files under
 /// the directory stay as they are.
@@ -284,7 +286,7 @@ pub struct LaneRoot<'a> {
     text: &'a str,
     directory: &'a Path,
     source: &'a Path,
-    scopes: RefCell<HashMap<Vec<String>, Result<Rc<ScopeViews>, Fault>>>,
+    scopes: RefCell<HashMap<Vec<String>, Read>>,
 }
 
 impl<'a> LaneRoot<'a> {
