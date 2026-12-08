@@ -21,7 +21,7 @@ mod summaries;
 pub use day::Day;
 pub use fleet_scenarios::judge_fleet_scenarios;
 pub use input::{READ_BYTES, read};
-pub use lane::{members_of, selection_of};
+pub use lane::{members_of, selection_of, unbuilt};
 pub use listing::parse_listing;
 pub use pattern::{
     GrammarRefusal, Group, MAX_COUNT, MAX_COUNT_DIGITS, MAX_NESTING, MAX_STEPS, Match, Pattern,

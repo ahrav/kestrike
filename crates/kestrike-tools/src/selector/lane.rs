@@ -53,6 +53,42 @@ pub fn members_of(row: &Value) -> Result<Vec<Text>, Error> {
     Ok(named)
 }
 
+/// `unbuilt` returns the name prefixes, each module of `witnesses`' `unbuilt` list for `arch` followed by
+/// `::`, of the modules a build for `arch` does not compile; with no `arch`, or no list for it, none.
+///
+/// # Errors
+///
+/// [`Error::Fault`] for `unbuilt` other than an object, or its list for `arch` other than a list of
+/// strings.
+pub fn unbuilt(witnesses: &Value, arch: Option<&str>) -> Result<Vec<Text>, Error> {
+    let Some(arch) = arch else {
+        return Ok(Vec::new());
+    };
+    let modules = match member(witnesses, "unbuilt") {
+        None => return Ok(Vec::new()),
+        Some(Value::Object(by_arch)) => match by_arch.get(arch) {
+            None => return Ok(Vec::new()),
+            Some(Value::Array(modules)) => modules,
+            Some(_) => {
+                return Err(Error::Fault(text!(
+                    "the unbuilt modules of ",
+                    arch,
+                    " are no list"
+                )));
+            }
+        },
+        Some(_) => {
+            return Err(Error::Fault(Text::from(
+                "a target's unbuilt modules are no object",
+            )));
+        }
+    };
+    modules
+        .iter()
+        .map(|module| Ok(text!(string(module, "unbuilt")?, "::")))
+        .collect()
+}
+
 fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     match value {
         Value::Object(object) => object.get(key),
