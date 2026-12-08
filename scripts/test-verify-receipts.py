@@ -2219,8 +2219,7 @@ class VerifyReceipts(unittest.TestCase):
             (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
             (evidence / "exit.txt").write_text("0\n")
         derive = ["derive", f"--evidence={evidence}", f"--revision={REVISION}"]
-        (evidence / "report.json").write_text(json.dumps(verify.scan_tool_document("scan-tag-compare", derive)[1]["report"], indent=2, sort_keys=True) + "\n")
-        (evidence / "receipt.json").write_text(json.dumps(verify.scan_tool_document("scan-tag-compare", derive)[1]["receipt"], indent=2, sort_keys=True) + "\n")
+        for member in ("report", "receipt"): (evidence / f"{member}.json").write_text(json.dumps(verify.scan_tool_document("scan-tag-compare", derive)[1][member], indent=2, sort_keys=True) + "\n")
         return evidence
 
     def test_a_tag_compare_receipt_credits_its_own_architecture_only_with_the_control_flagged(self):
