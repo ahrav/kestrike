@@ -2984,8 +2984,7 @@ class LaneCancellation(unittest.TestCase):
             expected = json.loads((ROOT / "verification/genmc/expected.json").read_text())
         except (OSError, ValueError) as error:
             self.fail(f"the GenMC declaration is unreadable: {error}")
-        rustc = sysroot / "bin/rustc"
-        rustc.parent.mkdir(parents=True)
+        (rustc := sysroot / "bin/rustc").parent.mkdir(parents=True)
         rustc.write_text("#!/usr/bin/env bash\ncat <<'VV'\nrustc {release} ({short} 2026-07-26)\nbinary: rustc\ncommit-hash: {commit}\ncommit-date: 2026-07-26\nhost: x86_64-unknown-linux-gnu\nrelease: {release}\nLLVM version: {llvm}\nVV\n".format(short=expected["rustc"]["commit"][:9], **expected["rustc"]))
         rustc.chmod(0o755)
         (prefix / "identity.json").write_text(json.dumps({
@@ -2996,8 +2995,7 @@ class LaneCancellation(unittest.TestCase):
             "binary": {"path": str(binary), "sha256": digest(binary)}, "genmc_std": {"path": str(std), "tree": tree},
             "libllvm": {"path": str(library), "sha256": digest(library)},
         }))
-        self.env.update(HOME=str(home), GENMC_PROFILE="pr", STUB_LDD_LIBLLVM=str(library),
-                        RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"), CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
+        self.env.update(HOME=str(home), GENMC_PROFILE="pr", STUB_LDD_LIBLLVM=str(library), RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"), CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
         subprocess.run(["bash", "scripts/tool.sh", "judge-genmc", "options"], cwd=ROOT, env=self.env, stdout=subprocess.DEVNULL, check=True)
         self.rustc = rustc
         return expected, binary, digest
