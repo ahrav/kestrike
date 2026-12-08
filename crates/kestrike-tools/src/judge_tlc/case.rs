@@ -136,22 +136,19 @@ fn inputs_object(inputs: &[(String, String)]) -> Value {
     Value::Object(object)
 }
 
-/// `command_tail` is Python's `command[-5:-3]` of a recorded list or text.
-fn command_tail(command: &Value, name: &str) -> Result<Value, Error> {
-    let cut = |length: usize| (length.saturating_sub(5), length.saturating_sub(3));
+/// `final_check` is Python's `command[-5:-3] == ["-lncheck", "final"]` of a recorded list or text,
+/// with an absent command read as the empty list.
+fn final_check(command: Option<&Value>, name: &str) -> Result<bool, Error> {
     match command {
-        Value::Array(items) => {
-            let (from, to) = cut(items.len());
-            Ok(Value::Array(items[from..to.max(from)].to_vec()))
+        None | Some(Value::String(_)) => Ok(false),
+        Some(Value::Array(items)) => {
+            let (from, to) = (items.len().saturating_sub(5), items.len().saturating_sub(3));
+            Ok(
+                matches!(&items[from..to], [Value::String(flag), Value::String(mode)]
+                if *flag == "-lncheck" && *mode == "final"),
+            )
         }
-        Value::String(text) => {
-            let codes: Vec<u32> = text.code_points().collect();
-            let (from, to) = cut(codes.len());
-            let part = Text::from_code_points(codes[from..to.max(from)].iter().copied())
-                .unwrap_or_default();
-            Ok(Value::String(part))
-        }
-        other => Err(Error::Type(format!(
+        Some(other) => Err(Error::Type(format!(
             "{name} records a command that is a {}, which no slice cuts",
             python::type_name(other)
         ))),
@@ -187,13 +184,7 @@ fn case_rules(
             Text::from(case.expected.as_str()).repr()
         )));
     }
-    let command = get(result, "command", "a result")?
-        .cloned()
-        .unwrap_or(Value::Array(Vec::new()));
-    let final_check = python::equal(
-        &command_tail(&command, name)?,
-        &words(&["-lncheck".to_owned(), "final".to_owned()]),
-    );
+    let final_check = final_check(get(result, "command", "a result")?, name)?;
     if case.liveness != final_check {
         let verb = if case.liveness { "lacks" } else { "adds" };
         return Err(tool_failure(format!("{name} {verb} -lncheck final")));
@@ -211,9 +202,12 @@ fn case_rules(
         )));
     }
     retained(evidence, case, inputs)?;
-    let states = states(name, get(result, "states", "a result")?)?;
+    let (states, distinct) = states(name, get(result, "states", "a result")?)?;
     let [sany, tlc] = case_logs(evidence, name, result)?;
-    log_rules(registry, case, &states, &sany, &tlc, basis, pinned).map(|distinct| {
+    log_rules(
+        registry, case, &states, distinct, &sany, &tlc, basis, pinned,
+    )
+    .map(|distinct| {
         let mut bounds = Object::new();
         bounds.insert("distinct", Value::Integer(distinct));
         bounds.insert("seconds", seconds(name, result)?);
@@ -248,7 +242,8 @@ fn retained(evidence: &Path, case: &Case, inputs: &[(String, String)]) -> Result
     Ok(())
 }
 
-fn states(name: &str, states: Option<&Value>) -> Result<[Text; 2], Error> {
+/// `states` returns the result's two recorded counts with the second one's integer.
+fn states(name: &str, states: Option<&Value>) -> Result<([Text; 2], Integer), Error> {
     let decimal = |count: &Value| match count {
         Value::String(text) => text
             .to_str()
@@ -272,12 +267,13 @@ fn states(name: &str, states: Option<&Value>) -> Result<[Text; 2], Error> {
         }
     };
     let zero = Integer::from(0u64);
-    match held {
-        Some(counts) if python::decimal(&counts[1].to_string()).map_err(Error::Value)? != zero => {
-            Ok(counts)
+    if let Some(counts) = held {
+        let distinct = python::decimal(&counts[1].to_string()).map_err(Error::Value)?;
+        if distinct != zero {
+            return Ok((counts, distinct));
         }
-        _ => Err(mismatch(format!("{name} records no explored state"))),
     }
+    Err(mismatch(format!("{name} records no explored state")))
 }
 
 /// `case_logs` returns the texts of the case's `sany.log`, decoded with replacement, and `tlc.log`,
@@ -329,10 +325,12 @@ fn listed(items: &[String]) -> String {
     python::repr(&words(items))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn log_rules(
     registry: &Value,
     case: &Case,
     states: &[Text; 2],
+    distinct: Integer,
     sany: &str,
     tlc: &str,
     basis: Option<&Basis>,
@@ -373,10 +371,6 @@ fn log_rules(
             python::repr(&recorded)
         )));
     }
-    let distinct = match &counts {
-        Some([_, distinct]) => python::decimal(distinct).map_err(Error::Value)?,
-        None => Integer::from(0u64),
-    };
     if pinned && completes {
         let pins = index(
             index(registry, "cases", "the registry")?,
@@ -428,3 +422,7 @@ fn seconds(name: &str, result: &Value) -> Result<Value, Error> {
         python::repr(&value)
     )))
 }
+
+#[cfg(test)]
+#[path = "case_tests.rs"]
+mod tests;
