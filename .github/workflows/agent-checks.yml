@@ -1067,7 +1067,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 445
+    timeout-minutes: 475
     strategy:
       fail-fast: false
       matrix:
@@ -1093,7 +1093,7 @@ jobs:
         env:
           QUINT_SHARD: ${{ matrix.shard }}
         run: >-
-          exec timeout --kill-after=60s 420m
+          exec timeout --kill-after=60s 450m
           bash scripts/rust-lane.sh quint "$QUINT_SHARD"
       - name: Raw shard evidence
         if: always() && steps.prepare.outputs.path != ''

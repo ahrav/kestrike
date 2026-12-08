@@ -515,7 +515,7 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         deadlines = re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
-        self.assertEqual(deadlines, [str(judge.SHARD_DEADLINE_MINUTES)])
+        self.assertEqual(deadlines, ["30", str(judge.SHARD_DEADLINE_MINUTES)])
 
     def test_a_process_that_leaves_between_two_reads_of_it_is_not_listed(self):
         """`tracked` reads three files of a process under /proc, and a process can leave between two of the reads, as
@@ -4447,18 +4447,18 @@ class LaneCancellation(unittest.TestCase):
 
     LOCK_REASON = "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 
-    def checker_lane(self, lane, python, herd7=None, **env):
+    def checker_lane(self, lane, python, stubs=(), **env):
         """Runs `lane` from a fresh directory that holds a regular Cargo.lock and links to the checkout's
         `scripts`, `verification` and `quint`, under a stand-in `python3` whose case arms come first in `python` and
-        which hands every other call to this interpreter, and a stand-in `herd7` of body `herd7` where one is given.
+        which hands every other call to this interpreter, and a `/bin/bash` script of each body of `stubs` by name.
         LOCK_FILE names the directory's Cargo.lock for the stand-ins."""
         stub = self.dir / "lock-bin"
         stub.mkdir()
         (stub / "python3").write_text(f'#!/usr/bin/env bash\ncase "$1 $2" in\n{python}esac\nexec {sys.executable} "$@"\n')
         (stub / "python3").chmod(0o755)
-        if herd7 is not None:
-            (stub / "herd7").write_text(f"#!/usr/bin/env bash\n{herd7}")
-            (stub / "herd7").chmod(0o755)
+        for name, body in dict(stubs).items():
+            (stub / name).write_text(f"#!/bin/bash\n{body}")
+            (stub / name).chmod(0o755)
         root = self.dir / "root"
         root.mkdir(mode=0o700)
         for name in ("scripts", "verification", "quint"):
@@ -4478,7 +4478,7 @@ class LaneCancellation(unittest.TestCase):
         python = ('  *"judge-rc11.py identity" | *"judge-rc11.py options") exit 0 ;;\n'
                   '  *"judge-rc11.py judge") printf "{}\\n" > "$STUB_EVIDENCE/receipt.json"\n'
                   '    printf \'{"reason": "stub"}\\n\' > "$STUB_EVIDENCE/report.json"; exit 0 ;;\n')
-        step, root = self.checker_lane(["rc11"], python, herd7)
+        step, root = self.checker_lane(["rc11"], python, {"herd7": herd7})
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in herd7 wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
         self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
@@ -4501,7 +4501,7 @@ class LaneCancellation(unittest.TestCase):
                   '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
                   '  "quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
-        step, root = self.checker_lane(["quint", "1"], python, HOME=str(home))
+        step, root = self.checker_lane(["quint", "1"], python, {"bash": '[ "$1" != scripts/tool.sh ] || exit 0\nexec /bin/bash "$@"\n'}, HOME=str(home))
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
         self.assertEqual((self.dir / "evidence" / "failure.txt").read_text(), f"{self.LOCK_REASON}\n")
@@ -4575,12 +4575,12 @@ class LaneCancellation(unittest.TestCase):
         fetch = [int(m) for m in re.findall(r"step fetch deadline (\d+)m ", install)]
         npm = [int(m) for m in re.findall(r"step npm deadline (\d+)m ", install)]
         run = [int(m) for m in re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])]
-        self.assertEqual((len(archives), len(fetch), len(npm), len(run)), (4, 1, 1, 1), (archives, fetch, npm, run))
+        self.assertEqual((len(archives), len(fetch), len(npm), len(run)), (4, 1, 1, 2), (archives, fetch, npm, run))
         nested = [*fetch * len(archives), *npm, *run]
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())[RUNNERS["quint"]])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
         check = load("judge_quint", ROOT / "scripts/judge-quint.py").runner()
-        self.assertGreater(run[0] * 60, max(case.deadline or check.CASE_SECONDS for case in check.cases()))
+        self.assertGreater(run[-1] * 60, max(case.deadline or check.CASE_SECONDS for case in check.cases()))
 
     def test_a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides(self):
         self.kani_toolchain()
