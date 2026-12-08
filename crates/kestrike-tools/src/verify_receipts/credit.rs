@@ -19,20 +19,17 @@ use super::envelope::{
 };
 use super::evidence::read_once;
 use super::fault::Fault;
+use super::peak::peak_gap;
 use super::shared::{READ_LIMIT, spelled};
 use super::values::{items, key, member, members, said};
-use super::workspace::{bound_bytes, contract_passed, raw_gaps};
+use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
-use crate::peak_rss::verdict;
 use crate::qualified_envelope::Domain;
 use crate::text::text;
 use crate::{python, tla_check};
 
 /// The evidence a Quint receipt binds where it binds the shard record of a join.
 const QUINT_JOIN: [&str; 3] = ["report.json", "pins.txt", "quint-shards.json"];
-
-/// The workspace lane's record of each test process's peak resident memory.
-const PEAK_RECORD: &str = "peak-rss.txt";
 
 /// `CheckerAnswers` supplies a checker judge's answers to [`credit`]. Each method returns a
 /// [`Fault`] where the judge refuses or a source it needs cannot be read, and `credit` returns
@@ -211,37 +208,6 @@ pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
         }
     }
     Ok(lines)
-}
-
-/// `peak_gap` returns `None` where the bytes of `peak-rss.txt` that `inputs` bind hold, for each
-/// pattern of `processes`, a process at or below `bound` MiB by [`verdict`], the check the
-/// lane's own step runs on the record. It returns the sentence `the library's test process has
-/// no peak within its bound of <bound> MiB in the peak-rss.txt the receipt binds` where
-/// [`bound_bytes`] yields no bytes, and that sentence with `: ` and the verdict's line for the
-/// first pattern, in the order of `processes`, whose verdict code is nonzero.
-///
-/// # Errors
-///
-/// `peak_gap` returns the fault of [`bound_bytes`].
-pub fn peak_gap(
-    evidence: &Path,
-    inputs: &Value,
-    processes: &[&OsStr],
-    bound: &Integer,
-) -> Result<Option<Text>, Fault> {
-    let gap = text!(
-        "the library's test process has no peak within its bound of ",
-        *bound,
-        " MiB in the peak-rss.txt the receipt binds"
-    );
-    let Some(record) = bound_bytes(evidence, inputs, PEAK_RECORD)? else {
-        return Ok(Some(gap));
-    };
-    let refused = processes.iter().find_map(|process| {
-        let (code, line) = verdict(&record, OsStr::new(PEAK_RECORD), process, bound, None);
-        (code != 0).then_some(line)
-    });
-    Ok(refused.map(|line| text!(gap, ": ", line)))
 }
 
 /// `bound` holds where `path` names a regular file, with no link at its last name, whose bytes

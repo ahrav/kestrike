@@ -76,7 +76,7 @@ pub use aggregate::{AGGREGATE, Children, Entry, Held, Report, Verdict, aggregate
 pub use barrier::{Callers, barrier_judgment, barrier_receipt, callers_gaps};
 #[cfg(target_os = "linux")]
 pub use checker::{
-    CHECKERS, Checker, Derived, Judges, PROFILED, Run, TAG_COMPARE, checker_declaration,
+    CHECKERS, Checker, CheckerJudges, Derived, PROFILED, Run, TAG_COMPARE, checker_declaration,
     checker_inputs, derive_checker_receipt, kani_declaration,
 };
 pub use completion::Completion;
@@ -153,10 +153,14 @@ mod checker_tests;
 mod contract_tests;
 #[cfg(test)]
 mod controls_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod credit_tests;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
 mod entry_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod envelope_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
