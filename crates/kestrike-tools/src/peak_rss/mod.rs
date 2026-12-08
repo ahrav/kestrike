@@ -1,4 +1,5 @@
-//! `run` requires an empty or unset `PEAK_RSS_HOLD` and appends to `PEAK_RSS_RECORD`.
+//! `run` appends to `PEAK_RSS_RECORD`, and starts the child in the hold of the directory that a
+//! nonempty `PEAK_RSS_HOLD` names; `holds` probes that hold.
 //! The terminal wait reports peak KiB, which can come from a descendant the child waited for.
 //! Starting the child requires Linux 5.11 for `CLOSE_RANGE_CLOEXEC`. On a 32-bit ABI whose
 //! `wait4` leaves usage unwritten, every terminal wait fails with `missing peak resident memory`.
@@ -7,6 +8,7 @@
 
 mod check;
 mod entry;
+mod hold;
 mod pattern;
 mod run;
 #[cfg(test)]
@@ -15,3 +17,4 @@ mod tests;
 
 pub use check::verdict;
 pub use entry::entry;
+pub use hold::{Step, Tried, probe, try_create};

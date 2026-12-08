@@ -1,0 +1,20 @@
+//! An atomic census maps declarations to the files their visibility reaches.
+//! The caller trusts both its source tree and the census that names files. Absolute names, links and
+//! parent components can select sources outside the checkout.
+
+mod files;
+mod pattern;
+mod spans;
+mod store;
+mod words;
+
+#[cfg(test)]
+mod recorded_tests;
+#[cfg(test)]
+mod store_tests;
+#[cfg(test)]
+pub(crate) mod test_support;
+
+pub use spans::{Span, enclosing_fns, innermost};
+pub use store::{End, Source, Store, View, flat};
+pub use words::Fields;
