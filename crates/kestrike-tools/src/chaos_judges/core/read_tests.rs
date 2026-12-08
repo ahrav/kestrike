@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::fd::AsFd as _;
+use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
@@ -145,7 +145,9 @@ fn read_regular_returns_at_a_fifo_without_a_writer_and_refuses_it_and_a_director
 #[test]
 fn read_regular_refuses_a_socket_at_its_open() {
     let scratch = Scratch::new("chaos-judges-read");
-    let _listener = UnixListener::bind(scratch.0.join("socket")).expect("a socket");
+    let opened = File::open(&scratch.0).expect("the scratch directory opens");
+    let short = format!("/proc/self/fd/{}/socket", opened.as_raw_fd());
+    let _listener = UnixListener::bind(short).expect("a socket");
     for (_, read) in both(&scratch.0, OsStr::new("socket"), 16) {
         let refused = read.expect_err("a socket");
         let ReadError::System(error) = &refused else {

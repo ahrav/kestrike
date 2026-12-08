@@ -281,7 +281,8 @@ pub fn without_wall_clock(value: &Value) -> Value {
 /// `warn` writes `text` and a line feed to standard error in one `write(2)`, a lone surrogate as
 /// `\udXXX`. A failed or short write loses the rest of the line, and the caller goes on. A write past
 /// the soft file size limit raises `SIGXFSZ`, so a caller that goes on there first catches the signal
-/// with [`crate::stream::catch_file_size_signal`].
+/// with [`crate::stream::catch_file_size_signal`], ignores it, or blocks it with
+/// [`crate::stream::block_file_size_signal`].
 pub fn warn(text: &Text) {
     let line = format!("{text}\n");
     let _lost = Unbuffered(std::io::stderr().as_fd()).write(line.as_bytes());

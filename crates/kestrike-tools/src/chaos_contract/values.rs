@@ -252,7 +252,12 @@ impl Rows {
     }
 }
 
-/// `rows_by_id` indexes the objects of the array `section` by their string `id` member.
+/// `rows_by_id` indexes the objects of the array `section` by their string `id` member. The copy of a
+/// row recurses to the nesting depth of that row; [`parse`] limits the values it returns to [`NESTING`]
+/// levels.
+///
+/// [`parse`]: crate::chaos_judges::core::parse
+/// [`NESTING`]: crate::chaos_judges::core::NESTING
 pub fn rows_by_id(section: &Value) -> Rows {
     let mut rows = Rows::default();
     for row in as_list(section) {
