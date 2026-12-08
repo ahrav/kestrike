@@ -285,7 +285,7 @@ pub fn write_flagged(
 
 /// `options` returns the parsed options on success. For a help request or an argument error, `options`
 /// writes the corresponding message and returns the exit code.
-fn options<T>(model: &Model, parsed: crate::args::Parsed<T>) -> Result<T, u8> {
+pub(super) fn options<T>(model: &Model, parsed: crate::args::Parsed<T>) -> Result<T, u8> {
     match parsed {
         Parsed::Run(options) => Ok(options),
         Parsed::Help(text) => Err(

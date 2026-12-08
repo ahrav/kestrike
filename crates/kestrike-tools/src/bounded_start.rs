@@ -308,7 +308,7 @@ fn spawned(
 /// `closed_above_2` marks every descriptor above 2 of the child close-on-exec, so the program
 /// starts with descriptors 0, 1 and 2 alone. The standard library's pipe that carries an `execve`
 /// error to the parent is close-on-exec already and stays open until the `execve`.
-fn closed_above_2(command: &mut Command) {
+pub(crate) fn closed_above_2(command: &mut Command) {
     const ZERO: libc::c_long = 0;
     let first: libc::c_long = 3;
     let last = libc::c_long::from(libc::c_int::MAX);

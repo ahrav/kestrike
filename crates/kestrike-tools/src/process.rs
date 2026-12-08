@@ -502,7 +502,7 @@ const OVERLONG: &str =
 /// caller builds the list ahead of its start, so the refusal comes back with no child started.
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`].
-fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
+pub(crate) fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
     let name = program.as_bytes();
     if name.is_empty() || name.contains(&b'/') {
         return Ok(vec![c_text(name)?]);

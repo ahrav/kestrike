@@ -151,7 +151,8 @@ pub(super) fn parse_pooled(
         "usage: {tool} [-h] --quint QUINT --output OUTPUT [--jobs JOBS] [--timeout TIMEOUT]"
     );
     let help = format!(
-        "{usage}\n\n{about}\n\noptional arguments:\n  -h, --help       show this help message and exit\n  --quint QUINT\n  --output OUTPUT\n  --jobs JOBS\n  --timeout TIMEOUT\n"
+        "{usage}\n\n{about}\n\noptional arguments:\n  -h, --help       show this help message and exit\n  --quint QUINT\n  --output OUTPUT\n  --jobs JOBS      simultaneous Quint runs\n  --timeout TIMEOUT\n                   seconds per run (default {}); 0 leaves the deadline to the caller\n",
+        limit.as_secs()
     );
     let reader = Reader::new(tool, &usage, &help, Prefixes::Select, &POOLED);
     let values = match reader.parse(args) {

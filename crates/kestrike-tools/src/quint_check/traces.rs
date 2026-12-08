@@ -28,7 +28,7 @@ mod tests;
 const ENDING: &str = ".itf.json";
 
 /// The largest trace or model [`read`] takes, in bytes.
-const LIMIT: u64 = 64 << 20;
+pub(crate) const LIMIT: u64 = 64 << 20;
 
 /// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.
 #[derive(Clone, Debug, PartialEq)]

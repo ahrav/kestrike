@@ -475,7 +475,10 @@ set -eu
 name=${PWD##*/}
 case "$name" in
   run_capRefusesSecond|run_racingReservations) ;;
-  *) exit 7 ;;
+  *)
+    test -f ../run_capRefusesSecond/run_capRefusesSecond.itf.json.new || exit 8
+    test -f ../run_racingReservations/run_racingReservations.itf.json.new || exit 8
+    exit 7 ;;
 esac
 while [ "$1" != --max-steps ]; do shift; done
 row="{\"name\":\"$name\"}"
@@ -501,11 +504,12 @@ row="{\"name\":\"$name\"}"
     assert_eq!(listed, [old.file_name().unwrap()]);
     assert_eq!(fs::read(old).unwrap(), b"earlier trace");
     for trace in ["run_capRefusesSecond", "run_racingReservations"] {
+        assert!(output.join(trace).join("quint.itf.json").is_file());
         assert!(
-            output
+            !output
                 .join(trace)
                 .join(format!("{trace}.itf.json.new"))
-                .is_file()
+                .exists()
         );
     }
 }
