@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::fis_support::absent;
+use crate::fis_support::entry_rejections::root;
 use crate::pre_push_checks::push::{Run, directory, top, which};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
@@ -326,6 +327,9 @@ fn every_exit_behind_the_refusals_leaves_no_record_of_an_earlier_run() {
 
 #[test]
 fn a_directory_the_lane_cannot_remove_keeps_no_record_beside_it() {
+    if root() {
+        return;
+    }
     let lane = Lane::new();
     let root = rooted(&lane, false);
     let evidence = lane.path("evidence");
