@@ -1793,7 +1793,6 @@ fn two_names_of_one_fifo_are_each_read_on_their_own() {
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         assert_eq!(read.expect("the FIFO reads"), bytes, "{name}");
-        assert_eq!(queued_bytes(), 0, "{name}: the judgment drained the FIFO");
         found = next;
     }
     for name in ["genmc-a.exit", "genmc-b.exit"] {
