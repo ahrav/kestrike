@@ -7,13 +7,12 @@ use crate::quint_check::recorded_tests::{blobs, rows};
 const RECORDED: &str = include_str!("tables_recorded.json");
 
 fn member(name: &str) -> Vec<Value> {
-    let blob = super::fixtures_tests::recorded_runner_blob();
     let family = [(
         "quint/standbys_check.py".to_owned(),
         super::recorded_family_blob(),
     )];
     assert_eq!(blobs(RECORDED).unwrap(), family);
-    rows(RECORDED, &blob, name).unwrap()
+    rows(RECORDED, name).unwrap()
 }
 
 fn texts_value<T: AsRef<str>>(items: &[T]) -> Value {

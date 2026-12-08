@@ -11,8 +11,7 @@ use crate::quint_check::{Case, Depth, Mutant, Projection, Settings, projection_c
 const RECORDED: &str = include_str!("roots_recorded.json");
 
 fn member(name: &str) -> Vec<Value> {
-    let blob = super::fixtures_tests::recorded_runner_blob();
-    rows(RECORDED, &blob, name).unwrap()
+    rows(RECORDED, name).unwrap()
 }
 
 static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {
