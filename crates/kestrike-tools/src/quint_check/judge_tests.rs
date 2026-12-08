@@ -677,5 +677,9 @@ fn a_status_nested_past_the_reader_depth_is_a_mismatch() {
             class(&refused.unwrap_err()),
             ("mismatch", sentence.as_str())
         );
+        let mut status = status;
+        while let Value::Array(mut items) = status {
+            status = items.pop().unwrap_or(Value::Null);
+        }
     }
 }
