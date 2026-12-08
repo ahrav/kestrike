@@ -370,8 +370,8 @@ pub static PAUSED_ABSENT_REGISTERED: LazyLock<Vec<String>> = LazyLock::new(|| [
     RECLAIM_ROOTS_PAUSED.as_slice(), &r_end(2), &["reportPoll", "takeoverReport1(2)"].map(String::from),
 ].concat());
 
-/// The model's initial state holds the attach entry of `h3`, so the loop's hops record an attach entry from `h4`
-/// onward. The last hop always records an attach entry before it names its host, `h3` at depth 2 included.
+/// The model's initial state holds the attach entry of `h3`, so the loop's hops write attach actions from `h4`
+/// onward.
 pub fn chain(depth: u32) -> Vec<String> {
     let mut recipe = [r_cas("h2", 2), vec!["takeoverCrash(2)".into()], r_end(1)].concat();
     for k in 3..=depth {
