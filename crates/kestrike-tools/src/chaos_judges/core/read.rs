@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::chaos_replay::opened_at;
+use crate::fixtures::close;
 use crate::json::Text;
 use crate::text::text;
 
@@ -51,7 +52,8 @@ impl std::error::Error for ReadError {}
 ///
 /// [`ReadError::Irregular`] for an opened entry that is no regular file, [`ReadError::Large`] for more
 /// bytes than `bound`, and [`ReadError::System`] for a failed open, status call or read. An open that
-/// fails with `EINTR` triggers another open attempt.
+/// fails with `EINTR` triggers another open attempt. A failed close of the opened descriptor is a
+/// [`ReadError::System`] that takes the place of the status call's, the kind's or the read's error.
 pub fn read_regular(
     directory: Option<BorrowedFd<'_>>,
     path: &Path,
@@ -67,13 +69,19 @@ pub fn read_regular(
     };
     let file = opened.map_err(ReadError::System)?;
     let named = || Text::from_os(path.as_os_str());
-    if !file.metadata().map_err(ReadError::System)?.is_file() {
-        return Err(ReadError::Irregular(named()));
-    }
-    let mut data = Vec::new();
-    file.take(bound.saturating_add(1))
-        .read_to_end(&mut data)
-        .map_err(ReadError::System)?;
+    let read = (|| {
+        if !file.metadata().map_err(ReadError::System)?.is_file() {
+            return Err(ReadError::Irregular(named()));
+        }
+        let mut data = Vec::new();
+        (&file)
+            .take(bound.saturating_add(1))
+            .read_to_end(&mut data)
+            .map_err(ReadError::System)?;
+        Ok(data)
+    })();
+    close(file).map_err(ReadError::System)?;
+    let data = read?;
     if u64::try_from(data.len()).map_or(true, |read| read > bound) {
         return Err(ReadError::Large(named(), bound));
     }
