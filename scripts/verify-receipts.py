@@ -266,11 +266,11 @@ their digests, and the receipt adds the harness's `guest.json` record.
 Credit needs a readable envelope whose domain is the job, whose run and
 attempt are present and equal the receipt's when the receipt names them,
 whose fields are filled with each admissible value and record subfield,
-whose measurement and deadlines pass the rules `scripts/qualified-envelope.py`
-writes them under (a record of the job's domain with every figure a
-positive number below that script's `FIGURE_BOUND` and the peak within its
+whose measurement and deadlines pass the rules of the `qualified-envelope`
+tool (a record of the job's domain with every figure a
+positive number below `FIGURE_BOUND` and the peak within its
 memory, and each deadline a positive whole number of minutes at least the
-lane's own factor times the measured seconds), and, for asan, whose
+lane's factor times the measured seconds plus, for the qemu run alone, each namespace member's deadline and drain), and, for asan, whose
 selection report attributes at least one executed test to each module the
 inventory's `asan` entry requires. A qemu
 receipt further needs a measurement taken on the envelope's host machine that
@@ -395,6 +395,7 @@ import argparse
 import collections
 import hashlib
 import importlib.util
+import io
 import itertools
 import json
 import math
@@ -429,7 +430,6 @@ REFUSALS = {
     "missing-result", "wrong-violation", "missing-provenance", "uncovered-lane", "incomplete", "unsupported-event", "lane-result", "unqualified", TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, "tool-failure", "correspondence-drift", "census", "intake", "control-ratchet", "contract-change",
 }
 ADMITTED, REFUSED, CRASHED = 0, 1, 2
-# The guest lane's run record, written by scripts/guest-binder.py.
 GUEST_RECORD = "guest.json"
 # The output of the workspace lane's run, outside the hold, of the one case that mounts, as rust-lane.sh's
 # `unheld_case` writes it in every run of the lane.
@@ -526,7 +526,7 @@ ENVELOPE = {
 # The run records a domain's receipt carries beside its envelope: the receipt field and the evidence file.
 DOMAIN_RECORDS = {"qemu": ("guest", GUEST_RECORD)}
 # The reports a guest run's qualified pass holds in order, and the harness's name for that outcome, as
-# scripts/guest-binder.py writes them.
+# `guest-binder` writes them.
 GUEST_REPORTS = ("default refused", "substituted file refused", "other block node refused", "holder refused", "claimed", "bound", "released")
 GUEST_PASS = "qualified pass"
 ASSUMPTIONS = {
@@ -3241,6 +3241,8 @@ def build_receipt(select, job, module, evidence, revision):
         **({"controls": control_runs(evidence)} if job == "miri" else {}),
         "job": job, "module": module, "lane": lane, "revision": revision,
         "inputs": inputs,
+        # Stored qemu receipts name scripts/guest-binder.py, and aggregation and a saved receipt's import compare
+        # every field, `tool.name` included.
         "tool": {"name": "cargo fuzz" if job in FUZZ else {"miri": "cargo miri test", "sweep": "cargo miri test", "asan": "cargo test -Zbuild-std -Zsanitizer=address", "qemu": "scripts/guest-binder.py"}.get(job, "cargo test"), "provenance": pins},
         "assumptions": assumptions,
         "bounds": {"targets": basis.get("targets", {}), "exit": exit_code},
@@ -3370,32 +3372,130 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     return records, refusals
 
 
+PREFIX = "guest-binder: "
+GUEST_EXIT_CODE = re.compile(r"-?[0-9]{1,3}")
+CONSOLE_BYTES = 64 << 20
+LINE_CHARS = 64 << 10
+REPORT_BOUND = 256
+NAMESPACE_CASES = json.loads((Path(__file__).resolve().with_name("test-inventory.json")).read_text())["qemu"]["namespace_cases"]
+NAMESPACE_REPORTS = [f"namespace {case['id']} passed" for case in NAMESPACE_CASES]
+PASSING = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;"
+
+
+def namespace_gaps(reports):
+    """Require the tools and every exact namespace result once after binder release."""
+    members = [report for report in reports if report.startswith("namespace ")]
+    expected = ["namespace tools ready", *NAMESPACE_REPORTS]
+    if collections.Counter(members) != collections.Counter(expected):
+        return [f"namespace witnesses differ: expected {expected}, got {members}"]
+    if "released" not in reports or reports.index("released") > min(reports.index(report) for report in expected):
+        return ["namespace witnesses must follow binder release"]
+    return []
+
+
+def kind(report, ready):
+    """Classify `report`, a console line's text after `PREFIX`: `"ready"` for the handshake, which is the first
+    `ready` report alone (`ready` tells whether one came before), `"exit"` for the guest's exit report, and
+    `"report"` for every other, which counts toward `REPORT_BOUND`; the record keeps the first `REPORT_BOUND`
+    of them."""
+    word = report.split()[:1]
+    if word == ["ready"] and not ready:
+        return "ready"
+    return "exit" if word == ["exit"] else "report"
+
+
+def console_lines(text):
+    """The console lines the tool `guest-binder`'s reader reads from logged console `text`: the pieces `readline(LINE_CHARS)` returns,
+    each ending at a newline or after `LINE_CHARS` characters, without its newline."""
+    stream = io.StringIO(text, newline="\n")
+    return [piece.removesuffix("\n") for piece in iter(lambda: stream.readline(LINE_CHARS), "")]
+
+
+def console_entries(lines):
+    """Each report console `lines` hold with its `kind`, in order, as the tool `guest-binder`'s reader classifies them."""
+    ready = False
+    for line in lines:
+        if PREFIX in line:
+            report = line.split(PREFIX, 1)[1]
+            found = kind(report, ready)
+            ready = ready or found == "ready"
+            yield found, report
+
+
+def exit_code(report):
+    """The code an `exit` report states, or "" when it holds other than one word after `exit`."""
+    words = report.split()
+    return words[1] if len(words) == 2 else ""
+
+
+def summary_line(line):
+    """Whether the tool `guest-binder`'s reader keeps console `line` in the run's summary."""
+    return line.startswith("test result: ") or line == "running 1 test"
+
+
+def passing_summary(summary):
+    """Whether `summary`, the kept summary lines, is one passing test."""
+    return len(summary) == 2 and summary[0] == "running 1 test" and summary[1].startswith(PASSING)
+
+
+def console_reports(lines):
+    """The reports console `lines` hold that count toward `REPORT_BOUND`, in order: every report but the
+    handshake and the exit reports. A record keeps the first `REPORT_BOUND` of them, and
+    `verify-receipts.py credit` compares the two on the lane's copy of the logged console."""
+    return [report for found, report in console_entries(lines) if found == "report"]
+
+
+def console_ready(lines):
+    """The facts of the console's handshake, the first `ready` report, as the tool `guest-binder`'s reader records them, or None."""
+    return next((report[len("ready"):].strip() for found, report in console_entries(lines) if found == "ready"), None)
+
+
+def console_exit(lines):
+    """The guest's exit code as console `lines` report it, by the rule the tool `guest-binder`'s reader records it: the code of the one
+    `exit` report when it is well formed, or None when the console holds none, several or a malformed one.
+    `verify-receipts.py credit` reads the guest's exit from the lane's copy of the logged console with it."""
+    codes = [exit_code(report) for found, report in console_entries(lines) if found == "exit"]
+    return int(codes[0]) if len(codes) == 1 and GUEST_EXIT_CODE.fullmatch(codes[0]) else None
+
+
+def console_summary(lines):
+    """The libtest lines console `lines` hold that the tool `guest-binder`'s reader keeps as the run's summary: the first four that
+    `summary_line` admits."""
+    return [line for line in lines if summary_line(line)][:4]
+
+
+def overflowed(lines):
+    """Whether console `lines` hold more reports than `REPORT_BOUND`, the count a record keeps.
+    `verify-receipts.py credit` calls this on the lane's copy of the logged console, so the overflow it
+    refuses is the console's own."""
+    return len(console_reports(lines)) > REPORT_BOUND
+
+
 def console_gaps(receipt, evidence):
-    """Why the QEMU lane's bound console, run.txt after its Cargo header line, framed by guest-binder.py's
-    `console_lines` as the live harness reads it, does not support the guest record: namespace witnesses out of
+    """Why the QEMU lane's bound console, run.txt after its Cargo header line, framed by `console_lines` as the tool
+    `guest-binder` reads it, does not support the guest record: namespace witnesses out of
     order, more reports than the record keeps, a log at its byte bound, reports other than the record's, a handshake
     missing or other than the record's ready facts, other than one exit 0 report or a guest_exit other than the
     integer 0, or a summary other than one passing test. A missing console is an empty one."""
-    harness = load_script("guest_binder", ROOT / "scripts/guest-binder.py")
     console = Path(evidence) / "run.txt"
     log = (console.read_text() if console.exists() else "").partition("\n")[2]
-    lines = harness.console_lines(log)
+    lines = console_lines(log)
     guest = dict_of(receipt.get("guest"))
-    gaps = harness.namespace_gaps([report for _, report in harness.console_entries(lines)])
-    if harness.overflowed(lines):
-        gaps.append(f"the report count exceeded its bound of {harness.REPORT_BOUND}")
-    if len(log) >= harness.CONSOLE_BYTES:
-        gaps.append(f"the log reached its bound of {harness.CONSOLE_BYTES} characters")
-    if harness.console_reports(lines)[:harness.REPORT_BOUND] != (guest.get("reports") or []):
+    gaps = namespace_gaps([report for _, report in console_entries(lines)])
+    if overflowed(lines):
+        gaps.append(f"the report count exceeded its bound of {REPORT_BOUND}")
+    if len(log) >= CONSOLE_BYTES:
+        gaps.append(f"the log reached its bound of {CONSOLE_BYTES} characters")
+    if console_reports(lines)[:REPORT_BOUND] != (guest.get("reports") or []):
         gaps.append("the console's reports differ from the guest record")
-    if (ready := harness.console_ready(lines)) is None or ready != guest.get("ready"):
+    if (ready := console_ready(lines)) is None or ready != guest.get("ready"):
         gaps.append(f"the console's handshake {ready!r} differs from the guest record's ready facts")
-    exited = harness.console_exit(lines)
+    exited = console_exit(lines)
     if exited != 0:
         gaps.append(f"the guest reports exit {exited!r}, not one exit 0")
     elif type(guest.get("guest_exit")) is not int or guest["guest_exit"] != exited:
         gaps.append("the guest record's exit differs from the console's")
-    if not harness.passing_summary(ran := harness.console_summary(lines)):
+    if not passing_summary(ran := console_summary(lines)):
         gaps.append(f"the guest's test summary {ran} is not one passing test")
     return gaps
 
@@ -3478,10 +3578,129 @@ def qualification_gaps(job, receipt, inventory):
     return refusals
 
 
-@cache
-def envelope_rules():
-    """The measurement and deadline rules `scripts/qualified-envelope.py` writes an envelope under."""
-    return load_script("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
+# Deadline factors scale measured seconds.
+FACTORS = {"build": 4, "handshake": 4, "run": 10}
+# Deadline order determines gap order.
+DEADLINES = {"asan": ("build", "run"), "qemu": ("handshake", "run")}
+ACCELERATORS = ("kvm", "tcg")
+GUEST_RESOURCES = ("cpus", "memory_mib", "backing_mib")
+# Below this bound, scaling a measured figure by its deadline factor gives a finite float.
+FIGURE_BOUND = 1 << 53
+
+
+def figures(domain):
+    """The measured figures `domain`'s deadlines and memory bounds read: each lane builds before it runs."""
+    return (*(f"{name}_seconds" for name in DEADLINES[domain]), "build_peak_rss_mib", "peak_rss_mib", "cpus", "memory_mib")
+
+
+def positive_figure(value, kinds=(int, float)):
+    return not isinstance(value, bool) and isinstance(value, kinds) and value > 0
+
+
+def measurement_gaps(measured, domain):
+    """Return why `measured` is no basis for `domain`'s deadlines: not a record, a missing field, another
+    domain, a figure that is not a positive number below `FIGURE_BOUND`, a build or run peak over the measured
+    memory, or, for the guest lane, a host that is not a record of a machine, a nonempty list of runner
+    registrations and an accelerator, or a guest record without positive integer cpus, memory_mib and
+    backing_mib. The writer refuses the first gap and `scripts/verify-receipts.py` refuses every gap of the
+    envelope it credits."""
+    if not isinstance(measured, dict):
+        return ["the measurement is not a record"]
+    missing = [key for key in ("domain", *figures(domain), "host", "date") if key not in measured]
+    if missing:
+        return [f"the measurement lacks {missing}"]
+    gaps = []
+    if measured["domain"] != domain:
+        gaps.append(f"the measurement is of domain {measured['domain']!r}, expected {domain!r}")
+    unmeasured = [key for key in figures(domain) if not positive_figure(measured[key])]
+    gaps += [f"the measurement records {key} as {measured[key]!r}; a positive number is required" for key in unmeasured]
+    unbounded = [key for key in figures(domain) if key not in unmeasured and not measured[key] < FIGURE_BOUND]
+    gaps += [f"the measurement records {key} as {measured[key]!r}; a figure below {FIGURE_BOUND} is required" for key in unbounded]
+    if not unmeasured and not unbounded:
+        for key, phase in (("build_peak_rss_mib", "build"), ("peak_rss_mib", "run")):
+            if measured[key] > measured["memory_mib"]:
+                gaps.append(f"the measured {phase} peak {measured[key]} MiB exceeds the measured memory {measured['memory_mib']} MiB")
+    if domain == "qemu":
+        guest = measured.get("guest")
+        if not isinstance(guest, dict) or any(not positive_figure(guest.get(key), int) for key in GUEST_RESOURCES):
+            gaps.append("the measurement needs positive integer guest cpus, memory_mib and backing_mib")
+    host = measured["host"]
+    if domain == "qemu" and not measured_host(host):
+        gaps.append(f"the measurement names its host as {host!r}; the guest lane needs a record of its machine, "
+                    "its runner registrations and its accelerator")
+    return gaps
+
+
+def measured_host(host):
+    """Whether `host` names a machine, a nonempty list of named runner registrations and one of the accelerators."""
+    if not isinstance(host, dict):
+        return False
+    machine, runners = host.get("machine"), host.get("runners")
+    return (
+        isinstance(machine, str) and bool(machine)
+        and isinstance(runners, list) and bool(runners) and all(isinstance(name, str) and name for name in runners)
+        and host.get("accel") in ACCELERATORS
+    )
+
+
+def unmeasured_seconds(domain, name):
+    """The seconds `domain`'s `name` deadline adds to its factor times the measured seconds: for the guest lane's
+    run, each QEMU inventory namespace member's declared deadline plus the inventory's `member_drain_seconds`. The
+    guest binder case runs each member in a child after the measured binder checks. `ExactChild::finish` kills a
+    child still running at its deadline, and once the child has ended it waits up to `member_drain_seconds` for
+    the child's two output pipes to close."""
+    if (domain, name) != ("qemu", "run"):
+        return 0
+    qemu = json.loads((ROOT / "scripts/test-inventory.json").read_text(encoding="utf-8"))["qemu"]
+    return sum(case["deadline_seconds"] + qemu["member_drain_seconds"] for case in qemu["namespace_cases"])
+
+
+def deadline_gaps(measured, deadlines, domain):
+    """Return why `deadlines` fall short of a valid measurement `measured` for `domain`: not a record, a factor
+    other than the lane's, a deadline that is not a positive whole number of minutes, or one under its factor
+    times the measured seconds plus its `unmeasured_seconds`."""
+    if not isinstance(deadlines, dict):
+        return ["the deadlines are not a record"]
+    gaps = []
+    for name in DEADLINES[domain]:
+        factor = FACTORS[name]
+        written, minutes, seconds = deadlines.get(f"{name}_factor"), deadlines.get(f"{name}_minutes"), measured[f"{name}_seconds"]
+        if written != factor:
+            gaps.append(f"the {name} factor {written!r} is not the lane's factor {factor}")
+        if not positive_figure(minutes, int):
+            gaps.append(f"the {name} deadline {minutes}m is no positive bound")
+            continue
+        added = unmeasured_seconds(domain, name)
+        least = math.ceil((seconds * factor + added) / 60)
+        if minutes < least:
+            members = f" plus the namespace members' {added} s" if added else ""
+            gaps.append(f"the {name} deadline {minutes}m is below {factor} times the measured {seconds} s{members} ({least}m)")
+    return gaps
+
+
+def host_gaps(measured, host):
+    """Return why the guest lane's `host` is not the machine its measurement was taken on, not one of the runner
+    registrations the measurement names, or not under the accelerator it was measured under."""
+    taken = measured["host"]
+    gaps = []
+    if taken["machine"] != host.get("machine"):
+        gaps.append(f"the measurement was taken on machine {taken['machine']!r}, this run is on {host.get('machine')!r}")
+    if host.get("runner") not in taken["runners"]:
+        gaps.append(f"the measurement was taken on runners {taken['runners']!r}, this run is on {host.get('runner')!r}")
+    if taken["accel"] != host.get("accel"):
+        gaps.append(f"the measurement was taken under accelerator {taken['accel']!r}, this run is under {host.get('accel')!r}")
+    return gaps
+
+
+
+def guest_resource_gaps(measured, resources):
+    """Refuse guest settings outside the configuration whose runtime and memory were measured."""
+    expected = measured.get("guest") if isinstance(measured, dict) else None
+    if not isinstance(expected, dict) or not isinstance(resources, dict):
+        return ["the measured or actual guest resources are missing"]
+    return [f"guest {key} {resources.get(key)!r} differs from measured {expected.get(key)!r}"
+            for key in GUEST_RESOURCES
+            if not positive_figure(resources.get(key), int) or resources.get(key) != expected.get(key)]
 
 
 def basis_gaps(job, envelope, missing):
@@ -3490,16 +3709,15 @@ def basis_gaps(job, envelope, missing):
     guest settings must equal the measured `guest` record."""
     if "measured" in missing:
         return []
-    rules = envelope_rules()
-    gaps = rules.measurement_gaps(envelope["measured"], job)
+    gaps = measurement_gaps(envelope["measured"], job)
     if gaps:
         return gaps
     if job == "qemu":
-        gaps += rules.host_gaps(envelope["measured"], dict_of(envelope.get("host")))
-        gaps += rules.guest_resource_gaps(envelope["measured"], envelope.get("guest"))
+        gaps += host_gaps(envelope["measured"], dict_of(envelope.get("host")))
+        gaps += guest_resource_gaps(envelope["measured"], envelope.get("guest"))
     if "deadlines" in missing:
         return gaps
-    return gaps + rules.deadline_gaps(envelope["measured"], envelope["deadlines"], job)
+    return gaps + deadline_gaps(envelope["measured"], envelope["deadlines"], job)
 
 
 def required_controls(job, inventory):
@@ -3548,7 +3766,7 @@ def guest_gaps(receipt, envelope):
     found = [reports.index(report) for report in GUEST_REPORTS if report in reports]
     if len(found) != len(GUEST_REPORTS) or found != sorted(found):
         gaps.append(f"the guest reports {reports} lack the ordered witnesses {list(GUEST_REPORTS)}")
-    gaps += load_script("guest_binder", ROOT / "scripts/guest-binder.py").namespace_gaps(reports)
+    gaps += namespace_gaps(reports)
     overflow = guest.get("reports_overflow")
     if overflow is not False:
         gaps.append("the guest report count exceeded its bound" if overflow is True
@@ -3571,7 +3789,7 @@ def guest_gaps(receipt, envelope):
     if not any("intel-iommu" in word for word in argv) or not any("intel_iommu=on" in word for word in argv):
         gaps.append("the guest ran without the IOMMU settings (an intel-iommu device and intel_iommu=on)")
     bounds = dict_of(guest.get("bounds"))
-    gaps += envelope_rules().guest_resource_gaps(envelope.get("measured"), bounds)
+    gaps += guest_resource_gaps(envelope.get("measured"), bounds)
     short = [name for name in ("memory_mib", "cpus", "backing_mib", "handshake_seconds", "deadline_seconds", "accel") if not bounds.get(name)]
     if short:
         gaps.append(f"the guest bounds lack {short}")

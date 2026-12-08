@@ -6,17 +6,13 @@ use std::sync::LazyLock;
 use super::*;
 use crate::quint_check::case_tests::{array, pairs, text, texts};
 use crate::quint_check::recorded_tests;
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("reclaim_tables_recorded.json");
-
-static SCRIPT_BLOB: LazyLock<String> =
-    LazyLock::new(|| blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py")));
 
 type Row = (String, String, Vec<String>, Vec<(String, String)>);
 
 fn recorded(member: &str, recipe_first: bool) -> Vec<Row> {
-    recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, member)
+    recorded_tests::rows(DOCUMENT, member)
         .unwrap()
         .iter()
         .map(|row| {
