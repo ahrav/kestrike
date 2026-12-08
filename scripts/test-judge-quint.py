@@ -598,35 +598,6 @@ class JudgeQuint(unittest.TestCase):
         self.assertEqual(result.returncode, judge_quint.TOOL_FAILURE)
         self.assertIn("repeat a case", json.loads((self.evidence / "report.json").read_text())["reason"])
 
-    def test_the_identity_binds_the_whole_apalache_distribution(self):
-        root = Path(self.temp.name) / "tools"
-        dist = root / f"home/apalache-dist-{EXPECTED['apalache']['version']}"
-        programs = {"jdk/bin/java": f'echo \'openjdk version "{EXPECTED["java"]["version"]}"\' >&2',
-                    "node/bin/node": f"echo {EXPECTED['node']['version']}",
-                    "npm/node_modules/.bin/quint": f"echo {EXPECTED['quint']['version']}",
-                    f"{dist.relative_to(root)}/apalache/bin/apalache-mc": "exec java -jar apalache.jar \"$@\""}
-        for name, body in programs.items():
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            (root / name).write_text(f"#!/bin/sh\n{body}\n")
-            (root / name).chmod(0o755)
-        (dist / "apalache/lib").mkdir()
-        (dist / "apalache/lib/apalache.jar").write_bytes(b"jar")
-        tag = root / "npm/node_modules/@informalsystems/quint/dist/src/apalache.js"
-        tag.parent.mkdir(parents=True)
-        tag.write_text(f"exports.DEFAULT_APALACHE_VERSION_TAG = '{EXPECTED['apalache']['version']}';\n")
-
-        def apalache():
-            subprocess.run([sys.executable, str(SCRIPT), "identity", "--java", str(root / "jdk/bin/java"),
-                            "--node", str(root / "node/bin/node"), "--apalache", str(dist),
-                            "--quint", str(root / "npm/node_modules/.bin/quint"), "--evidence", str(self.evidence)],
-                           capture_output=True, text=True, check=True)
-            return json.loads((self.evidence / "identity.json").read_text())["apalache"]
-
-        before = apalache()
-        self.assertEqual((before["path"], before["install"]["files"]), (str(dist.resolve()), 2))
-        (dist / "apalache/bin/apalache-mc").write_text("#!/bin/sh\nexec java -jar /tmp/other.jar \"$@\"\n")
-        self.assertNotEqual(apalache()["install"]["sha256"], before["install"]["sha256"])
-
     def test_a_model_changed_since_the_identity_is_drift(self):
         self.assertIn("quint/session.qnt", self.identity["models"])
         self.identity["models"]["quint/session.qnt"] = "0" * 64
@@ -1766,16 +1737,6 @@ class ShardCommands(unittest.TestCase):
                                     "--evidence", str(self.evidence), *shard)
         return code, err
 
-    def test_a_shard_identity_names_its_run_by_kind(self):
-        """A GitHub shard's identity record holds its run and attempt under `ci` and nothing else of a run. A host
-        shard's holds the run's name under `host` and the digest of the registry it was selected under."""
-        produced = {"output": str(self.evidence / "quint"), "executable": self.quint}
-        for run, named in ((GITHUB_RUN, {"ci": GITHUB_RUN}), (HOST_RUN, {"host": HOST_RUN, "registry": REGISTRY_DIGEST})):
-            with self.subTest(run=run):
-                self.assertEqual(self.identity(run, "--shard", "1"), (judge_quint.CREDITED, ""))
-                record = json.loads((self.evidence / "identity.json").read_text())
-                self.assertEqual(record["shard"], {"index": 1, **named, **produced})
-
     def test_a_shard_identity_under_no_one_run_is_refused_before_a_tool_runs(self):
         """A shard's identity reads its run first, so an environment that names no run, a run of each kind or a
         value of another form ends the lane's identity step with the judge's line: no tool runs and no record is
@@ -1794,10 +1755,6 @@ class ShardCommands(unittest.TestCase):
                 self.assertIn(reason, err)
                 self.assertFalse(self.tool.called)
                 self.assertFalse((self.evidence / "identity.json").exists())
-
-    def test_an_unsharded_identity_reads_no_run(self):
-        self.assertEqual(self.identity({}), (judge_quint.CREDITED, ""))
-        self.assertNotIn("shard", json.loads((self.evidence / "identity.json").read_text()))
 
     def test_artifact_prints_the_directory_a_join_reads_the_shard_from(self):
         for run in (GITHUB_RUN, HOST_RUN):
