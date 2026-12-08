@@ -142,6 +142,7 @@ impl LoadedCases<'_> {
         &self.cases
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn dispatch(&self) -> &Dispatch {
         self.dispatch
     }

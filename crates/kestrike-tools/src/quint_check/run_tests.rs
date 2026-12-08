@@ -242,21 +242,21 @@ fn a_signal_recorded_during_the_wait_stops_the_group() {
 
 #[test]
 fn a_leader_that_exits_leaves_its_child_running() {
+    let child = "(i=0; while [ ! -e release ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; \
+                 [ -e release ] && echo seen > ack)";
     let run = ran(
-        "echo $$ > pids; sleep 60 & echo $! >> pids; exit 0",
+        &format!("echo $$ > pids; {child} & echo $! >> pids; exit 0"),
         (LONG, SHORT),
         &Interrupt::new(),
         &mut |_, _| (),
     );
     assert_eq!(run.ended, Ok(Bounded::Exited(0)));
-    let [group, child] = run.pids()[..] else {
-        panic!("two ids")
-    };
-    assert!(!gone_now(child), "the child runs on behind its leader");
-    let group = libc::pid_t::try_from(group).unwrap();
-    // SAFETY: `killpg` takes two integers; `group` is the id of the session this case's run made.
-    assert_eq!(unsafe { libc::killpg(group, libc::SIGKILL) }, 0);
-    assert!(gone(child));
+    assert!(!run.scratch.0.join("ack").exists());
+    fs::write(run.scratch.0.join("release"), b"").unwrap();
+    assert!(
+        lines(&run.scratch.0.join("ack"), 1),
+        "the child acts on a request made behind the run's return"
+    );
 }
 
 #[test]
@@ -265,7 +265,22 @@ fn the_conclusion_takes_a_fault_then_a_signal_then_the_deadline_then_the_status(
     let reaped = || Ok(GroupStopped::Reaped(ExitStatus::from_raw(15)));
     let unread = || Err(io::Error::other("unread"));
     let failed = || Err(io::Error::other("refused"));
-    let conclude = |waited, stopped, signal| concluded(program, waited, stopped, signal);
+    let signalled = Interrupt::new();
+    signalled.record(2);
+    let quiet = Interrupt::new();
+    let conclude = |waited, stopped: io::Result<GroupStopped>, signal: Option<i32>| {
+        let interrupt = if signal.is_some() { &signalled } else { &quiet };
+        concluded(program, waited, || stopped, interrupt)
+    };
+    assert_eq!(
+        concluded(
+            program,
+            Ok(Leader::Reaped),
+            || panic!("a leader reaped elsewhere is stopped"),
+            &signalled
+        ),
+        Err("another waiter reaped the leader quint".into())
+    );
     assert_eq!(
         conclude(unread(), failed(), Some(2)),
         Err("the group of quint cannot be stopped: refused".into())
@@ -335,10 +350,11 @@ fn a_free_port_is_one_no_socket_holds() {
 
 #[test]
 fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() {
-    let (port, claim) = claim_port().unwrap();
+    let quiet = Interrupt::new();
+    let (port, claim) = claim_port(&quiet).unwrap().unwrap();
     let mut drawn = vec![port];
     let mut draw = || Ok(drawn.pop().unwrap_or_else(|| free_port().unwrap()));
-    let (other, second) = claim_drawn(&mut draw).unwrap();
+    let (other, second) = claim_drawn(&mut draw, &quiet).unwrap().unwrap();
     assert_ne!(other, port);
     drop(second);
     drop(claim);
@@ -348,9 +364,64 @@ fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() 
             .take()
             .expect("the freed number is claimed at its first draw"))
     };
-    let (again, third) = claim_drawn(&mut redraw).unwrap();
+    let (again, third) = claim_drawn(&mut redraw, &quiet).unwrap().unwrap();
     assert_eq!(again, port);
     drop(third);
+}
+
+#[test]
+fn a_signal_recorded_while_the_claim_draws_again_ends_the_claim_with_its_number() {
+    let held = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let port = held.local_addr().unwrap().port();
+    let interrupt = Interrupt::new();
+    let mut draws = 0;
+    let mut draw = || {
+        draws += 1;
+        assert!(
+            draws <= 3,
+            "the claim draws again behind the recorded signal"
+        );
+        if draws == 3 {
+            interrupt.record(libc::SIGTERM);
+        }
+        Ok(port)
+    };
+    let claimed = claim_drawn(&mut draw, &interrupt).unwrap();
+    assert_eq!(claimed.err(), Some(libc::SIGTERM));
+    assert_eq!(draws, 3);
+    drop(held);
+}
+
+#[test]
+fn a_replay_starts_in_the_lexical_parent_of_its_source() {
+    let rows = [
+        ("quint", "."),
+        ("quint/", "."),
+        (".", "."),
+        ("", "."),
+        ("./quint", "."),
+        ("a/quint", "a"),
+        ("/top/quint", "/top"),
+        ("/", "/"),
+    ];
+    for (source, parent) in rows {
+        assert_eq!(
+            replay_directory(Path::new(source)),
+            Path::new(parent),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_name_in_the_case_s_directory_is_one_plain_file_name() {
+    let base = Path::new("/out");
+    for plain in ["session.qnt", "witness²", "typecheck"] {
+        assert_eq!(within(base, plain), Some(base.join(plain)), "{plain}");
+    }
+    for refused in ["", ".", "..", "/etc", "a/b", "a/", "../x"] {
+        assert_eq!(within(base, refused), None, "{refused}");
+    }
 }
 
 #[test]
