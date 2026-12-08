@@ -340,6 +340,48 @@ fn each_read_takes_the_nesting_the_recursion_limit_leaves_at_its_call() {
     let names: Vec<String> = object.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(names, ["a", "b"]);
     assert!(matches!(object.get("a"), Some(Value::Integer(three)) if three.to_string() == "3"));
+    let constant = |levels: usize, word: &str| {
+        let data = format!("{}{word}{}", "[".repeat(levels), "]".repeat(levels));
+        let path = written(&scratch, "constant", data.as_bytes(), 0o644);
+        let given = Text::from(path.to_str().expect("a UTF-8 path"));
+        let refused = line(&load(&given).expect_err("a list"));
+        let lead = format!("validate_contract: cannot read {given}: ");
+        refused.strip_prefix(&lead).map(str::to_owned)
+    };
+    let called = "RecursionError: maximum recursion depth exceeded while calling a Python object";
+    for word in ["NaN", "Infinity", "-Infinity"] {
+        assert_eq!(constant(993, word).as_deref(), Some(called), "{word}");
+        assert_eq!(constant(992, word), None, "{word}");
+    }
+    for word in ["null", "true", "1.5", "\"s\""] {
+        assert_eq!(constant(993, word), None, "{word}");
+    }
+}
+
+#[test]
+fn a_blob_keeps_a_byte_outside_utf_8_apart_from_an_escape_ahead_of_it() {
+    let member = |blob: &[u8]| {
+        let read = blob_document(blob, 992).expect("the reader has room");
+        let Ok(Value::Object(object)) = read else {
+            panic!("an object");
+        };
+        let Some(Value::String(member)) = object.get("a") else {
+            panic!("a text");
+        };
+        member.code_points().collect::<Vec<u32>>()
+    };
+    assert_eq!(member(b"{\"a\": \"\\ud83d\xff\"}"), [0xD83D, 0xDCFF]);
+    assert_eq!(member(b"{\"a\": \"\\ud83d\\udcff\"}"), [0x1F4FF]);
+    assert_eq!(
+        member("{\"a\": \"\u{e000}41\\ue00142\u{ff}\"}".as_bytes()),
+        [0xE000, 0x34, 0x31, 0xE001, 0x34, 0x32, 0xFF]
+    );
+    let mut blob = "{\"a\": \"\u{e000}41\\ue00142".as_bytes().to_vec();
+    blob.extend_from_slice(b"\xfe\"}");
+    assert_eq!(
+        member(&blob),
+        [0xE000, 0x34, 0x31, 0xE001, 0x34, 0x32, 0xDCFE]
+    );
 }
 
 #[test]

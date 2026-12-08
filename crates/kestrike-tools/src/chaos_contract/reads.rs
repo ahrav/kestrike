@@ -167,25 +167,81 @@ pub(super) fn document(text: &str, depth: usize) -> Result<Result<Value, Raised>
 }
 
 /// `blob_document` decodes `blob` as UTF-8 with `surrogateescape` and reads it as [`document`] reads
-/// a text. A byte outside UTF-8 reaches the JSON reader as the `\u` escape of its surrogate, and
-/// such a byte behind an odd run of backslashes is a `JSONDecodeError`.
+/// a text. For invalid UTF-8, `blob_document` returns an inner `ValueError` if every marker in
+/// U+E000 to U+F8FF is occupied. Otherwise, it encodes each invalid byte for the JSON reader as a
+/// private-use code point that the blob holds neither raw nor as a `\u` escape, followed by the
+/// byte's two hexadecimal digits, and each string of the value read takes the byte's surrogate in
+/// their place.
 ///
 /// # Errors
 ///
 /// The outer error is a reservation the JSON reader cannot make.
 pub(super) fn blob_document(blob: &[u8], depth: usize) -> Result<Result<Value, Raised>, Unfit> {
-    let mut escaped = String::new();
+    if let Ok(text) = std::str::from_utf8(blob) {
+        return document(text, depth);
+    }
+    let valid: String = blob.utf8_chunks().map(|chunk| chunk.valid()).collect();
+    let lowered = valid.to_ascii_lowercase();
+    let free = |candidate: &char| {
+        !valid.contains(*candidate)
+            && !lowered.contains(&format!("\\u{:04x}", u32::from(*candidate)))
+    };
+    let Some(marker) = ('\u{E000}'..='\u{F8FF}').find(free) else {
+        let words = "the blob holds every private-use code point";
+        return Ok(Err(Raised::new("ValueError", words)));
+    };
+    let mut marked = String::new();
     for chunk in blob.utf8_chunks() {
-        escaped.push_str(chunk.valid());
+        marked.push_str(chunk.valid());
         for byte in chunk.invalid() {
-            let slashes = escaped.bytes().rev().take_while(|last| *last == b'\\');
-            if slashes.count() % 2 == 1 {
-                return Ok(Err(Raised::new("JSONDecodeError", "Invalid \\escape")));
-            }
-            escaped.push_str(&format!("\\udc{byte:02x}"));
+            marked.push(marker);
+            marked.push_str(&format!("{byte:02x}"));
         }
     }
-    document(&escaped, depth)
+    Ok(document(&marked, depth)?.map(|value| restored(value, marker)))
+}
+
+/// `restored` gives `value` with [`unmarked`] applied to each string and each member's name.
+fn restored(value: Value, marker: char) -> Value {
+    match value {
+        Value::String(text) => Value::String(unmarked(&text, marker)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| restored(item, marker))
+                .collect(),
+        ),
+        Value::Object(object) => {
+            let mut members = Object::new();
+            for (name, member) in object.into_members() {
+                members.insert(unmarked(&name, marker), restored(member, marker));
+            }
+            Value::Object(members)
+        }
+        other => other,
+    }
+}
+
+/// `unmarked` gives `text` with each `marker` and the two hexadecimal digits behind it read as the
+/// surrogate U+DC00 plus the byte the digits write.
+fn unmarked(text: &Text, marker: char) -> Text {
+    let mut codes = text.code_points();
+    let mut restored = Vec::new();
+    while let Some(code) = codes.next() {
+        if code != u32::from(marker) {
+            restored.push(code);
+            continue;
+        }
+        let mut digit = || {
+            let digit = codes.next().and_then(char::from_u32);
+            digit.and_then(|digit| digit.to_digit(16))
+        };
+        match (digit(), digit()) {
+            (Some(high), Some(low)) => restored.push(0xDC00 | (high << 4) | low),
+            _ => restored.push(code),
+        }
+    }
+    Text::from_code_points(restored).expect("the code points of a text and surrogates")
 }
 
 fn file_mode(status: &Metadata) -> &'static str {
