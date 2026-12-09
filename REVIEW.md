@@ -75,7 +75,7 @@ not authorize fixes, commits, pushes, or tracker changes.
   and stored-generation expected values only grow: flag an edit to one, and a
   deletion that keeps its decoder.
 - Changed code that grants test, receipt, or lane credit, such as
-  `scripts/verify-receipts.py`, a judge, or an oracle, treats producer-written
+  the tool `verify-receipts`, a judge, or an oracle, treats producer-written
   fields as hostile. On every credit path, direct or imported, it re-derives
   credit from raw evidence bound to the manifest or inventory that declares it.
   A producer's flag, summary, substring match, empty set, or exit status after a

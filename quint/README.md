@@ -164,8 +164,8 @@ cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
 checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
 require the committed entry of each control an obligation record of the Quint
-job cites to equal the text `control_text` of `scripts/verify-receipts.py`
-gave for that control when the rows were recorded. `verify-receipts.py admit`
+job cites to equal the text that `control_text` of the receipt verifier gave
+for that control when the rows were recorded. `verify-receipts admit`
 requires the control's violation text to equal its `control_text` at the
 time it runs.
 
@@ -214,7 +214,7 @@ so `pins` refuses both.
 
 The scheduled lane runs the cases in two shard jobs, and its `quint` job
 judges both raw artifacts into one receipt, the join. To re-derive a join
-outside its workflow attempt, as `scripts/verify-receipts.py credit --receipt
+outside its workflow attempt, as `verify-receipts credit --receipt
 --read-only`, `bash scripts/tool.sh acceptance judge` and `bash scripts/tool.sh readiness judge`
 do, use a checkout at the run's revision and:
 
@@ -228,7 +228,7 @@ do, use a checkout at the run's revision and:
    workflow run, whose own values the judge would otherwise read:
 
 ```sh
-GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT python3 scripts/verify-receipts.py credit \
+GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipts credit \
   --job quint --receipt DIR/receipt.json --evidence DIR --read-only
 ```
 
@@ -285,7 +285,7 @@ that exports `STABLE` as above:
 
 ```sh
 QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join
-QUINT_HOST_RUN=$name python3 scripts/verify-receipts.py credit \
+QUINT_HOST_RUN=$name bash scripts/tool.sh verify-receipts credit \
   --job quint --receipt JOIN/receipt.json --evidence JOIN
 ```
 

@@ -317,9 +317,10 @@ The unreached span report has these limits:
 - The rule's work grows with the square of the number of span lines a model's
   cases list, and no reader caps a log's size. The time limits of the lane's
   step and job bound it on the lane: a log with enough span lines to run past
-  them ends the lane with no credit. At aggregation, `verify-receipts.py`
-  judges the lane again in a child process limited to `REJUDGE_SECONDS`, and a
-  judgment past it leaves the lane incomplete as `unbound-input`.
+  them ends the lane with no credit. At aggregation, `verify-receipts`
+  judges the lane again in a child process limited to `REJUDGE_SECONDS`, in which
+  each start of the tool `judge-tlc` is bounded, and a judgment past a bound
+  leaves the lane incomplete as `unbound-input`.
 - Coverage is blind where a model has no state: session identity and replay
   are outside Lifecycle.
 - It describes the model-checking cases at their finite bounds and says

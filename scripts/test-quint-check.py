@@ -284,15 +284,11 @@ class OverlapRoster(unittest.TestCase):
     SUPPORTING = (("endBounded", 32, "H1"), ("withinBound", 33, "every"))
 
     def record(self):
-        """Return the family's record as `read_catalog` of the receipts verifier decodes the catalog. The catalog
-        holds the record once, in the shape `check_shape` admits."""
-        spec = importlib.util.spec_from_file_location("verify_receipts", ROOT / "scripts/verify-receipts.py")
-        verify = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = verify
-        spec.loader.exec_module(verify)
-        found = [entry for entry in verify.read_catalog()["records"]
+        """Return the family's record from the catalog, which holds the record once. The tool `verify-receipts`
+        holds the record's shape in its command `admit`."""
+        found = [entry for entry in json.loads((ROOT / "verification/obligations.json").read_text())["records"]
                  if isinstance(entry, dict) and entry.get("id") == self.RECORD]
-        self.assertEqual([verify.check_shape(entry) for entry in found], [None], f"the catalog's {self.RECORD}")
+        self.assertEqual(len(found), 1, f"the catalog's {self.RECORD}")
         return found[0]
 
     @staticmethod

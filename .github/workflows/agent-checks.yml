@@ -40,8 +40,8 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    # Receipt cases share a bounded worker pool; hardware fault scenarios run
-    # on heavy events and changes to their inputs, with smoke checks on every event.
+    # Hardware fault scenarios run on heavy events and changes to their
+    # inputs, with smoke checks on every event.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -63,9 +63,7 @@ jobs:
         run: |
           bash scripts/tool.sh select-tests check
           python3 scripts/test-hardware-lane.py --ci
-          python3 scripts/test-run-receipt-selftests.py
           bash scripts/tool.sh classify-atomics --help
-          python3 scripts/run-receipt-selftests.py
           python3 scripts/test-judge-rc11.py
           python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
@@ -84,7 +82,7 @@ jobs:
       - name: Obligation catalog admission
         env:
           ADMIT_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
-        run: python3 scripts/verify-receipts.py admit --base "$ADMIT_BASE"
+        run: bash scripts/tool.sh verify-receipts admit --base "$ADMIT_BASE"
       - name: Weakened-test scan
         env:
           SCAN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
@@ -202,7 +200,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary workspace
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job workspace --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job workspace --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -237,7 +235,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary campaigns
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job campaigns --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job campaigns --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -272,7 +270,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary search
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job search --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job search --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -307,7 +305,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary fuzz-smoke
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job fuzz-smoke --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job fuzz-smoke --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -345,7 +343,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary search-nightly
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job search-nightly --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job search-nightly --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -386,7 +384,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary isa-x86-64
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job isa-x86-64 --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job isa-x86-64 --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -446,7 +444,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary isa-aarch64
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job isa-aarch64 --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job isa-aarch64 --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -484,7 +482,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary long-run
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job long-run --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -529,7 +527,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always()
         run: >-
-          python3 scripts/verify-receipts.py credit --job loom
+          bash scripts/tool.sh verify-receipts credit --job loom
           --module "$MODULE" --evidence evidence
       - name: Evidence
         if: always()
@@ -568,7 +566,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary fuzz
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job fuzz --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job fuzz --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -606,7 +604,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary miri
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job miri --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job miri --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -648,7 +646,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary asan
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job asan --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job asan --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -690,7 +688,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary qemu
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job qemu --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job qemu --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -728,7 +726,7 @@ jobs:
         run: bash scripts/rust-lane.sh summary sweep
       - name: Obligation receipt and credit
         if: always()
-        run: python3 scripts/verify-receipts.py credit --job sweep --evidence evidence
+        run: bash scripts/tool.sh verify-receipts credit --job sweep --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -772,7 +770,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always()
         run: >-
-          python3 scripts/verify-receipts.py credit --job rc11
+          bash scripts/tool.sh verify-receipts credit --job rc11
           --receipt evidence/receipt.json --evidence evidence
       - name: Evidence
         if: always()
@@ -845,7 +843,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always()
         run: >-
-          python3 scripts/verify-receipts.py credit --job tag-compare-x86-64
+          bash scripts/tool.sh verify-receipts credit --job tag-compare-x86-64
           --receipt evidence/receipt.json --evidence evidence
       - name: Evidence
         if: always()
@@ -886,7 +884,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always()
         run: >-
-          python3 scripts/verify-receipts.py credit --job tag-compare-aarch64
+          bash scripts/tool.sh verify-receipts credit --job tag-compare-aarch64
           --receipt evidence/receipt.json --evidence evidence
       - name: Evidence
         if: always()
@@ -926,7 +924,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always()
         run: >-
-          python3 scripts/verify-receipts.py credit --job verus
+          bash scripts/tool.sh verify-receipts credit --job verus
           --receipt evidence/receipt.json --evidence evidence
       - name: Evidence
         if: always()
@@ -968,7 +966,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always()
         run: >-
-          python3 scripts/verify-receipts.py credit --job genmc
+          bash scripts/tool.sh verify-receipts credit --job genmc
           --module "$GENMC_PROFILE"
           --receipt evidence/receipt.json --evidence evidence
       - name: Evidence
@@ -1011,7 +1009,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always()
         run: >-
-          python3 scripts/verify-receipts.py credit --job kani
+          bash scripts/tool.sh verify-receipts credit --job kani
           --module "$KANI_PROFILE"
           --receipt evidence/receipt.json --evidence evidence
       - name: Evidence
@@ -1056,7 +1054,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always()
         run: >-
-          python3 scripts/verify-receipts.py credit --job tlc
+          bash scripts/tool.sh verify-receipts credit --job tlc
           --module "$TLC_PROFILE"
           --receipt evidence/receipt.json --evidence evidence
       - name: Evidence
@@ -1124,7 +1122,7 @@ jobs:
       github.event_name == 'workflow_dispatch')
     needs: quint-shard
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: Prepare Quint receipt
         id: prepare
@@ -1138,6 +1136,10 @@ jobs:
         id: checkout
         with:
           persist-credentials: false
+      - name: Pinned toolchain
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: This attempt's Quint shards
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
@@ -1159,7 +1161,7 @@ jobs:
       - name: Obligation receipt and credit
         if: always() && steps.checkout.outcome == 'success'
         run: >-
-          python3 scripts/verify-receipts.py credit --job quint
+          bash scripts/tool.sh verify-receipts credit --job quint
           --receipt "$EVIDENCE/receipt.json" --evidence "$EVIDENCE"
       - name: Evidence
         if: always() && steps.prepare.outputs.path != ''
@@ -1266,6 +1268,13 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository)
         with:
           persist-credentials: false
+      - name: Pinned toolchain
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: Every selected Rust lane succeeded
         if: >-
           github.event_name != 'pull_request' ||
@@ -1274,7 +1283,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           EVENT_ACTION: ${{ github.event.action }}
         run: >-
-          python3 scripts/verify-receipts.py gate
+          bash scripts/tool.sh verify-receipts gate
           --event "$GITHUB_EVENT_NAME"
           --action "$EVENT_ACTION"
       - name: This attempt's lane evidence
@@ -1291,18 +1300,11 @@ jobs:
           always() && (github.event_name != 'pull_request' ||
           github.event.pull_request.head.repo.full_name == github.repository)
         run: >-
-          python3 scripts/verify-receipts.py aggregate --lanes lanes
+          bash scripts/tool.sh verify-receipts aggregate --lanes lanes
           --event "$GITHUB_EVENT_NAME"
           --revision "$GITHUB_SHA"
           --run "$GITHUB_RUN_ID"
           --run-attempt "$GITHUB_RUN_ATTEMPT"
-      - name: Pinned toolchain
-        if: >-
-          always() && (github.event_name != 'pull_request' ||
-          github.event.pull_request.head.repo.full_name == github.repository)
-        run: >-
-          exec timeout --kill-after=30s 5m
-          rustup toolchain install "$STABLE" --profile minimal
       - name: The Verus trust inventory matches its sources
         if: >-
           always() && (github.event_name != 'pull_request' ||
