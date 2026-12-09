@@ -180,6 +180,26 @@ impl Kernel for Reuse<'_> {
     fn group_status(&self, group: &File) -> io::Result<u32> {
         self.inner.group_status(group)
     }
+
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {
+        self.inner.open_device(node, claim)
+    }
+
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)> {
+        self.inner.device_geometry(device)
+    }
+
+    fn block_size(&self, device: &File) -> io::Result<u32> {
+        self.inner.block_size(device)
+    }
+
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()> {
+        self.inner.set_block_size(device, size)
+    }
+
+    fn sync_device(&self, device: &File) -> io::Result<()> {
+        self.inner.sync_device(device)
+    }
 }
 
 const FOREIGN: &str = "release set network state on a device its record does not name";

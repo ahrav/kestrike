@@ -29,8 +29,9 @@ const NETDEV_LISTINGS: u32 = 4;
 type Listing = Vec<(OsString, Option<String>)>;
 
 /// Writes the kernel's control files, whose success is the kernel's
-/// acceptance, runs the host's network tools, solicits neighbors, and opens
-/// and queries VFIO group files.
+/// acceptance, runs the host's network tools, solicits neighbors, opens
+/// and queries VFIO group files, and opens a namespace's block device,
+/// reads and sets its soft block size and syncs it.
 pub trait Kernel {
     /// # Errors
     ///
@@ -103,6 +104,55 @@ pub trait Kernel {
     ///
     /// The ioctl's error.
     fn group_status(&self, group: &File) -> io::Result<u32>;
+
+    /// Opens the block device node at `node` for reading, without blocking,
+    /// and with the exclusive claim when `claim`. The kernel counts the open
+    /// file on the device until its last reference is gone.
+    ///
+    /// # Errors
+    ///
+    /// The open's error: `EBUSY` for a claim while another holder claims
+    /// the device or one of its partitions.
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File>;
+
+    /// The logical block size and the size in bytes of the block device
+    /// `device` is open on, which fix the soft block size a first open
+    /// sets.
+    ///
+    /// # Errors
+    ///
+    /// The requests' error.
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)>;
+
+    /// The soft block size of the block device `device` is open on.
+    ///
+    /// # Errors
+    ///
+    /// The request's error.
+    fn block_size(&self, device: &File) -> io::Result<u32>;
+
+    /// Sets the soft block size of the block device `device` claims. Where
+    /// the size changes, the kernel writes the device's dirty pages back and
+    /// then drops its page cache. A store another holder of the device makes
+    /// through a shared mapping behind the write-back of its page and ahead
+    /// of that page's drop is dropped with the page, and no error is
+    /// recorded for it; so is a buffered write in that span on a kernel
+    /// that takes no lock around the write and the set, as Linux before
+    /// 6.15.
+    ///
+    /// # Errors
+    ///
+    /// The request's error: `EACCES` without `CAP_SYS_ADMIN`, `EINVAL` for
+    /// a size the device does not take or a descriptor without the claim.
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()>;
+
+    /// Writes back every dirty page of the block device `device` is open
+    /// on and flushes the device.
+    ///
+    /// # Errors
+    ///
+    /// The sync's error.
+    fn sync_device(&self, device: &File) -> io::Result<()>;
 }
 
 /// A program [`Kernel::start`] started, waiting on its standard input.
@@ -217,6 +267,30 @@ impl Kernel for SysfsKernel {
 
     fn group_status(&self, group: &File) -> io::Result<u32> {
         super::group::status(group)
+    }
+
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<File> {
+        let exclusive = if claim { libc::O_EXCL } else { 0 };
+        File::options()
+            .read(true)
+            .custom_flags(exclusive | libc::O_NONBLOCK)
+            .open(node)
+    }
+
+    fn device_geometry(&self, device: &File) -> io::Result<(u32, u64)> {
+        super::count::geometry(device)
+    }
+
+    fn block_size(&self, device: &File) -> io::Result<u32> {
+        super::count::soft_size(device)
+    }
+
+    fn set_block_size(&self, device: &File, size: u32) -> io::Result<()> {
+        super::count::set_soft_size(device, size)
+    }
+
+    fn sync_device(&self, device: &File) -> io::Result<()> {
+        device.sync_all()
     }
 }
 
