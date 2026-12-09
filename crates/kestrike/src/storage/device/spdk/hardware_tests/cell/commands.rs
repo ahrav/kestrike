@@ -976,15 +976,75 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
     }
 }
 
-fn confirmed(dir: &Path, name: &str, (pending, line): (&str, &str), publish: Publish<'_>) -> Held {
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLACING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
+/// `lodged` links its file there stays in place, and `lodged` returns `false`.
+fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (target, staged) = (dir.join(name), dir.join(format!("{name}.tmp")));
+    let _ = std::fs::remove_file(&staged);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&staged)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    #[cfg(test)]
+    if let Some(between) = PLACING.take() {
+        between();
+    }
+    let linked = written.and_then(|()| std::fs::hard_link(&staged, &target));
+    let unstaged = std::fs::remove_file(&staged);
+    let own = match linked {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        linked => linked.map(|()| true)?,
+    };
+    unstaged?;
+    state::sync_directory(dir)?;
+    match own {
+        true => state::installed(&target, &file).map(|()| true),
+        false => Ok(false),
+    }
+}
+
+fn confirmed(
+    dir: &Path,
+    name: &str,
+    (pending, line, over): (&str, &str, Option<&str>),
+    publish: Publish<'_>,
+) -> Held {
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
     let read = held(dir, name, (pending, line));
+    let cleared = match (&read, over) {
+        (Held::Other, Some(text)) => {
+            Some(publish(dir, name, text.as_bytes()).map(|()| "holds the failed record"))
+        }
+        (Held::Absent, Some(text)) => {
+            Some(lodged(dir, name, text.as_bytes()).map(|own| match own {
+                true => "holds the failed record",
+                false => "holds an entry that arrived behind the read, which stays",
+            }))
+        }
+        (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
+        (Held::Confirmed | Held::Pending | Held::Unread(_), _) | (Held::Absent, None) => None,
+    };
     told(format_args!(
-        "{name}'s confirmation: {:?}; {name} holds {read:?}",
+        "{name}'s confirmation: {:?}; {name} held {read:?}",
         error.kind()
     ));
+    match cleared {
+        Some(Ok(done)) => told(format_args!("{name} {done}")),
+        Some(Err(kept)) => told(format_args!("{name}'s cleanup: {:?}", kept.kind())),
+        None => {}
+    }
     read
 }
 
@@ -1000,7 +1060,7 @@ pub(crate) fn published(
     if publish(dir, name, spare.as_bytes()).is_err()
         && let Err(kept) = state::remove(dir, name)
     {
-        told(format_args!("{name} stays: {:?}", kept.kind()));
+        told(format_args!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)
 }
@@ -1125,9 +1185,9 @@ fn tenure(
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
     let noted = announced(base, ordinal, &record, workload_sha256);
-    let served = match (tenure, noted) {
-        (Some(tenure), true) => serve(
-            &mut rig,
+    let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
+        serve(
+            rig,
             dir,
             (shape, exercise.seed),
             (&base.run, base.cycle),
@@ -1140,13 +1200,8 @@ fn tenure(
             ),
         )
         .map_err(|cut| told(format_args!("{}", cut.what)))
-        .is_ok(),
-        (Some(tenure), false) => {
-            let _ = super::owner::stop(&mut rig, tenure);
-            false
-        }
-        (None, _) => false,
-    };
+        .is_ok()
+    });
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
@@ -1160,7 +1215,11 @@ fn tenure(
             Err(unfinished) => Stopped::Unfinished(unfinished),
         },
     };
-    hand.parted(boot, &binding, stopped, lock) && served
+    let parted = hand.parted(boot, &binding, stopped, lock);
+    if let Err(Some(unheld)) = noted {
+        unheld.tell();
+    }
+    parted && served
 }
 
 #[cfg(test)]
@@ -1252,6 +1311,8 @@ fn served(
 
 /// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or a
 /// call to `state::read` after a publication error returns the clean line. Otherwise, `end_published` returns 1.
+/// On `Held::Other`, `end_published` attempts to replace the unexpected text with the failed end line. It returns 1
+/// regardless of the replacement outcome.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }
@@ -1271,12 +1332,21 @@ pub(crate) fn end_published_by(
         return 1;
     }
     let pending = super::exercise::pending_end_record(base, ordinal);
-    if let Err(error) = published(dir, &name, (&pending, &spare), publish) {
+    let tenure = (record_name("tenure", ordinal), tenure_record(base, ordinal));
+    let held = match held_beside(dir, (&tenure.0, &tenure.1)) {
+        Ok(held) => held,
+        Err(why) => {
+            told(format_args!("{why}"));
+            return 1;
+        }
+    };
+    let within = within(&held);
+    if let Err(error) = published(&within, &name, (&pending, &spare), publish) {
         told(format_args!("the end record: {:?}", error.kind()));
         return 1;
     }
     let line = end_record(base, ordinal, Ended::Clean);
-    let read = confirmed(dir, &name, (&pending, &line), publish);
+    let read = confirmed(&within, &name, (&pending, &line, Some(&spare)), publish);
     i32::from(read != Held::Confirmed)
 }
 
@@ -1415,7 +1485,23 @@ pub(crate) fn state_held(dir: &Path, owner: u32) -> Result<std::fs::File, String
 
 pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
     use std::os::fd::AsRawFd;
-    Path::new("/proc/self/fd").join(held.as_raw_fd().to_string())
+    Path::new("/proc/thread-self/fd").join(held.as_raw_fd().to_string())
+}
+
+pub(crate) fn held_beside(dir: &Path, (name, line): (&str, &str)) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(|error| format!("the state directory, held for {name}: {:?}", error.kind()))?;
+    let unread = |error: std::io::Error| format!("the state directory: {name}: {:?}", error.kind());
+    match state::read(&within(&held), name).map_err(unread)? {
+        Some(text) if text == line => Ok(held),
+        _ => Err(format!(
+            "the state directory: {name} is not the owner's record"
+        )),
+    }
 }
 
 /// `prelaunch` attempts to restore the volume to its kernel driver after a failed custody mark or a bind refusal with
@@ -1808,30 +1894,67 @@ pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::
     state::publish(&base.state, &ready_name(ordinal), record.as_bytes())
 }
 
+/// `Unheld` carries a `held_beside` error so the caller can report it after `hand.parted` returns.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unheld(pub(crate) String);
+
+impl Unheld {
+    pub(crate) fn tell(self) {
+        told(format_args!("{}", self.0));
+    }
+}
+
+/// The caller treats `Err(None)` as a refusal and reports the `Unheld` reason on `Err(Some(_))`.
 pub(crate) fn announced(
     base: &Base,
     ordinal: u64,
     record: &OpenRecord,
     workload_sha256: &str,
-) -> bool {
+) -> Result<(), Option<Unheld>> {
     if !open_published(base, ordinal, record, &mut state::publish) {
-        return false;
+        return Err(None);
     }
     let (dir, name) = (&base.state, ready_name(ordinal));
+    let open = (
+        record_name("open", ordinal),
+        open_record(base, ordinal, record),
+    );
+    let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Some(Unheld(why)))?;
+    let within = within(&held);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
-    if let Err(error) = state::publish(dir, &name, pending.as_bytes()) {
+    if let Err(error) = state::publish(&within, &name, pending.as_bytes()) {
+        let removed = state::remove(&within, &name);
         told(format_args!("the ready record: {:?}", error.kind()));
-        if let Err(kept) = state::remove(dir, &name) {
+        if let Err(kept) = removed {
             told(format_args!(
                 "the ready record's removal: {:?}",
                 kept.kind()
             ));
         }
-        return false;
+        return Err(None);
     }
     let line = ready_record(base, ordinal, workload_sha256);
-    let read = confirmed(dir, &name, (&pending, &line), &mut state::publish);
-    matches!(read, Held::Confirmed | Held::Unread(_))
+    let read = confirmed(&within, &name, (&pending, &line, None), &mut state::publish);
+    match read {
+        Held::Confirmed | Held::Unread(_) => Ok(()),
+        Held::Pending | Held::Other | Held::Absent => Err(None),
+    }
+}
+
+pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
+    rig: &mut R,
+    tenure: Option<super::owner::Tenure<'s, 'a, R::Disk>>,
+    announced: bool,
+    serve: impl FnOnce(&mut R, super::owner::Tenure<'s, 'a, R::Disk>) -> bool,
+) -> bool {
+    match (tenure, announced) {
+        (Some(tenure), true) => serve(rig, tenure),
+        (Some(tenure), false) => {
+            let _ = super::owner::stop(rig, tenure);
+            false
+        }
+        (None, _) => false,
+    }
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
