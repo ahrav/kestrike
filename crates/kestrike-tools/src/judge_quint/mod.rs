@@ -49,6 +49,8 @@ pub use models::{
     with_judge,
 };
 pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};
+#[cfg(target_os = "linux")]
+pub(crate) use readers::{read_bounded, read_opened};
 pub use registry::{
     Pinned, RunnerCases, blocked_cases, check_entries, counted, declared_cases, entry,
     mark_blocked, outcome, runner_cases, shard_cases,

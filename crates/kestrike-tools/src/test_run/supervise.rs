@@ -263,6 +263,35 @@ pub(crate) fn start_leader(
 ) -> Result<io::Result<Child>, Stop> {
     let out = truncated(stdout)?;
     let err = truncated(stderr)?;
+    start_session(argv, out, err, cwd, environ, |_| ())
+}
+
+/// The child ownership and SIGCHLD conditions of [`start_leader`] apply.
+pub(crate) fn start_with_files(
+    argv: &[OsString],
+    out: File,
+    err: File,
+    cwd: Option<&Path>,
+    environ: &Environ,
+) -> Result<io::Result<Child>, Stop> {
+    start_session(
+        argv,
+        out,
+        err,
+        cwd,
+        environ,
+        crate::bounded_start::closed_above_2,
+    )
+}
+
+fn start_session(
+    argv: &[OsString],
+    out: File,
+    err: File,
+    cwd: Option<&Path>,
+    environ: &Environ,
+    additional_hook: impl FnOnce(&mut Command),
+) -> Result<io::Result<Child>, Stop> {
     let Some((program, args)) = argv.split_first() else {
         return Err(Stop::Fault(text!(
             "supervise: the command names no program"
@@ -285,6 +314,7 @@ pub(crate) fn start_leader(
         command.current_dir(cwd);
     }
     process::session(&mut command);
+    additional_hook(&mut command);
     if let Err(error) = process::exec_last(&mut command, Environment::Cleared) {
         return Ok(Err(error));
     }

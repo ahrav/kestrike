@@ -60,7 +60,7 @@ fn the_recorded_family_files_hold_the_trees_blobs() {
     let head = object(object(&document).get("recorded").unwrap());
     assert_eq!(
         text(head.get("blob").unwrap()),
-        blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/read_check.py")),
+        crate::quint_check::sweep_tests::frozen_blob("quint/read_check.py"),
         "quint/read_check.py"
     );
     let blobs = recorded_tests::blobs(DOCUMENT).unwrap();

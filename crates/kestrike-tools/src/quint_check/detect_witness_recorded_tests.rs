@@ -9,9 +9,9 @@ use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 
-use super::DISPATCH;
 use super::case_tests::{array, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::{DISPATCH, sweep_tests};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -22,8 +22,6 @@ const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 /// The writer's blob at [`COMMIT`].
 const WRITER: &str = "001ea763e15441107e6c1e4b1f620d97e8dcaee2";
 const WRITER_PATH: &str = "quint/detect_witness_fixtures.py";
-/// The model's blob at [`COMMIT`].
-const MODEL: &str = "87096e5f6ec9f79d4bf68e8a94b140530f4d0e62";
 const MODEL_PATH: &str = "quint/detect.qnt";
 /// Quint writes the date of each run into a trace's `#meta`.
 static CREATED: LazyLock<Regex> = LazyLock::new(|| {
@@ -62,7 +60,10 @@ fn held(document: &str, fixtures: &Path) -> Result<usize, String> {
             .collect(),
         _ => return Err("the head holds no blobs".into()),
     };
-    let frozen = [(MODEL_PATH, MODEL), (WRITER_PATH, WRITER)];
+    let frozen = [
+        (MODEL_PATH, sweep_tests::frozen_blob(MODEL_PATH)),
+        (WRITER_PATH, WRITER),
+    ];
     if blobs != frozen {
         return Err(format!("the head names the blobs {blobs:?}"));
     }
