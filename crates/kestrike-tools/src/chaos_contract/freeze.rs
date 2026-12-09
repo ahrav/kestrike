@@ -505,16 +505,26 @@ impl Checker {
     }
 }
 
-/// `frozen_build` computes the build digest of `library` from the freeze's blobs of its hashed files,
-/// and gives `None` where the freeze holds no blob of one of those files.
+/// `frozen_build` computes the build digest of `library` from the freeze's blobs. The hashed files
+/// are those [`listed_files`] selects from the freeze's own listing below the package's directory, a
+/// regular file being an entry whose mode starts with `100`. It gives `None` where the freeze holds
+/// no hashed file in the library's directory or no blob of one of the hashed files, and `null` where
+/// the listing holds an entry the build script stops at or a blob Git cannot read.
+///
+/// [`listed_files`]: crate::judges::listed_files
 fn frozen_build(
     environ: &Environ,
     root: &Path,
     blobs: &BTreeMap<Text, Listed>,
     library: &str,
 ) -> Result<Option<Value>, Refusal> {
+    let files = match frozen_files(blobs, library) {
+        Ok(files) => files,
+        Err(error) if error.unhashed() => return Ok(None),
+        Err(_) => return Ok(Some(Value::Null)),
+    };
     let mut read = BTreeMap::new();
-    for path in crate::judges::files(library).unwrap_or_default() {
+    for path in &files {
         let named = Text::from(format!("{PACKAGE}/{path}"));
         let Some(frozen) = blobs.get(&named) else {
             return Ok(None);
@@ -526,10 +536,24 @@ fn frozen_build(
             Err(_) => return Ok(Some(Value::Null)),
         };
     }
-    let built = digest_of(library, |path| read.remove(path));
+    let built = digest_of(&files, |path| read.remove(path));
     Ok(Some(built.map_or(Value::Null, |built| {
         Value::String(Text::from(built))
     })))
+}
+
+/// `frozen_files` gives the hashed paths of `library` in the freeze's listing `blobs`, relative to
+/// the package's directory.
+fn frozen_files(
+    blobs: &BTreeMap<Text, Listed>,
+    library: &str,
+) -> Result<Vec<String>, crate::judges::TreeError> {
+    let package = format!("{PACKAGE}/");
+    let tree = blobs.iter().filter_map(|(path, listed)| {
+        let below = path.as_bytes().strip_prefix(package.as_bytes())?;
+        Some((below, listed.mode.as_bytes().starts_with(b"100")))
+    });
+    crate::judges::listed_files(library, tree)
 }
 
 #[cfg(test)]

@@ -10,11 +10,14 @@
 //!
 //! [`digest`] is the digest of the tree the binary was built from. [`tree_digest`] computes the same
 //! digest from the files of a tree it is given, so a reader of a receipt compares the digest the receipt
-//! names with the tree it judges.
+//! names with the tree it judges. [`listed_files`] applies the build script's selection to the listing
+//! of a tree, so a reader of a commit takes the hashed files from that commit's own entries.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -110,6 +113,13 @@ impl std::error::Error for TreeError {
     }
 }
 
+impl TreeError {
+    /// `unhashed` holds where the judge's directory holds no hashed file.
+    pub fn unhashed(&self) -> bool {
+        matches!(self, Self::Entry { reason, .. } if *reason == EMPTY)
+    }
+}
+
 const LINKED: &str = "a directory above a hashed file is a link or another entry";
 const SPECIAL: &str = "the entry of a judge's directory is neither a regular file nor a directory";
 const SPELLED: &str = "a hashed path is UTF-8 and holds no backslash, line feed or carriage return and \
@@ -181,17 +191,12 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
                 return Err(refused(&package, &path, SPECIAL));
             }
             let named = path.to_str();
-            let on = |list: &[&str]| named.is_some_and(|named| list.contains(&named));
-            let by_name =
-                (bytes.ends_with(b".rs") || bytes.ends_with(b".json")) && !test_named(bytes);
-            if !(on(PRODUCTION_PATHS) || (by_name && !on(TEST_ONLY_PATHS))) {
+            if !selected(named, bytes) {
                 continue;
             }
-            match named {
-                Some(named) if !named.contains(['\\', '\n', '\r']) && named.trim_end() == named => {
-                    hashed.push(named.to_owned());
-                }
-                _ => return Err(refused(&package, &path, SPELLED)),
+            match spelled(named) {
+                Some(named) => hashed.push(named.to_owned()),
+                None => return Err(refused(&package, &path, SPELLED)),
             }
         }
     }
@@ -216,11 +221,104 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
     Ok(hex(&Sha256::digest(lines.as_bytes())))
 }
 
+/// `listed_files` returns the judge's hashed paths from `tree`, relative to the package's directory
+/// and in the order of the digest's lines. `tree` holds each entry of a tree at or below the
+/// package's directory that is no directory: its path relative to the package's directory, and
+/// whether it is a regular file. The result names the files [`tree_digest`] hashes in a checkout of
+/// that tree.
+///
+/// The selection is the build script's. Under `src/<judge>/` and under each directory of [`shared`]
+/// it takes each regular file whose name ends in `.rs` or `.json` if `test_named` returns `false` and
+/// [`TEST_ONLY`] omits the path, plus each file on the build script's list `PRODUCTION`. It passes
+/// over an entry with a name beginning with `.` at or above it inside the directory. It names each
+/// file of [`shared`], whether the listing holds it or not. The lists are those this binary was built
+/// with.
+///
+/// # Errors
+///
+/// A name outside [`NAMES`] yields [`TreeError::Name`]. [`TreeError::Entry`] names a condition at
+/// which the build script stops, with the entry's path below the repository's top: an entry of a
+/// walked directory or a file of [`shared`] that is no regular file, a hashed path with invalid
+/// UTF-8, a backslash, a line feed, a carriage return or trailing whitespace, and a judge's directory
+/// with no hashed file, for which [`TreeError::unhashed`] holds.
+pub fn listed_files<'a>(
+    judge: &str,
+    tree: impl IntoIterator<Item = (&'a [u8], bool)>,
+) -> Result<Vec<String>, TreeError> {
+    let (shared_directories, shared_files) = shared(judge).ok_or(TreeError::Name)?;
+    let home = format!("src/{judge}/");
+    let walked: Vec<String> = std::iter::once(home.clone())
+        .chain(
+            shared_directories
+                .iter()
+                .map(|directory| format!("{directory}/")),
+        )
+        .collect();
+    let package = Path::new(PACKAGE);
+    let mut hashed = Vec::new();
+    for (path, regular) in tree {
+        let at = Path::new(OsStr::from_bytes(path));
+        if shared_files.iter().any(|file| file.as_bytes() == path) {
+            if !regular {
+                return Err(refused(package, at, IRREGULAR));
+            }
+            continue;
+        }
+        let inside = walked
+            .iter()
+            .find_map(|directory| path.strip_prefix(directory.as_bytes()));
+        let Some(inside) = inside else {
+            continue;
+        };
+        let mut names = inside.split(|&byte| byte == b'/');
+        if names.clone().any(|name| name.starts_with(b".")) {
+            continue;
+        }
+        if !regular {
+            return Err(refused(package, at, SPECIAL));
+        }
+        let name = names.next_back().unwrap_or(inside);
+        let named = std::str::from_utf8(path).ok();
+        if !selected(named, name) {
+            continue;
+        }
+        match spelled(named) {
+            Some(named) => hashed.push(named.to_owned()),
+            None => return Err(refused(package, at, SPELLED)),
+        }
+    }
+    if !hashed.iter().any(|path| path.starts_with(&home)) {
+        return Err(refused(
+            package,
+            Path::new(home.trim_end_matches('/')),
+            EMPTY,
+        ));
+    }
+    hashed.extend(shared_files.iter().map(|path| (*path).to_owned()));
+    hashed.sort_unstable();
+    Ok(hashed)
+}
+
 fn refused(package: &Path, path: &Path, reason: &'static str) -> TreeError {
     TreeError::Entry {
         path: package.join(path),
         reason,
     }
+}
+
+/// `selected` applies the build script's selection to a regular file of a walked directory: `path`
+/// is its path relative to the package's directory where that is UTF-8, and `name` its last
+/// component. `selected` returns `true` for every match in `PRODUCTION_PATHS`. For other files, it
+/// returns `true` when the name ends in `.rs` or `.json`, `test_named` returns `false` for it and
+/// `TEST_ONLY_PATHS` omits the path.
+fn selected(path: Option<&str>, name: &[u8]) -> bool {
+    let on = |list: &[&str]| path.is_some_and(|path| list.contains(&path));
+    let by_name = (name.ends_with(b".rs") || name.ends_with(b".json")) && !test_named(name);
+    on(PRODUCTION_PATHS) || (by_name && !on(TEST_ONLY_PATHS))
+}
+
+fn spelled(path: Option<&str>) -> Option<&str> {
+    path.filter(|path| !path.contains(['\\', '\n', '\r']) && path.trim_end() == *path)
 }
 
 /// `test_named` applies the build script's rule for the name of a test file.

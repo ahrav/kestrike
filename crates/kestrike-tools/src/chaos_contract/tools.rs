@@ -60,13 +60,17 @@ pub fn directory(library: &str) -> Text {
     Text::from(format!("{PACKAGE}/src/{library}/"))
 }
 
-/// `digest_of` computes the build digest of `library`. It calls `bytes` once for each hashed path,
-/// in the order `judges::files` gives them, with the path below the repository's top (`PACKAGE`, a
-/// slash and the package-relative path), and gives `None` for a name outside the judges or where a
-/// read gives none.
-pub fn digest_of(library: &str, mut bytes: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<String> {
+/// `digest_of` computes a build digest over `files`, the hashed paths relative to the package's
+/// directory in digest-line order. Until the first `None`, `digest_of` calls `bytes` in that order
+/// with the path below the repository's top (`PACKAGE`, a slash and the package-relative path), and
+/// gives `None` where a read gives none.
+pub fn digest_of<S: AsRef<str>>(
+    files: &[S],
+    mut bytes: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<String> {
     let mut lines = String::new();
-    for path in crate::judges::files(library)? {
+    for path in files {
+        let path = path.as_ref();
         let data = bytes(&format!("{PACKAGE}/{path}"))?;
         lines.push_str(&format!("{}  {path}\n", hex(&Sha256::digest(&data))));
     }
