@@ -6993,27 +6993,18 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
     }
 }
 
-#[test]
-fn a_clean_end_on_a_thread_with_a_descriptor_table_of_its_own_acts_in_the_directory_it_holds() {
+fn with_private_descriptor_table<T: Send + 'static>(
+    other: &Path,
+    act: impl FnOnce(libc::c_int) -> T + Send + 'static,
+) -> Option<T> {
     use std::os::fd::AsRawFd;
-    let scratch = Scratch::new();
-    let (dir, other) = (scratch.path().join("state"), scratch.path().join("other"));
-    for made in [&dir, &other] {
-        super::owner_tests::private(made);
-    }
-    let base = super::exercise_tests::base(&dir);
-    let name = record_name("end", 1);
-    let pending = pending_end_record(&base, 1);
-    for held in [&dir, &other] {
-        tenured(held, &base, 1);
-    }
-    state::publish(&other, &name, pending.as_bytes()).unwrap();
-    let witness = std::fs::File::open(&other).unwrap();
-    let (number, at) = (witness.as_raw_fd(), base.clone());
+    let witness = std::fs::File::open(other).unwrap();
+    let number = witness.as_raw_fd();
     let unshared = move || {
         let _quiet = super::binding::spawn_quiet();
         // SAFETY: A successful `unshare(CLONE_FILES)` gives the calling thread a private file descriptor table.
         if unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
+            eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
             return None;
         }
         // SAFETY: `witness` owns the descriptor in the spawning thread's table; the closure assumes ownership of the copy at `number` in its private table.
@@ -7027,22 +7018,106 @@ fn a_clean_end_on_a_thread_with_a_descriptor_table_of_its_own_acts_in_the_direct
             assert!(free.as_raw_fd() < number, "the lowest free descriptor");
             lower.push(free);
         }
-        Some(end_published(&at, 1, Ended::Clean))
+        Some(act(number))
     };
-    match std::thread::spawn(unshared).join().unwrap() {
-        None => eprintln!("not run: this host refuses `unshare(CLONE_FILES)`"),
-        Some(ended) => {
-            let read = |dir: &Path| state::read(dir, &name).unwrap();
-            assert_eq!(
-                read(&other),
-                Some(pending),
-                "the directory open at the same number in the leader's table keeps its record"
-            );
-            let clean = end_record(&base, 1, Ended::Clean);
-            assert_eq!((ended, read(&dir)), (0, Some(clean)));
-        }
-    }
+    let result = std::thread::spawn(unshared).join().unwrap();
     drop(witness);
+    result
+}
+
+#[test]
+fn a_clean_end_on_a_thread_with_a_descriptor_table_of_its_own_acts_in_the_directory_it_holds() {
+    let scratch = Scratch::new();
+    let (dir, other) = (scratch.path().join("state"), scratch.path().join("other"));
+    for made in [&dir, &other] {
+        super::owner_tests::private(made);
+    }
+    let base = super::exercise_tests::base(&dir);
+    let name = record_name("end", 1);
+    let mut foreign = super::exercise_tests::base(&other);
+    foreign.run = "made-run-2".to_owned();
+    let sentinel = pending_end_record(&foreign, 1);
+    tenured(&dir, &base, 1);
+    tenured(&other, &foreign, 1);
+    state::publish(&other, &name, sentinel.as_bytes()).unwrap();
+    let at = base.clone();
+    let Some(ended) =
+        with_private_descriptor_table(&other, move |_| end_published(&at, 1, Ended::Clean))
+    else {
+        return;
+    };
+    let read = |dir: &Path| state::read(dir, &name).unwrap();
+    assert_eq!(
+        read(&other),
+        Some(sentinel),
+        "the directory open at the same number in the leader's table keeps its record"
+    );
+    let clean = end_record(&base, 1, Ended::Clean);
+    assert_eq!((ended, read(&dir)), (0, Some(clean)));
+}
+
+#[test]
+fn a_ready_confirmation_on_a_thread_with_a_descriptor_table_of_its_own_acts_in_the_directory_it_holds()
+ {
+    use super::binding::RecordStep;
+    let scratch = Scratch::new();
+    let (dir, other, held_at) = (
+        scratch.path().join("state"),
+        scratch.path().join("other"),
+        scratch.path().join("held"),
+    );
+    for made in [&dir, &other] {
+        super::owner_tests::private(made);
+    }
+    let base = super::exercise_tests::base(&dir);
+    let name = "cell-ready.1";
+    let open = opened(Opened::Warm);
+    let open_name = record_name("open", 1);
+    let witness = open_record(&base, 1, &open);
+    let foreign = open_record(&base, 1, &opened(Opened::Cold));
+    state::publish(&other, &open_name, foreign.as_bytes()).unwrap();
+    let digest = loaded_digest();
+    let sentinel = ready_record(&base, 1, &"1".repeat(64));
+    state::publish(&other, name, sentinel.as_bytes()).unwrap();
+    let (at, from, to) = (dir.clone(), other.clone(), held_at.clone());
+    let line = ready_record(&base, 1, &digest);
+    let act = move |number| {
+        let pending = pending_ready_record(&base, 1, &digest);
+        let mut syncs = 0;
+        let observe = Box::new(move |step: RecordStep| {
+            syncs += usize::from(step == RecordStep::DirectorySync);
+            if syncs == 2 && step == RecordStep::DirectorySync {
+                let fd = format!("/proc/thread-self/fd/{number}");
+                assert_eq!(
+                    std::fs::read_link(fd).unwrap(),
+                    std::fs::canonicalize(&at).unwrap()
+                );
+                assert_eq!(
+                    state::read(&at, name).unwrap().as_deref(),
+                    Some(pending.as_str())
+                );
+                std::fs::rename(&at, &to).unwrap();
+                std::fs::rename(&from, &at).unwrap();
+            }
+        });
+        super::owner_tests::scripted(Vec::new(), observe, || announced(&base, 1, &open, &digest)).0
+    };
+    let Some(result) = with_private_descriptor_table(&other, act) else {
+        return;
+    };
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        state::read(&held_at, name).unwrap(),
+        Some(line),
+        "the held directory receives the final ready record"
+    );
+    assert_eq!(
+        state::read(&dir, name).unwrap(),
+        Some(sentinel),
+        "the leader's directory keeps its ready record"
+    );
+    assert_eq!(state::read(&held_at, &open_name).unwrap(), Some(witness));
+    assert_eq!(state::read(&dir, &open_name).unwrap(), Some(foreign));
 }
 
 #[test]
