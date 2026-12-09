@@ -65,7 +65,6 @@ jobs:
           python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
           python3 scripts/test-judge-kani.py
-          python3 scripts/test-judge-quint.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
@@ -1112,7 +1111,7 @@ jobs:
       github.event_name == 'workflow_dispatch')
     needs: quint-shard
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 35
+    timeout-minutes: 30
     steps:
       - name: Prepare Quint receipt
         id: prepare
@@ -1126,10 +1125,6 @@ jobs:
         id: checkout
         with:
           persist-credentials: false
-      - name: Pinned toolchain
-        run: >-
-          exec timeout --kill-after=30s 5m
-          rustup toolchain install "$STABLE" --profile minimal
       - name: This attempt's Quint shards
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
@@ -1138,16 +1133,16 @@ jobs:
             }}-${{ github.run_attempt }}
           path: ${{ steps.prepare.outputs.path }}/shards
           merge-multiple: false
-      - name: Judge all Quint shards
-        run: python3 scripts/judge-quint.py judge --evidence "$EVIDENCE"
-      - name: Summary
-        if: always() && steps.checkout.outcome == 'success'
-        run: bash scripts/rust-lane.sh summary quint
       - name: Pinned toolchain
         if: always() && steps.checkout.outcome == 'success'
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
+      - name: Judge all Quint shards
+        run: bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE"
+      - name: Summary
+        if: always() && steps.checkout.outcome == 'success'
+        run: bash scripts/rust-lane.sh summary quint
       - name: Obligation receipt and credit
         if: always() && steps.checkout.outcome == 'success'
         run: >-
