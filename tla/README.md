@@ -215,9 +215,11 @@ baselines alone. A change that edits a model and the registry together passes
 the static contract, and the registry diff shows it to the reviewer.
 
 The static contract checks that each completing entry holds a positive
-integer count and compares it with no run, and no job applies the contract on
-a pull request;
-the TLC lane runs on
+integer count and compares it with no run. On a pull request the `workspace`
+job applies the contract to the committed tree: its run of the workspace's
+tests holds the case
+`the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case`. The
+TLC lane alone compares a count with a run. It runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
