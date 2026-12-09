@@ -15,10 +15,14 @@
 //! a single list of `integers` zeros. The tool and the script fail on different allocations
 //! under the same address space limit, so the replay exercises the tool's stage-specific failure
 //! path directly. It judges the row's tree with `judge_armed` and keeps the descriptor, line and
-//! exit status the judgement arms for the stage. A child process arms them with `arm_on`, as the
-//! judge tool's root does, and requests a block from a `Refusing` over a heap that refuses every
-//! request. The replay compares the child's streams and exit status with the row. The child
-//! holds the null device on a `closed` stream, as the tool's runtime does.
+//! exit status the judgement arms for the stage. A child process arms a line on descriptor 2
+//! with `arm_on` or a line on descriptor 1 with `arm_reported`, whose report head is the line
+//! the judgement arms last without its class. The child then requests a block from a `Refusing`
+//! over a heap that refuses every request. The replay compares the child's streams and exit
+//! status with the row. The child holds the null device on a `closed` stream, as the tool's
+//! runtime does. The replay calls the arming functions directly to test the allocator's
+//! failure paths. The judge root's tests check which arming function the root calls at each
+//! stage.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::RefCell;
@@ -33,7 +37,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::chaos_judges::core::judge::{Stage, judge_armed};
 use kestrike_tools::chaos_judges::core::{Start, Validity};
 use kestrike_tools::json::{Object, Value};
-use kestrike_tools::tools::chaos_validate_contract::{Refusing, arm_on};
+use kestrike_tools::tools::chaos_validate_contract::{Refusing, arm_on, arm_reported};
 
 use super::command::{ENVIRONMENT, TOOLS};
 use super::support::{
@@ -242,6 +246,7 @@ fn faults(tree: &Tree, row: &Object) -> Vec<Fault> {
             descriptor,
             line,
             exit,
+            ..
         } = stage
         {
             kept.borrow_mut().push((descriptor, line, exit));
@@ -261,26 +266,33 @@ fn faults(tree: &Tree, row: &Object) -> Vec<Fault> {
     kept.into_inner()
 }
 
-/// `ended` forks. The child puts the row's streams on descriptors 1 and 2, arms `fault` with
-/// `arm_on` and requests a page from a `Refusing` over [`Null`]. `ended` returns what the child
-/// wrote to the streams that are files and its exit status: the armed ending's, 97 where the
-/// child's setup failed and 98 where the allocator returned null to its caller.
-fn ended(tree: &Tree, row: &Object, fault: &Fault) -> Outcome {
+/// `ended` forks. The child puts the row's streams on descriptors 1 and 2, arms `fault` and
+/// requests a page from a `Refusing` over [`Null`]. It arms a line on descriptor 1 with
+/// `arm_reported` and `cannot`, and every other line with `arm_on`. `ended` returns what the
+/// child wrote to the streams that are files and its exit status: the armed ending's, 97 if
+/// either `dup2` fails and 98 if the allocator returns null to its caller.
+fn ended(tree: &Tree, row: &Object, fault: &Fault, cannot: &str) -> Outcome {
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
     let heap = Refusing(Null);
     let page = Layout::from_size_align(4096, 8).expect("a layout");
     let line: &'static str = Box::leak(fault.1.clone().into_boxed_str());
+    let cannot: &'static str = Box::leak(cannot.to_owned().into_boxed_str());
     let (descriptor, exit) = (fault.0, fault.2);
-    // SAFETY: the child calls `dup2`, `arm_on`, which allocates one record, the allocator's
-    // refusal path, which allocates nothing, and `_exit`. `page` has a nonzero size.
+    // SAFETY: the child calls `dup2`, an arming function, which allocates one record, the
+    // allocator's refusal path, which allocates nothing, and `_exit`. `page` has a nonzero
+    // size.
     let child = unsafe {
         let child = libc::fork();
         if child == 0 {
             if libc::dup2(stdout.as_raw_fd(), 1) != 1 || libc::dup2(stderr.as_raw_fd(), 2) != 2 {
                 libc::_exit(97);
             }
-            arm_on(descriptor, line, exit);
+            if descriptor == libc::STDOUT_FILENO {
+                arm_reported(line, exit, cannot);
+            } else {
+                arm_on(descriptor, line, exit);
+            }
             let got = heap.alloc(page);
             libc::_exit(if std::hint::black_box(got).is_null() {
                 98
@@ -316,8 +328,11 @@ fn kind(row: &Object) -> &str {
 }
 
 /// `differences` builds the row's tree, runs the row's replay and lists what differs from the
-/// row. For an `armed.` row, `stage` selects one of the four faults the judgement arms when
-/// its arguments ask for no receipt: the second for `decision` and the third for `digest`.
+/// row. For an `armed.` row, `stage` selects one of the faults the judgement arms when its
+/// arguments ask for no receipt: for `decision` the first on descriptor 1, and for `digest` the
+/// first with exit status 1 at or after the first fault on descriptor 1. The head
+/// `<row>: cannot report the verdict: ` comes from the last fault, whose line ends with
+/// `MemoryError` and a line feed.
 fn differences(document: &Document, row: &Object) -> Vec<String> {
     let tree = Tree::build(document, row);
     let adapt = |_: &Object, part: Part<'_>, recorded: String, gave: &[u8]| match part {
@@ -329,14 +344,27 @@ fn differences(document: &Document, row: &Object) -> Vec<String> {
         return started(&tree, row).differs(&tree, &before, row, &adapt);
     }
     let armed = faults(&tree, row);
-    assert_eq!(armed.len(), 4, "the judgement arms four faults: {armed:?}");
+    let verdict = armed
+        .iter()
+        .position(|fault| fault.0 == libc::STDOUT_FILENO);
+    let verdict = verdict.unwrap_or_else(|| panic!("no fault on descriptor 1: {armed:?}"));
     let fault = match text_of(row, "stage") {
-        "decision" => &armed[1],
-        "digest" => &armed[2],
+        "decision" => &armed[verdict],
+        "digest" => {
+            let traced = armed[verdict..].iter().find(|fault| fault.2 == 1);
+            traced.unwrap_or_else(|| panic!("no fault of status 1: {armed:?}"))
+        }
         other => panic!("{other} names no stage"),
     };
+    let last = &armed.last().expect("a fault").1;
+    let cannot = last.strip_suffix("MemoryError\n");
+    let cannot = cannot.unwrap_or_else(|| panic!("the last fault is no report: {armed:?}"));
+    assert!(
+        cannot.ends_with(": cannot report the verdict: "),
+        "{cannot}"
+    );
     let before = snapshot(&tree.root);
-    ended(&tree, row, fault).differs(&tree, &before, row, &adapt)
+    ended(&tree, row, fault, cannot).differs(&tree, &before, row, &adapt)
 }
 
 /// `replay` runs each row for which `kind(row) == of` and returns the count. A single panic
@@ -366,7 +394,7 @@ fn each_root_ends_as_the_script_s_interpreter_under_a_codeset_it_has_no_codec_fo
     for locale in LOCALES {
         assert!(installed(locale), "the host installs no locale {locale}");
     }
-    assert_eq!(replay("codec"), 14);
+    assert_eq!(replay("codec"), 11);
 }
 
 #[test]
@@ -393,7 +421,7 @@ fn the_rows_name_each_root_under_each_locale_and_each_stage_under_each_stream() 
             named.push(locale);
         }
     }
-    assert_eq!(roots.len(), 4, "{roots:?}");
+    assert_eq!(roots.len(), 3, "{roots:?}");
     assert!(roots.values().all(|named| named.len() == LOCALES.len()));
     let mut shapes = BTreeMap::new();
     for row in document.rows().filter(|row| kind(row) == "armed") {
@@ -416,7 +444,7 @@ fn an_altered_stream_and_an_altered_exit_make_the_replay_fail() {
         let found = document.rows().find(|row| text_of(row, "id") == id);
         found.unwrap_or_else(|| panic!("{id} stands"))
     };
-    let codec = row("codec.judge.armscii-8");
+    let codec = row("codec.probe.armscii-8");
     let renamed = text_of(codec, "stderr").replace("ARMSCII-8", "ARMSCII-9");
     let found = differences(&document, &with_text(codec, "stderr", &renamed));
     assert!(found.iter().any(|fault| fault.starts_with("stderr: ")));

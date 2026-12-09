@@ -186,7 +186,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 16] = [
     (
         "roots_command_recorded.json",
         include_str!("roots_command_recorded.json"),
-        25,
+        22,
     ),
 ];
 
