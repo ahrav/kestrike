@@ -1863,3 +1863,19 @@ fn a_proof_that_moves_between_two_names_outside_utf_8_ends_the_run() {
                    stands in a line to print\n";
     assert!(err.contains(refusal), "{err}");
 }
+
+/// The checkout holds a replacement ref that gives the change's tree the entries of the base's
+/// tree, so a Git that follows the ref lists no changed path and the run would print `not due`.
+/// The run reads each commit's own objects and makes the plant of the changed proof due, as the
+/// control arm does with no replacement ref.
+#[test]
+fn a_replacement_ref_hides_no_changed_path_from_the_run() {
+    let checkout = Checkout::new(MANIFEST, "failover_unit");
+    let due = due_plant("p-library", LIBRARY_PROOF);
+    let changed = checkout.due(|checkout| checkout.append(LIBRARY_PROOF, ITEM));
+    assert_eq!(changed, due, "no replacement ref");
+    checkout.git(&["replace", "change^{tree}", "base^{tree}"]);
+    let (code, out, err) = checkout.lane(&["base"]);
+    let lines: Vec<String> = out.lines().map(str::to_owned).collect();
+    assert_eq!((code, lines, err.as_str()), (Some(0), due, ""));
+}

@@ -406,3 +406,21 @@ fn a_listed_blob_that_git_cannot_give_ends_the_extraction() {
     );
     assert!(names(&planted.before()).is_empty());
 }
+
+/// The repository holds a replacement ref for the commit's library tree and one for the blob that
+/// tree lists. A listing that followed the first would place the other tree's entry, and a blob
+/// read that followed the second would place the other blob's bytes.
+#[test]
+fn a_replacement_ref_changes_neither_the_listing_nor_a_blob_of_the_extraction() {
+    let planted = Planted::new();
+    let (own, other) = (planted.blob(b"own\n"), planted.blob(b"other\n"));
+    let commit = planted.commit(&[(FILE, b"kept", &own)]);
+    let library = planted.tree(&[(FILE, b"kept", &own)]);
+    let swapped = planted.tree(&[(FILE, b"swapped", &other)]);
+    planted.git(&["replace", &library, &swapped], b"");
+    planted.git(&["replace", &own, &other], b"");
+    let extracted = materialize(&planted.top(), &commit, &planted.before());
+    assert_eq!(extracted, Ok(()));
+    assert_eq!(names(&planted.placed("crates/kestrike")), ["kept"]);
+    assert_eq!(planted.read("crates/kestrike/kept"), b"own\n");
+}

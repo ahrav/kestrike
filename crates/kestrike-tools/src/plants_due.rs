@@ -38,10 +38,20 @@ struct Place {
     sound: Value,
 }
 
+/// `git` returns the standard output of `git args` started in `top` with the null device as its
+/// standard input and `GIT_NO_REPLACE_OBJECTS=1` in its environment, as the blob batch of
+/// `base_tree` runs, so the diff, the merge base, the listing and the blobs come from the objects
+/// the ids name.
+///
+/// # Errors
+///
+/// `git` returns the command with the start error when Git cannot start, and the command with its
+/// exit status and its standard error when Git exits other than 0.
 fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
         .current_dir(top)
         .args(args)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("git {} cannot start: {error}", args.join(" ")))?;
