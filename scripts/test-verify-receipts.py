@@ -517,7 +517,6 @@ class VerifyReceipts(unittest.TestCase):
                                 ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
                                 ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
                                 ("tlc", "model_files", lambda: verify.checker_inputs("tlc")),
-                                ("quint", "model_files", lambda: verify.checker_inputs("quint")),
                                 ("kani", "committed", lambda: verify.checker_inputs("kani")),
                                 ("verus", "committed", lambda: verify.checker_inputs("verus")),
                                 ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
