@@ -168,6 +168,8 @@ mod census_live_attach_tests;
 mod create_shard_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod detect_route_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use detect_route_replay_tests::ReplayScratch;
 #[cfg(test)]
 mod detect_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

@@ -64,6 +64,7 @@ pub enum Style {
     /// `<name>: recipe stopped before its final action` when the trace's state count differs from the count
     /// the recipe requires.
     Recipe,
+    RecipeWithTraceCount,
     /// Runs a recipe in `main` and keeps Quint's output. Adds the recipe record at `key` in Quint's
     /// `#meta` object. A missing or non-object `#meta` is refused.
     Kept {
@@ -76,7 +77,9 @@ impl Style {
     fn stdout(self) -> Stdio {
         match self {
             Self::Format | Self::FormatRecord => Stdio::null(),
-            Self::Record | Self::Recipe | Self::Kept { .. } => Stdio::inherit(),
+            Self::Record | Self::Recipe | Self::RecipeWithTraceCount | Self::Kept { .. } => {
+                Stdio::inherit()
+            }
         }
     }
 }
@@ -383,7 +386,11 @@ pub(crate) fn generate_closing(
     // its directory exists.
     let copy = io::read_to_string(bytes.as_slice());
     for trace in traces {
-        if matches!(model.style, Style::Recipe | Style::Kept { .. }) && trace.recipe.is_none() {
+        if matches!(
+            model.style,
+            Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. }
+        ) && trace.recipe.is_none()
+        {
             return Err(format!(
                 "{}: a trace of this style follows a recipe",
                 trace.name
@@ -436,7 +443,7 @@ pub(crate) fn generate_closing(
                 })?;
                 meta.insert("format", format);
             }
-            Style::Record | Style::Recipe => {}
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount => {}
             Style::Kept { key: kept, .. } => {
                 let Some(Value::Object(quint)) = data.get("#meta") else {
                     return Err(format!(
@@ -493,7 +500,10 @@ pub(super) fn write_inputs(
 
 fn checked_style_length(style: Style, trace: &Trace, count: usize) -> Result<(), String> {
     if trace.steps.checked_add(1) != Some(count)
-        && matches!(style, Style::Recipe | Style::Kept { .. })
+        && matches!(
+            style,
+            Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. }
+        )
     {
         return Err(format!(
             "{}: recipe stopped before its final action",
@@ -535,7 +545,7 @@ fn record(style: Style, digest: &str, trace: &Trace) -> Object {
             fields(&mut record, trace);
             record.insert("model_sha256", Value::String(digest.into()));
         }
-        Style::Recipe | Style::Kept { .. } => {
+        Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
             record.insert("recipe", actions(trace.recipe().unwrap_or_default()));
             given(&mut record, trace);
             record.insert("model_sha256", Value::String(digest.into()));
@@ -608,9 +618,11 @@ pub(super) fn arguments_with_frame(
     ];
     let count: &[&str] = match model.style {
         Style::Recipe => &[],
-        Style::Format | Style::Record | Style::FormatRecord | Style::Kept { .. } => {
-            &["--n-traces", "1"]
-        }
+        Style::Format
+        | Style::Record
+        | Style::FormatRecord
+        | Style::RecipeWithTraceCount
+        | Style::Kept { .. } => &["--n-traces", "1"],
     };
     let mut args: Vec<OsString> = head
         .into_iter()
@@ -667,8 +679,9 @@ pub(crate) fn read_trace(
     style: Style,
     close: &mut impl FnMut(File) -> io::Result<()>,
 ) -> Result<(Object, u32), String> {
+    let named_refusal = matches!(style, Style::RecipeWithTraceCount | Style::Kept { .. });
     let unreadable = |error: &dyn fmt::Display| {
-        if matches!(style, Style::Kept { .. }) {
+        if named_refusal {
             format!("{}: Quint wrote no readable trace: {error}", trace.name)
         } else if trace.unreadable {
             format!("{}: the trace is unreadable: {error}", trace.name)
@@ -676,15 +689,22 @@ pub(crate) fn read_trace(
             format!("{}: {error}", file.display())
         }
     };
-    let opened = File::open(file).map_err(|error| unreadable(&error))?;
+    let io_failure = |error| {
+        if style == Style::RecipeWithTraceCount {
+            unreadable(&at(file)(error))
+        } else {
+            unreadable(&error)
+        }
+    };
+    let opened = File::open(file).map_err(io_failure)?;
     let mode = match opened.metadata() {
         Ok(status) => status.permissions().mode() & 0o777,
         Err(error) => {
             drop(close(opened));
-            return Err(unreadable(&error));
+            return Err(io_failure(error));
         }
     };
-    let bytes = drained(opened, close).map_err(|error| unreadable(&error))?;
+    let bytes = drained(opened, close).map_err(io_failure)?;
     let parsed = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));
@@ -694,9 +714,7 @@ pub(crate) fn read_trace(
             "{}: the trace is a JSON value other than an object",
             file.display()
         )),
-        Err(error) if matches!(style, Style::Kept { .. }) || trace.declared.is_none() => {
-            Err(unreadable(&error))
-        }
+        Err(error) if named_refusal || trace.declared.is_none() => Err(unreadable(&error)),
         Err(error) => Err(format!(
             "{}: the trace quint wrote is not JSON: {error}",
             trace.name
