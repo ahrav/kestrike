@@ -50,27 +50,27 @@ const REFUSALS: &[Refusal<'_>] = &[
     runtime_error("short-search"),
 ];
 
-fn object(value: &Value) -> &Object {
+pub(super) fn object(value: &Value) -> &Object {
     let Value::Object(value) = value else {
         panic!("expected an object")
     };
     value
 }
 
-fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
+pub(super) fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
     object
         .get(key)
         .unwrap_or_else(|| panic!("missing fixture member {key}"))
 }
 
-fn text(value: &Value) -> &str {
+pub(super) fn text(value: &Value) -> &str {
     let Value::String(value) = value else {
         panic!("expected text")
     };
     value.to_str().expect("fixture text is UTF-8")
 }
 
-fn array(value: &Value) -> &[Value] {
+pub(super) fn array(value: &Value) -> &[Value] {
     let Value::Array(value) = value else {
         panic!("expected an array")
     };
@@ -123,7 +123,7 @@ fn canonical(results: &str) -> (String, BTreeMap<String, u16>) {
     (json::text_sorted(&Value::Object(record)), ports)
 }
 
-fn authority(record: &Object, sources: Sources<'_>) -> bool {
+pub(super) fn authority(record: &Object, sources: Sources<'_>) -> bool {
     let info = object(member(record, "recorded"));
     let blobs = object(member(info, "blobs"));
     text(member(info, "commit")) == FROZEN
@@ -180,7 +180,7 @@ fn refusal_stimuli(record: &Object) -> String {
     hexdigest(json::line_sorted(&Value::Object(frame)).as_bytes())
 }
 
-fn exclusive(path: &Path, data: &[u8]) {
+pub(super) fn exclusive(path: &Path, data: &[u8]) {
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -195,6 +195,32 @@ fn cargo_script(record: &Object) -> Option<&str> {
         .get("cargo")
         .filter(|value| **value != Value::Null)
         .map(text)
+}
+
+fn cargo_for<'a>(record: &'a Object, selected: &str) -> Result<Option<&'a str>, &'static str> {
+    let id = format!("run-{selected}");
+    let row = array(member(record, "rows"))
+        .iter()
+        .map(object)
+        .find(|row| text(member(row, "id")) == id)
+        .ok_or("the selected case has no passing recording")?;
+    let [result] = array(member(object(member(row, "results")), "results")) else {
+        return Err("the passing recording has no single result");
+    };
+    let words = array(member(object(result), "command"));
+    if words.first().is_some_and(|word| text(word) == "test") {
+        return cargo_script(record)
+            .map(Some)
+            .ok_or("Cargo replay has no recorded relay");
+    }
+    Ok(None)
+}
+
+fn cargo_tripwire(root: &Path) {
+    executable(
+        &root.join("bin/cargo"),
+        "#!/bin/sh\necho 'unexpected Cargo start' >&2\nexit 99\n",
+    );
 }
 
 fn install_cargo(root: &Path, name: &str, script: &str, command: &mut Command) {
@@ -247,11 +273,12 @@ fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cargo) = cargo_script(record) {
-        let [name] = selected else {
-            panic!("one case selects the Cargo report")
-        };
-        install_cargo(root, name, cargo, &mut cmd);
+    let [name] = selected else {
+        panic!("one case selects the child relay");
+    };
+    match cargo_for(record, name).unwrap() {
+        Some(script) => install_cargo(root, name, script, &mut cmd),
+        None => cargo_tripwire(root),
     }
     observed(bounded(cmd, WITHIN), root)
 }
@@ -286,7 +313,7 @@ fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'st
     Ok(normalized)
 }
 
-fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
+pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
     if found.code != Some(code(member(row, "code"))) {
         return Err("exit");
     }
@@ -415,6 +442,10 @@ pub(crate) fn check_with(
         required_rows(record, refusals),
         "every named CLI outcome is recorded"
     );
+    let complete = names(record);
+    for name in &complete {
+        cargo_for(record, name).unwrap_or_else(|reason| panic!("{name}: {reason}"));
+    }
     let pins = json::parse_unique(include_str!("quint_family_refusals.json")).unwrap();
     let expected = text(member(object(&pins), family));
     assert_eq!(
@@ -435,7 +466,6 @@ pub(crate) fn check_with(
     info.insert("commit", Value::String("another commit".into()));
     assert!(!authority(&wrong, sources));
     let rows = array(member(record, "rows"));
-    let complete = names(record);
     let distinct: BTreeSet<_> = complete.iter().copied().collect();
     let actual: BTreeSet<_> = object(member(record, "logs"))
         .iter()
@@ -775,6 +805,31 @@ fn cargo_replay_requires_the_locked_insertion_and_preserves_declared_argv() {
         r#"{"results":[{"command":["test","--locked","-p","keyops"],"port":null}]}"#.into(),
     );
     assert_eq!(comparison(row, &found, true), Err("results.json"));
+}
+
+#[test]
+fn cargo_replay_requires_its_relay_and_other_cases_get_a_tripwire() {
+    let recorded = r#"{"rows":[{"id":"run-probe","results":{"results":[{"command":["test"]}]}}]}"#;
+    let record = json::parse_unique(recorded).unwrap();
+    let mut fixture = object(&record).clone();
+    assert_eq!(
+        cargo_for(&fixture, "probe"),
+        Err("Cargo replay has no recorded relay")
+    );
+    fixture.insert("cargo", Value::Null);
+    assert_eq!(
+        cargo_for(&fixture, "probe"),
+        Err("Cargo replay has no recorded relay")
+    );
+    fixture.insert("cargo", Value::String("relay".into()));
+    assert_eq!(cargo_for(&fixture, "probe"), Ok(Some("relay")));
+    let scratch = scratch("#!/bin/sh\nexit 2\n");
+    cargo_tripwire(&scratch.0);
+    let mut command = Command::new("cargo");
+    command.env_clear().env("PATH", scratch.0.join("bin"));
+    let output = bounded(command, WITHIN);
+    assert_eq!(output.status.code(), Some(99));
+    assert_eq!(output.stderr, b"unexpected Cargo start\n");
 }
 
 #[test]

@@ -4,9 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::Path;
-#[cfg(not(target_os = "linux"))]
-use std::process::Command;
-use std::process::{ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +16,11 @@ pub enum Failure {
     Start(io::Error),
     Wait(io::Error),
     Exit(ExitStatus),
+    Signal {
+        limit: Duration,
+        error: io::Error,
+        status: io::Result<Option<ExitStatus>>,
+    },
     /// The limit passed and the child was sent SIGKILL. `status` records the status the reap returned,
     /// including a natural exit between the last poll and the signal.
     Limit {
@@ -32,6 +35,22 @@ impl fmt::Display for Failure {
             Self::Start(error) => write!(f, "Quint did not start: {error}"),
             Self::Wait(error) => write!(f, "waiting for Quint failed: {error}"),
             Self::Exit(status) => write!(f, "Quint ended with {status}"),
+            Self::Signal {
+                limit,
+                error,
+                status,
+            } => {
+                write!(
+                    f,
+                    "Quint reached the {} second limit; SIGKILL failed: {error}",
+                    limit.as_secs_f64()
+                )?;
+                match status {
+                    Ok(Some(status)) => write!(f, "; child ended with {status}"),
+                    Ok(None) => f.write_str("; child still running after the refused signal"),
+                    Err(error) => write!(f, "; checking the child failed: {error}"),
+                }
+            }
             Self::Limit { limit, .. } => write!(
                 f,
                 "Quint ran past {} seconds and was sent SIGKILL",
@@ -62,37 +81,74 @@ pub fn run(
     stdout_factory: impl Fn() -> Stdio,
     limit: Duration,
 ) -> Result<(), Failure> {
-    #[cfg(target_os = "linux")]
-    let child = crate::process::refuse_ignored_sigchld()
-        .map_err(io::Error::other)
-        .and_then(|()| {
-            let environ = std::env::vars_os().collect();
-            crate::process::spawned(program, &environ, &mut |command| {
-                command
-                    .args(args)
-                    .current_dir(directory)
-                    .stdout(stdout_factory());
-                Ok(())
-            })
-        });
-    #[cfg(not(target_os = "linux"))]
-    let child = {
-        let mut command = Command::new(program);
+    start(program, args, directory, stdout_factory, Some(limit), false)
+}
+
+/// `program` is the executable path already resolved by the pool.
+pub(super) fn run_with_limit(
+    program: &OsStr,
+    args: &[OsString],
+    directory: &Path,
+    stdout_factory: impl Fn() -> Stdio,
+    limit: Option<Duration>,
+) -> Result<(), Failure> {
+    start(program, args, directory, stdout_factory, limit, true)
+}
+
+fn start(
+    program: &OsStr,
+    args: &[OsString],
+    directory: &Path,
+    stdout_factory: impl Fn() -> Stdio,
+    limit: Option<Duration>,
+    _sealed: bool,
+) -> Result<(), Failure> {
+    let configure = |command: &mut Command| {
         command
             .args(args)
             .current_dir(directory)
             .stdout(stdout_factory());
+    };
+    #[cfg(target_os = "linux")]
+    let child = crate::process::refuse_ignored_sigchld()
+        .map_err(io::Error::other)
+        .and_then(|()| {
+            let environ: crate::environ::Environ = std::env::vars_os().collect();
+            if _sealed {
+                crate::environ::check(&environ)?;
+                let mut command = Command::new(program);
+                command.env_clear();
+                crate::environ::give(&mut command, &environ);
+                configure(&mut command);
+                crate::bounded_start::closed_above_2(&mut command);
+                crate::process::exec_last(&mut command, crate::process::Environment::Cleared)?;
+                command.spawn()
+            } else {
+                crate::process::spawned(program, &environ, &mut |command| {
+                    configure(command);
+                    Ok(())
+                })
+            }
+        });
+    #[cfg(not(target_os = "linux"))]
+    let child = {
+        let mut command = Command::new(program);
+        configure(&mut command);
         command.spawn()
     };
     let mut child = child.map_err(Failure::Start)?;
+    let Some(limit) = limit else {
+        let status = child.wait().map_err(Failure::Wait)?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(Failure::Exit(status))
+        };
+    };
     match observed(limit, || child.try_wait()).map_err(Failure::Wait)? {
         Some(status) if status.success() => Ok(()),
         Some(status) => Err(Failure::Exit(status)),
-        None => {
-            child.kill().map_err(Failure::Wait)?;
-            let status = observed(REAP_LIMIT, || child.try_wait()).map_err(Failure::Wait)?;
-            Err(Failure::Limit { limit, status })
-        }
+        None => Err(expired(&mut child, limit, std::process::Child::kill)),
     }
 }
 
@@ -112,6 +168,25 @@ fn observed(
         }
         pause = (pause * 2).min(limit - elapsed).min(POLL);
         thread::sleep(pause);
+    }
+}
+
+pub(super) fn expired(
+    child: &mut std::process::Child,
+    limit: Duration,
+    kill: impl FnOnce(&mut std::process::Child) -> io::Result<()>,
+) -> Failure {
+    if let Err(error) = kill(child) {
+        let status = child.try_wait();
+        return Failure::Signal {
+            limit,
+            error,
+            status,
+        };
+    }
+    match observed(REAP_LIMIT, || child.try_wait()) {
+        Ok(status) => Failure::Limit { limit, status },
+        Err(error) => Failure::Wait(error),
     }
 }
 

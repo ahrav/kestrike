@@ -1047,7 +1047,7 @@ fn mixed_suffix_command(base: &Path, legacy: &str) -> Command {
 set -euC
 if [ "$1" = --version ]; then printf '0.33.0\n'; exit 0; fi
 case ${PWD##*/} in
-  coverage-typecheck) [ "$#" -eq 2 ]; [ "$1" = typecheck ]; [ "$2" = coverage.qnt ] ;;
+  typecheck) [ "$#" -eq 2 ]; [ "$1" = typecheck ]; [ "$2" = session.qnt ] ;;
   suffix-typecheck) printf '%s\0' "$@" > "$REPLAY_HOME/native-argv" ;;
   *) exit 73 ;;
 esac
@@ -1059,13 +1059,13 @@ printf '%s\n' "${PWD##*/}" >> "$REPLAY_HOME/quint-starts"
         r#"#!/bin/sh
 set -euC
 [ "$1" = -I ] && [ "$2" = -B ] && [ "$3" = -c ] && [ "$5" = "$REPLAY_SOURCE" ] || exit 73
-reply='{"passed":{"case":"coverage-typecheck","expected":"ok","returncode":0,"seconds":0.0,"port":null,"command":["typecheck","coverage.qnt"],"constants":{"BOUND":"9","TENURES":"2","FENCED_FIRST":"true"},"inputs":{"coverage.qnt":"9f9ffe410c9708a0d8512a088e9942718cfd6334be256fbbbc21bc0366bcda3e","case.qnt":"87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017"}}}'
+reply='{"passed":{"case":"typecheck","expected":"ok","returncode":0,"seconds":0.0,"port":null,"command":["typecheck","session.qnt"],"constants":{"CLIENTS":"Set(\"c1\", \"c2\")","BOOTS":"2","REKEYS":"1","FAULTS":"2","CAP_TO_OWNER":"2","CAP_TO_CLIENT":"1","COPIES":"2","REPEATS":"2"},"inputs":{"session.qnt":"1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e","case.qnt":"4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"}}}'
 case ${6-} in
   "$REPLAY_HOME/out")
       [ "$#" -eq 10 ]
       printf 'run:%s\n' "$9" >> "$REPLAY_HOME/python-starts"
       if [ "$REPLAY_LEGACY" = reply-only ]; then
-          [ "$9" = coverage-typecheck ]
+          [ "$9" = typecheck ]
           printf '%s\n' "$reply" > "${10}"
           exit 0
       fi ;;
@@ -1086,7 +1086,7 @@ exec "$REPLAY_PYTHON" "$@"
         .arg(base.join("quint"))
         .args(["--workers", "2", "--output"])
         .arg(base.join("out"))
-        .args(["--case", "suffix-typecheck", "--case", "coverage-typecheck"])
+        .args(["--case", "suffix-typecheck", "--case", "typecheck"])
         .current_dir(base)
         .env_clear()
         .env("PATH", base)
@@ -1120,23 +1120,23 @@ fn a_mixed_selection_records_legacy_then_native_suffix_in_one_run() {
         .iter()
         .map(|case| text(field(object(case), "case")))
         .collect();
-    assert_eq!(names, ["coverage-typecheck", "suffix-typecheck"]);
+    assert_eq!(names, ["typecheck", "suffix-typecheck"]);
     assert_eq!(
         regular(&base.join("python-starts")).unwrap(),
-        b"roster\nrun:coverage-typecheck\n"
+        b"roster\nrun:typecheck\n"
     );
     assert_eq!(
         regular(&base.join("quint-starts")).unwrap(),
-        b"coverage-typecheck\nsuffix-typecheck\n"
+        b"typecheck\nsuffix-typecheck\n"
     );
     assert_eq!(
         argv_words(&base.join("native-argv")).unwrap(),
         ["typecheck", "suffix.qnt"]
     );
-    let legacy = out.join("coverage-typecheck");
+    let legacy = out.join("typecheck");
     assert_eq!(
-        regular(&legacy.join("coverage.qnt")).unwrap(),
-        regular(&top().join("quint/coverage.qnt")).unwrap()
+        regular(&legacy.join("session.qnt")).unwrap(),
+        regular(&top().join("quint/session.qnt")).unwrap()
     );
     assert_eq!(
         regular(&legacy.join("tlc.json")).unwrap(),
@@ -1189,7 +1189,7 @@ fn a_mixed_selection_refuses_a_legacy_pass_without_retained_files() {
         mixed_suffix_command(base, "reply-only"),
         Duration::from_secs(45),
     );
-    let reason = "coverage-typecheck: bridge: coverage-typecheck/tlc.json: No such file or directory (os error 2)";
+    let reason = "typecheck: bridge: typecheck/tlc.json: No such file or directory (os error 2)";
     assert_eq!(
         String::from_utf8(child.stderr).unwrap(),
         format!("quint-check: {reason}\n")
@@ -1197,7 +1197,7 @@ fn a_mixed_selection_refuses_a_legacy_pass_without_retained_files() {
     assert_eq!(child.status.code(), Some(1));
     assert_eq!(
         regular(&base.join("python-starts")).unwrap(),
-        b"roster\nrun:coverage-typecheck\n"
+        b"roster\nrun:typecheck\n"
     );
     require_absent(
         &base.join("quint-starts"),
@@ -1205,7 +1205,7 @@ fn a_mixed_selection_refuses_a_legacy_pass_without_retained_files() {
     )
     .unwrap();
     require_absent(
-        &base.join("out/coverage-typecheck"),
+        &base.join("out/typecheck"),
         "the reply-only control wrote case files",
     )
     .unwrap();
@@ -1219,7 +1219,7 @@ fn a_mixed_selection_refuses_a_legacy_pass_without_retained_files() {
     assert_eq!(field(record, "complete"), &Value::Bool(false));
     assert!(array(field(record, "results")).is_empty());
     let failure = object(field(record, "failure"));
-    assert_eq!(text(field(failure, "case")), "coverage-typecheck");
+    assert_eq!(text(field(failure, "case")), "typecheck");
     assert_eq!(text(field(failure, "reason")), reason);
 }
 

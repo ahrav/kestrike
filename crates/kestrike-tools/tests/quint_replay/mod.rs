@@ -1531,9 +1531,7 @@ fn a_record_s_state_path_is_marked_in_its_json_spelling_and_an_unusable_path_is_
 /// The stand-in of `quint` of the mixed selections: it answers `--version`, and a case's command
 /// ends 1 in the case directory `FAILING` names and 0 in every other.
 const SELECTED: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\n[ \"${PWD##*/}\" != \"$FAILING\" ] || exit 1\n";
-/// Mixed-selection tests use `$HOME/starts` to distinguish Python roster queries (`roster`) from
-/// single-case runs (case name).
-const LOGGED: &str = "#!/bin/sh\nif [ \"$#\" -eq 10 ] && [ \"$6\" = \"$HOME/out\" ]; then echo \"$9\" >> \"$HOME/starts\"; else echo roster >> \"$HOME/starts\"; fi\nPATH=/usr/bin:/bin exec python3 \"$@\"\n";
+const LOGGED: &str = "#!/bin/sh\ncase ${10-} in */response.json) echo \"$9\" ;; *) echo roster ;; esac >> \"$HOME/starts\"\nPATH=/usr/bin:/bin exec python3 \"$@\"\n";
 
 /// A scratch directory that its drop removes.
 struct Removed(PathBuf);

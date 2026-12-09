@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -443,18 +443,15 @@ impl LegacyCase {
 
     fn read(&self, path: &Path) -> Result<End, String> {
         const MAX_REPLY: u64 = 1 << 20;
-        let failed = |e: io::Error| format!("{}: {e}", path.display());
-        let mut contents = String::new();
-        File::open(path)
-            .map_err(failed)?
-            .take(MAX_REPLY + 1)
-            .read_to_string(&mut contents)
-            .map_err(failed)?;
-        if contents.len() as u64 > MAX_REPLY {
-            return Err("response is too large".into());
-        }
         let bad = || "invalid reply from python3".to_owned();
-        let Value::Object(value) = json::parse_unique(&contents).map_err(|_| bad())? else {
+        let directory = path.parent().ok_or_else(bad)?;
+        let output = directory.parent().ok_or_else(bad)?;
+        let relative = Path::new(directory.file_name().ok_or_else(bad)?)
+            .join(path.file_name().ok_or_else(bad)?);
+        let read = read_bounded(output, &relative, MAX_REPLY, close)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let contents = std::str::from_utf8(read.bytes()).map_err(|_| bad())?;
+        let Value::Object(value) = json::parse_unique(contents).map_err(|_| bad())? else {
             return Err(bad());
         };
         let mut members = value.into_members();
@@ -515,6 +512,7 @@ pub(in crate::quint_check) fn signal_exit(signal: i32) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
@@ -556,6 +554,60 @@ mod tests {
             assert_eq!(end, End::Stopped(143));
             assert!(stop.join().unwrap().elapsed() >= KILL_GRACE);
         });
+    }
+
+    #[test]
+    fn a_reply_must_be_a_bounded_regular_file() {
+        use crate::restart::{Start, bounded, started_again};
+        const START: &str = "KESTRIKE_QUINT_REPLY_FILE";
+        if let Some(directory) = started_again(START) {
+            let case = LegacyCase::planted("probe", "session");
+            let valid = directory.join("valid");
+            let reply = directory.join("response");
+            fs::write(&valid, r#"{"stopped":143}"#).unwrap();
+            assert_eq!(case.read(&valid), Ok(End::Stopped(143)));
+            std::os::unix::fs::symlink(&valid, &reply).unwrap();
+            assert!(
+                case.read(&reply)
+                    .unwrap_err()
+                    .contains("is a symbolic link")
+            );
+            fs::remove_file(&reply).unwrap();
+            let cpath = std::ffi::CString::new(reply.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: cpath is a NUL-terminated path under this test's owned directory.
+            assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+            assert!(
+                case.read(&reply)
+                    .unwrap_err()
+                    .contains("is no regular file")
+            );
+            fs::remove_file(&reply).unwrap();
+            File::create_new(&reply)
+                .unwrap()
+                .set_len(1_048_577)
+                .unwrap();
+            assert!(
+                case.read(&reply)
+                    .unwrap_err()
+                    .contains("larger than 1048576 bytes")
+            );
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--exact",
+            "--test-threads=1",
+            "quint_check::bridge::bridge_case::tests::a_reply_must_be_a_bounded_regular_file",
+        ]);
+        let start = Start::of(&mut child, START);
+        let outcome = bounded(child, Duration::from_secs(5));
+        assert!(
+            outcome.status.success(),
+            "{}",
+            String::from_utf8_lossy(&outcome.stdout)
+        );
+        assert!(String::from_utf8_lossy(&outcome.stdout).contains("1 passed"));
+        start.expect_taken();
     }
 
     #[test]

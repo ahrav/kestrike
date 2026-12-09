@@ -18,7 +18,7 @@ use kestrike_tools::json::{self, Object, Value};
 
 use crate::pre_push_checks::file_size::started;
 
-const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+pub(super) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 struct Writer {
     tool: &'static str,
@@ -579,7 +579,7 @@ const WRITERS: [Writer; 17] = [
 
 const SEEDED_BOUNDS: [(&str, &str); 1] = [("put_fixtures", "10")];
 
-fn top() -> PathBuf {
+pub(super) fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -589,16 +589,20 @@ fn top() -> PathBuf {
 /// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
 /// that already exists is left as it is and the next name is tried. The path is the resolved temporary
 /// directory and the new name, as the writers resolve `--output`.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
     fn new() -> Self {
+        Self::beneath(&std::env::temp_dir())
+    }
+
+    pub(super) fn beneath(base: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = base
+            .canonicalize()
+            .expect("the temporary directory resolves");
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let parent = std::env::temp_dir()
-                .canonicalize()
-                .expect("the temporary directory resolves");
             let path = parent.join(format!("kestrike-tools-test-{}-{at}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Self(path),
@@ -782,7 +786,7 @@ cat "$replies/$name.reply" > "$out"
 /// for writing. `execve` refuses a file that any process holds open for writing with `ETXTBSY`, and a child
 /// that another test thread forks inherits every descriptor of this process until its own `execve`. No
 /// descriptor of the script is open here, so the script starts whatever the other threads fork.
-fn write_script(path: &Path, text: &str) {
+pub(super) fn write_script(path: &Path, text: &str) {
     let mut writer = Command::new("sh")
         .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
         .arg(path)
@@ -1873,7 +1877,7 @@ fn committed_trace(writer: &Writer, name: &str) -> Committed {
         .unwrap_or_else(|| panic!("{name} is committed"))
 }
 
-fn parsed(text: &str) -> Object {
+pub(super) fn parsed(text: &str) -> Object {
     match json::parse(text) {
         Ok(Value::Object(data)) => data,
         other => panic!("a reply parses as an object: {other:?}"),

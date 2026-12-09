@@ -28,7 +28,7 @@ mod tests;
 const ENDING: &str = ".itf.json";
 
 /// The largest trace or model [`read`] takes, in bytes.
-const LIMIT: u64 = 64 << 20;
+pub(crate) const LIMIT: u64 = 64 << 20;
 
 /// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.
 #[derive(Clone, Debug, PartialEq)]
@@ -391,11 +391,7 @@ fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
             opened.push(path.to_path_buf());
         }
     });
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| unread(path, &e))?;
+    let file = open_for_read(path).map_err(|e| unread(path, &e))?;
     let outcome = whole(&file, path);
     closed(outcome, close(file), path)
 }
@@ -411,7 +407,14 @@ fn closed(
     }
 }
 
-fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
     let info = file.metadata().map_err(|e| unread(path, &e))?;
     if !info.is_file() {
         return Err(Refusal(format!("{} is no regular file", path.display())));

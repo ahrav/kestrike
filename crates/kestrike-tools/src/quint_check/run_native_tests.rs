@@ -261,15 +261,10 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "core-replay-traces",
     "creation-replay",
     "drifted-trace",
-    "keyops-replay",
-    "keyops-safety",
-    "keyops-typecheck",
-    "loss-replay",
     "malformed-trace",
     "missing-trace",
     "short-trace",
     "standbys-replay",
-    "tenure-replay",
     "unreadable-trace",
 ];
 
