@@ -1,5 +1,7 @@
 //! The tests compare saturation cases with the rows of `saturation_recorded.json` and hold the
 //! argv's `--init` to the case's `INIT` setting.
+//! The document holds the blob of `quint/saturation_check.py`,
+//! `f6c173a796d29deff4d3e1008380219940abc32e`, which the tests compare with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::super::{CaseFields, DISPATCH};

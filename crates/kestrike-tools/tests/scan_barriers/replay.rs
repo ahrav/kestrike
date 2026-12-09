@@ -22,7 +22,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use sha1::Sha1;
 
-use crate::restart::bounded;
+use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -117,13 +117,25 @@ pub(super) fn plant(directory_path: &Path, files: &Object) {
                 Some(Value::Integer(mode)) => mode.to_string().parse().expect("a mode fits a u32"),
                 _ => 0o600,
             };
+            let bytes = entry_bytes(Some(value));
+            if mode & 0o111 != 0 {
+                // A test thread's fork inherits the writable descriptor of a file this process
+                // opens, and the kernel then refuses to execute that file with `ETXTBSY`.
+                executable(
+                    &path,
+                    std::str::from_utf8(&bytes).expect("an executable stand-in is a text"),
+                );
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode))
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                continue;
+            }
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(mode)
                 .open(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            file.write_all(&entry_bytes(Some(value)))
+            file.write_all(&bytes)
                 .expect("the planted file takes its bytes");
         }
     }
