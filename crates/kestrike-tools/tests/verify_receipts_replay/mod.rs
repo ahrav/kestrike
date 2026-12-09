@@ -86,7 +86,7 @@ const ADMIT_CASE: &str =
 
 #[test]
 fn admit_replays_its_recorded_rows_through_the_command_line() {
-    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(63));
+    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(67));
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn the_runner_plants_no_member_through_a_symbolic_link() {
 
 #[test]
 fn the_command_line_rows_replay_in_a_directory_whose_name_a_report_escapes() {
-    escaping(&CommandLine, "admit", ADMIT, 63);
+    escaping(&CommandLine, "admit", ADMIT, 67);
     escaping(&CommandLine, "credit", CREDIT, 70);
     escaping(&CommandLine, "aggregate", CHILDREN, 11);
 }
