@@ -388,6 +388,10 @@ states its rule and the two kinds of change that get no run.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
+`scripts/judge-verus.py` stays too, cut to the functions that `scripts/verify-receipts.py`,
+`scripts/judge-kani.py`, `scripts/judge-quint.py` and `scripts/judge-tlc.py` load; its
+commands are the tool `judge-verus`, a start of the file exits 1 with one line that names the tool, and
+its self-test is deleted. The file leaves with the last of those loaders.
 The tool `quint-check` is startable while `quint/check.py` stands: while the run table, `RUN_TABLE` of
 `crates/kestrike-tools/src/quint_check/run_table.rs`, the list of families whose cases the tool runs through
 `run_case`, is empty (the declarations of `DISPATCH` move no case off the bridge), its run is the bridge, `run` of
@@ -409,10 +413,6 @@ committed `quint/check.py` side by side under `sh` stand-ins for Quint and Java,
 `crates/kestrike-tools/tests/quint_cases.rs` hold the listing of `quint-check cases` equal to the script's
 `cases()`; both fail on a host without the interpreter, and the change that deletes `quint/check.py` deletes
 those runs.
-`scripts/judge-verus.py` stays too, cut to the functions that `scripts/verify-receipts.py`,
-`scripts/judge-kani.py`, `scripts/judge-quint.py` and `scripts/judge-tlc.py` load; its
-commands are the tool `judge-verus`, a start of the file exits 1 with one line that names the tool, and
-its self-test is deleted. The file leaves with the last of those loaders.
 `scripts/reproduce-test.py` and its self-test stay unchanged until the change that cuts the script's
 command (issue #1869), and a new starter starts the tool `reproduce-test`.
 The two generators of `crates/spdk-sys`, `crates/spdk-sys/native/macro_closure.rs` and
