@@ -5,8 +5,8 @@
 //! the top-level `.git`, each file's bytes and each link's target are the only entry properties the
 //! replay compares.
 //!
-//! The tree holds a copy of the checkout's `scripts/tool.sh`, a workflow file that pins a
-//! toolchain, and a link to the tools binary Cargo built for this test executable at the path the
+//! The tree holds a copy of the checkout's `scripts/tool.sh`, a copy of the checkout's workflow
+//! file that pins a toolchain, and a link to the tools binary Cargo built for this test executable at the path the
 //! launcher starts. The copied launcher treats the tree as the checkout root. `rustup` and the
 //! toolchain's `cargo` and `rustc` are stand-ins in a directory beside the tree. The stand-in
 //! `rustup` stands alone in a directory that comes first on `PATH`, ahead of a `rustup` the host
@@ -118,9 +118,12 @@ const HARNESS: &str = "chaos/harness/run_scenario.py";
 pub(super) const ENVIRONMENT: [(&str, &str); 2] =
     [("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin")];
 
-/// The stand-in `rustup` reports `HOST` as its default host and lists the toolchain `PIN-HOST`.
+/// The stand-in `rustup` reports `HOST` as its default host and lists the toolchain of the
+/// workflow's pin for that host.
 const HOST: &str = "replay-host";
-const PIN: &str = "replay";
+
+/// The workflow whose `STABLE` line the launcher reads, below the checkout's top.
+const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 
 const RUSTUP: &str = "#!/bin/sh\ncase \"$1\" in\nshow) printf 'Default host: @HOST@\\n' ;;\n\
                       toolchain) printf '@PIN@-@HOST@\\n' ;;\n\
@@ -148,8 +151,10 @@ fn placed(path: &Path, data: &[u8]) {
     file.write_all(data).expect("a launcher's file is written");
 }
 
-/// `launcher` puts the launcher, the workflow file and the link to the built binary into the tree
-/// and the stand-ins into `launch` beside it, and gives the stand-in `rustup`'s directory.
+/// `launcher` puts the checkout's launcher and workflow file and the link to the built binary into
+/// the tree and the stand-ins into `launch` beside it, and gives the stand-in `rustup`'s directory.
+/// The tree holds both files with the checkout's bytes, which the digest of a chaos library
+/// hashes. The stand-in `rustup` lists the toolchain the workflow's one `STABLE` line pins.
 pub(super) fn launcher(tree: &Tree) -> PathBuf {
     let root = &tree.root;
     for directory in ["scripts", ".github/workflows"] {
@@ -157,11 +162,17 @@ pub(super) fn launcher(tree: &Tree) -> PathBuf {
     }
     let script = fs::read(top().join("scripts/tool.sh")).expect("the checkout's launcher reads");
     placed(&root.join("scripts/tool.sh"), &script);
-    let workflow = format!("env:\n  STABLE: \"{PIN}\"\n");
-    placed(
-        &root.join(".github/workflows/agent-checks.yml"),
-        workflow.as_bytes(),
-    );
+    let workflow = fs::read_to_string(top().join(WORKFLOW)).expect("the workflow reads");
+    let mut pins = workflow.lines().filter_map(|line| {
+        let (pin, _) = line
+            .trim_start()
+            .strip_prefix("STABLE: \"")?
+            .split_once('"')?;
+        Some(pin)
+    });
+    let pin = pins.next().expect("the workflow pins a toolchain");
+    assert_eq!(pins.next(), None, "the workflow pins one toolchain");
+    placed(&root.join(WORKFLOW), workflow.as_bytes());
     let built = root.join(format!("target/tools/{HOST}/debug"));
     made(&built);
     symlink(
@@ -181,7 +192,7 @@ pub(super) fn launcher(tree: &Tree) -> PathBuf {
     let rustup = RUSTUP
         .replace("@LAUNCH@", shown)
         .replace("@HOST@", HOST)
-        .replace("@PIN@", PIN);
+        .replace("@PIN@", pin);
     executable(&launch.join("bin/rustup"), &rustup);
     for name in ["cargo", "rustc"] {
         executable(&launch.join("toolchain").join(name), "#!/bin/sh\nexit 0\n");
