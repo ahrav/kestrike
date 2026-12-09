@@ -442,13 +442,26 @@ fn glued(text: &[u8], at: usize) -> bool {
     let behind = |back: usize| at.checked_sub(back).map(|offset| text[offset]);
     match behind(1) {
         Some(b'\'' | b'"') => true,
-        Some(b'#') => {
-            behind(marks + 1) == Some(b'"')
-                || (marks == 1 && behind(2) == Some(b'r') && !behind(3).is_some_and(word_byte))
-        }
+        Some(b'#') if behind(marks + 1) == Some(b'"') => raw_closes(text, at),
+        Some(b'#') => marks == 1 && behind(2) == Some(b'r') && !behind(3).is_some_and(word_byte),
         Some(byte) => word_byte(byte),
         None => false,
     }
+}
+
+/// `raw_closes` is true when a walk of `text` from its start passes a raw
+/// string whose last byte stands just before `at`.
+fn raw_closes(text: &[u8], at: usize) -> bool {
+    let head = &text[..at];
+    let mut from = 0;
+    while from < at {
+        let end = skip(head, from);
+        if end + 1 == at {
+            return end > from && matches!(head[from], b'b' | b'c' | b'r');
+        }
+        from = end + 1;
+    }
+    false
 }
 
 /// The offset of the bracket that closes the one at `open`.
@@ -1416,6 +1429,8 @@ fn harness() {
 const K: u8 = 0;
 "##,
     ] {
+        let open = text.find('{').unwrap();
+        assert_eq!(close(text, open), text.find("\n}\n").unwrap() + 1, "{text}");
         let blanked = blank_tests(&blank_comments(text));
         let kept = text.find("fn harness").unwrap();
         assert_eq!(&blanked[kept..], &text[kept..]);
@@ -1456,6 +1471,8 @@ fn a_raw_string_is_one_literal() {
         (r#"("a"br"\"")"#, vec![(1, 3), (6, 9)], 10),
         (r##"(r#"a"#r"\"")"##, vec![(1, 6), (8, 11)], 12),
         (r#"(#r"\")"#, vec![(2, 5)], 6),
+        (r##"("a"#r"\")"##, vec![(1, 3), (5, 8)], 9),
+        (r##"(cr#"a"r"b"#, 0)"##, vec![(1, 11)], 15),
         (r##"(/* r#" */ r#"x"#, y)"##, vec![(1, 9), (11, 16)], 20),
         (r#"(/* a /* b */ " */ x)"#, vec![(1, 17)], 20),
         (r#"("/*", x)"#, vec![(1, 4)], 8),
