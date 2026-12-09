@@ -191,24 +191,28 @@ pub fn same(left: &Value, right: &Value) -> bool {
 fn unencoded(value: &Value, levels: usize) -> Option<&'static str> {
     let mut open = vec![(value, 0usize)];
     while let Some((value, above)) = open.pop() {
-        let (inner, sorted): (Vec<&Value>, bool) = match value {
-            Value::Array(items) => (items.iter().collect(), false),
-            Value::Object(object) => {
-                let mut members: Vec<(&Text, &Value)> =
-                    object.iter().map(|(n, m)| (n, m)).collect();
-                members.sort_by(|left, right| left.0.cmp(right.0));
-                let inner = members.into_iter().map(|(_, member)| member).collect();
-                (inner, object.len() > 1)
-            }
+        let depth = above + 1;
+        let sorted = match value {
+            Value::Array(_) => false,
+            Value::Object(object) => object.len() > 1,
             _ => continue,
         };
-        let depth = above + 1;
         if depth > levels {
             return Some("maximum recursion depth exceeded while encoding a JSON object");
         }
         if sorted && depth + 1 > levels {
             return Some("maximum recursion depth exceeded in comparison");
         }
+        let inner: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(object) => {
+                let mut members: Vec<(&Text, &Value)> =
+                    object.iter().map(|(n, m)| (n, m)).collect();
+                members.sort_by(|left, right| left.0.cmp(right.0));
+                members.into_iter().map(|(_, member)| member).collect()
+            }
+            _ => continue,
+        };
         open.extend(inner.into_iter().rev().map(|inner| (inner, depth)));
     }
     None

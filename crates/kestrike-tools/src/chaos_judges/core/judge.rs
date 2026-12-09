@@ -51,7 +51,10 @@ impl Section {
 pub trait Family {
     fn section(&self) -> Section;
 
-    /// `judge` calls `decide` on evidence that has passed [`Evidence::check`] against `scenario`.
+    /// `judge` calls `decide` on evidence that has passed [`Evidence::check`] against `scenario`
+    /// and that reads at [`Family::frames`]. Another caller installs those depths first with
+    /// [`Evidence::read_as`]; evidence as [`Evidence::open`] gives it reads at the depths of
+    /// `chaos/judges/core/validity.py`.
     ///
     /// # Errors
     ///

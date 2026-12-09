@@ -194,9 +194,14 @@ impl Evidence {
                 Verdict::new(INVALID, text!(rule, class_of(&error)))
             }
         })?;
-        let entries = listed(&directory).map_err(|error| match error.kind() {
-            io::ErrorKind::OutOfMemory => fault("MemoryError: "),
-            _ => {
+        // A refused reservation of the listing is an error of kind `OutOfMemory` without a number;
+        // a system call that fails with `ENOMEM` carries its number and is an `OSError` in the script.
+        let unreserved = |error: &io::Error| {
+            error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
+        };
+        let entries = listed(&directory).map_err(|error| match unreserved(&error) {
+            true => fault("MemoryError: "),
+            false => {
                 let rule = "the evidence directory is unreadable: ";
                 Verdict::new(INVALID, text!(rule, class_of(&error)))
             }
