@@ -1,9 +1,8 @@
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
 use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::ExitStatusExt;
-use std::process::ExitStatus;
 use std::sync::LazyLock;
 use std::thread;
 
@@ -48,17 +47,20 @@ fn ran(
     let argv = ["/bin/sh", "-c", script].map(OsString::from);
     let environ: Environ = std::env::vars_os().collect();
     let at = Instant::now();
-    let directory = scratch.0.clone();
-    let mut started = |child: &Child| started(child, &directory);
-    let ended = bounded(
-        &argv,
-        &scratch.0,
-        &environ,
-        &log,
-        limits,
-        interrupt,
-        &mut started,
-    );
+    let ended = bounded(interrupt, limits.0, limits.1, || {
+        let child = test_run::start_with_files(
+            &argv,
+            log.try_clone().unwrap(),
+            log.try_clone().unwrap(),
+            Some(&scratch.0),
+            &environ,
+        )
+        .unwrap()
+        .unwrap();
+        started(&child, &scratch.0);
+        Ok(child)
+    })
+    .map_err(|error| error.to_string());
     Ran {
         scratch,
         ended,
@@ -144,6 +146,11 @@ fn a_leader_ended_by_a_signal_gives_the_negated_number() {
 }
 
 #[test]
+fn the_case_stop_bounds_the_reap_after_sigkill() {
+    assert_eq!(case_stop(SHORT).reap(), Some(Duration::from_secs(10)));
+}
+
+#[test]
 fn the_deadline_stops_the_leader_and_its_child() {
     let run = ran(
         &leader_of("sleep 60"),
@@ -151,7 +158,7 @@ fn the_deadline_stops_the_leader_and_its_child() {
         &Interrupt::new(),
         &mut |_, _| (),
     );
-    assert_eq!(run.ended, Ok(Bounded::Expired));
+    assert_eq!(run.ended, Ok(Bounded::Deadline));
     assert!(run.took < SHORT * 10);
     let pids = run.pids();
     assert_eq!(pids.len(), 2);
@@ -167,7 +174,7 @@ fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
         &Interrupt::new(),
         &mut |_, _| (),
     );
-    assert_eq!(run.ended, Ok(Bounded::Expired));
+    assert_eq!(run.ended, Ok(Bounded::Deadline));
     assert!(run.took < LONG, "the grace ends at the leader's exit");
     assert!(run.pids().into_iter().all(gone));
 }
@@ -176,7 +183,7 @@ fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
 fn the_deadline_kills_a_leader_that_ignores_sigterm_behind_the_grace() {
     let script = format!("trap '' TERM; {}", leader_of("sleep 60"));
     let run = ran(&script, (SHORT, SHORT), &Interrupt::new(), &mut |_, _| ());
-    assert_eq!(run.ended, Ok(Bounded::Expired));
+    assert_eq!(run.ended, Ok(Bounded::Deadline));
     assert!(
         run.took >= SHORT * 2,
         "the deadline and the grace both pass"
@@ -196,7 +203,7 @@ fn a_signal_recorded_before_the_call_starts_no_child() {
     let run = ran(script, (LONG, SHORT), &interrupt, &mut |_, _| {
         spawned = true
     });
-    assert_eq!(run.ended, Ok(Bounded::Signalled(libc::SIGTERM)));
+    assert_eq!(run.ended, Ok(Bounded::Stopped(libc::SIGTERM)));
     assert!(!spawned);
     assert!(!run.scratch.0.join("marker").exists());
 }
@@ -209,7 +216,7 @@ fn a_signal_recorded_during_the_start_stops_the_group_of_a_leader_that_exits_at_
         assert!(lines(&directory.join("pids"), 1));
         interrupt.record(libc::SIGINT);
     });
-    assert_eq!(run.ended, Ok(Bounded::Signalled(libc::SIGINT)));
+    assert_eq!(run.ended, Ok(Bounded::Stopped(libc::SIGINT)));
     assert!(run.pids().into_iter().all(gone));
 }
 
@@ -233,7 +240,7 @@ fn a_signal_recorded_during_the_wait_stops_the_group() {
             },
         )
     });
-    assert_eq!(run.ended, Ok(Bounded::Signalled(libc::SIGTERM)));
+    assert_eq!(run.ended, Ok(Bounded::Stopped(libc::SIGTERM)));
     assert!(run.took < LONG);
     let pids = run.pids();
     assert_eq!(pids.len(), 2);
@@ -260,63 +267,36 @@ fn a_leader_that_exits_leaves_its_child_running() {
 }
 
 #[test]
-fn the_conclusion_takes_a_fault_then_a_signal_then_the_deadline_then_the_status() {
-    let program = OsStr::new("quint");
-    let reaped = || Ok(GroupStopped::Reaped(ExitStatus::from_raw(15)));
-    let unread = || Err(io::Error::other("unread"));
-    let failed = || Err(io::Error::other("refused"));
-    let signalled = Interrupt::new();
-    signalled.record(2);
-    let quiet = Interrupt::new();
-    let conclude = |waited, stopped: io::Result<GroupStopped>, signal: Option<i32>| {
-        let interrupt = if signal.is_some() { &signalled } else { &quiet };
-        concluded(program, waited, || stopped, interrupt)
-    };
-    assert_eq!(
-        concluded(
-            program,
-            Ok(Leader::Reaped),
-            || panic!("a leader reaped elsewhere is stopped"),
-            &signalled
-        ),
-        Err("another waiter reaped the leader quint".into())
+fn a_native_case_closes_inherited_descriptors_before_exec() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let scratch = Scratch::new("quint-inherited-fd");
+    let input = File::create_new(scratch.0.join("inherited")).unwrap();
+    // SAFETY: the file holds a valid descriptor, and a successful call returns a new descriptor.
+    let fd = unsafe { libc::fcntl(input.as_raw_fd(), libc::F_DUPFD, 64) };
+    assert!(fd >= 64);
+    // SAFETY: this scope takes ownership of the descriptor returned by F_DUPFD.
+    let inherited = unsafe { OwnedFd::from_raw_fd(fd) };
+    let body = format!("[ ! -e /proc/self/fd/{fd} ] || exit 7; printf closed");
+    let log_path = scratch.0.join("quint.log");
+    let log = File::create_new(&log_path).unwrap();
+    let argv = ["/bin/sh", "-c", body.as_str()].map(OsString::from);
+    let end = run_bounded(
+        &argv,
+        &scratch.0,
+        &Environ::new(),
+        &log,
+        LONG,
+        SHORT,
+        &Interrupt::new(),
     );
-    assert_eq!(
-        conclude(unread(), failed(), Some(2)),
-        Err("the group of quint cannot be stopped: refused".into())
-    );
-    assert_eq!(
-        conclude(
-            Ok(Leader::Running),
-            Ok(GroupStopped::ReapedElsewhere),
-            Some(2)
-        ),
-        Err("another waiter reaped the leader quint".into())
-    );
-    assert_eq!(
-        conclude(Ok(Leader::Running), Ok(GroupStopped::Running), Some(2)),
-        Err("the leader quint outlived its stop".into())
-    );
-    assert_eq!(
-        conclude(unread(), reaped(), Some(2)),
-        Err("the state of the leader quint cannot be read: unread".into())
-    );
-    assert_eq!(
-        conclude(Ok(Leader::Running), reaped(), Some(2)),
-        Ok(Bounded::Signalled(2))
-    );
-    assert_eq!(
-        conclude(Ok(Leader::Running), reaped(), None),
-        Ok(Bounded::Expired)
-    );
-    assert_eq!(
-        conclude(Ok(Leader::Exited), reaped(), None),
-        Ok(Bounded::Exited(-15))
-    );
+    assert_eq!(end.unwrap(), Bounded::Exited(0));
+    assert_eq!(fs::read_to_string(log_path).unwrap(), "closed");
+    drop(inherited);
 }
 
 #[test]
-fn a_start_that_fails_is_a_sentence_with_the_program() {
+fn a_missing_program_is_a_start_failure() {
     let scratch = Scratch::new("quint-run");
     let log = File::create(scratch.0.join("quint.log")).unwrap();
     let argv = [OsString::from("/nonexistent/quint")];
@@ -329,10 +309,10 @@ fn a_start_that_fails_is_a_sentence_with_the_program() {
         SHORT,
         &Interrupt::new(),
     );
-    let sentence = ended.unwrap_err();
+    let error = ended.unwrap_err();
     assert!(
-        sentence.starts_with("/nonexistent/quint cannot be started: "),
-        "{sentence}"
+        matches!(error, ProcessError::Start(ref why) if why.kind() == io::ErrorKind::NotFound),
+        "{error}"
     );
 }
 
@@ -350,77 +330,46 @@ fn a_free_port_is_one_no_socket_holds() {
 
 #[test]
 fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() {
-    let quiet = Interrupt::new();
-    let (port, claim) = claim_port(&quiet).unwrap().unwrap();
-    let mut drawn = vec![port];
-    let mut draw = || Ok(drawn.pop().unwrap_or_else(|| free_port().unwrap()));
-    let (other, second) = claim_drawn(&mut draw, &quiet).unwrap().unwrap();
+    let (port, claim) = claim_port(free_port).unwrap();
+    let first = Cell::new(Some(port));
+    let (other, second) = claim_port(|| first.take().map_or_else(free_port, Ok)).unwrap();
     assert_ne!(other, port);
     drop(second);
     drop(claim);
-    let mut once = Some(port);
-    let mut redraw = || {
+    let once = Cell::new(Some(port));
+    let (again, third) = claim_port(|| {
         Ok(once
             .take()
             .expect("the freed number is claimed at its first draw"))
-    };
-    let (again, third) = claim_drawn(&mut redraw, &quiet).unwrap().unwrap();
+    })
+    .unwrap();
     assert_eq!(again, port);
     drop(third);
 }
 
 #[test]
-fn a_signal_recorded_while_the_claim_draws_again_ends_the_claim_with_its_number() {
+fn repeated_port_collisions_stop_at_the_draw_limit() {
     let held = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
     let port = held.local_addr().unwrap().port();
-    let interrupt = Interrupt::new();
-    let mut draws = 0;
-    let mut draw = || {
-        draws += 1;
-        assert!(
-            draws <= 3,
-            "the claim draws again behind the recorded signal"
-        );
-        if draws == 3 {
-            interrupt.record(libc::SIGTERM);
-        }
+    let draws = Cell::new(0);
+    let error = claim_port(|| {
+        let draw = draws.get() + 1;
+        assert!(draw <= PORT_DRAWS);
+        draws.set(draw);
         Ok(port)
-    };
-    let claimed = claim_drawn(&mut draw, &interrupt).unwrap();
-    assert_eq!(claimed.err(), Some(libc::SIGTERM));
-    assert_eq!(draws, 3);
-    drop(held);
-}
-
-#[test]
-fn a_replay_starts_in_the_lexical_parent_of_its_source() {
-    let rows = [
-        ("quint", "."),
-        ("quint/", "."),
-        (".", "."),
-        ("", "."),
-        ("./quint", "."),
-        ("a/quint", "a"),
-        ("/top/quint", "/top"),
-        ("/", "/"),
-    ];
-    for (source, parent) in rows {
-        assert_eq!(
-            replay_directory(Path::new(source)),
-            Path::new(parent),
-            "{source}"
-        );
-    }
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    assert_eq!(draws.get(), PORT_DRAWS);
 }
 
 #[test]
 fn a_name_in_the_case_s_directory_is_one_plain_file_name() {
-    let base = Path::new("/out");
-    for plain in ["session.qnt", "witness²", "typecheck"] {
-        assert_eq!(within(base, plain), Some(base.join(plain)), "{plain}");
+    for name in ["session.qnt", "witness²", "typecheck"] {
+        assert_eq!(plain(name).unwrap(), Path::new(name), "{name}");
     }
-    for refused in ["", ".", "..", "/etc", "a/b", "a/", "../x"] {
-        assert_eq!(within(base, refused), None, "{refused}");
+    for name in ["", ".", "..", "/etc", "a/b", "a/", "../x"] {
+        assert!(plain(name).is_err(), "{name}");
     }
 }
 
@@ -432,8 +381,8 @@ fn the_shims_hold_the_recorded_bytes_of_each_path() {
         let path = unhex(text(row.get("path").unwrap()));
         let quint = OsStr::from_bytes(&path);
         for (shim, made) in [
-            ("session", session_shim(quint)),
-            ("family", family_shim(quint)),
+            ("session", shim(quint, true)),
+            ("family", shim(quint, false)),
         ] {
             if let Value::String(bytes) = row.get(shim).unwrap() {
                 let recorded = unhex(bytes.to_str().unwrap());

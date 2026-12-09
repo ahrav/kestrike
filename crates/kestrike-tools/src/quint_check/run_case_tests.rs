@@ -109,24 +109,16 @@ fn made(name: &str) -> Made {
         environ::remove(&mut environ, "PATH");
     }
     let interrupt = Interrupt::new();
-    let runner = Runner {
-        environ: &environ,
-        interrupt: &interrupt,
-        seconds: CASE_SECONDS,
-        grace: KILL_GRACE,
-    };
     let quint = standins.0.join(text(row.get("quint").unwrap()));
     let mut out = Vec::new();
     let workers = Integer::from(3u64);
-    let end = run_case(
-        &runner,
+    let end = Runner::new(&environ, &interrupt, &mut out).run_case(
         &loaded,
         &case,
         &source,
         &output.0,
         quint.as_os_str(),
         &workers,
-        &mut out,
     );
     let port = match &end {
         End::Passed(Value::Object(result)) => match result.get("port") {
@@ -406,22 +398,18 @@ fn a_mismatch_and_the_dispatch_s_refusals_end_with_the_script_s_sentences() {
 fn the_stated_differences_end_with_one_sentence_where_the_script_raises() {
     differs(
         "undecoded",
-        "typecheck: <output>/typecheck/quint.log: invalid utf-8 sequence of 1 bytes from index 1",
+        "<output>/typecheck/quint.log: invalid utf-8 sequence of 1 bytes from index 1",
         "UnicodeDecodeError",
     );
     differs(
         "exists",
-        "typecheck: <output>/typecheck: File exists (os error 17)",
+        "<output>/typecheck: File exists (os error 17)",
         "FileExistsError",
     );
-    differs(
-        "no-path",
-        "connect-replay: the environment holds no PATH",
-        "KeyError",
-    );
+    differs("no-path", "'PATH'", "KeyError");
     differs(
         "unstarted",
-        "typecheck: <standins>/absent cannot be started: No such file or directory (os error 2)",
+        "typecheck: the case command cannot start: No such file or directory (os error 2)",
         "FileNotFoundError",
     );
     let name = "simulate-no-invariant";
@@ -468,24 +456,18 @@ fn own(case: &Case, quint: &str, seconds: u64, interrupt: &Interrupt) -> Own {
     script(&program, quint);
     let output = Scratch::new("quint-output");
     let environ: Environ = std::env::vars_os().collect();
-    let runner = Runner {
-        environ: &environ,
-        interrupt,
-        seconds,
-        grace: Duration::from_secs(1),
-    };
     let mut out = Vec::new();
     let workers = Integer::from(1u64);
-    let end = run_case(
-        &runner,
-        &loaded,
-        case,
-        &source,
-        &output.0,
-        program.as_os_str(),
-        &workers,
-        &mut out,
-    );
+    let end = Runner::new(&environ, interrupt, &mut out)
+        .with_bounds(seconds, Duration::from_secs(1))
+        .run_case(
+            &loaded,
+            case,
+            &source,
+            &output.0,
+            program.as_os_str(),
+            &workers,
+        );
     Own {
         end,
         lines: String::from_utf8(out).unwrap(),
@@ -567,14 +549,17 @@ fn a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds() {
 #[test]
 fn the_deadline_s_states_read_as_the_script_s_timer() {
     let integer = |negative, digits| Integer::from_digits(negative, digits);
-    let at = |declared| deadline(&typecheck("d", declared), 1100);
-    assert_eq!(at(None), Duration::from_secs(1100));
-    assert_eq!(at(integer(false, "0")), Duration::from_secs(1100));
-    assert_eq!(at(integer(false, "1")), Duration::from_secs(1));
-    assert_eq!(at(integer(false, "5400")), Duration::from_secs(5400));
-    assert_eq!(at(integer(true, "1")), Duration::ZERO);
+    let at = |declared: Option<Integer>| deadline(declared.as_ref(), 1100);
+    assert_eq!(at(None), Ok(Duration::from_secs(1100)));
+    assert_eq!(at(integer(false, "0")), Ok(Duration::from_secs(1100)));
+    assert_eq!(at(integer(false, "1")), Ok(Duration::from_secs(1)));
+    assert_eq!(at(integer(false, "5400")), Ok(Duration::from_secs(5400)));
+    assert_eq!(at(integer(true, "1")), Ok(Duration::ZERO));
     let past = "1".repeat(30);
-    assert_eq!(at(integer(false, &past)), Duration::from_secs(u64::MAX));
+    assert_eq!(
+        at(integer(false, &past)),
+        Err("deadline exceeds a duration".into())
+    );
 }
 
 #[test]
@@ -635,7 +620,7 @@ fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
             600,
             &Interrupt::new(),
         );
-        let sentence = format!("{name}: the case name is no file name");
+        let sentence = format!("{name:?} is not a plain file name");
         assert_eq!(ran.end, End::Failed(sentence));
         assert_eq!(ran.lines, "");
         assert_eq!(fs::read_dir(&ran.output.0).unwrap().count(), 0, "{name}");
@@ -648,7 +633,7 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nln -s /nonexistent _apalache-out\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("linked/_apalache-out");
-    let sentence = format!("linked: {}: a link stands at the name", path.display());
+    let sentence = format!("{}: is a symbolic link", path.display());
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
@@ -657,13 +642,18 @@ fn a_read_back_refuses_a_link_and_a_file_past_its_bound() {
     let scratch = Scratch::new("quint-read");
     let file = scratch.0.join("file");
     fs::write(&file, b"four").unwrap();
-    assert_eq!(bounded_read(&file, 4).unwrap(), b"four");
-    let over = bounded_read(&file, 3).unwrap_err();
-    assert_eq!(over.to_string(), "the file holds more than 3 bytes");
+    let read = |name: &str, bound| read_bounded(&scratch.0, Path::new(name), bound, close);
+    assert_eq!(read("file", 4).unwrap().into_bytes(), b"four");
+    let over = read("file", 3).expect_err("the read refuses the bound");
+    assert!(
+        over.to_string().contains("file is larger than 3 bytes"),
+        "{over}"
+    );
     let link = scratch.0.join("link");
     std::os::unix::fs::symlink(&file, &link).unwrap();
-    assert_eq!(
-        bounded_read(&link, 4).unwrap_err().raw_os_error(),
-        Some(libc::ELOOP)
+    let linked = read("link", 4).expect_err("the read refuses the link");
+    assert!(
+        linked.to_string().contains("link is a symbolic link"),
+        "{linked}"
     );
 }

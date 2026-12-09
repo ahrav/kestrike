@@ -1,5 +1,6 @@
 //! An interpreter invocation gets a fresh directory for its reply, separate from the case evidence.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -7,25 +8,50 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use super::super::End;
+use super::super::dispatch::ORDER;
 use super::super::run::{CASE_SECONDS, KILL_GRACE, Runner};
-use super::{IMPORT, LISTING, response, unlisted};
+use super::super::{End, Expected};
+use super::{IMPORT, LISTING, LookupError, response, unlisted};
 use crate::json::{self, Integer, Object, Value};
 use crate::process::{self, GroupStop, Leader, POLL, exit_code};
 use crate::temp_dir::make_temp_dir;
 
 const ROSTER: &str = "\
-json.dump({'cases': [[c.name, c.family, c.deadline] for c in check.cases()]}, sys.stdout)
+json.dump({'cases': [[c.name, c.family, c.deadline, c.expected] for c in check.cases()]}, sys.stdout)
 ";
 
 pub(in crate::quint_check) struct LegacyCase {
     pub(in crate::quint_check) name: String,
     pub(in crate::quint_check) family: String,
     seconds: u64,
+    expected: Expected,
 }
 
-pub(in crate::quint_check) fn roster(top: &Path) -> Result<Vec<LegacyCase>, String> {
-    let (tag, Value::Array(rows)) = response(top, ROSTER, &[])? else {
+pub(in crate::quint_check) fn roster(
+    top: &Path,
+    interrupt: &process::Interrupt,
+    registered: &[&str],
+) -> Result<Vec<LegacyCase>, LookupError> {
+    let (tag, listing) = response(top, ROSTER, &[], interrupt)?;
+    let cases = listed(&tag, listing).map_err(LookupError::Fault)?;
+    complete_roster(&cases, registered).map_err(LookupError::Fault)?;
+    Ok(cases)
+}
+
+fn complete_roster(cases: &[LegacyCase], registered: &[&str]) -> Result<(), String> {
+    let present: BTreeSet<_> = cases.iter().map(|case| case.family.as_str()).collect();
+    for family in ORDER.iter().flat_map(|group| group.iter()).copied() {
+        if !registered.contains(&family) && !present.contains(family) {
+            return Err(format!(
+                "the script's roster lacks the legacy family {family}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn listed(tag: &str, listing: Value) -> Result<Vec<LegacyCase>, String> {
+    let Value::Array(rows) = listing else {
         return Err(unlisted());
     };
     if tag != "cases" {
@@ -36,8 +62,19 @@ pub(in crate::quint_check) fn roster(top: &Path) -> Result<Vec<LegacyCase>, Stri
             let Value::Array(row) = row else {
                 return Err(unlisted());
             };
-            let [Value::String(name), Value::String(family), deadline] = row.as_slice() else {
+            let [
+                Value::String(name),
+                Value::String(family),
+                deadline,
+                Value::String(verdict),
+            ] = row.as_slice()
+            else {
                 return Err(unlisted());
+            };
+            let expected = match verdict.to_str() {
+                Some("ok") => Expected::Ok,
+                Some("violation") => Expected::Violation,
+                _ => return Err(unlisted()),
             };
             let name = name
                 .to_str()
@@ -56,6 +93,7 @@ pub(in crate::quint_check) fn roster(top: &Path) -> Result<Vec<LegacyCase>, Stri
                 name: name.into(),
                 family: family.into(),
                 seconds,
+                expected,
             })
         })
         .collect()
@@ -83,6 +121,7 @@ impl LegacyCase {
             name: name.into(),
             family: family.into(),
             seconds: CASE_SECONDS,
+            expected: Expected::Ok,
         }
     }
 
@@ -155,7 +194,8 @@ impl LegacyCase {
                 None,
                 Some(KILL_GRACE),
                 POLL,
-            );
+            )
+            .with_full_grace();
             process::stop_group(&mut child, &stop)
                 .map_err(|e| format!("python3 could not be stopped: {e}"))?;
             waited.map_err(|e| format!("python3 could not be watched: {e}"))?;
@@ -210,16 +250,36 @@ impl LegacyCase {
                 Ok(End::Failed(reason.to_str().ok_or_else(bad)?.to_owned()))
             }
             (Some((key, Value::Integer(code))), None) if key == "stopped" => {
-                Ok(End::Stopped(code.to_string().parse().map_err(|_| bad())?))
+                let code = code
+                    .to_string()
+                    .parse::<std::num::NonZeroU8>()
+                    .map_err(|_| bad())?;
+                Ok(End::Stopped(code.get()))
             }
             _ => Err(bad()),
         }
     }
 
     fn complete(&self, value: &Object) -> bool {
-        matches!(value.get("case"), Some(Value::String(name)) if name.to_str() == Some(self.name.as_str()))
-            && matches!(value.get("expected"), Some(Value::String(expected)) if matches!(expected.to_str(), Some("ok" | "violation")))
-            && matches!(value.get("returncode"), Some(Value::Integer(_)))
+        let (Some(Value::String(expected)), Some(Value::Integer(code))) =
+            (value.get("expected"), value.get("returncode"))
+        else {
+            return false;
+        };
+        let status_matches = match (
+            self.expected,
+            expected.to_str(),
+            code.to_string().parse::<u8>(),
+        ) {
+            (Expected::Ok, Some("ok"), Ok(0)) => true,
+            (Expected::Violation, Some("violation"), Ok(code)) => {
+                let signal = i32::from(code) - 128;
+                code != 0 && code != 124 && !(1..=libc::SIGRTMAX()).contains(&signal)
+            }
+            _ => false,
+        };
+        status_matches
+            && matches!(value.get("case"), Some(Value::String(name)) if name.to_str() == Some(self.name.as_str()))
             && matches!(value.get("seconds"), Some(Value::Float(seconds)) if seconds.is_finite() && *seconds >= 0.0)
             && matches!(value.get("port"), Some(Value::Null | Value::Integer(_)))
             && matches!(value.get("command"), Some(Value::Array(argv)) if !argv.is_empty() && argv.iter().all(|word| matches!(word, Value::String(_))))
@@ -228,7 +288,7 @@ impl LegacyCase {
     }
 }
 
-fn signal_exit(signal: i32) -> u8 {
+pub(in crate::quint_check) fn signal_exit(signal: i32) -> u8 {
     u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
 }
 
@@ -241,6 +301,125 @@ mod tests {
     use crate::process::Interrupt;
 
     #[test]
+    fn a_bridged_stop_keeps_the_grace_after_python_exits() {
+        let scratch = Scratch::new("quint-bridge-grace");
+        let out = scratch.0.join("out");
+        fs::create_dir(&out).unwrap();
+        std::io::Write::write_all(
+            &mut File::create_new(scratch.0.join("check.py")).unwrap(),
+            b"import pathlib, signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *args: sys.exit(0))\npathlib.Path(__file__).with_name('ready').touch()\ntime.sleep(30)\n",
+        ).unwrap();
+        let environ = std::env::vars_os().collect();
+        let interrupt = Interrupt::new();
+        std::thread::scope(|scope| {
+            let stop = scope.spawn(|| {
+                let marker = scratch.0.join("ready");
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !marker.try_exists().unwrap() {
+                    assert!(Instant::now() < deadline, "Python installs its handler");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let started = Instant::now();
+                interrupt.record(libc::SIGTERM);
+                started
+            });
+            let mut progress = io::sink();
+            let runner = Runner::new(&environ, &interrupt, &mut progress);
+            let end = LegacyCase::planted("probe", "session").run(
+                &runner,
+                &scratch.0,
+                &out,
+                OsStr::new("quint"),
+                &2u64.into(),
+            );
+            assert_eq!(end, End::Stopped(143));
+            assert!(stop.join().unwrap().elapsed() >= KILL_GRACE);
+        });
+    }
+
+    #[test]
+    fn a_stop_reply_refuses_zero_as_its_exit_status() {
+        let scratch = Scratch::new("quint-bridge-stop-reply");
+        let reply = scratch.0.join("reply.json");
+        File::create_new(&reply).unwrap();
+        let case = LegacyCase::planted("probe", "session");
+        fs::write(&reply, r#"{"stopped":143}"#).unwrap();
+        assert_eq!(case.read(&reply), Ok(End::Stopped(143)));
+        fs::write(&reply, r#"{"stopped":0}"#).unwrap();
+        assert_eq!(case.read(&reply), Err("invalid reply from python3".into()));
+    }
+
+    #[test]
+    fn a_passed_reply_status_must_match_the_declared_verdict() {
+        let scratch = Scratch::new("quint-bridge-passed-reply");
+        let reply = scratch.0.join("reply.json");
+        File::create_new(&reply).unwrap();
+        let ok = LegacyCase::planted("probe", "session");
+        let violation = LegacyCase {
+            expected: Expected::Violation,
+            ..LegacyCase::planted("probe", "session")
+        };
+        let passed = |case: &LegacyCase, expected: &str, status: i32| {
+            let response = format!(
+                r#"{{"passed":{{"case":"probe","expected":"{expected}","returncode":{status},"seconds":0.0,"port":null,"command":["verify"],"constants":{{}},"inputs":{{"case.qnt":"digest"}}}}}}"#
+            );
+            fs::write(&reply, response).unwrap();
+            case.read(&reply)
+        };
+        assert!(matches!(passed(&ok, "ok", 0), Ok(End::Passed(_))));
+        assert!(matches!(
+            passed(&violation, "violation", 1),
+            Ok(End::Passed(_))
+        ));
+        for (case, expected, code) in [
+            (&ok, "ok", 1),
+            (&ok, "violation", 1),
+            (&violation, "ok", 0),
+            (&violation, "violation", 0),
+            (&violation, "violation", 124),
+            (&violation, "violation", 128 + libc::SIGHUP),
+            (&violation, "violation", 128 + libc::SIGTERM),
+            (&violation, "violation", -1),
+            (&violation, "violation", 256),
+        ] {
+            assert_eq!(
+                passed(case, expected, code),
+                Err("invalid reply from python3".into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_roster_requires_each_legacy_family() {
+        let scratch = Scratch::new("quint-roster-coverage");
+        let source = scratch.0.join("quint");
+        fs::create_dir(&source).unwrap();
+        let families: Vec<_> = ORDER
+            .iter()
+            .flat_map(|group| group.iter())
+            .copied()
+            .filter(|family| *family != "tenure")
+            .collect();
+        let script = format!(
+            "from types import SimpleNamespace\ndef cases():\n    return [SimpleNamespace(name=f, family=f, deadline=None, expected='ok') for f in {families:?}]\n"
+        );
+        std::io::Write::write_all(
+            &mut File::create_new(source.join("check.py")).unwrap(),
+            script.as_bytes(),
+        )
+        .unwrap();
+        let interrupt = process::Interrupt::new();
+        assert_eq!(
+            roster(&scratch.0, &interrupt, &["tenure"]).unwrap().len(),
+            families.len()
+        );
+        let absent = roster(&scratch.0, &interrupt, &[]);
+        assert!(
+            matches!(absent, Err(LookupError::Fault(reason)) if reason == "the script's roster lacks the legacy family tenure")
+        );
+    }
+
+    #[test]
     fn the_per_case_start_reports_exec_format_for_an_invalid_python_executable() {
         let scratch = Scratch::new("quint-bridge-format");
         let python = scratch.0.join("python3");
@@ -249,12 +428,9 @@ mod tests {
         let out = scratch.0.join("out");
         fs::create_dir(&out).unwrap();
         let environ = vec![("PATH".into(), scratch.0.clone().into_os_string())];
-        let runner = Runner {
-            environ: &environ,
-            interrupt: &Interrupt::new(),
-            seconds: CASE_SECONDS,
-            grace: KILL_GRACE,
-        };
+        let interrupt = Interrupt::new();
+        let mut progress = io::sink();
+        let runner = Runner::new(&environ, &interrupt, &mut progress);
         let end = LegacyCase::planted("probe", "session").run(
             &runner,
             &scratch.0,

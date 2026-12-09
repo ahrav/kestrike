@@ -88,13 +88,14 @@ fn names(row: &Object) -> Vec<&str> {
     array(member(row, "names")).iter().map(text).collect()
 }
 
-fn canonical(results: &str) -> String {
+fn canonical(results: &str) -> (String, BTreeMap<String, u16>) {
     let Value::Object(mut record) = json::parse_unique(results).expect("strict result JSON") else {
         panic!("expected a result record")
     };
     let Some(Value::Array(results)) = record.get_mut("results") else {
         panic!("missing results")
     };
+    let mut ports = BTreeMap::new();
     for entry in results {
         let Value::Object(row) = entry else {
             panic!("expected a case result")
@@ -103,8 +104,10 @@ fn canonical(results: &str) -> String {
         if port == &Value::Null {
             continue;
         }
-        let port = code(port);
-        assert!((1..=65535).contains(&port));
+        let port = u16::try_from(code(port)).expect("the result port fits u16");
+        assert_ne!(port, 0);
+        let case = text(member(row, "case")).to_owned();
+        assert!(ports.insert(case, port).is_none(), "duplicate TLC result");
         let Some(Value::Array(argv)) = row.get_mut("command") else {
             panic!("missing argv")
         };
@@ -117,7 +120,7 @@ fn canonical(results: &str) -> String {
         argv[at] = Value::String("127.0.0.1:{port}".into());
         row.insert("port", Value::String("{port}".into()));
     }
-    json::text_sorted(&Value::Object(record))
+    (json::text_sorted(&Value::Object(record)), ports)
 }
 
 fn authority(record: &Object, sources: Sources<'_>) -> bool {
@@ -223,8 +226,9 @@ fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
     ended(cmd.spawn().expect("native CLI starts"), root)
 }
 
-fn logged_endpoint(contents: &str) -> String {
+fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'static str> {
     let mut endpoint = false;
+    let mut observed = None;
     let mut normalized = String::new();
     for line in contents.split_inclusive('\n') {
         if endpoint {
@@ -232,16 +236,24 @@ fn logged_endpoint(contents: &str) -> String {
                 .strip_prefix("arg=127.0.0.1:")
                 .and_then(|line| line.strip_suffix('\n'))
                 .and_then(|port| port.parse().ok())
-                .expect("the endpoint argument records the allocated port");
-            assert_ne!(port, 0);
+                .filter(|port| *port != 0)
+                .ok_or("invalid logged TLC endpoint")?;
+            if observed.replace(port).is_some() {
+                return Err("duplicate logged TLC endpoint");
+            }
             normalized.push_str("arg=127.0.0.1:{port}\n");
         } else {
             normalized.push_str(line);
         }
         endpoint = line == "arg=--server-endpoint\n";
     }
-    assert!(!endpoint, "the server endpoint has its argument");
-    normalized
+    if endpoint {
+        return Err("missing logged TLC endpoint argument");
+    }
+    if expected.is_some() && expected != observed {
+        return Err("logged TLC endpoint differs from result port");
+    }
+    Ok(normalized)
 }
 
 fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
@@ -261,7 +273,8 @@ fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static
         .files
         .get("out/results.json")
         .ok_or("missing results.json")?;
-    if canonical(results) != json::text_sorted(member(row, "results")) {
+    let (results, mut ports) = canonical(results);
+    if results != json::text_sorted(member(row, "results")) {
         return Err("results.json");
     }
     let recorded: BTreeMap<_, _> = object(member(row, "files"))
@@ -278,8 +291,8 @@ fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static
         }
         let contents = if tail.ends_with(".qnt") {
             hexdigest(contents.as_bytes())
-        } else if tail.ends_with("/quint.log") {
-            let log = logged_endpoint(contents);
+        } else if let Some(case) = tail.strip_suffix("/quint.log") {
+            let log = logged_endpoint(contents, ports.remove(case))?;
             if cargo
                 && recorded
                     .get(tail)
@@ -296,6 +309,9 @@ fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static
             contents.to_owned()
         };
         actual.insert(tail, contents);
+    }
+    if !ports.is_empty() {
+        return Err("missing TLC log for recorded result port");
     }
     if actual != recorded {
         return Err("output entries or bytes");
@@ -467,8 +483,6 @@ fn the_starter_refuses_zero_executed_rows() {
 
 #[test]
 fn stand_in_family_requires_the_recorded_exit_streams_and_files() {
-    let wrong = r#"{"family":"stand-in","recorded":{"commit":"another commit","blobs":{}}}"#;
-    assert!(std::panic::catch_unwind(|| check("stand-in", 1, "fixture", "model", wrong)).is_err());
     let dir = scratch("#!/bin/sh\nexit 2\n");
     let body = "set -eu; mkdir -p out/probe; printf '%s' sample > out/probe/case.qnt; \
                 printf '%s\n' '{\"date\":\"today\",\"complete\":true,\"results\":[{\"seconds\":0,\"port\":null}]}' > out/results.json; \
@@ -589,6 +603,63 @@ fn recorded_sources_use_the_declared_module_and_model_names() {
             }
         ));
     }
+}
+
+#[test]
+fn provenance_refusal_reaches_the_frozen_commit_check() {
+    let sources = Sources {
+        module_path: "quint/stand-in_check.py",
+        module_blob: "fixture",
+        model_path: "quint/stand-in.qnt",
+        model_blob: "model",
+    };
+    let valid = format!(
+        r#"{{"family":"stand-in","recorded":{{
+        "commit":"{FROZEN}","python":"3.9.25","blobs":{{
+            "quint/check.py":"{RUNNER}","quint/stand-in_check.py":"fixture","quint/stand-in.qnt":"model"
+        }}
+    }},"names":["stand-in-probe"],"rows":[{{"id":"run-stand-in-probe"}},{{"id":"typecheck-error"}},
+        {{"id":"child-nonzero"}},{{"id":"unordered-violation"}},{{"id":"short-search"}}]}}"#
+    );
+    let parsed = json::parse_unique(&valid).unwrap();
+    assert!(authority(object(&parsed), sources));
+    assert!(required_rows(object(&parsed), REFUSALS));
+    let wrong = valid.replacen(FROZEN, "another commit", 1);
+    let panic = std::panic::catch_unwind(|| check("stand-in", 1, "fixture", "model", &wrong))
+        .expect_err("a different frozen revision is refused");
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"the corpus names the frozen sources")
+    );
+}
+
+#[test]
+fn a_logged_tlc_port_must_equal_the_result_port_before_masking() {
+    let fixture = json::parse_unique(r#"{
+        "code":0,"stdout":"","stderr":"",
+        "results":{"results":[{"case":"probe","command":["verify","--server-endpoint","127.0.0.1:{port}"],"port":"{port}"}]},
+        "files":{"probe/quint.log":"arg=--server-endpoint\narg=127.0.0.1:{port}\n"}
+    }"#).unwrap();
+    let log_path = "out/probe/quint.log";
+    let mut found = Outcome {
+        code: Some(0),
+        out: String::new(),
+        err: String::new(),
+        made: true,
+        files: BTreeMap::from([
+            ("out/results.json".into(), r#"{"results":[{"case":"probe","command":["verify","--server-endpoint","127.0.0.1:4321"],"port":4321}]}"#.into()),
+            (log_path.into(), "arg=--server-endpoint\narg=127.0.0.1:4321\n".into()),
+        ]),
+    };
+    assert_eq!(comparison(object(&fixture), &found, false), Ok(()));
+    found.files.insert(
+        log_path.into(),
+        "arg=--server-endpoint\narg=127.0.0.1:4322\n".into(),
+    );
+    assert_eq!(
+        comparison(object(&fixture), &found, false),
+        Err("logged TLC endpoint differs from result port")
+    );
 }
 
 #[test]
