@@ -143,9 +143,9 @@ impl Execution<'_> {
             .map(|names| names.iter().map(string).collect())
             .unwrap_or_default();
         let value_of = |environment: &Environ, name: &Text| {
-            name.to_str()
-                .and_then(|name| crate::environ::get(environment, name))
-                .map(|value| Text::from_os(value))
+            let name = name.to_os()?;
+            let found = environment.iter().find(|(key, _)| *key == name);
+            found.map(|(_, value)| Text::from_os(value))
         };
         let environment = self.prepared.environment.clone();
         let missing: Vec<Text> = inputs
@@ -312,8 +312,9 @@ impl Execution<'_> {
             .cloned()
             .collect();
         for (name, value) in given.iter() {
-            if let (Some(name), Some(value)) = (name.to_str(), string(value).to_os()) {
-                crate::environ::set(&mut env, name, value);
+            if let (Some(name), Some(value)) = (name.to_os(), string(value).to_os()) {
+                env.retain(|(key, _)| *key != name);
+                env.push((name, value));
             }
         }
         crate::environ::set(&mut env, "KESTRIKE_EPISODE", self.args.episode.clone());

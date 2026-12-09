@@ -20,7 +20,25 @@
 //! marker's number, a `#define` or `#undef` name, the word `pragma`, or a defined name
 //! referenced by a read definition or a `#pragma` operand continues so, `macro_closure` reports
 //! `<file>: line <n>: a name or a number continues outside ASCII` ahead of the preprocessor.
-//! The preprocessor starts with SIGXFSZ at its default disposition.
+//!
+//! `macro_closure` starts the preprocessor through `posix_spawnp` with SIGPIPE and SIGXFSZ at
+//! their default dispositions, set in the spawn's attributes; the preprocessor inherits the
+//! signal mask and the environment, and `macro_closure` keeps its own dispositions. It writes
+//! the preprocessor's input and reads both of its streams in one `poll` loop. After
+//! `posix_spawnp` returns, `macro_closure` closes its copies of the child's two output ends,
+//! calls `pidfd_open`, closes its copy of the child's input end, and passes the preprocessor's
+//! process descriptor to `waitid`.
+//! `pidfd_open` requires Linux 5.3 or later; `waitid` with `P_PIDFD` requires Linux 5.4 or
+//! later. `macro_closure` reports `cannot wait for the preprocessor` if `pidfd_open` or
+//! `waitid` fails and pipe I/O succeeds. Pipe errors take precedence over process errors:
+//! input write first, then standard output, then standard error. Where the starter ignores
+//! SIGCHLD the kernel reaps the preprocessor at its end, and `pidfd_open` or `waitid` fails.
+//!
+//! `macro_closure` drains an over-limit stream to EOF and reports the size error once the
+//! preprocessor exits. Where a stream passes the bound by 2^32 bytes, or a read or the poll
+//! fails, `macro_closure` closes all three pipes and returns the error immediately, even if
+//! the preprocessor is still running. A preprocessor that ignores the closed pipes can
+//! continue running after `macro_closure` returns.
 //!
 //! Exit 0 writes nothing to either stream. Each refusal is one message on standard error,
 //! opened by `macro_closure: `, and exit 1; the message of a failed preprocessor ends with the
@@ -28,23 +46,43 @@
 //! ahead of the write leaves the output path as it stood.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsString, c_int};
+use std::ffi::{CString, OsStr, OsString, c_char, c_int, c_long, c_short, c_uint};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::process::{Command, Stdio};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::string::{String, ToString};
 use std::vec::Vec;
-use std::{format, thread};
+use std::{format, iter, ptr};
 
 include!("pattern.rs");
 
-/// The most bytes `read_both` discards from a pipe past its bound.
+/// The most bytes `exchanged` discards from a pipe past its bound.
 const DRAIN: u64 = 1 << 32;
+/// The most bytes of one write of the input. `poll` reports a pipe writable where it has room
+/// for `PIPE_BUF` bytes, so the write returns without blocking while `exchanged` is the pipe's
+/// only writer and the pipe keeps its capacity.
+const PIPE_BUF: usize = 4096;
 const POLLIN: i16 = 1;
+const POLLOUT: i16 = 4;
+const SIGPIPE: c_int = 13;
 const SIGXFSZ: c_int = 25;
-const SIG_DFL: usize = 0;
-const SIG_ERR: usize = usize::MAX;
+const POSIX_SPAWN_SETSIGDEF: c_short = 4;
+const SYS_PIDFD_OPEN: c_long = 434;
+const P_PIDFD: c_int = 3;
+const WEXITED: c_int = 4;
+const CLD_EXITED: c_int = 1;
+const ESRCH: i32 = 3;
+const ECHILD: i32 = 10;
+
+#[cfg(not(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+compile_error!(
+    "the constants and record layouts of macro_closure hold for 64-bit aarch64 and x86_64 Linux"
+);
 
 /// The record `poll` reads and writes for one descriptor, in the layout of `struct pollfd`.
 #[repr(C)]
@@ -54,9 +92,68 @@ struct PollFd {
     revents: i16,
 }
 
+/// Storage for a `sigset_t`, which holds 128 bytes aligned to 8 in glibc and in musl.
+#[repr(C)]
+struct SignalSet([u64; 16]);
+
+/// Storage for a `posix_spawnattr_t`, which holds 336 bytes aligned to 8 in glibc and in musl.
+#[repr(C)]
+struct SpawnAttributes([u64; 42]);
+
+/// Storage for a `posix_spawn_file_actions_t`, which holds 80 bytes aligned to 8 in glibc and in
+/// musl.
+#[repr(C)]
+struct FileActions([u64; 10]);
+
+/// The record `waitid` fills for a child, in the layout of `siginfo_t` on aarch64 and x86_64
+/// Linux: 128 bytes aligned to 8, with `si_code` at offset 8 and `si_status` at offset 24.
+#[repr(C, align(8))]
+struct ChildInfo {
+    signo: c_int,
+    errno: c_int,
+    code: c_int,
+    pad: c_int,
+    pid: c_int,
+    uid: c_uint,
+    status: c_int,
+    rest: [c_int; 25],
+}
+
+const _: () = assert!(
+    size_of::<ChildInfo>() == 128
+        && align_of::<ChildInfo>() == 8
+        && std::mem::offset_of!(ChildInfo, code) == 8
+        && std::mem::offset_of!(ChildInfo, status) == 24
+);
+
 unsafe extern "C" {
-    fn signal(signal: c_int, handler: usize) -> usize;
+    /// The C library's pointer to the process's environment. The C library and the standard
+    /// library write it when they change the environment.
+    static mut environ: *const *const c_char;
     fn poll(fds: *mut PollFd, count: u64, timeout: c_int) -> c_int;
+    fn sigemptyset(set: *mut SignalSet) -> c_int;
+    fn sigaddset(set: *mut SignalSet, signal: c_int) -> c_int;
+    fn posix_spawnattr_init(attributes: *mut SpawnAttributes) -> c_int;
+    fn posix_spawnattr_setsigdefault(
+        attributes: *mut SpawnAttributes,
+        signals: *const SignalSet,
+    ) -> c_int;
+    fn posix_spawnattr_setflags(attributes: *mut SpawnAttributes, flags: c_short) -> c_int;
+    fn posix_spawnattr_destroy(attributes: *mut SpawnAttributes) -> c_int;
+    fn posix_spawn_file_actions_init(actions: *mut FileActions) -> c_int;
+    fn posix_spawn_file_actions_adddup2(actions: *mut FileActions, from: c_int, to: c_int)
+    -> c_int;
+    fn posix_spawn_file_actions_destroy(actions: *mut FileActions) -> c_int;
+    fn posix_spawnp(
+        pid: *mut c_int,
+        program: *const c_char,
+        actions: *const FileActions,
+        attributes: *const SpawnAttributes,
+        argv: *const *const c_char,
+        envp: *const *const c_char,
+    ) -> c_int;
+    fn syscall(number: c_long, ...) -> c_long;
+    fn waitid(kind: c_int, id: c_uint, info: *mut ChildInfo, options: c_int) -> c_int;
 }
 
 #[cfg(not(test))]
@@ -238,56 +335,29 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
     let [program, arguments @ ..] = cpp else {
         return Err("cannot start the preprocessor: the command is empty".into());
     };
-    let mut command = Command::new(program);
-    command
-        .args(arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // SAFETY: `SIG_DFL` selects the kernel's default action for SIGXFSZ.
-    let inherited = unsafe { signal(SIGXFSZ, SIG_DFL) };
-    let spawned = match inherited {
-        SIG_ERR => Err(io::Error::last_os_error()),
-        _ => command.spawn(),
-    };
-    // SAFETY: the guard excludes `SIG_ERR`, so `inherited` is a disposition `signal` returned
-    // for SIGXFSZ and a valid one to pass back to it.
-    let restored = (inherited != SIG_ERR).then(|| unsafe { signal(SIGXFSZ, inherited) });
-    let unrestored = (restored == Some(SIG_ERR)).then(io::Error::last_os_error);
-    let mut child = spawned.map_err(|error| {
+    let child = started(program, arguments).map_err(|error| {
         let program = one_line(&shown(program));
         format!("cannot start the preprocessor {program}: {error}")
     })?;
-    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let pipes = [
-        stdout.map(|pipe| File::from(OwnedFd::from(pipe))),
-        stderr.map(|pipe| File::from(OwnedFd::from(pipe))),
-    ];
-    // `feed` writes on its own thread while `read_both` polls `stdout` and `stderr`, so a child
-    // that fills one pipe before it drains another makes progress. `feed` and `read_both` drop
-    // their pipes before `child.wait()`.
-    let (fed, [stdout, stderr]) = thread::scope(|scope| {
-        let fed = thread::Builder::new().spawn_scoped(scope, move || feed(stdin, input));
-        let read = read_both(pipes, limit);
-        (joined(fed), read)
-    });
-    // `preprocessed` reaps the child even when pipe I/O fails.
-    let status = child.wait();
-    fed?;
+    let exchange = exchanged(child.stdin, input, child.streams, limit);
+    // A cut exchange carries an error of a pipe, which `preprocessed` returns without waiting
+    // for the child. Every other exchange ends once both streams are at their ends and the
+    // input's pipe is closed; if `child.process` holds a descriptor, `preprocessed` calls
+    // `waited` ahead of returning any error.
+    let passed = match exchange.cut {
+        true => Ok(false),
+        false => child.process.and_then(|process| waited(&process)),
+    };
+    exchange.fed?;
     let named = |text: Result<String, String>, name: &str| {
         text.map_err(|reason| format!("cannot read the preprocessor's {name}: {reason}"))
     };
+    let [stdout, stderr] = exchange.read;
     let (stdout, stderr) = (
         named(stdout, "standard output")?,
         named(stderr, "standard error")?,
     );
-    let status = status.map_err(|error| format!("cannot wait for the preprocessor: {error}"))?;
-    if let Some(error) = unrestored {
-        return Err(format!(
-            "cannot restore the disposition of SIGXFSZ: {error}"
-        ));
-    }
-    if !status.success() {
+    if !passed.map_err(|error| format!("cannot wait for the preprocessor: {error}"))? {
         let count = stderr.chars().count();
         let tail: String = stderr.chars().skip(count.saturating_sub(2000)).collect();
         return Err(format!("the preprocessor failed: {tail}"));
@@ -295,84 +365,255 @@ fn preprocessed(cpp: &[OsString], input: &[u8], limit: u64) -> Result<String, St
     Ok(stdout)
 }
 
-/// A thread that failed to start has dropped its closure, and with it the pipe the closure held.
-fn joined<T>(
-    thread: io::Result<thread::ScopedJoinHandle<'_, Result<T, String>>>,
-) -> Result<T, String> {
-    let thread = thread.map_err(|error| format!("cannot start a thread: {error}"))?;
-    let panicked = |_| Err("a thread of the preprocessor's run panicked".into());
-    thread.join().unwrap_or_else(panicked)
+/// A started preprocessor: the write end of its standard input, the read ends of its standard
+/// output and standard error, and a descriptor of its process, or the error of opening one.
+struct Started {
+    process: io::Result<OwnedFd>,
+    stdin: io::PipeWriter,
+    streams: [io::PipeReader; 2],
 }
 
-/// `feed` returns `Ok(())` on `BrokenPipe`, so `preprocessed` can check `stdout`, `stderr`, and
-/// the child's exit status.
-pub fn feed(stdin: Option<impl Write>, input: &[u8]) -> Result<(), String> {
-    let mut stdin = stdin.ok_or("cannot write to the preprocessor: its input is no pipe")?;
-    match stdin.write_all(input) {
-        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
-            Err(format!("cannot write to the preprocessor: {error}"))
+/// Starts `program` with `arguments` and the calling process's environment, a pipe as each of
+/// its three standard streams. Once `spawned` returns, `started` closes the child's ends of
+/// the two output pipes, which frees two descriptor numbers, and then attempts to open a
+/// descriptor of the new process with `pidfd_open`. It closes the child's end of the input
+/// pipe when it returns, so the three pipes of the exchange reach their ends. `ESRCH` from
+/// `pidfd_open` means the kernel has reaped the child, and `started` records it as `ECHILD`,
+/// the error of a wait for such a child.
+fn started(program: &OsStr, arguments: &[OsString]) -> io::Result<Started> {
+    let text = |argument: &OsStr| CString::new(argument.as_bytes()).map_err(io::Error::from);
+    let program = text(program)?;
+    let arguments = arguments
+        .iter()
+        .map(|argument| text(argument))
+        .collect::<io::Result<Vec<CString>>>()?;
+    let (input, stdin) = io::pipe()?;
+    let (stdout, output) = io::pipe()?;
+    let (stderr, error) = io::pipe()?;
+    let stdio = [input.as_raw_fd(), output.as_raw_fd(), error.as_raw_fd()];
+    let pid = spawned(&program, &arguments, stdio)?;
+    drop((output, error));
+    let flags: c_long = 0;
+    // SAFETY: `pidfd_open` reads its two arguments by value and returns a new descriptor or -1.
+    let fd = unsafe { syscall(SYS_PIDFD_OPEN, c_long::from(pid), flags) };
+    // `input` stays open until `started` returns. It holds the lowest descriptor number
+    // `started` opened, so a new descriptor's number is above 0.
+    let process = match c_int::try_from(fd) {
+        // SAFETY: a positive `fd` is taken as the new open descriptor `pidfd_open` reports,
+        // which this `OwnedFd` alone owns and closes.
+        Ok(fd) if fd > 0 => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        Ok(0) => Err(io::Error::other("pidfd_open returned descriptor 0")),
+        _ => Err(match io::Error::last_os_error() {
+            error if error.raw_os_error() == Some(ESRCH) => io::Error::from_raw_os_error(ECHILD),
+            error => error,
+        }),
+    };
+    Ok(Started {
+        process,
+        stdin,
+        streams: [stdout, stderr],
+    })
+}
+
+/// Calls `posix_spawnp` on `program` with `program` and `arguments` as the child's arguments,
+/// the C library's `environ` as its environment and `stdio` as its descriptors 0, 1 and 2, and
+/// returns the child's process number. The spawn attributes set SIGPIPE and SIGXFSZ to their
+/// default dispositions in the child, and the child inherits the caller's signal mask. The
+/// caller retains its signal dispositions.
+fn spawned(program: &CString, arguments: &[CString], stdio: [c_int; 3]) -> io::Result<c_int> {
+    let checked = |code: c_int| match code {
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code)),
+    };
+    let argv: Vec<*const c_char> = iter::once(program)
+        .chain(arguments)
+        .map(|argument| argument.as_ptr())
+        .chain(iter::once(ptr::null()))
+        .collect();
+    let (mut defaults, mut attributes, mut actions) = (
+        SignalSet([0; 16]),
+        SpawnAttributes([0; 42]),
+        FileActions([0; 10]),
+    );
+    let mut pid = 0;
+    // SAFETY: `defaults`, `attributes` and `actions` are live values of the storage type of
+    // the C object each call takes. `sigemptyset` and the two `init` calls initialise their
+    // objects before any other call reads them. `spawned` destroys `attributes` and `actions`
+    // once each, after their `init` calls succeed. `program` is a NUL-terminated string. `argv`
+    // ends with a null pointer, and each other pointer of it names a NUL-terminated string
+    // that outlives the call. `spawned` reads the C library's `environ` once, through a raw
+    // pointer, because the C library can replace its value. `posix_spawnp` reads the same
+    // environment for `PATH`; the caller keeps the process's environment unchanged from that
+    // read until `posix_spawnp` returns.
+    unsafe {
+        if sigemptyset(&mut defaults) != 0
+            || sigaddset(&mut defaults, SIGPIPE) != 0
+            || sigaddset(&mut defaults, SIGXFSZ) != 0
+        {
+            return Err(io::Error::last_os_error());
         }
-        _ => Ok(()),
+        checked(posix_spawnattr_init(&mut attributes))?;
+        if let Err(error) = checked(posix_spawn_file_actions_init(&mut actions)) {
+            posix_spawnattr_destroy(&mut attributes);
+            return Err(error);
+        }
+        let mut spawn = || {
+            checked(posix_spawnattr_setsigdefault(&mut attributes, &defaults))?;
+            checked(posix_spawnattr_setflags(
+                &mut attributes,
+                POSIX_SPAWN_SETSIGDEF,
+            ))?;
+            for (to, from) in (0..).zip(stdio) {
+                checked(posix_spawn_file_actions_adddup2(&mut actions, from, to))?;
+            }
+            checked(posix_spawnp(
+                &mut pid,
+                program.as_ptr(),
+                &actions,
+                &attributes,
+                argv.as_ptr(),
+                (&raw const environ).read(),
+            ))
+        };
+        let spawned = spawn();
+        posix_spawn_file_actions_destroy(&mut actions);
+        posix_spawnattr_destroy(&mut attributes);
+        spawned.map(|()| pid)
     }
 }
 
-/// Reads both pipes to their ends through `poll` and keeps up to `limit + 1` bytes of each for
-/// `read_text`. `read_both` closes both pipes on a read or poll error other than
-/// `Interrupted`, or when either pipe's byte count exceeds `limit.saturating_add(DRAIN)`.
-pub fn read_both<P: Read + AsRawFd>(
-    pipes: [Option<P>; 2],
+/// Waits through `waitid` for the process that the descriptor `process` names, and returns
+/// `true` where it exited with status 0.
+fn waited(process: &OwnedFd) -> io::Result<bool> {
+    let mut info = ChildInfo {
+        signo: 0,
+        errno: 0,
+        code: 0,
+        pad: 0,
+        pid: 0,
+        uid: 0,
+        status: 0,
+        rest: [0; 25],
+    };
+    loop {
+        // SAFETY: `info` is a writable record of the size and layout of `siginfo_t` that
+        // outlives the call, and `process` is an open descriptor for the length of the call.
+        let ended = unsafe {
+            waitid(
+                P_PIDFD,
+                process.as_raw_fd().cast_unsigned(),
+                &mut info,
+                WEXITED,
+            )
+        };
+        if ended == 0 {
+            return Ok(info.code == CLD_EXITED && info.status == 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+pub struct Exchange {
+    /// `Err` holds the message of a zero-byte write of the input or of a write error other
+    /// than `BrokenPipe`. `Ok` holds for an input that `exchanged` wrote whole, and for one a
+    /// `BrokenPipe` or a cut left partly unwritten.
+    pub fed: Result<(), String>,
+    /// The text of each pipe, or the reason it has none. Where `cut` is `true`, an `Ok` text
+    /// holds the bytes read before the cut.
+    pub read: [Result<String, String>; 2],
+    /// `true` where `exchanged` closed the pipes that were still open ahead of the ends of
+    /// `pipes`. One of `read` then holds the error that cut the exchange.
+    pub cut: bool,
+}
+
+/// Writes `input` to `stdin` and reads both of `pipes` to their ends in one `poll` loop, so a
+/// child that fills one pipe before it drains another makes progress. `exchanged` closes `stdin`
+/// after the last byte of `input`, a zero-byte write, or a write error other than
+/// `Interrupted`, and keeps up to `limit` bytes of each pipe for `decoded`. At the first byte of
+/// a pipe past `limit` it drops that pipe's bytes, records `over(limit)` and reads on,
+/// counting. On a read or poll error other than `Interrupted`, or when either pipe's byte count
+/// exceeds `limit.saturating_add(DRAIN)`, it stops and closes the pipes that are still open.
+pub fn exchanged<W: Write + AsRawFd, P: Read + AsRawFd>(
+    stdin: W,
+    mut input: &[u8],
+    pipes: [P; 2],
     limit: u64,
-) -> [Result<String, String>; 2] {
-    let mut kept = pipes.each_ref().map(|pipe| match pipe {
-        Some(_) => Ok(Vec::new()),
-        None => Err("it is no pipe".to_string()),
-    });
-    let (mut open, mut seen, mut buffer) = (pipes, [0u64; 2], [0u8; 1 << 16]);
-    let keep = usize::try_from(limit.saturating_add(1)).unwrap_or(usize::MAX);
-    while open.iter().any(Option::is_some) {
-        let mut fds = open.each_ref().map(|pipe| PollFd {
-            fd: pipe.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-            events: POLLIN,
+) -> Exchange {
+    let (mut stdin, mut open) = (Some(stdin), pipes.map(Some));
+    let mut kept: [Result<Vec<u8>, String>; 2] = [Ok(Vec::new()), Ok(Vec::new())];
+    let (mut fed, mut seen, mut buffer) = (Ok(()), [0u64; 2], [0u8; 1 << 16]);
+    let cut = 'exchange: loop {
+        if input.is_empty() {
+            stdin = None;
+        }
+        if stdin.is_none() && open.iter().all(Option::is_none) {
+            break false;
+        }
+        let polled = |fd: Option<c_int>, events| PollFd {
+            fd: fd.unwrap_or(-1),
+            events,
             revents: 0,
-        });
-        // SAFETY: `fds` is an array of two `PollFd` records that outlives the call, and the count
-        // passed is 2.
-        if unsafe { poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+        };
+        let mut fds = [
+            polled(stdin.as_ref().map(AsRawFd::as_raw_fd), POLLOUT),
+            polled(open[0].as_ref().map(AsRawFd::as_raw_fd), POLLIN),
+            polled(open[1].as_ref().map(AsRawFd::as_raw_fd), POLLIN),
+        ];
+        // SAFETY: `fds` is an array of three `PollFd` records that outlives the call, and the
+        // count passed is 3.
+        if unsafe { poll(fds.as_mut_ptr(), 3, -1) } < 0 {
             let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                kept = [0, 1].map(|_| Err(error.to_string()));
-                break;
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            kept = [0, 1].map(|_| Err(error.to_string()));
+            break true;
+        }
+        if let Some(pipe) = stdin.as_mut().filter(|_| fds[0].revents != 0) {
+            let failed = |reason: &dyn std::fmt::Display| {
+                Err(format!("cannot write to the preprocessor: {reason}"))
+            };
+            match pipe.write(&input[..input.len().min(PIPE_BUF)]) {
+                Ok(0) => (fed, stdin) = (failed(&"failed to write whole buffer"), None),
+                Ok(count) => input = &input[count..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => stdin = None,
+                Err(error) => (fed, stdin) = (failed(&error), None),
             }
         }
-        let mut closing = false;
         for at in 0..2 {
-            let Some(pipe) = open[at].as_mut().filter(|_| fds[at].revents != 0) else {
+            let Some(pipe) = open[at].as_mut().filter(|_| fds[at + 1].revents != 0) else {
                 continue;
             };
             match pipe.read(&mut buffer) {
                 Ok(0) => open[at] = None,
                 Ok(count) => {
                     seen[at] = seen[at].saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-                    if let Ok(bytes) = &mut kept[at] {
-                        let room = keep.saturating_sub(bytes.len());
-                        bytes.extend_from_slice(&buffer[..count.min(room)]);
+                    match &mut kept[at] {
+                        Ok(_) if seen[at] > limit => kept[at] = Err(over(limit)),
+                        Ok(bytes) => bytes.extend_from_slice(&buffer[..count]),
+                        Err(_) => {}
                     }
-                    closing |= seen[at] > limit.saturating_add(DRAIN);
+                    if seen[at] > limit.saturating_add(DRAIN) {
+                        break 'exchange true;
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
                     if seen[at] <= limit {
                         kept[at] = Err(error.to_string());
                     }
-                    closing = true;
+                    break 'exchange true;
                 }
             }
         }
-        if closing {
-            open = [None, None];
-        }
-    }
-    kept.map(|kept| kept.and_then(|bytes| read_text(&bytes[..], limit)))
+    };
+    drop((stdin, open));
+    let read = kept.map(|kept| kept.and_then(decoded));
+    Exchange { fed, read, cut }
 }
 
 /// `listed` encloses each item in single quotes, escapes `\`, tab, `'` and the other ASCII control

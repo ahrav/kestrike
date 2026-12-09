@@ -9,9 +9,16 @@ pub const RUN_TABLE: &[&str] = &[
     "burst",
     "capture",
     "claims",
+    "episode",
     "gate",
     "grace",
+    "identity",
     "lookup",
+    "parked",
+    "reclaim",
+    "register",
+    "settle",
+    "watchdog",
 ];
 
 #[cfg(target_os = "linux")]

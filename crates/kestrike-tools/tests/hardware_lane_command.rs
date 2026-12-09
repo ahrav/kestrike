@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -190,29 +190,57 @@ fn walk(directory: &Path, input: &Path, files: &BTreeMap<String, String>, found:
             .to_str()
             .expect("UTF-8")
             .to_owned();
-        let metadata = fs::symlink_metadata(&path).expect("a written entry is described");
-        if metadata.is_dir() {
+        let kind = fs::symlink_metadata(&path)
+            .expect("a written entry is described")
+            .file_type();
+        if kind.is_dir() {
             let prefix = format!("{relative}/");
             if !files.keys().any(|laid| laid.starts_with(&prefix)) {
-                found.push((relative, None));
+                found.push((relative, Left::Directory));
             }
             walk(&path, input, files, found);
-        } else {
+        } else if kind.is_file() {
             let bytes = fs::read(&path).expect("a written file reads");
             if files.get(&relative).map(String::as_bytes) != Some(&bytes[..]) {
                 let text = String::from_utf8(bytes).expect("a written file holds UTF-8");
                 let text = shown(&text, input, Some(&relative));
-                found.push((relative, Some(text)));
+                found.push((relative, Left::File(text)));
             }
+        } else if kind.is_symlink() {
+            found.push((relative, Left::Other("link")));
+        } else if kind.is_fifo() {
+            found.push((relative, Left::Other("fifo")));
+        } else {
+            found.push((
+                relative,
+                Left::Other("neither file, directory, link nor fifo"),
+            ));
         }
     }
 }
 
-type Entry = (String, Option<String>);
+/// What the command left at a path under the input. `Gone` is a laid file that no longer stands
+/// as a regular file, and `Other` names the kind of an entry that is neither a regular file nor a
+/// directory, which the walk leaves unopened.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Left {
+    Directory,
+    File(String),
+    Gone,
+    Other(&'static str),
+}
+
+type Entry = (String, Left);
 
 fn written(input: &Path, files: &BTreeMap<String, String>) -> Vec<Entry> {
     let mut found = Vec::new();
     walk(input, input, files, &mut found);
+    for laid in files.keys() {
+        let stands = fs::symlink_metadata(input.join(laid)).is_ok_and(|entry| entry.is_file());
+        if !stands {
+            found.push((laid.clone(), Left::Gone));
+        }
+    }
     found.sort();
     found
 }
@@ -223,10 +251,10 @@ fn recorded_written(row: &Value, name: &str) -> Vec<Entry> {
         .map(|entry| {
             let path = string(entry, "path", name).to_owned();
             match string(entry, "kind", name) {
-                "directory" => (path, None),
+                "directory" => (path, Left::Directory),
                 "file" => {
                     let bytes = string(entry, "bytes", name).to_owned();
-                    (path, Some(bytes))
+                    (path, Left::File(bytes))
                 }
                 kind => panic!("{name}: an entry of kind {kind}"),
             }
@@ -446,4 +474,56 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
         executed += 1;
     }
     assert_eq!(executed, ROWS.len(), "the executed rows");
+}
+
+fn laid(label: &str, files: &[(&str, &str)]) -> (Scratch, PathBuf, BTreeMap<String, String>) {
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let case = Scratch(make_temp_dir(label, &root).expect("the case's directory is made"));
+    let input = case.0.join("input");
+    let mut builder = DirBuilder::new();
+    builder.mode(0o700).recursive(true);
+    let mut held = BTreeMap::new();
+    for (path, text) in files {
+        let at = input.join(path);
+        builder
+            .create(at.parent().expect("a laid file has a parent"))
+            .expect("a laid file's directory is made");
+        fs::write(&at, text).expect("a laid file is written");
+        held.insert((*path).to_owned(), (*text).to_owned());
+    }
+    (case, input, held)
+}
+
+#[test]
+fn a_laid_file_that_no_longer_stands_is_an_entry_of_what_the_command_left() {
+    let marker = "custody/marker.json";
+    let (_case, input, files) = laid("hardware-lane-laid-", &[(marker, "{}\n"), ("kept", "a\n")]);
+    assert_eq!(written(&input, &files), []);
+    fs::remove_file(input.join(marker)).expect("the laid file is removed");
+    assert_eq!(written(&input, &files), [(marker.to_owned(), Left::Gone)]);
+    fs::remove_dir(input.join("custody")).expect("the laid file's directory is removed");
+    assert_eq!(written(&input, &files), [(marker.to_owned(), Left::Gone)]);
+}
+
+#[test]
+fn a_fifo_and_a_link_are_entries_of_their_kind_and_stay_unopened() {
+    let (case, input, files) = laid("hardware-lane-kinds-", &[("kept", "a\n")]);
+    let outside = case.0.join("outside");
+    fs::write(&outside, "another file's text\n").expect("the outside file is written");
+    std::os::unix::fs::symlink(&outside, input.join("link")).expect("the link is made");
+    std::os::unix::fs::symlink("kept", input.join("to-kept")).expect("the link is made");
+    let fifo = std::ffi::CString::new(input.join("fifo").to_str().expect("UTF-8")).expect("no NUL");
+    // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    assert_eq!(
+        written(&input, &files),
+        [
+            ("fifo".to_owned(), Left::Other("fifo")),
+            ("link".to_owned(), Left::Other("link")),
+            ("to-kept".to_owned(), Left::Other("link")),
+        ]
+    );
 }

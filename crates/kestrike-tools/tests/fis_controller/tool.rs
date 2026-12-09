@@ -104,7 +104,7 @@ fn ordered(source: &str) -> Result<(), String> {
     let (install, ignore, entry) = (
         call("install_each")?,
         call("ignore_file_size_signal")?,
-        call("entry")?,
+        call("entry_with_lane")?,
     );
     if entry < install || entry < ignore {
         return Err("run calls entry ahead of the handlers or SIGXFSZ".to_owned());
@@ -150,7 +150,8 @@ fn the_tool_s_root_installs_the_handlers_and_ignores_sigxfsz_ahead_of_any_thread
     let source = std::fs::read_to_string(&path).expect("the root reads");
     assert_eq!(ordered(&source), Ok(()));
     let first = "    use crate::process::ignore_file_size_signal;\n";
-    let entry = "        || entry(top, args, &environ, &mut out, &mut err, &DELIVERED),\n";
+    let entry =
+        "        || entry_with_lane(top, args, &environ, &mut out, &mut err, &DELIVERED, lane),\n";
     for anchor in [first, entry] {
         assert_eq!(source.matches(anchor).count(), 1, "{anchor}");
     }

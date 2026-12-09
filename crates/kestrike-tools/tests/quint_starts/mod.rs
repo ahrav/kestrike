@@ -138,23 +138,40 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_claims_row() {
 }
 
 /// A family of `RUN_TABLE` runs through the native runner alone, so a command-level replay holds
-/// it: this module's for a family of [`FAMILIES`], and for each other one the document under
-/// `tests/quint_replay/`, whose cases that module runs.
+/// it: this module's for a family of [`FAMILIES`], and for each other one the document of exactly
+/// one directory `tests/quint_replay*/`, whose cases that directory's module runs.
 #[test]
 fn each_family_of_the_run_table_has_one_command_level_replay() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut replays = Vec::new();
+    for entry in fs::read_dir(&tests).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let replay = name == "quint_starts" || name.starts_with("quint_replay");
+        if replay && entry.file_type().unwrap().is_dir() {
+            replays.push(name);
+        }
+    }
+    replays.sort_unstable();
+    assert!(replays.iter().any(|replay| replay == "quint_starts"));
+    assert!(replays.len() > 1, "{replays:?}");
     for family in RUN_TABLE {
         let document = format!("{family}_run_recorded.json");
-        let held = ["quint_replay", "quint_starts"].map(|replay| {
-            let path = tests.join(replay).join(&document);
-            match fs::symlink_metadata(&path) {
-                Ok(entry) => entry.is_file(),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                Err(error) => panic!("{}: {error}", path.display()),
-            }
-        });
+        let holders: Vec<&str> = replays
+            .iter()
+            .map(String::as_str)
+            .filter(|replay| {
+                let path = tests.join(replay).join(&document);
+                match fs::symlink_metadata(&path) {
+                    Ok(entry) => entry.is_file(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(error) => panic!("{}: {error}", path.display()),
+                }
+            })
+            .collect();
         let own = FAMILIES.iter().any(|own| own.name == *family);
-        assert_eq!(held, [!own, own], "{family}");
+        assert_eq!(holders.len(), 1, "{family}: {holders:?}");
+        assert_eq!(holders[0] == "quint_starts", own, "{family}: {holders:?}");
     }
     for family in &FAMILIES {
         assert!(RUN_TABLE.contains(&family.name), "{}", family.name);
