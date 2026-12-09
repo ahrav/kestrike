@@ -1,13 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::{self, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::classes;
+use crate::paths;
 use crate::python;
 use crate::quint_check::case::property_repr;
-use crate::quint_check::{Case, Refusal};
-use crate::text::strip_str;
+use crate::quint_check::{Case, Command, Refusal};
+use crate::text::{newlines, strip_str};
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(&format!(
@@ -47,9 +54,9 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     WORD.find_iter(text).map(|m| m.as_str())
 }
 
-/// `entries` supplies the roots for reachability. Every case roots `init`; a case with an empty recipe
-/// and an absent or empty step also roots the free scheduler `step`.
-pub(super) fn entries(case: &Case) -> BTreeSet<String> {
+/// `entries` supplies the roots for reachability. It roots `init` unless `case.fields().extra` holds the marker
+/// `own_init` gives.
+pub(in crate::quint_check) fn entries(case: &Case, own_init: Option<&str>) -> BTreeSet<String> {
     let f = case.fields();
     let named = [f.invariant.as_deref(), f.step.as_deref()];
     let mut names: BTreeSet<String> = std::iter::once(f.extra.as_str())
@@ -58,7 +65,9 @@ pub(super) fn entries(case: &Case) -> BTreeSet<String> {
         .flat_map(words)
         .map(Into::into)
         .collect();
-    names.insert("init".into());
+    if !own_init.is_some_and(|marker| f.extra.contains(marker)) {
+        names.insert("init".into());
+    }
     if f.recipe.is_empty() && f.step.as_deref().unwrap_or_default().is_empty() {
         names.insert("step".into());
     }
@@ -69,12 +78,13 @@ pub(super) fn entries(case: &Case) -> BTreeSet<String> {
 /// string or block comment, or for one whose nonblank continuation line lacks a three-space prefix.
 fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
     let mut out = String::with_capacity(text.len());
-    let mut end = 0;
+    let (mut end, mut counted, mut at) = (0, 0, 0);
     for m in QUOTED.find_iter(text) {
         let span = m.as_str();
         let open = span == "\"" || span == "/*";
         if open || span.contains('\n') {
-            let at = text[..m.start()].matches('\n').count();
+            at += text[counted..m.start()].matches('\n').count();
+            counted = m.start();
             if open {
                 let reason = "a string or a block comment that has no end";
                 return Err(refused(case, reason, lines[at]));
@@ -198,22 +208,42 @@ pub(in crate::quint_check) fn code<'t>(block: &[&'t str]) -> HashSet<&'t str> {
         .collect()
 }
 
-pub(super) fn prune(text: &str, keep: &BTreeSet<String>, case: &str) -> Result<String, Refusal> {
+/// `prune` returns a `Refusal` when two items of one namespace define the same name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::quint_check) enum Names {
+    /// Every kind of item defines names in one namespace.
+    Shared,
+    /// Types define names in one namespace and the items of every other kind in a second one.
+    TypesApart,
+}
+
+pub(in crate::quint_check) fn prune(
+    text: &str,
+    keep: &BTreeSet<String>,
+    case: &str,
+    names: Names,
+) -> Result<String, Refusal> {
     let Items { head, found, tail } = items(text, case)?;
-    let mut counts = BTreeMap::new();
-    for item in &found {
-        *counts.entry(item.name).or_insert(0usize) += 1;
-    }
-    let repeated: Vec<_> = counts
-        .into_iter()
-        .filter(|&(_, count)| count > 1)
-        .map(|(name, _)| property_repr(name))
-        .collect();
-    if !repeated.is_empty() {
-        return Err(Refusal(format!(
-            "{case}: the model defines [{}] more than once",
-            repeated.join(", ")
-        )));
+    let spaces: &[fn(&Item<'_>) -> bool] = match names {
+        Names::Shared => &[|_| true],
+        Names::TypesApart => &[|item| item.kind == "type", |item| item.kind != "type"],
+    };
+    for space in spaces {
+        let mut counts = BTreeMap::new();
+        for item in found.iter().filter(|item| space(item)) {
+            *counts.entry(item.name).or_insert(0usize) += 1;
+        }
+        let repeated: Vec<_> = counts
+            .into_iter()
+            .filter(|&(_, count)| count > 1)
+            .map(|(name, _)| property_repr(name))
+            .collect();
+        if !repeated.is_empty() {
+            return Err(Refusal(format!(
+                "{case}: the model defines [{}] more than once",
+                repeated.join(", ")
+            )));
+        }
     }
     let prunable = |item: &Item<'_>| PRUNABLE.contains(&item.kind);
     let named: HashMap<&str, HashSet<&str>> = found
@@ -255,6 +285,66 @@ pub(in crate::quint_check) fn mutated<'m>(
             return Err(Refusal(format!("{case}: mutation target is not unique")));
         }
         text = text.replace(old.as_str(), new);
+    }
+    Ok(text)
+}
+
+/// `model` reports a close error in preference to a read error when both occur.
+pub(in crate::quint_check) fn model(source: &Path, file: &str) -> Result<String, Refusal> {
+    let whole = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
+    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&whole)));
+    let failed = |e| Refusal(format!("{}: {e}", path.display()));
+    let mut opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path)
+        .map_err(failed)?;
+    let mut text = String::new();
+    let read = opened.metadata().and_then(|status| {
+        if !status.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        opened.read_to_string(&mut text).map(|_| ())
+    });
+    crate::fixtures::close(opened).map_err(failed)?;
+    read.map(|()| newlines(text)).map_err(failed)
+}
+
+/// `instance` returns the whole mutated text for `Command::Typecheck` and `Command::Replay`, and otherwise the
+/// mutated text pruned to what the case reaches. For a pruned text it returns a `Refusal` where leaving one mutation
+/// out gives the same pruned text or leaves a later mutation's target absent or repeated.
+pub(in crate::quint_check) fn instance(
+    case: &Case,
+    original: &str,
+    own_init: Option<&str>,
+    names: Names,
+) -> Result<String, Refusal> {
+    let f = case.fields();
+    let mut text = mutated(original, &f.mutations, &f.name)?;
+    if matches!(f.command, Command::Typecheck | Command::Replay) {
+        return Ok(text);
+    }
+    let keep = entries(case, own_init);
+    text = prune(&text, &keep, &f.name, names)?;
+    for at in 0..f.mutations.len() {
+        let others = f.mutations.iter().take(at).chain(&f.mutations[at + 1..]);
+        let others = mutated(original, others, &f.name).map_err(|_| {
+            Refusal(format!(
+                "{}: mutation {} cannot be left out: a later mutation needs it",
+                f.name,
+                at + 1
+            ))
+        })?;
+        if prune(&others, &keep, &f.name, names)? == text {
+            return Err(Refusal(format!(
+                "{}: mutation {} changes no item of the case's instance",
+                f.name,
+                at + 1
+            )));
+        }
     }
     Ok(text)
 }

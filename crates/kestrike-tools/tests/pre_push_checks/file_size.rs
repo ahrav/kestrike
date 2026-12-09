@@ -68,6 +68,24 @@ fn full() -> Vec<u8> {
     vec![b'x'; usize::try_from(LIMIT).expect("the limit fits usize")]
 }
 
+/// `soft_file_size_at_least` panics unless the test process's soft file size limit is unlimited or at
+/// least `bytes`, naming both figures, so a case that grows a file to `bytes` fails on the limit
+/// before it writes.
+pub(crate) fn soft_file_size_at_least(bytes: u64) {
+    let mut bounds = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    assert_eq!(read, 0, "getrlimit: {}", io::Error::last_os_error());
+    assert!(
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= bytes,
+        "the soft file size limit of {} bytes is below the {bytes} bytes the case writes",
+        bounds.rlim_cur
+    );
+}
+
 fn at_limit(path: &Path) {
     fs::write(path, full()).expect("the file is written");
 }
@@ -518,9 +536,8 @@ fn alone(
 fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
     let fx = Fixture::new();
     super::push::executable(&fx.bin.join("python3"), SIGNALS);
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
-    let checks = ["scripts/test-select-tests.py", "scripts/verify-receipts.py"]
-        .map(|script| (script.to_owned(), false, false, false));
+    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let checks = [("scripts/verify-receipts.py".to_owned(), false, false, false)];
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let mut command = fx.tool();
         started(&mut command, disposition, None);

@@ -2870,34 +2870,26 @@ fn the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay() {
 
 const INVENTORY: &str = include_str!("../../../../../../scripts/test-inventory.json");
 
+/// The tools crate's cycle-set judge defines four matching constants; a tools-crate test checks each fleet value
+/// against its namesake in the judge.
+const FLEET_LINK_ROUNDS: u64 = 40;
+const FLEET_CYCLE_ROUNDS: u64 = 16;
+const FLEET_CYCLE_ZONES: u64 = 2;
+const FLEET_CYCLE_RECONCILERS: u64 = 2;
+
 /// The lane's judge of the drawn cycles reads a link delay's rounds, a run's drawn rounds, the layout's zones and the
 /// reconcilers a zone of the two-reconciler row as constants of its own, which must be the fleet's. The judge requires
 /// the product of the last two as the row's ticking reconcilers, the count `Reconciled::complete` derives from the
 /// shape of `cycles::reconciled_config`.
 #[test]
 fn the_cycle_set_judge_reads_the_fleets_delay_and_round_counts() {
-    let judge = include_str!("../../../../../../scripts/select-tests.py");
-    let constant = |name: &str| {
-        let line = judge
-            .lines()
-            .find(|line| line.starts_with(&format!("{name} = ")));
-        let value = line
-            .and_then(|line| line.split_once(" = "))
-            .map(|(_, value)| value);
-        value
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or_else(|| panic!("{name} in the judge"))
-    };
-    assert_eq!(constant("FLEET_LINK_ROUNDS"), super::cycles::LINK_ROUNDS);
-    assert_eq!(constant("FLEET_CYCLE_ROUNDS"), super::cycles::ROUNDS as u64);
+    assert_eq!(FLEET_LINK_ROUNDS, super::cycles::LINK_ROUNDS);
+    assert_eq!(FLEET_CYCLE_ROUNDS, super::cycles::ROUNDS as u64);
     let zones = Config::large(1).shape.zones;
-    assert_eq!(constant("FLEET_CYCLE_ZONES"), u64::from(zones));
+    assert_eq!(FLEET_CYCLE_ZONES, u64::from(zones));
     let shape = super::cycles::reconciled_config(1).shape;
     assert_eq!(shape.zones, zones, "the two-reconciler row's zones");
-    assert_eq!(
-        constant("FLEET_CYCLE_RECONCILERS"),
-        u64::from(shape.reconcilers)
-    );
+    assert_eq!(FLEET_CYCLE_RECONCILERS, u64::from(shape.reconcilers));
 }
 
 /// `inventory_row` panics if qualified lane `lane` lacks a row with `id`.

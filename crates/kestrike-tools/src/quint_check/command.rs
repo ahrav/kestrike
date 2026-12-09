@@ -1,7 +1,4 @@
-//! [`command`] rejects a `--workers` value below 1 or a `--case` that matches no loaded case with
-//! exit 2 before it creates a directory. On a valid invocation it creates the output directory,
-//! writes `Evidence: <output>`, makes four bounded starts, runs each selected case through the
-//! caller's [`RunCase`] and writes `results.json`.
+//! The runner records case outcomes in `results.json`.
 //!
 //! `command` trusts the directory `--output` names and the directories `TMPDIR`, `TEMP` and `TMP`
 //! name. It creates the output directory and writes `results.json` by name inside that directory.
@@ -15,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{Case, DISPATCH, Dispatch, LoadedCases};
+use super::bridge::{self, LegacyCase};
+use super::run::{CASE_SECONDS, KILL_GRACE, Runner, run_case as native_case};
+use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
@@ -118,10 +117,7 @@ enum Stop {
     Stream,
 }
 
-/// `main` runs [`command`] with this process's environment and standard streams, [`DISPATCH`],
-/// [`START_BOUND`] and [`SystemTime::now`], and returns its exit. The caller keeps the conditions
-/// [`command`] names for SIGXFSZ and for the children it starts.
-pub fn main(top: &Path, args: &[OsString], run_case: &mut RunCase<'_>) -> u8 {
+pub fn main(top: &Path, args: &[OsString]) -> u8 {
     let environ: Environ = std::env::vars_os().collect();
     let setting = Setting {
         dispatch: &DISPATCH,
@@ -130,14 +126,13 @@ pub fn main(top: &Path, args: &[OsString], run_case: &mut RunCase<'_>) -> u8 {
         now: SystemTime::now,
     };
     let (stdout, stderr) = (io::stdout(), io::stderr());
-    command(
-        &setting,
-        top,
-        args,
-        run_case,
-        &mut Unbuffered(stdout.as_fd()),
-        &mut Unbuffered(stderr.as_fd()),
-    )
+    let mut out = Unbuffered(stdout.as_fd());
+    let mut err = Unbuffered(stderr.as_fd());
+    if let Err(error) = process::install_handlers() {
+        let line = format!("{TOOL}: signal handlers cannot be installed: {error}\n");
+        return written(&mut err, line.as_bytes()).map_or(STREAM_FAILED, |()| 1);
+    }
+    invoke(&setting, top, args, None, &mut out, &mut err)
 }
 
 /// `command` returns 0 after help or after `All <n> expected outcomes verified.`, 2 for a usage fault
@@ -159,6 +154,17 @@ pub fn command(
     top: &Path,
     args: &[OsString],
     run_case: &mut RunCase<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    invoke(setting, top, args, Some(run_case), out, err)
+}
+
+fn invoke(
+    setting: &Setting<'_>,
+    top: &Path,
+    args: &[OsString],
+    run_case: Option<&mut RunCase<'_>>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -219,7 +225,7 @@ fn run(
     top: &Path,
     reader: &Reader<'_>,
     values: &Values,
-    run_case: &mut RunCase<'_>,
+    mut run_case: Option<&mut RunCase<'_>>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, Stop> {
@@ -236,7 +242,11 @@ fn run(
         .dispatch
         .load_cases(&source)
         .map_err(|refusal| Stop::Failed(Text::from(refusal.0)))?;
-    let selected = selected(reader, values.all("--case"), &loaded)?;
+    let chosen = values.all("--case");
+    let roster = roster(&loaded, chosen, run_case.is_some(), RUN_TABLE, || {
+        bridge::roster(top)
+    })?;
+    let selected = selected(reader, chosen, roster)?;
     let made = match values.get("--output") {
         Some(given) => {
             let path = pure(given);
@@ -255,9 +265,24 @@ fn run(
     let mut record = heading(setting, err, &quint, &source)?;
     let mut results = Vec::new();
     let mut ended = None;
-    for case in &selected {
-        let name = case.fields().name.as_str();
-        let (reason, exit) = match run_case(&loaded, case, &source, &output, &quint, &workers) {
+    let runner = Runner {
+        environ: setting.environ,
+        interrupt: &process::INTERRUPT,
+        seconds: CASE_SECONDS,
+        grace: KILL_GRACE,
+    };
+    for plan in &selected {
+        let name = plan.key().0;
+        let end = match plan {
+            Planned::Native(case) => match &mut run_case {
+                Some(callback) => callback(&loaded, case, &source, &output, &quint, &workers),
+                None => native_case(
+                    &runner, &loaded, case, &source, &output, &quint, &workers, out,
+                ),
+            },
+            Planned::Legacy(case) => case.run(&runner, &source, &output, &quint, &workers),
+        };
+        let (reason, exit) = match end {
             End::Passed(result) => {
                 results.push(result);
                 continue;
@@ -311,15 +336,72 @@ fn run(
     }
 }
 
-fn selected<'l>(
+enum Planned<'a> {
+    Native(&'a Case),
+    Legacy(LegacyCase),
+}
+
+impl Planned<'_> {
+    fn key(&self) -> (&str, &str) {
+        match self {
+            Self::Native(case) => (&case.fields().name, &case.fields().family),
+            Self::Legacy(case) => (&case.name, &case.family),
+        }
+    }
+
+    fn named(&self, name: &OsStr) -> bool {
+        OsStr::new(self.key().0) == name
+    }
+}
+
+fn roster<'a>(
+    loaded: &'a LoadedCases<'_>,
+    chosen: &[OsString],
+    library_only: bool,
+    run_table: &[&str],
+    legacy: impl FnOnce() -> Result<Vec<LegacyCase>, String>,
+) -> Result<Vec<Planned<'a>>, Stop> {
+    let native: Vec<_> = loaded
+        .cases()
+        .iter()
+        .filter(|case| library_only || run_table.contains(&case.fields().family.as_str()))
+        .map(Planned::Native)
+        .collect();
+    let cases = if library_only
+        || super::run_table::all_native(run_table)
+        || (!chosen.is_empty()
+            && chosen
+                .iter()
+                .all(|name| native.iter().any(|case| case.named(name))))
+    {
+        native
+    } else {
+        let error = |sentence: String| Stop::Failed(sentence.into());
+        let legacy = legacy()
+            .map_err(|reason| Stop::Refused(2, format!("{TOOL}: error: {reason}\n")))?
+            .into_iter()
+            .map(Planned::Legacy)
+            .collect();
+        super::listing::merged_by(legacy, native, run_table, Planned::key).map_err(error)?
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for case in &cases {
+        let name = case.key().0;
+        if !names.insert(name) {
+            return Err(Stop::Failed(format!("duplicate case {name}").into()));
+        }
+    }
+    Ok(cases)
+}
+
+fn selected<'a>(
     reader: &Reader<'_>,
     chosen: &[OsString],
-    loaded: &'l LoadedCases<'_>,
-) -> Result<Vec<&'l Case>, Stop> {
-    let named = |case: &Case, name: &OsString| OsStr::new(&case.fields().name) == name;
+    loaded: Vec<Planned<'a>>,
+) -> Result<Vec<Planned<'a>>, Stop> {
     let mut unknown: Vec<Text> = chosen
         .iter()
-        .filter(|name| !loaded.cases().iter().any(|case| named(case, name)))
+        .filter(|name| !loaded.iter().any(|case| case.named(name)))
         .map(|name| Text::from_os(name))
         .collect();
     unknown.sort();
@@ -330,9 +412,8 @@ fn selected<'l>(
         return Err(refused(reader, message));
     }
     Ok(loaded
-        .cases()
-        .iter()
-        .filter(|case| chosen.is_empty() || chosen.iter().any(|name| named(case, name)))
+        .into_iter()
+        .filter(|case| chosen.is_empty() || chosen.iter().any(|name| case.named(name)))
         .collect())
 }
 

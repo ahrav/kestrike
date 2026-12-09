@@ -17,6 +17,7 @@ pub mod command;
 mod coverage;
 mod creation;
 mod custody;
+mod detect_route;
 mod dispatch;
 pub mod endbind;
 mod episode;
@@ -47,6 +48,8 @@ pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
+#[cfg(target_os = "linux")]
+mod run;
 mod run_table;
 mod saturation;
 mod session;
@@ -55,7 +58,6 @@ mod session_cases;
 mod settings;
 mod settle;
 pub mod standbys;
-#[cfg_attr(not(test), expect(dead_code))]
 mod suffix;
 pub mod tenure;
 mod traces;
@@ -74,6 +76,8 @@ mod names_tests;
 mod recorded_tests;
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod sweep_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]

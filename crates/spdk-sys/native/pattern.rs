@@ -230,9 +230,9 @@ pub fn is_space(c: char) -> bool {
     )
 }
 
-/// Returns an error if `source` exceeds `limit` bytes or holds invalid UTF-8, and converts each
-/// `\r\n` and each remaining `\r` to `\n`. The error is the reason alone, for a line that names
-/// the source.
+/// Returns the read's error if reading `source` fails, [`over`] of `limit` if `source` holds more
+/// than `limit` bytes, and the result of [`decoded`] on its bytes otherwise. Each error is the
+/// reason alone, for a line that names the source.
 pub fn read_text(
     source: impl std::io::Read,
     limit: u64,
@@ -242,12 +242,31 @@ pub fn read_text(
     std::io::Read::read_to_end(&mut bounded, &mut bytes)
         .map_err(|error| std::string::ToString::to_string(&error))?;
     if u64::try_from(bytes.len()).map_or(true, |len| len > limit) {
-        return Err(std::format!("it holds more than {limit} bytes"));
+        return Err(over(limit));
     }
+    decoded(bytes)
+}
+
+/// The reason a source of more than `limit` bytes has no text.
+pub fn over(limit: u64) -> std::string::String {
+    std::format!("it holds more than {limit} bytes")
+}
+
+/// Returns an error if `bytes` holds invalid UTF-8, and converts each `\r\n` and each remaining
+/// `\r` to `\n`. Doubling the read buffer can leave spare capacity, and `String::from_utf8`
+/// keeps that capacity, so `decoded` first asks the allocator to reduce `bytes.capacity()` to
+/// `bytes.len()`; `String::from_utf8` then validates the bytes in the allocation `bytes`
+/// owns. If the text contains no `\r`, `decoded` returns it in that allocation. Each of the two
+/// conversions of a text with a `\r` allocates a text of its own.
+pub fn decoded(mut bytes: std::vec::Vec<u8>) -> Result<std::string::String, std::string::String> {
+    bytes.shrink_to_fit();
     let text = std::string::String::from_utf8(bytes).map_err(|error| {
         let valid = error.utf8_error().valid_up_to();
         std::format!("its bytes from offset {valid} on are not UTF-8")
     })?;
+    if !text.contains('\r') {
+        return Ok(text);
+    }
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 

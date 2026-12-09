@@ -100,6 +100,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("coverage", &super::coverage::FAMILY),
     ("creation", &super::creation::FAMILY),
     ("custody", &super::custody::FAMILY),
+    ("detect", &super::detect_route::FAMILY),
     ("episode", &super::episode::FAMILY),
     ("escrow", &super::escrow::FAMILY),
     ("extent", &super::extent::FAMILY),
@@ -123,10 +124,13 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
     ("report", &super::report::FAMILY),
+    ("route", &super::detect_route::FAMILY),
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
     ("standbys", &super::standbys::FAMILY),
+    ("suffix", &super::suffix::SUFFIX),
+    ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
     ("watermark", &super::watermark::FAMILY),
@@ -143,6 +147,11 @@ pub struct LoadedCases<'d> {
 impl LoadedCases<'_> {
     pub fn cases(&self) -> &[Case] {
         &self.cases
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn dispatch(&self) -> &Dispatch {
+        self.dispatch
     }
 
     /// `model` returns the normalized witness text this load read for the group that holds `family`, or
@@ -173,7 +182,7 @@ impl LoadedCases<'_> {
 }
 
 impl Dispatch {
-    fn registered(&self, name: &str) -> Option<&Family> {
+    pub(super) fn registered(&self, name: &str) -> Option<&Family> {
         self.0
             .binary_search_by_key(&name, |(key, _)| key)
             .ok()
@@ -298,11 +307,7 @@ impl Dispatch {
                     .map(|file| {
                         let path = source.join(file);
                         let failed = |e| Refusal(format!("{}: {e}", path.display()));
-                        let mut file = File::open(&path).map_err(failed)?;
-                        let mut text = String::new();
-                        let read = file.read_to_string(&mut text);
-                        close(file).map_err(failed)?;
-                        read.map(|_| newlines(text)).map_err(failed)
+                        read_model_closing(&path, &mut close).map_err(failed)
                     })
                     .transpose()?;
                 loaded.push((group, name, family, model));
@@ -331,6 +336,40 @@ impl Dispatch {
             models,
         })
     }
+}
+
+pub(super) fn read_model(path: &Path) -> Result<String, Refusal> {
+    read_model_closing(path, crate::fixtures::close)
+        .map_err(|error| Refusal(format!("{}: {error}", path.display())))
+}
+
+/// A packet-mode pipe discards the unread tail of a packet.
+/// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
+pub(super) fn read_model_closing(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 1 << 16];
+    let read = loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break Ok(()),
+            Ok(n) if bytes.try_reserve(n).is_err() => break Err(io::ErrorKind::OutOfMemory.into()),
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => break Err(e),
+        }
+    };
+    close(file)?;
+    read?;
+    let undecodable = |_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    };
+    String::from_utf8(bytes).map(newlines).map_err(undecodable)
 }
 
 fn module_cases(name: &str, family: &Family, model: Option<&str>) -> Result<Vec<Case>, Refusal> {

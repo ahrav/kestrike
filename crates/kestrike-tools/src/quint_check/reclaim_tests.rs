@@ -1,4 +1,6 @@
-//! The tests compare reclaim cases with the rows recorded from the script.
+//! The tests compare reclaim cases with the rows recorded from the script. The document holds the blob
+//! of `quint/reclaim_check.py`, `ba0c2a160358ec4ab53581a001433decc0d1b845`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

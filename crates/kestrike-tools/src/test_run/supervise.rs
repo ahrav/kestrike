@@ -25,7 +25,8 @@ pub enum Supervised {
 /// with inherited stdin, output redirected to `stdout` and `stderr`, and exactly `environ` as its
 /// environment, and waits indefinitely for the leader to exit without reaping it. It then stops the
 /// remaining group members via [`process::stop_group`] with SIGTERM, then SIGKILL, each followed by a
-/// grace of up to [`GRACE`], then a final SIGKILL, reaps the leader with no bound and returns its status.
+/// grace of up to [`GRACE`], then a final SIGKILL, reaps the leader within a further grace of the same
+/// length and returns its status.
 ///
 /// The caller must remain the child's sole waiter until `supervise` returns and use `SIG_DFL` or a
 /// handler for SIGCHLD with `SA_NOCLDWAIT` clear. The leader's PID then identifies its group throughout
@@ -53,7 +54,8 @@ pub enum Supervised {
 /// <error>` with code [`REJECTED`] before spawning a child. If `supervise` finds a signal in `interrupt`
 /// after acquiring the child, on any wait iteration, or after stopping the group, it returns the refusal
 /// `interrupted by signal <n>`. An empty `argv`, an ignored SIGCHLD, a failed read of the leader's
-/// state, a failed stop and a leader that another waiter reaped are faults.
+/// state, a failed stop, a leader that outlives the reap's bound while `interrupt` holds no signal
+/// and a leader that another waiter reaped are faults.
 pub fn supervise(
     interrupt: &Interrupt,
     argv: &[OsString],
@@ -88,7 +90,8 @@ pub(crate) fn supervised(
 pub(crate) enum Timed {
     Within(Supervised),
     /// The wait reached its limit and a read of the leader's state behind the limit found it running;
-    /// `timed` then stopped the group and reaped the leader.
+    /// `timed` then stopped the group and reaped the leader, or left unreaped a leader that outlived
+    /// the stop's reap.
     Expired,
 }
 
@@ -99,7 +102,8 @@ pub(crate) enum Timed {
 /// # Errors
 ///
 /// As [`supervise()`]: the stop's fault, a failed read of the leader's state and a recorded signal each
-/// come ahead of [`Timed::Expired`].
+/// come ahead of [`Timed::Expired`], save that a leader that outlives the stop's reap behind an expired
+/// wait gives [`Timed::Expired`] where `interrupt` holds no signal.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn timed(
     interrupt: &Interrupt,
@@ -121,11 +125,16 @@ pub(crate) fn timed(
         limit,
         held,
         &mut process::leader,
+        &mut process::stop_group,
     )
 }
 
 /// `timed_with` is [`timed`] with `reread` as the read of the leader's state that follows a bounded
-/// wait whose last read found the leader running.
+/// wait whose last read found the leader running, and `halt` as the stop of the leader's group.
+///
+/// The stop bounds the reap behind its closing SIGKILL at [`GRACE`]. Where `halt` returns
+/// `GroupStopped::Running`, the leader stays unreaped, and `timed_with` returns the interruption
+/// where `interrupt` records a signal, else [`Timed::Expired`] for an expired wait.
 #[allow(clippy::too_many_arguments)]
 fn timed_with(
     interrupt: &Interrupt,
@@ -137,6 +146,7 @@ fn timed_with(
     limit: Option<Duration>,
     held: &mut dyn FnMut(&Child),
     reread: &mut dyn FnMut(u32) -> io::Result<Leader>,
+    halt: &mut dyn FnMut(&mut Child, &GroupStop<'_>) -> io::Result<GroupStopped>,
 ) -> Result<Timed, Stop> {
     let mut child = match start_leader(argv, stdout, stderr, cwd, environ)? {
         Ok(child) => child,
@@ -154,26 +164,26 @@ fn timed_with(
         waited = reread(child.id());
     }
     let expired = cutoff.is_some() && matches!(waited, Ok(Leader::Running));
-    let stop = GroupStop::new(GRACE, None, None, POLL).with_second_grace();
-    let stopped = process::stop_group(&mut child, &stop);
-    let supervised = concluded(interrupt, program, waited, stopped)?;
-    Ok(if expired {
-        Timed::Expired
-    } else {
-        Timed::Within(supervised)
-    })
+    let stop = GroupStop::new(GRACE, None, Some(GRACE), POLL)
+        .with_second_grace()
+        .with_leader_kill();
+    let stopped = halt(&mut child, &stop);
+    concluded(interrupt, program, waited, stopped, expired)
 }
 
-/// `concluded` returns the first applicable outcome of a supervised run: a group-stop fault from
-/// `stopped`, the stop's result; then a failed read of the leader's state in `waited`, the result
-/// of the wait for the leader's exit; then a signal recorded in `interrupt`; then the exit code of
-/// the status that `stopped` carries. `program` is the command's name in both faults.
+/// `concluded` returns the first applicable outcome of a supervised run. A leader that `stopped`
+/// reports running gives the signal recorded in `interrupt`, else [`Timed::Expired`] where
+/// `expired` holds, else the fault that the leader outlived the stop. Otherwise the outcome is a
+/// group-stop fault from `stopped`; then a failed read of the leader's state in `waited`; then a
+/// signal recorded in `interrupt`; then [`Timed::Expired`] where `expired` holds; then the exit
+/// code of the status that `stopped` carries. `program` is the command's name in both faults.
 fn concluded(
     interrupt: &Interrupt,
     program: &OsStr,
     waited: io::Result<Leader>,
     stopped: io::Result<GroupStopped>,
-) -> Result<Supervised, Stop> {
+    expired: bool,
+) -> Result<Timed, Stop> {
     let failed = |error: &dyn std::fmt::Display| {
         Stop::Fault(text!(
             "supervise: the group of ",
@@ -187,7 +197,15 @@ fn concluded(
         Ok(GroupStopped::ReapedElsewhere) => {
             return Err(failed(&"another waiter reaped its leader"));
         }
-        Ok(GroupStopped::Running) => return Err(failed(&"its leader outlived the stop")),
+        Ok(GroupStopped::Running) => {
+            if let Some(signal) = interrupt.recorded() {
+                return Err(Stop::interrupted(signal));
+            }
+            if expired {
+                return Ok(Timed::Expired);
+            }
+            return Err(failed(&"its leader outlived the stop"));
+        }
         Err(error) => return Err(failed(&error)),
     };
     waited.map_err(|error| {
@@ -201,7 +219,11 @@ fn concluded(
     if let Some(signal) = interrupt.recorded() {
         return Err(Stop::interrupted(signal));
     }
-    Ok(Supervised::Exited(process::exit_code(status)))
+    Ok(if expired {
+        Timed::Expired
+    } else {
+        Timed::Within(Supervised::Exited(process::exit_code(status)))
+    })
 }
 
 /// `start_leader` truncates `stdout`, then `stderr`, and starts `argv` in `cwd` as the leader of a new
@@ -241,6 +263,18 @@ pub(crate) fn start_leader(
 ) -> Result<io::Result<Child>, Stop> {
     let out = truncated(stdout)?;
     let err = truncated(stderr)?;
+    start_opened(argv, out, err, cwd, environ)
+}
+
+/// `start_opened` is [`start_leader`] with the child's standard output and standard error given as
+/// open files; two handles of one open file give both streams one file offset.
+pub(crate) fn start_opened(
+    argv: &[OsString],
+    out: File,
+    err: File,
+    cwd: Option<&Path>,
+    environ: &Environ,
+) -> Result<io::Result<Child>, Stop> {
     let Some((program, args)) = argv.split_first() else {
         return Err(Stop::Fault(text!(
             "supervise: the command names no program"

@@ -54,7 +54,14 @@ pub fn read(path: &Path) -> Result<Text, Error> {
 
 /// `read_within` applies `bound` where [`read`] applies [`READ_BYTES`].
 fn read_within(path: &Path, bound: u64) -> Result<Text, Error> {
-    read_through(path, bound, |mut file, buffer| file.read(buffer), close)
+    let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
+    read_through(path, bound, true, reading, close)
+}
+
+/// `read_plain` reads as [`read`] does and keeps every terminal control sequence of the text.
+pub(super) fn read_plain(path: &Path) -> Result<Text, Error> {
+    let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
+    read_through(path, READ_BYTES, false, reading, close)
 }
 
 /// The fields of a file's status that [`bytes_of`] judges: whether the file is regular, its size and its
@@ -75,10 +82,11 @@ fn status_of(file: &File) -> io::Result<Status> {
 }
 
 /// `read_through` hands the open file and each buffer of [`in_blocks`] to `reading`, and closes the file
-/// through `closing` once [`bytes_of`] returns, whatever it returns.
+/// through `closing` once [`bytes_of`] returns, whatever it returns. `strip` applies [`without_ansi`].
 fn read_through(
     path: &Path,
     bound: u64,
+    strip: bool,
     mut reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
     closing: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Text, Error> {
@@ -95,7 +103,13 @@ fn read_through(
     }
     let decoded =
         String::from_utf8(outcome?).map_err(|error| unreadable(path, error.utf8_error()))?;
-    Ok(Text::from(without_ansi(text::newlines(decoded))))
+    let lines = text::newlines(decoded);
+    Ok(Text::from(if strip { without_ansi(lines) } else { lines }))
+}
+
+/// `normalized` gives a decoded text as [`read`] and [`read_stream`] give it.
+pub(super) fn normalized(decoded: String) -> Text {
+    Text::from(without_ansi(text::newlines(decoded)))
 }
 
 /// `without_ansi` removes, left to right, each match of the pattern `\x1b\[[0-9;?]*[ -/]*[@-~]`: a
@@ -280,6 +294,28 @@ fn retried(mut read: impl FnMut() -> io::Result<usize>) -> io::Result<usize> {
 
 fn unreadable(path: &Path, error: impl Display) -> Error {
     refused(path, &error.to_string())
+}
+
+/// `read_stream` gives the text of `stream`, naming the stream `source` in its refusals: at most
+/// [`READ_BYTES`] bytes, refused as `over 268435456 bytes` at one byte more, decoded as UTF-8;
+/// `text::newlines` normalizes line endings before `without_ansi` strips ANSI sequences, as in [`read`].
+///
+/// # Errors
+///
+/// [`Error::Refused`] with [`TOOL_FAILURE`]: `unreadable input <source>: ` and the read's or the
+/// decoding's error, or `over 268435456 bytes`.
+pub fn read_stream(source: &str, stream: impl Read) -> Result<Text, Error> {
+    let path = Path::new(source);
+    let mut bytes = Vec::new();
+    stream
+        .take(READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(path, error))?;
+    if bytes.len() as u64 > READ_BYTES {
+        return Err(refused(path, &format!("over {READ_BYTES} bytes")));
+    }
+    let decoded = String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))?;
+    Ok(normalized(decoded))
 }
 
 fn unfit(path: &Path, bytes: usize) -> Error {
