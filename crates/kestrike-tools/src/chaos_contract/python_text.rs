@@ -73,20 +73,15 @@ pub fn undecodable(data: &[u8]) -> Option<Raised> {
     unicode_decode_text(data).map(|words| Raised::new("UnicodeDecodeError", words))
 }
 
+/// The `IsADirectoryError` Python's `open` raises for a directory, which the operating system's
+/// read-only open accepts.
 pub fn directory(name: &Text) -> Raised {
     system(&io::Error::from_raw_os_error(libc::EISDIR), Some(name))
 }
 
+/// The `ValueError` Python raises for a path that holds a NUL.
 pub fn embedded_nul() -> Raised {
     Raised::new("ValueError", "embedded null byte")
-}
-
-fn escaped(code: u32) -> String {
-    match code {
-        ..=0xFF => format!("\\x{code:02x}"),
-        0x100..=0xFFFF => format!("\\u{code:04x}"),
-        _ => format!("\\U{code:08x}"),
-    }
 }
 
 /// `unencodable` gives the `UnicodeEncodeError` of UTF-8 with `surrogateescape` for a `name` that
@@ -103,8 +98,8 @@ pub fn unencodable(name: &Text) -> Option<Raised> {
         .unwrap_or(codes.len());
     let words = if end - at == 1 {
         format!(
-            "'utf-8' codec can't encode character '{}' in position {at}: surrogates not allowed",
-            escaped(codes[at])
+            "'utf-8' codec can't encode character '\\u{:04x}' in position {at}: surrogates not allowed",
+            codes[at]
         )
     } else {
         format!(

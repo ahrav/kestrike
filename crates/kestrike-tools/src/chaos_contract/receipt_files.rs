@@ -51,14 +51,19 @@ fn is_file(path: &Path) -> Result<bool, Refusal> {
     ownership::is_file(path).map_err(path_failed)
 }
 
-/// `listing` gives a directory's entries in code point order of their names.
-fn listing(directory: &Path) -> Result<Vec<(Text, PathBuf)>, Refusal> {
+fn entries(directory: &Path) -> Result<Vec<(Text, PathBuf)>, Refusal> {
     let mut entries = Vec::new();
     let failed = |error: io::Error| failed(directory, &error);
     for entry in fs::read_dir(directory).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         entries.push((Text::from_os(&entry.file_name()), entry.path()));
     }
+    Ok(entries)
+}
+
+/// `listing` gives a directory's entries in code point order of their names.
+fn listing(directory: &Path) -> Result<Vec<(Text, PathBuf)>, Refusal> {
+    let mut entries = entries(directory)?;
     entries.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(entries)
 }
@@ -96,8 +101,8 @@ impl Checker {
     /// # Errors
     ///
     /// `read_receipts` reports `cannot read receipts under <argument>: <class>: <detail>` when
-    /// `receipt_tree` raises an error whose class appears in [`CAUGHT`], with up to 200 code points of
-    /// its detail. `read_receipts` propagates other refusals unchanged.
+    /// `receipt_tree` raises an error whose class appears in [`CAUGHT`] or in [`SYSTEM_CLASSES`],
+    /// with up to 200 code points of its detail. `read_receipts` propagates other refusals unchanged.
     pub fn read_receipts(&mut self) -> Result<(Vec<Run>, Rows), Refusal> {
         let given = self.args.receipts.clone().unwrap_or_default();
         let Some(name) = given.to_os() else {
@@ -207,7 +212,7 @@ impl Checker {
     fn evidence(&mut self, directory: &Path, runs: &mut [Run]) -> Result<(), Refusal> {
         let mut present = HashMap::new();
         if is_dir(directory)? && !is_link(directory)? {
-            for (name, path) in listing(directory)? {
+            for (name, path) in entries(directory)? {
                 if is_dir(&path)? && !is_link(&path)? {
                     present.insert(name, path);
                 }

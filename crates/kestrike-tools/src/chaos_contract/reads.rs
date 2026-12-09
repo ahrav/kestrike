@@ -448,6 +448,9 @@ pub(super) fn load_under(path: &Text, depth: usize) -> Result<(Object, String), 
     }
 }
 
+/// `read_text` gives the text of a file of any kind, read to its end through the pure path with
+/// links followed: strict UTF-8, with `\r\n` and `\r` read as `\n`. A FIFO with no writer blocks it.
+///
 /// # Errors
 ///
 /// `cannot read <path>: <words>` with the whole words of the exception of [`text_of`].

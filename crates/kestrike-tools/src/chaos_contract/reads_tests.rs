@@ -374,18 +374,19 @@ fn a_decode_error_near_the_ledger_s_limit_is_the_script_s_recursion_error() {
         refused.strip_prefix(&lead).expect("the lead").to_owned()
     };
     let arrays = |count: usize| "[".repeat(count);
-    let kinds: [(&str, fn(usize) -> String); 7] = [
-        ("delimiter", |open| format!("{}1 2", "[".repeat(open))),
-        ("key", |open| format!("{}{{x", "[".repeat(open - 1))),
-        ("colon", |open| format!("{}{{\"a\" 1", "[".repeat(open - 1))),
-        ("control", |open| format!("{}\"a\tb\"", "[".repeat(open))),
-        ("escape", |open| format!("{}\"\\q\"", "[".repeat(open))),
-        ("uescape", |open| format!("{}\"\\u12G4\"", "[".repeat(open))),
-        ("open", |open| format!("{}\"abc", "[".repeat(open))),
+    let kinds = [
+        ("delimiter", 0, "1 2"),
+        ("key", 1, "{x"),
+        ("colon", 1, "{\"a\" 1"),
+        ("control", 0, "\"a\tb\""),
+        ("escape", 0, "\"\\q\""),
+        ("uescape", 0, "\"\\u12G4\""),
+        ("open", 0, "\"abc"),
     ];
     let called = "RecursionError: maximum recursion depth exceeded while calling a Python object";
     let bare = "RecursionError: maximum recursion depth exceeded";
-    for (name, document) in kinds {
+    for (name, objects, tail) in kinds {
+        let document = |open: usize| format!("{}{tail}", arrays(open - objects));
         assert!(
             words(document(990)).starts_with("JSONDecodeError: "),
             "{name}"
