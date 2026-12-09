@@ -199,6 +199,22 @@ fn the_probe_reads_each_exit_as_0_under_an_ignored_sigchld() {
     assert_eq!(said(&output), (Some(2), String::new(), cause.to_owned()));
 }
 
+/// Under `env --ignore-signal=CHLD` with `PATH=/nonexistent`, the frozen script's `identity`
+/// gave exit 2 and `reach: cannot run id: FileNotFoundError` under `python3 -I -B`.
+#[test]
+fn a_start_that_fails_under_an_ignored_sigchld_is_the_scripts_refusal() {
+    let tree = Tree::new("echo tsw");
+    let words = [chaos_reach_probe::NAME, "identity"];
+    let ignored = ["/usr/bin/env", "--ignore-signal=CHLD"];
+    let mut probe = tree.tool(&ignored, &words);
+    let output = probe
+        .env("PATH", "/nonexistent")
+        .output()
+        .expect("the probe");
+    let cause = "reach: cannot run id: FileNotFoundError\n";
+    assert_eq!(said(&output), (Some(2), String::new(), cause.to_owned()));
+}
+
 /// `installed` holds where the C library builds a locale object for `name`.
 fn installed(name: &str) -> bool {
     let name = std::ffi::CString::new(name).expect("a locale name holds no NUL");
