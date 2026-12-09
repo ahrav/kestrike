@@ -27,6 +27,7 @@ mod judges;
 mod limits;
 mod named;
 mod provenance;
+mod stopper;
 mod support;
 mod terminal;
 mod whole;
