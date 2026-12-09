@@ -9,7 +9,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
-use std::thread;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::{
@@ -277,57 +279,95 @@ pub(super) struct Java<'a> {
     pub(super) expiry: &'a str,
 }
 
-struct Capture<'a> {
-    reader: io::PipeReader,
+const CAPTURE_JOIN: Duration = Duration::from_secs(1);
+
+struct Capture {
+    cancel: Arc<AtomicBool>,
+    task: Option<JoinHandle<Result<Vec<u8>, RunFailure>>>,
     bytes: Vec<u8>,
-    limit: u64,
-    name: &'a str,
-    eof: bool,
 }
 
-impl Capture<'_> {
-    fn drain(
-        &mut self,
-        mut check: impl FnMut() -> Result<(), RunFailure>,
-    ) -> Result<(), RunFailure> {
-        let mut buf = [0; 8192];
-        while !self.eof {
-            check()?;
-            match self.reader.read(&mut buf) {
-                Ok(0) => self.eof = true,
-                Ok(count)
-                    if (self.bytes.len() as u64).saturating_add(count as u64) > self.limit =>
-                {
-                    return Err(RunFailure::Limit(format!(
-                        "{} is larger than {} bytes",
-                        self.name, self.limit
-                    )));
-                }
-                Ok(count) => self.bytes.extend_from_slice(&buf[..count]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
+impl Capture {
+    fn start(
+        reader: impl Read + AsRawFd + Send + 'static,
+        limit: u64,
+        name: String,
+    ) -> io::Result<Self> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&cancel);
+        let task = thread::Builder::new().spawn(move || drain(reader, limit, &name, &stopped))?;
+        Ok(Self {
+            cancel,
+            task: Some(task),
+            bytes: Vec::new(),
+        })
     }
 
-    fn wait(&self, pause: Duration) -> io::Result<()> {
-        let mut ready = libc::pollfd {
-            fd: self.reader.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let time = poll_timeout(pause)?;
-        // SAFETY: ppoll gets one live writable pollfd, one live timespec, and a null sigmask.
-        if unsafe { libc::ppoll(&mut ready, 1, &time, std::ptr::null()) } == -1 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
+    fn complete(&mut self) -> Result<bool, RunFailure> {
+        if let Some(task) = self.task.take_if(|task| task.is_finished()) {
+            self.bytes = task
+                .join()
+                .map_err(|_| io::Error::other("the Java capture reader panicked"))??;
         }
-        Ok(())
+        Ok(self.task.is_none())
     }
+
+    fn cancel(self) -> bool {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.task.is_none_or(|task| {
+            let ended = process::polled(CAPTURE_JOIN, process::POLL, &|| false, || {
+                Ok(task.is_finished().then_some(()))
+            });
+            if matches!(ended, Ok(Some(()))) {
+                let _ = task.join();
+                true
+            } else {
+                false
+            }
+        })
+    }
+}
+
+fn drain(
+    mut reader: impl Read + AsRawFd,
+    limit: u64,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, RunFailure> {
+    let mut bytes = Vec::new();
+    let mut buf = [0; 8192];
+    while !cancel.load(Ordering::Relaxed) {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(count) if (bytes.len() as u64).saturating_add(count as u64) > limit => {
+                return Err(RunFailure::Limit(format!(
+                    "{name} is larger than {limit} bytes"
+                )));
+            }
+            Ok(count) => bytes.extend_from_slice(&buf[..count]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait_for_pipe(&reader)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(bytes)
+}
+
+fn wait_for_pipe(reader: &impl AsRawFd) -> io::Result<()> {
+    let mut ready = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let time = poll_timeout(process::POLL)?;
+    // SAFETY: ppoll gets one live writable pollfd, one live timespec, and a null sigmask.
+    if unsafe { libc::ppoll(&mut ready, 1, &time, std::ptr::null()) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 fn poll_timeout(pause: Duration) -> io::Result<libc::timespec> {
@@ -347,7 +387,7 @@ impl Java<'_> {
     fn execute(
         &self,
         stdout: impl Fn() -> io::Result<Stdio>,
-        capture: Option<&mut Capture<'_>>,
+        capture: Option<&mut Capture>,
     ) -> Result<ExitStatus, RunFailure> {
         check_interrupt(self.interrupt)?;
         process::refuse_ignored_sigchld().map_err(RunFailure::Sigchld)?;
@@ -366,7 +406,7 @@ impl Java<'_> {
     fn supervise(
         &self,
         child: &mut Child,
-        mut capture: Option<&mut Capture<'_>>,
+        mut capture: Option<&mut Capture>,
     ) -> Result<ExitStatus, RunFailure> {
         let started = Instant::now();
         let poll = |child: &mut Child| match process::held(child.id())? {
@@ -377,21 +417,18 @@ impl Java<'_> {
         let mut status = None;
         let mut pause = process::FIRST_PAUSE;
         loop {
+            let captured = capture
+                .as_mut()
+                .map_or(Ok(true), |capture| capture.complete());
             if status.is_none() {
                 status = poll(child)?;
             }
             let acceptance = (|| {
-                let check = || {
-                    check_interrupt(self.interrupt)?;
-                    self.completed_by(started, Instant::now())
-                };
-                check()?;
-                if let Some(capture) = &mut capture {
-                    capture.drain(check)?;
-                }
-                check()?;
+                check_interrupt(self.interrupt)?;
+                self.completed_by(started, Instant::now())?;
+                let captured = captured?;
                 if let Some(status) = status
-                    && capture.as_ref().is_none_or(|capture| capture.eof)
+                    && captured
                 {
                     return Ok(Some(status));
                 }
@@ -399,11 +436,7 @@ impl Java<'_> {
                 if left.is_zero() {
                     return Err(RunFailure::Limit(self.expiry.to_owned()));
                 }
-                let wait = pause.min(left);
-                match capture.as_ref() {
-                    Some(capture) if !capture.eof => capture.wait(wait)?,
-                    _ => thread::sleep(wait),
-                }
+                thread::sleep(pause.min(left));
                 Ok(None)
             })();
             match acceptance {
@@ -441,23 +474,35 @@ impl Java<'_> {
         bytes: u64,
         name: &str,
     ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
+        self.captured_with(bytes, name, std::convert::identity)
+    }
+
+    fn captured_with<R: Read + AsRawFd + Send + 'static>(
+        &self,
+        bytes: u64,
+        name: &str,
+        wrap: impl FnOnce(io::PipeReader) -> R,
+    ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
         let (reader, writer) = io::pipe()?;
         // SAFETY: The new reader owns its descriptor, and F_SETFL takes an integer flag mask.
         if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
             return Err(io::Error::last_os_error().into());
         }
-        let mut capture = Capture {
-            reader,
-            bytes: Vec::new(),
-            limit: bytes,
-            name,
-            eof: false,
-        };
-        let status = self.execute(
+        let mut capture = Capture::start(wrap(reader), bytes, name.to_owned())?;
+        match self.execute(
             move || writer.try_clone().map(Stdio::from),
             Some(&mut capture),
-        )?;
-        Ok((status, capture.bytes))
+        ) {
+            Ok(status) => Ok((status, capture.bytes)),
+            Err(mut error) => {
+                if !capture.cancel()
+                    && let RunFailure::Limit(text) = &mut error
+                {
+                    text.push_str("; Java capture reader did not stop after cancellation");
+                }
+                Err(error)
+            }
+        }
     }
 }
 

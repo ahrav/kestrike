@@ -968,6 +968,16 @@ fn the_writer_reports_a_close_error_after_writing_the_bytes() {
 
 #[test]
 fn a_capture_deadline_closes_the_pipe_even_when_a_writer_inherits_it() {
+    const ROLE: &str = "KESTRIKE_TLC_CAPTURE_CLOSE_ROLE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_capture_deadline_closes_the_pipe_even_when_a_writer_inherits_it",
+            ROLE,
+        );
+        return;
+    }
     let scratch = Scratch::new("tlc-inherited-capture");
     let env = java(
         &scratch.0,
@@ -989,7 +999,7 @@ fn a_capture_deadline_closes_the_pipe_even_when_a_writer_inherits_it() {
         expiry: "capture deadline",
     };
     let error = job.captured(1024, "made output").unwrap_err();
-    assert!(matches!(error, RunFailure::Limit(text) if text == "capture deadline"));
+    assert!(matches!(error, RunFailure::Limit(text) if text.starts_with("capture deadline")));
     assert!(scratch.0.join("writer-ready").is_file());
     new_file(&scratch.0.join("release"), b"").unwrap();
     let until = Instant::now() + Duration::from_secs(3);
@@ -1009,11 +1019,93 @@ fn a_capture_deadline_closes_the_pipe_even_when_a_writer_inherits_it() {
 }
 
 #[test]
+fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
+    struct HeldRead(io::PipeReader, mpsc::Receiver<()>, mpsc::SyncSender<()>);
+
+    impl AsRawFd for HeldRead {
+        fn as_raw_fd(&self) -> std::os::fd::RawFd {
+            self.0.as_raw_fd()
+        }
+    }
+
+    impl Read for HeldRead {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let count = self.0.read(buf)?;
+            if count != 0 {
+                self.2.send(()).unwrap();
+                let _ = self.1.recv_timeout(Duration::from_secs(8));
+            }
+            Ok(count)
+        }
+    }
+
+    let scratch = Scratch::new("tlc-stalled-capture");
+    let env = java(
+        &scratch.0,
+        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; printf first; exec /usr/bin/sleep 12\n",
+    );
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let (hold, gate) = mpsc::channel();
+    let (entered, reading) = mpsc::sync_channel(1);
+    let result = job.captured_with(1024, "made output", |pipe| HeldRead(pipe, gate, entered));
+    assert_eq!(
+        reading.try_recv(),
+        Ok(()),
+        "the writer reached the held read"
+    );
+    let pid = java_pid(&scratch.0.join("java.pid")).expect("the writer records its PID");
+    assert!(matches!(process::held(pid as u32), Ok(process::Held::Gone)));
+    hold.send(())
+        .expect("the read remains held through the deadline and reap");
+    assert!(matches!(result, Err(RunFailure::Limit(text)) if
+        text == "capture deadline; Java capture reader did not stop after cancellation"));
+}
+
+#[test]
+fn a_writer_that_finishes_after_its_parent_was_reaped_contributes_its_bytes() {
+    let scratch = Scratch::new("tlc-late-capture");
+    let env = java(
+        &scratch.0,
+        concat!(
+            "#!/bin/sh\nprintf head; parent=$$\n",
+            "( n=0; while kill -0 \"$parent\" 2>/dev/null; do ",
+            "[ \"$n\" -lt 200 ] || exit 98; /usr/bin/sleep .01; n=$((n+1)); done; printf tail ) &\n",
+            "exit 3\n",
+        ),
+    );
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(10),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let (exit, bytes) = job.captured(1024, "made output").unwrap();
+    assert_eq!(exit.code(), Some(3));
+    assert_eq!(bytes, b"headtail");
+}
+
+#[test]
+fn capture_poll_timeout_preserves_seconds_and_nanoseconds() {
+    let time = poll_timeout(Duration::new(2, 999_999_999)).unwrap();
+    assert_eq!(time.tv_sec, 2);
+    assert_eq!(time.tv_nsec, 999_999_999);
+}
+
+#[test]
 fn an_overflowing_capture_does_not_wait_for_java_to_exit() {
     let scratch = Scratch::new("tlc-pipe-overrun");
     let env = java(
         &scratch.0,
-        "#!/bin/sh\nprintf 'abcde'; exec /usr/bin/sleep 5\n",
+        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; /usr/bin/head -c 8193 /dev/zero; exec /usr/bin/sleep 5\n",
     );
     let job = Java {
         args: &[],
@@ -1024,7 +1116,9 @@ fn an_overflowing_capture_does_not_wait_for_java_to_exit() {
         expiry: "deadline",
     };
     let began = Instant::now();
-    let error = job.captured(4, "made output").unwrap_err();
-    assert_eq!(error.to_string(), "made output is larger than 4 bytes");
+    let error = job.captured(8192, "made output").unwrap_err();
+    assert_eq!(error.to_string(), "made output is larger than 8192 bytes");
     assert!(began.elapsed() < Duration::from_secs(4));
+    let pid = java_pid(&scratch.0.join("java.pid")).expect("Java records its PID before writing");
+    assert!(matches!(process::held(pid as u32), Ok(process::Held::Gone)));
 }
