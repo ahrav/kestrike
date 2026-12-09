@@ -896,3 +896,177 @@ fn an_elapsed_time_counts_when_it_is_a_finite_number_of_at_least_the_rows_second
     assert!(!lasted(&value("36893488147419103231"), &wide));
     assert!(!lasted(&value("3.6893488147419099e19"), &wide));
 }
+
+/// `Short` stores the input bytes. For inputs with a long run of ASCII `1`s, `Long` stores the
+/// first two bytes, the length and the last five bytes.
+enum Recorded {
+    Short(&'static [u8]),
+    Long(&'static [u8], usize, &'static [u8]),
+}
+use Recorded::{Long, Short};
+
+type Row = (Recorded, &'static str, Option<&'static [u8]>);
+
+/// Each row records the input and the frozen script's `read_json` outcome
+/// under `python3 -I -B`: the words behind `cannot read <path>: `, or `OK` for a document it
+/// read. `Some(line)` records the script's `copy_line` output; `None` skips the comparison.
+const DOCUMENTS: [Row; 120] = [
+    (Short(b"{}"), "OK", Some(b"{}\x0a")),
+    (Short(b"[]"), "OK", Some(b"[]\x0a")),
+    (Short(b"null"), "OK", Some(b"null\x0a")),
+    (Short(b"true"), "OK", Some(b"true\x0a")),
+    (Short(b"0"), "OK", Some(b"0\x0a")),
+    (Short(b"-0"), "OK", Some(b"0\x0a")),
+    (Short(b"1.5"), "OK", Some(b"1.5\x0a")),
+    (Short(b"1e3"), "OK", Some(b"1000.0\x0a")),
+    (Short(b"1E+2"), "OK", Some(b"100.0\x0a")),
+    (Short(b"-1.25e-2"), "OK", Some(b"-0.0125\x0a")),
+    (Short(b"\"a\""), "OK", Some(b"\"a\"\x0a")),
+    (Short(b" \x09\x0d\x0a{\"a\": 1}\x0a "), "OK", Some(b"{\"a\": 1}\x0a")),
+    (Short(b"{\"b\": 1, \"a\": [1, 2, {\"c\": null}]}"), "OK", Some(b"{\"a\": [1, 2, {\"c\": null}], \"b\": 1}\x0a")),
+    (Short(b"{\"elapsed_s\": 1, \"x\": {\"busy_us\": 2, \"y\": [{\"runs_per_s\": 3, \"z\": 4}]}}"), "OK", Some(b"{\"x\": {\"y\": [{\"z\": 4}]}}\x0a")),
+    (Short(b"NaN"), "OK", Some(b"NaN\x0a")),
+    (Short(b"Infinity"), "OK", Some(b"Infinity\x0a")),
+    (Short(b"-Infinity"), "OK", Some(b"-Infinity\x0a")),
+    (Short(b"[NaN, Infinity, -Infinity]"), "OK", Some(b"[NaN, Infinity, -Infinity]\x0a")),
+    (Short(b"1e999"), "OK", Some(b"Infinity\x0a")),
+    (Short(b"-1e999"), "OK", Some(b"-Infinity\x0a")),
+    (Short(b"1E400"), "OK", Some(b"Infinity\x0a")),
+    (Short(b"123456789012345678901234567890"), "OK", Some(b"123456789012345678901234567890\x0a")),
+    (Short(b"-123456789012345678901234567890"), "OK", Some(b"-123456789012345678901234567890\x0a")),
+    (Short(b"0.1"), "OK", Some(b"0.1\x0a")),
+    (Short(b"1.0"), "OK", Some(b"1.0\x0a")),
+    (Short(b"1e0"), "OK", Some(b"1.0\x0a")),
+    (Short(b"100000000000000000000.0"), "OK", Some(b"1e+20\x0a")),
+    (Short(b"1.7976931348623157e308"), "OK", Some(b"1.7976931348623157e+308\x0a")),
+    (Short(b"5e-324"), "OK", Some(b"5e-324\x0a")),
+    (Short(b"2.5e-324"), "OK", Some(b"5e-324\x0a")),
+    (Short(b"0.30000000000000004"), "OK", Some(b"0.30000000000000004\x0a")),
+    (Short(b"1e22"), "OK", Some(b"1e+22\x0a")),
+    (Short(b"1e16"), "OK", Some(b"1e+16\x0a")),
+    (Short(b"123456789.123456789"), "OK", Some(b"123456789.12345679\x0a")),
+    (Short(b"\"\\u00e9\""), "OK", Some(b"\"\\u00e9\"\x0a")),
+    (Short(b"\"\\ud83d\\ude00\""), "OK", Some(b"\"\\ud83d\\ude00\"\x0a")),
+    (Short(b"\"\\ud800\""), "OK", Some(b"\"\\ud800\"\x0a")),
+    (Short(b"\"\\udc00\\ud800\""), "OK", Some(b"\"\\udc00\\ud800\"\x0a")),
+    (Short(b"\"\\u0000\""), "OK", Some(b"\"\\u0000\"\x0a")),
+    (Short(b"\"\\/\""), "OK", Some(b"\"/\"\x0a")),
+    (Short(b"\"\\b\\f\\n\\r\\t\\\"\\\\\""), "OK", Some(b"\"\\b\\f\\n\\r\\t\\\"\\\\\"\x0a")),
+    (Short(b"\"\xc3\xa9\xf0\x9f\x98\x80\""), "OK", Some(b"\"\\u00e9\\ud83d\\ude00\"\x0a")),
+    (Short(b"\"\x7f\""), "OK", Some(b"\"\\u007f\"\x0a")),
+    (Short(b"\"\xc3\xa9\""), "OK", Some(b"\"\\u00e9\"\x0a")),
+    (Short(b"{\"a\\u0062\": 1}"), "OK", Some(b"{\"ab\": 1}\x0a")),
+    (Short(b""), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"\x0a")),
+    (Short(b" "), "JSONDecodeError: Expecting value: line 1 column 2 (char 1)", Some(b" \x0a")),
+    (Short(b"{"), "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", Some(b"{\x0a")),
+    (Short(b"["), "JSONDecodeError: Expecting value: line 1 column 2 (char 1)", Some(b"[\x0a")),
+    (Short(b"[1,]"), "JSONDecodeError: Expecting value: line 1 column 4 (char 3)", Some(b"[1,]\x0a")),
+    (Short(b"{\"a\": 1,}"), "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 9 (char 8)", Some(b"{\"a\": 1,}\x0a")),
+    (Short(b"{\"a\" 1}"), "JSONDecodeError: Expecting ':' delimiter: line 1 column 6 (char 5)", Some(b"{\"a\" 1}\x0a")),
+    (Short(b"{\"a\": }"), "JSONDecodeError: Expecting value: line 1 column 7 (char 6)", Some(b"{\"a\": }\x0a")),
+    (Short(b"{a: 1}"), "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", Some(b"{a: 1}\x0a")),
+    (Short(b"{'a': 1}"), "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", Some(b"{'a': 1}\x0a")),
+    (Short(b"[1 2]"), "JSONDecodeError: Expecting ',' delimiter: line 1 column 4 (char 3)", Some(b"[1 2]\x0a")),
+    (Short(b"1 2"), "JSONDecodeError: Extra data: line 1 column 3 (char 2)", Some(b"1 2\x0a")),
+    (Short(b"{} {}"), "JSONDecodeError: Extra data: line 1 column 4 (char 3)", Some(b"{} {}\x0a")),
+    (Short(b"01"), "JSONDecodeError: Extra data: line 1 column 2 (char 1)", Some(b"01\x0a")),
+    (Short(b"-"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"-\x0a")),
+    (Short(b"+1"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"+1\x0a")),
+    (Short(b".5"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b".5\x0a")),
+    (Short(b"1."), "JSONDecodeError: Extra data: line 1 column 2 (char 1)", Some(b"1.\x0a")),
+    (Short(b"1e"), "JSONDecodeError: Extra data: line 1 column 2 (char 1)", Some(b"1e\x0a")),
+    (Short(b"0x10"), "JSONDecodeError: Extra data: line 1 column 2 (char 1)", Some(b"0x10\x0a")),
+    (Short(b"tru"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"tru\x0a")),
+    (Short(b"True"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"True\x0a")),
+    (Short(b"None"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"None\x0a")),
+    (Short(b"nan"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"nan\x0a")),
+    (Short(b"inf"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"inf\x0a")),
+    (Short(b"-NaN"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"-NaN\x0a")),
+    (Short(b"--1"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"--1\x0a")),
+    (Short(b"\"a"), "JSONDecodeError: Unterminated string starting at: line 1 column 1 (char 0)", Some(b"\"a\x0a")),
+    (Short(b"\"\\x\""), "JSONDecodeError: Invalid \\escape: line 1 column 2 (char 1)", Some(b"\"\\x\"\x0a")),
+    (Short(b"\"\\u12\""), "JSONDecodeError: Invalid \\uXXXX escape: line 1 column 3 (char 2)", Some(b"\"\\u12\"\x0a")),
+    (Short(b"\"\\u12G4\""), "JSONDecodeError: Invalid \\uXXXX escape: line 1 column 3 (char 2)", Some(b"\"\\u12G4\"\x0a")),
+    (Short(b"\"a\x0ab\""), "JSONDecodeError: Invalid control character at: line 1 column 3 (char 2)", Some(b"\"a\x0ab\"\x0a")),
+    (Short(b"\"a\x09b\""), "JSONDecodeError: Invalid control character at: line 1 column 3 (char 2)", Some(b"\"a\x09b\"\x0a")),
+    (Short(b"\"\x00\""), "JSONDecodeError: Invalid control character at: line 1 column 2 (char 1)", Some(b"\"\x00\"\x0a")),
+    (Short(b"\"\x1f\""), "JSONDecodeError: Invalid control character at: line 1 column 2 (char 1)", Some(b"\"\x1f\"\x0a")),
+    (Short(b"\xff"), "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte", Some(b"\xff\x0a")),
+    (Short(b"\"\xff\""), "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 1: invalid start byte", Some(b"\"\xff\"\x0a")),
+    (Short(b"\xc3"), "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xc3 in position 0: unexpected end of data", Some(b"\xc3\x0a")),
+    (Short(b"\"\xed\xa0\x80\""), "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xed in position 1: invalid continuation byte", Some(b"\"\xed\xa0\x80\"\x0a")),
+    (Short(b"\xef\xbb\xbf{}"), "JSONDecodeError: Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)", Some(b"\xef\xbb\xbf{}\x0a")),
+    (Short(b"\xef\xbb\xbf"), "JSONDecodeError: Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)", Some(b"\xef\xbb\xbf\x0a")),
+    (Short(b"\"\xf4\x90\x80\x80\""), "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xf4 in position 1: invalid continuation byte", Some(b"\"\xf4\x90\x80\x80\"\x0a")),
+    (Short(b"\"\xc0\xaf\""), "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xc0 in position 1: invalid start byte", Some(b"\"\xc0\xaf\"\x0a")),
+    (Short(b"{\"a\": 1, \"a\": 2}"), "ValueError: the member 'a' stands twice in one object", Some(b"{\"a\": 1, \"a\": 2}\x0a")),
+    (Short(b"{\"a\": {\"b\": 1, \"b\": 2}}"), "ValueError: the member 'b' stands twice in one object", Some(b"{\"a\": {\"b\": 1, \"b\": 2}}\x0a")),
+    (Short(b"[{\"k\": 1, \"k\": 1}]"), "ValueError: the member 'k' stands twice in one object", Some(b"[{\"k\": 1, \"k\": 1}]\x0a")),
+    (Short(b"{\"a\": 1, \"\\u0061\": 2}"), "ValueError: the member 'a' stands twice in one object", Some(b"{\"a\": 1, \"\\u0061\": 2}\x0a")),
+    (Short(b"{\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\": 1, \"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\": 2}"), "ValueError: the member 'kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk' stands twice in one object", Some(b"{\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\": 1, \"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\": 2}\x0a")),
+    (Short(b"{\"\\u00e9\": 1, \"\xc3\xa9\": 2}"), "ValueError: the member '\u{e9}' stands twice in one object", Some(b"{\"\\u00e9\": 1, \"\xc3\xa9\": 2}\x0a")),
+    (Short(b"{\"\": 1, \"\": 2}"), "ValueError: the member '' stands twice in one object", Some(b"{\"\": 1, \"\": 2}\x0a")),
+    (Long(b"11", 4300, b"11111"), "OK", None),
+    (Long(b"11", 4301, b"11111"), "ValueError: Exceeds the limit (4300) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit", None),
+    (Long(b"-1", 4302, b"11111"), "ValueError: Exceeds the limit (4300) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit", None),
+    (Long(b"[1", 5002, b"1111]"), "ValueError: Exceeds the limit (4300) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit", None),
+    (Long(b"11", 4303, b"111.0"), "OK", None),
+    (Long(b"11", 4303, b"111e1"), "OK", None),
+    (Short(b"{\"a\": 1}x"), "JSONDecodeError: Extra data: line 1 column 9 (char 8)", Some(b"{\"a\": 1}x\x0a")),
+    (Short(b"[1]]"), "JSONDecodeError: Extra data: line 1 column 4 (char 3)", Some(b"[1]]\x0a")),
+    (Short(b"{\"a\": 1}\x00"), "JSONDecodeError: Extra data: line 1 column 9 (char 8)", Some(b"{\"a\": 1}\x00\x0a")),
+    (Short(b"\x00"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"\x00\x0a")),
+    (Short(b"/* c */ 1"), "JSONDecodeError: Expecting value: line 1 column 1 (char 0)", Some(b"/* c */ 1\x0a")),
+    (Short(b"[1, // c\x0a2]"), "JSONDecodeError: Expecting value: line 1 column 5 (char 4)", Some(b"[1, // c\x0a2]\x0a")),
+    (Short(b"{\"a\": 1 \"b\": 2}"), "JSONDecodeError: Expecting ',' delimiter: line 1 column 9 (char 8)", Some(b"{\"a\": 1 \"b\": 2}\x0a")),
+    (Short(b"[,1]"), "JSONDecodeError: Expecting value: line 1 column 2 (char 1)", Some(b"[,1]\x0a")),
+    (Short(b"[1,,2]"), "JSONDecodeError: Expecting value: line 1 column 4 (char 3)", Some(b"[1,,2]\x0a")),
+    (Short(b"{\"a\":1,\"b\":2,\"c\":{\"elapsed_s\":0.5,\"operations_per_s\":9},\"d\":[1.0,2e0,3E0]}"), "OK", Some(b"{\"a\": 1, \"b\": 2, \"c\": {}, \"d\": [1.0, 2.0, 3.0]}\x0a")),
+    (Short(b"{\"n\": 1e400}"), "OK", Some(b"{\"n\": Infinity}\x0a")),
+    (Short(b"{\"n\": -0.0}"), "OK", Some(b"{\"n\": -0.0}\x0a")),
+    (Short(b"[0e0, -0e0, 0.0e5]"), "OK", Some(b"[0.0, -0.0, 0.0]\x0a")),
+    (Short(b"\"\\uD83D\""), "OK", Some(b"\"\\ud83d\"\x0a")),
+    (Short(b"\"\\uDE00\\uD83D\\uDE00\""), "OK", Some(b"\"\\ude00\\ud83d\\ude00\"\x0a")),
+    (Short(b"\"\\ud83d\\u0041\""), "OK", Some(b"\"\\ud83dA\"\x0a")),
+    (Short(b"{\"\\ud800\": 1}"), "OK", Some(b"{\"\\ud800\": 1}\x0a")),
+    (Short(b"9007199254740993"), "OK", Some(b"9007199254740993\x0a")),
+    (Short(b"1.2345678901234567890123"), "OK", Some(b"1.2345678901234567\x0a")),
+];
+
+#[test]
+fn each_recorded_document_is_read_or_refused_in_the_scripts_words_and_copied_as_the_script_copies_it()
+ {
+    let scratch = Scratch::new("chaos-harness-documents");
+    let path = scratch.0.join("document.json");
+    let head = format!("cannot read {}: ", path.display());
+    let (mut read, mut refused) = (0, 0);
+    for (text, words, copied) in &DOCUMENTS {
+        let text = match text {
+            Short(text) => text.to_vec(),
+            Long(first, length, last) => {
+                let filled = length - first.len() - last.len();
+                [*first, &b"1".repeat(filled), *last].concat()
+            }
+        };
+        let shown = String::from_utf8_lossy(&text[..text.len().min(80)]).into_owned();
+        fs::write(&path, &text).expect("the document");
+        let said = match read_json(&path, 1 << 24) {
+            Ok(_) => String::from("OK"),
+            Err(fault) => {
+                let said = fault.words().to_string();
+                let said = said.strip_prefix(&head).map(str::to_owned);
+                said.unwrap_or_else(|| panic!("{shown}: the refusal names the file"))
+            }
+        };
+        assert_eq!(said, *words, "{shown}");
+        match said.as_str() {
+            "OK" => read += 1,
+            _ => refused += 1,
+        }
+        if let Some(copied) = copied {
+            let line = copy_line(&text).expect("the line is copied");
+            assert_eq!(line, *copied, "{shown}");
+        }
+    }
+    assert_eq!((read, refused), (58, 62));
+}
