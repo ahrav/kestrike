@@ -6,6 +6,14 @@
 //! Python 3.9.25, started as `python3 -I -B` in a directory with the ledger and the project file
 //! of `chaos_contract_streams`, under `LC_ALL=C.UTF-8` or the locale the case names.
 //!
+//! Each row of `contract_child_rows.json` holds a tree, a command line of the validator, a
+//! locale, an address space limit in kibibytes and a `start`, with the standard output, the
+//! standard error and the exit status of the script on them, recorded as the file's `command`
+//! says. A tree's entry marked `streams` is the file of that name under `chaos_contract_streams`
+//! with the SHA-256 the entry names; the entry `bin/git` holds the stand-in `git`. Names,
+//! arguments, the stand-in and outputs are the hexadecimal digits of their bytes. [`built`] makes
+//! a row's tree, [`command`] its command line and [`expected`] its three results.
+//!
 //! The script collects its Git child's output as `subprocess.run` does: one `bytes` object for
 //! each read of up to 32,768 bytes, held in a list while the child runs, then the wait for the
 //! child, then one joined copy of each stream. For a stream of `n` bytes, the chunks hold `n`
@@ -16,24 +24,49 @@
 //! archive holds it; a row whose `archive` is `Some` holds a result that rests on that mapping
 //! and is eligible where the host's archive has that size, as the rows of `limits` are.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
+use super::contract_host::{member, text, unhex};
+use super::support::{COMMIT, PYTHON};
 use crate::pre_push_checks::push::{alive, executable, fresh, process_id};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const LEDGER: &str = include_str!("../chaos_contract_streams/ledger.json");
 const PROJECT: &str = include_str!("../chaos_contract_streams/project.yaml");
+const RECORDED: &str = include_str!("contract_child_rows.json");
+
+/// The ids of the rows of `contract_child_rows.json`, in the file's order.
+const IDS: [&str; 7] = [
+    "limit-292000-held",
+    "limit-292000-refused",
+    "limit-380000-held",
+    "limit-380000-refused",
+    "limit-480000-held",
+    "limit-480000-refused",
+    "flood-unopened",
+];
+
+/// A row with this `start` ran the script with the signal dispositions it inherited from the
+/// recorder.
+const PLAIN: &str = "plain";
+
+/// A row with this `start` ran the script with SIGCHLD ignored and under the filter of
+/// [`unopened`].
+const UNOPENED: &str = "sigchld-ignored-pidfd-open-enosys";
 
 /// The address space limit of the cases that run out of memory, in bytes.
 const SPACE: libc::rlim_t = 512 << 20;
@@ -63,12 +96,7 @@ struct SizedRow {
 /// 1,024 MiB limit regardless of the host's locale archive size. The rows whose names end in
 /// `-c` were recorded under `LC_ALL=C`, where the recorder's interpreter mapped 26,136 kB at
 /// the Git start against 244,780 kB under `C.UTF-8`.
-///
-/// The rows whose names begin with `limit-` stand at the address space limits 292,000, 380,000
-/// and 480,000 KiB: at each, one output the script held and one at which it ran out of memory.
-/// Each size stands 9 MiB or more from the size at which the script's result changes under its
-/// limit, which the interpreter's own share of the address space sets.
-const SIZED: [SizedRow; 11] = [
+const SIZED: [SizedRow; 5] = [
     SizedRow {
         name: "join-refused",
         locale: "C.UTF-8",
@@ -109,54 +137,6 @@ const SIZED: [SizedRow; 11] = [
         archive: None,
         exhausted: false,
     },
-    SizedRow {
-        name: "limit-292000-held",
-        locale: "C",
-        limit: 292_000,
-        size: 125_829_120,
-        archive: None,
-        exhausted: false,
-    },
-    SizedRow {
-        name: "limit-292000-refused",
-        locale: "C",
-        limit: 292_000,
-        size: 167_772_160,
-        archive: None,
-        exhausted: true,
-    },
-    SizedRow {
-        name: "limit-380000-held",
-        locale: "C",
-        limit: 380_000,
-        size: 167_772_160,
-        archive: None,
-        exhausted: false,
-    },
-    SizedRow {
-        name: "limit-380000-refused",
-        locale: "C",
-        limit: 380_000,
-        size: 209_715_200,
-        archive: None,
-        exhausted: true,
-    },
-    SizedRow {
-        name: "limit-480000-held",
-        locale: "C",
-        limit: 480_000,
-        size: 218_103_808,
-        archive: None,
-        exhausted: false,
-    },
-    SizedRow {
-        name: "limit-480000-refused",
-        locale: "C",
-        limit: 480_000,
-        size: 268_435_456,
-        archive: None,
-        exhausted: true,
-    },
 ];
 
 /// The script's line for an uncaught `MemoryError`, exit 2.
@@ -188,6 +168,126 @@ impl Drop for Scratch {
             removed.expect("the scratch directory is removed");
         }
     }
+}
+
+/// `recorded` reads `contract_child_rows.json`, whose members are each named once, and gives its
+/// rows. It panics unless the file names [`COMMIT`] and [`PYTHON`], its rows' ids are [`IDS`] in
+/// their order and each row's `start` is [`PLAIN`] or [`UNOPENED`].
+fn recorded() -> Vec<Object> {
+    let recorded = match json::parse_unique(RECORDED) {
+        Ok(Value::Object(recorded)) => recorded,
+        other => panic!("the recorded file is no object with each member named once: {other:?}"),
+    };
+    assert_eq!(text(member(&recorded, "commit")), COMMIT);
+    assert_eq!(text(member(&recorded, "python")), PYTHON);
+    let rows: Vec<Object> = list(member(&recorded, "rows"))
+        .iter()
+        .map(|row| match row {
+            Value::Object(row) => row.clone(),
+            other => panic!("{other:?} is no row"),
+        })
+        .collect();
+    let ids: Vec<&str> = rows.iter().map(|row| text(member(row, "id"))).collect();
+    assert_eq!(ids, IDS);
+    for row in &rows {
+        let start = text(member(row, "start"));
+        assert!([PLAIN, UNOPENED].contains(&start), "{start} is no start");
+    }
+    rows
+}
+
+fn list(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("{other:?} is no list"),
+    }
+}
+
+fn words(value: &Value) -> String {
+    String::from_utf8(unhex(text(value))).expect("a recorded text is UTF-8")
+}
+
+/// `built` makes the row's tree in a new scratch directory, each entry created exclusively at
+/// its name below the directory. An entry marked `streams` gets the ledger or the project file of
+/// `chaos_contract_streams`, whose SHA-256 must be the one the entry names; every other entry
+/// gets its `hex` at the mode 755 it names.
+fn built(row: &Object) -> Scratch {
+    let scratch = Scratch(fresh(scratch_root(), "chaos-contract-child-"));
+    for entry in list(member(row, "tree")) {
+        let Value::Object(entry) = entry else {
+            panic!("{entry:?} is no entry of a tree");
+        };
+        let name = words(member(entry, "file"));
+        let plain = Path::new(&name)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+        assert!(
+            plain && !name.is_empty(),
+            "{name} names an entry below the tree"
+        );
+        let path = scratch.0.join(&name);
+        let parent = path.parent().expect("an entry has a parent");
+        fs::create_dir_all(parent).expect("the entry's directory is made");
+        if let Some(fixture) = entry.get("streams") {
+            let held = match text(fixture) {
+                "ledger.json" => LEDGER,
+                "project.yaml" => PROJECT,
+                other => panic!("{other} is no file of chaos_contract_streams the rows name"),
+            };
+            let digest = text(member(entry, "sha256"));
+            assert_eq!(
+                hexdigest(held.as_bytes()),
+                digest,
+                "{name}: the recorder's file"
+            );
+            let mut file = File::create_new(&path).expect("the entry is made");
+            file.write_all(held.as_bytes())
+                .expect("the entry is written");
+        } else {
+            assert_eq!(
+                text(member(entry, "mode")),
+                "755",
+                "{name}: the entry's mode"
+            );
+            assert!(!path.exists(), "{name} names one entry");
+            executable(&path, &words(member(entry, "hex")));
+        }
+    }
+    scratch
+}
+
+/// `command` is the validator's command on the row's arguments in the row's tree at `scratch`,
+/// under the row's locale, with the tree's `bin` ahead of `/usr/bin` and `/bin` on its search
+/// path.
+fn command(scratch: &Scratch, row: &Object) -> Command {
+    let path = format!("{}:/usr/bin:/bin", scratch.0.join("bin").display());
+    let args: Vec<String> = list(member(row, "args")).iter().map(words).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut command = tool(&scratch.0, &path, &args);
+    command.env("LC_ALL", text(member(row, "locale")));
+    command
+}
+
+/// The row holds its address space limit in kibibytes; `space` gives it in bytes, the unit of
+/// `setrlimit`.
+fn space(row: &Object) -> libc::rlim_t {
+    let Value::Integer(limit) = member(row, "limit") else {
+        panic!("a row's limit is an integer");
+    };
+    let limit: libc::rlim_t = limit.to_string().parse().expect("a limit in kibibytes");
+    limit.checked_mul(1024).expect("a limit in bytes")
+}
+
+fn expected(row: &Object) -> (String, String, Option<i32>) {
+    let Value::Integer(exit) = member(row, "exit") else {
+        panic!("a row's exit is an integer");
+    };
+    let exit: i32 = exit.to_string().parse().expect("an exit status");
+    (
+        words(member(row, "stdout")),
+        words(member(row, "stderr")),
+        Some(exit),
+    )
 }
 
 /// `tool` is the validator's command in `scratch` with `path` as its search path and both output
@@ -334,20 +434,22 @@ fn unopened() -> [libc::sock_filter; 4] {
 }
 
 /// With SIGCHLD ignored, the filter of [`unopened`] makes `pidfd_open` return `ENOSYS` in the
-/// tool. Under the same conditions the script's `subprocess.run` kills the flooding stand-in
-/// by its process id at the `MemoryError`, and the stand-in is gone when the script has ended.
+/// tool. The row of `contract_child_rows.json` whose `start` is [`UNOPENED`] holds the script's
+/// results under the same conditions: its `subprocess.run` kills the flooding stand-in by its
+/// process id at the `MemoryError`, and the row's `child` says the stand-in was gone when the
+/// script had ended.
 #[test]
 fn a_flooding_git_child_is_killed_where_sigchld_is_ignored_and_no_descriptor_opens() {
-    let scratch = Scratch::new();
+    let rows = recorded();
+    let mut unopened_rows = rows
+        .iter()
+        .filter(|row| text(member(row, "start")) == UNOPENED);
+    let row = unopened_rows.next().expect("a row started unopened");
+    assert!(unopened_rows.next().is_none(), "one row started unopened");
+    assert_eq!(text(member(row, "child")), "gone");
+    let scratch = built(row);
     let bin = scratch.0.join("bin");
-    fs::create_dir(&bin).expect("the stand-in's directory is made");
-    let flood = "#!/bin/sh\necho $$ > \"$0.new\" && mv \"$0.new\" \"$0.pid\"\ntrap '' PIPE\nyes\n\
-                 sleep 90\n";
-    executable(&bin.join("git"), flood);
-    let path = format!("{}:/usr/bin:/bin", bin.display());
-    let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
-    let mut command = tool(&scratch.0, &path, &args);
-    command.args(["--freeze-commit", ABSENT]);
+    let mut command = command(&scratch, row);
     let mut filter = unopened();
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal` and
     // `prctl`. `prctl` reads four `c_ulong` words; for `PR_SET_SECCOMP`, `address` holds the
@@ -381,10 +483,38 @@ fn a_flooding_git_child_is_killed_where_sigchld_is_ignored_and_no_descriptor_ope
             Ok(())
         });
     }
-    let run = finished(limited(command, SPACE), "flood-unopened");
-    assert_eq!(run, (String::new(), EXHAUSTED.to_owned(), Some(2)));
+    let run = finished(limited(command, space(row)), "flood-unopened");
+    assert_eq!(run, expected(row));
     let stand_in = process_id(&bin.join("git.pid"));
     assert!(!alive(stand_in), "the Git child {stand_in} is gone");
+}
+
+/// Each recorded output's size stands 9 MiB or more from the size at which the script's result
+/// changes under its limit. The interpreter's own address space usage determines that threshold.
+#[test]
+fn a_git_output_is_held_and_refused_at_each_recorded_limit() {
+    let rows = recorded();
+    let mut faults = Vec::new();
+    let mut refused = BTreeMap::<libc::rlim_t, Vec<bool>>::new();
+    for row in &rows {
+        if text(member(row, "start")) != PLAIN {
+            continue;
+        }
+        let id = text(member(row, "id"));
+        let scratch = built(row);
+        let expected = expected(row);
+        let run = finished(limited(command(&scratch, row), space(row)), id);
+        if run != expected {
+            faults.push(format!("{id}: {run:?} for {expected:?}"));
+        }
+        let at = refused.entry(space(row)).or_default();
+        at.push(expected.1 == EXHAUSTED);
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    let limits = [292_000, 380_000, 480_000].map(|limit: libc::rlim_t| limit * 1024);
+    let pairs: Vec<_> = refused.into_iter().collect();
+    let held_then_refused = |limit| (limit, vec![false, true]);
+    assert_eq!(pairs, limits.map(held_then_refused));
 }
 
 /// `sized` returns the shell script used as the `git` stand-in: it writes `size` bytes to
@@ -460,7 +590,7 @@ fn a_git_output_is_refused_at_the_join_and_held_below_it_under_the_recorder_s_lo
 
 #[test]
 fn a_git_output_is_refused_at_the_join_and_held_below_it_where_no_archive_decides() {
-    assert_eq!(replayed(false), (9, 9));
+    assert_eq!(replayed(false), (3, 3));
 }
 
 /// The sparse ledger matches the address space limit, so buffering it alongside the script's
