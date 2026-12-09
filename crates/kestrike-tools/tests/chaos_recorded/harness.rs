@@ -8,6 +8,10 @@
 //! recorded ledger rows hold. The rows of `probe` put stand-ins for `id`, `gh` and `aws` in the
 //! directory their `PATH` names.
 //!
+//! The replay compares a `run_scenario` row's streams with one normalization: the number
+//! immediately following `Is a directory: ` reads as `<descriptor>` on both sides, because
+//! descriptor numbers vary by process. The `ledger-a-directory` row exercises this rule.
+//!
 //! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
 //! retires the affected rows and records the reason for each retirement.
 

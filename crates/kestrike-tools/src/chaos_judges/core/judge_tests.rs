@@ -623,8 +623,14 @@ fn an_evidence_file_that_cannot_be_read_for_its_digest_makes_the_verdict_incompl
     late.run.write("extra.json", b"{}");
     let mut family = Replacing(late.run.directory().join("extra.json"), Object::new());
     let (exit, out, _) = late.judge(&mut family, "i-one", Some("i-one.json"));
-    let detail = "an evidence file could not be read for the receipt's digest: extra.json is no regular \
-                  file; The scope.";
+    let unread = |descriptor: usize| {
+        format!(
+            "an evidence file could not be read for the receipt's digest: [Errno 21] Is a \
+             directory: {descriptor}; The scope."
+        )
+    };
+    let detail = unread(5);
+    let detail = detail.as_str();
     assert_eq!((exit, out), (3, format!("i-one: incomplete: {detail}\n")));
     let receipt = read_receipt(&late, "i-one.json");
     let key = receipt.get("key").expect("a key");
@@ -640,6 +646,8 @@ fn an_evidence_file_that_cannot_be_read_for_its_digest_makes_the_verdict_incompl
         let extra = refused.run.directory().join("extra.json");
         let key = object(r#"{"figure": [1], "detail": "replaced"}"#);
         let (exit, out, _) = refused.judge(&mut Replacing(extra, key), "i-one", receipt);
+        let detail = unread(4 + usize::from(receipt.is_some()));
+        let detail = detail.as_str();
         assert_eq!((exit, out), (3, format!("i-one: incomplete: {detail}\n")));
         if let Some(name) = receipt {
             let written = read_receipt(&refused, name);
@@ -832,6 +840,47 @@ fn the_usage_block_wraps_as_the_script_s_parser_wraps_it() {
     for (tool, width, block) in recorded {
         assert_eq!(super::usage(tool, width), block, "{tool} at {width}");
     }
+}
+
+/// Python 3.9.25 (`python3 -I -B`) runs `chaos/judges/core/validity.py` to produce the expected
+/// lines: its parser reads an attached value of two dashes as an empty list and keeps the line
+/// feeds of an unrecognized argument.
+#[test]
+fn an_attached_value_of_two_dashes_and_an_argument_that_ends_in_line_feeds_read_as_the_script_reads()
+ {
+    let tree = Tree::sound();
+    let mut family = Fixed::new(Section::Invariants, HELD, "d");
+    let args: Vec<OsString> = vec!["i-one".into(), "--evidence=--".into()];
+    let fault = "i-one: invalid: judge fault: TypeError: expected str, bytes or os.PathLike object, \
+                 not list\n";
+    assert_eq!(
+        tree.started(&mut family, &args),
+        (2, fault.to_owned(), String::new())
+    );
+    let evidence: OsString = tree.run.directory().into();
+    let args = vec![
+        "i-one".into(),
+        "--evidence".into(),
+        evidence.clone(),
+        "--receipt=--".into(),
+    ];
+    assert_eq!(
+        tree.started(&mut family, &args),
+        (0, "i-one: held: d\n".to_owned(), String::new())
+    );
+    let args = vec![
+        "i-one".into(),
+        "--evidence".into(),
+        evidence,
+        "x\n\n".into(),
+    ];
+    let lines = "usage: the-judge --evidence EVIDENCE [--receipt RECEIPT] row\n\
+                 the-judge: error: unrecognized arguments: x\n\n\n\
+                 start the judge as the-judge <row-id> --evidence DIR [--receipt FILE]\n";
+    assert_eq!(
+        tree.started(&mut family, &args),
+        (2, String::new(), lines.to_owned())
+    );
 }
 
 /// One harness writes `restored` for every scenario, so the scenario rows of the checkout's ledger

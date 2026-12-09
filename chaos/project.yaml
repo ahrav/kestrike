@@ -133,8 +133,6 @@ frozen_paths:
   - crates/kestrike-tools/src/gameday/version_rules.rs
   - crates/kestrike-tools/src/gameday/window.rs
   - crates/kestrike-tools/src/git.rs
-  - crates/kestrike-tools/src/hit_gate/mod.rs
-  - crates/kestrike-tools/src/hit_gate/refusal.rs
   - crates/kestrike-tools/src/hook/failure.rs
   - crates/kestrike-tools/src/hook/guard.rs
   - crates/kestrike-tools/src/hook/members.rs
@@ -157,7 +155,6 @@ frozen_paths:
   - crates/kestrike-tools/src/json.rs
   - crates/kestrike-tools/src/judges.rs
   - crates/kestrike-tools/src/main.rs
-  - crates/kestrike-tools/src/natural.rs
   - crates/kestrike-tools/src/ownership.rs
   - crates/kestrike-tools/src/paths.rs
   - crates/kestrike-tools/src/plants/files.rs

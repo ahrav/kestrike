@@ -511,6 +511,20 @@ fn stale_ends_the_check_for_a_row_the_script_s_encoder_takes_no_digest_of() {
 }
 
 #[test]
+fn run_of_quotes_a_row_and_a_run_id_as_python_3_9_does() {
+    let mut checker = checker(None);
+    let odd = with(receipt(&checker, "s", "held"), "row", string("\u{378}x"));
+    let odd = with(odd, "run_id", Value::Array(vec![string("\u{378}")]));
+    checker
+        .run_of(&Text::from("r"), vec![pair("s", odd)])
+        .expect("no refusal");
+    assert_eq!(
+        findings(&checker),
+        ["r: inconsistent-receipts: receipt s.json names row '\\u0378x' of run ['\\u0378']"]
+    );
+}
+
+#[test]
 fn stale_ends_the_check_for_a_mapped_path_with_a_nul_and_run_of_passes_it_on() {
     let scratch = Scratch::new("chaos-contract-run");
     let mut checker = checker(Some(tree(&scratch)));
@@ -523,6 +537,17 @@ fn stale_ends_the_check_for_a_mapped_path_with_a_nul_and_run_of_passes_it_on() {
         Value::Object(judge),
     );
     let nul = "validate_contract: the check itself failed and decided nothing: ValueError: embedded null byte";
+    let mut rows = Object::new();
+    rows.insert(Text::from("i"), string("x"));
+    let changed = with(planted.clone(), "rows", Value::Object(rows));
+    assert_eq!(
+        checker
+            .stale(&Text::from("i"), &changed)
+            .expect("the rows are compared ahead of the files")
+            .map(|reason| reason.to_string())
+            .as_deref(),
+        Some("the row or its scenario changed since the judgement")
+    );
     let refused = checker
         .stale(&Text::from("i"), &planted)
         .expect_err("a NUL");

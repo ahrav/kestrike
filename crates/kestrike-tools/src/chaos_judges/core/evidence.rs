@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{File, FileType};
 use std::io;
-use std::os::fd::{AsFd as _, AsRawFd as _};
+use std::os::fd::AsFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -71,6 +71,9 @@ pub struct Evidence {
     ///
     /// [`Family::status_frame`]: super::judge::Family::status_frame
     pub(super) status_frame: usize,
+    /// The number of the descriptor the script's interpreter opens for an evidence file: 4 behind
+    /// the evidence directory alone, and 5 where a receipt's directory is open too.
+    pub(super) file_descriptor: usize,
 }
 
 fn unreadable(name: &str, class: &str, words: &Text) -> Verdict {
@@ -195,6 +198,7 @@ impl Evidence {
             lines: BTreeMap::new(),
             status: None,
             status_frame: STATUS_FRAME,
+            file_descriptor: 4,
         };
         evidence.run = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD))?;
         Ok(evidence)
@@ -214,10 +218,10 @@ impl Evidence {
         self.problem.as_ref()
     }
 
-    /// `descriptor` returns the directory's raw descriptor plus one (or zero if conversion to `usize`
-    /// fails) to represent the descriptor the script's interpreter opens for an evidence file.
+    /// `descriptor` returns the number the script's interpreter gives the descriptor it opens for an
+    /// evidence file.
     fn descriptor(&self) -> usize {
-        usize::try_from(self.directory.as_raw_fd()).map_or(0, |held| held + 1)
+        self.file_descriptor
     }
 
     /// Only a `read_regular` error marks `name` as refused. The first successful read fixes its digest.
@@ -340,8 +344,10 @@ impl Evidence {
     /// # Errors
     ///
     /// `digests` continues after `Unread::Absent` and returns on the first `Unread::Refused`. A system
-    /// error's text ends with the quoted name of the file.
+    /// error's text ends with the quoted name of the file, and a file that became a directory gives
+    /// the text of [`ReadError::raised`].
     pub fn digests(&mut self) -> Result<Object, ReadError> {
+        let descriptor = self.descriptor();
         for name in self.regular.clone() {
             if self.digests.contains_key(&name) || self.refused.contains(&name) {
                 continue;
@@ -350,6 +356,10 @@ impl Evidence {
                 Err(Unread::Refused(ReadError::System(error))) => {
                     let named = words_of(&error, Some(&name)).to_string();
                     return Err(ReadError::System(io::Error::new(error.kind(), named)));
+                }
+                Err(Unread::Refused(error @ ReadError::Directory(_))) => {
+                    let (_, words) = error.raised(&name, descriptor);
+                    return Err(ReadError::System(io::Error::other(words.to_string())));
                 }
                 Err(Unread::Refused(error)) => return Err(error),
                 _ => {}

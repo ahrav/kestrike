@@ -30,12 +30,13 @@ fn judge_ends_the_check_where_the_status_call_fails_for_a_long_component() {
     let refused = checker
         .judge(Some(&Text::from("a")), &long_command())
         .expect_err("a component of 300 bytes");
-    assert!(
-        refused.line().to_string().starts_with(
-            "validate_contract: the check itself failed and decided nothing: OSError: "
-        ),
-        "{}",
-        refused.line()
+    assert_eq!(
+        refused.line().to_string(),
+        format!(
+            "validate_contract: the check itself failed and decided nothing: OSError: [Errno 36] \
+             File name too long: '/{}",
+            "n".repeat(167)
+        )
     );
 }
 
@@ -205,6 +206,34 @@ fn shape_refuses_a_schema_of_true_and_an_id_in_two_sections() {
             "x: duplicate-id: the id is used by another row",
         ]
     );
+}
+
+#[test]
+fn quoted_values_escape_a_code_point_python_3_9_leaves_unassigned() {
+    let ledger = format!(
+        "{{\"\u{378}new\u{323b0}\": 1, \"invariants\": [{{\"id\": [\"{}\", \"tail-of-the-label\"]}}],
+          \"scenarios\": [{{\"id\": \"s\", \"invariants\": [[\"\u{378}\", {{\"\u{e0080}\": 1.5}}]]}}]}}",
+        "\u{378}".repeat(30)
+    );
+    let mut checker = checker(&ledger, None);
+    checker.shape();
+    checker.scenario_rows().expect("no refusal");
+    checker
+        .judge(
+            Some(&Text::from("a")),
+            &Value::String(Text::from("../\u{378}x a")),
+        )
+        .expect("no refusal");
+    let found = findings(&checker);
+    for line in [
+        "ledger: unknown-field: top field '\\u0378new\\U000323b0' is not part of the schema",
+        "['\\u0378\\u0378\\u0378\\u0378\\u0378\\u0378\\u: bad-id: a invariants id must be lowercase \
+         words joined by hyphens",
+        "s: unknown-invariant: ['\\u0378', {'\\U000e0080': 1.5}] is not an invariant row",
+        "a: bad-judge-path: '../\\u0378x' must be a path inside the repository with no `..`",
+    ] {
+        assert!(found.iter().any(|one| one == line), "{line}: {found:?}");
+    }
 }
 
 #[test]
