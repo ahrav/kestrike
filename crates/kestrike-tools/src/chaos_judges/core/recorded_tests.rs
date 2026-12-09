@@ -1072,3 +1072,59 @@ fn the_findings_are_read_last() {
     assert!(read.get("suspects.jsonl").is_some());
     assert_eq!(read.get("findings.json"), None);
 }
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py`, `chaos/judges/ordering/validity.py` and
+/// both reach judges gave `judge fault: RecursionError: maximum recursion depth exceeded while
+/// encoding a JSON object` for each plant of `deep`, and the field's sentence for the same plant
+/// one array shallower. `chaos/judges/core/invariant.py`, whose `recorded` runs one call
+/// shallower, gave the field's sentence for each plant of `deep`.
+#[test]
+fn a_compared_value_past_what_the_script_encodes_is_the_judge_fault_of_its_recursion() {
+    use super::super::evidence::Frames;
+    type Plant = fn(&str) -> (String, String);
+    let arrays = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let fault = "judge fault: RecursionError: maximum recursion depth exceeded while encoding a JSON \
+                 object";
+    let field = |name: &str| {
+        format!(
+            "run.json or the sweep's command line records a {name} the scenario row does not set"
+        )
+    };
+    let deep: [(&str, usize, Plant); 4] = [
+        ("deadline_s", 989, |nest| {
+            ("{}".to_owned(), format!(r#"{{"deadline_s": {nest}}}"#))
+        }),
+        ("deadline_s", 989, |nest| {
+            (format!(r#"{{"deadline_s": {nest}}}"#), "{}".to_owned())
+        }),
+        ("counts", 988, |nest| {
+            ("{}".to_owned(), format!(r#"{{"counts": {{"a": {nest}}}}}"#))
+        }),
+        ("workers", 988, |nest| {
+            (
+                format!(r#"{{"load": {{"workers": {nest}}}}}"#),
+                "{}".to_owned(),
+            )
+        }),
+    ];
+    for (name, levels, plant) in deep {
+        let judged = |levels: usize, recorded: usize| {
+            let (scenario, record) = plant(&arrays(levels));
+            let planted = Planted {
+                scenario: &scenario,
+                record: &record,
+                ..Planted::default()
+            };
+            let (_run, row, mut evidence) = opened(&planted);
+            evidence.frames = Frames::under(recorded);
+            refusal(&swept_setup(&row, &evidence).expect_err("a refused setup"))
+        };
+        assert_eq!(judged(levels, 6), fault, "{name} at {levels}");
+        assert_eq!(judged(levels - 1, 6), field(name), "{name} below {levels}");
+        assert_eq!(
+            judged(levels, 5),
+            field(name),
+            "{name} at {levels}, shallower"
+        );
+    }
+}

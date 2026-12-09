@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::fs::{File, FileType};
+use std::fs::File;
 use std::io;
 use std::os::fd::AsFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
@@ -17,7 +17,7 @@ use crate::paths::{join, normalize, pure_os, split};
 use crate::python::hexdigest;
 use crate::text::text;
 
-use super::read::{class_of, entry_of, words_of};
+use super::read::{Kind, class_of, listed_under, words_of};
 use super::values::{cut, fault, quoted};
 use super::{
     Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse_within,
@@ -30,8 +30,8 @@ const NO_RECORD: &str = "the run wrote no run.json, so it stopped before campaig
 /// call levels below the ledger.
 const RECORD_LEVELS: usize = 990;
 
-/// `DOCUMENT_LEVELS` limits array and object nesting in the other JSON documents, where
-/// `chaos/judges/core/validity.py` first reads them: five call levels below the ledger.
+/// `DOCUMENT_LEVELS` limits array and object nesting in a JSON document outside the reads of
+/// [`Frames`].
 const DOCUMENT_LEVELS: usize = 987;
 
 /// The depth of the interpreter's call stack inside `Evidence.status` where
@@ -39,9 +39,42 @@ const DOCUMENT_LEVELS: usize = 987;
 /// depth levels deep.
 pub(super) const STATUS_FRAME: usize = 7;
 
-/// `LINE_LEVELS` limits array and object nesting in each JSON-lines record, where
-/// `chaos/judges/core/validity.py` first reads one: six call levels below the ledger.
+/// `LINE_LEVELS` limits array and object nesting in each record of a JSON-lines file outside the
+/// reads of [`Frames`].
 const LINE_LEVELS: usize = 986;
+
+/// The depths of the interpreter's call stack at which a judge's script first makes each read,
+/// counting the script's module as 1. The interpreter ends a read past its 1,000 calls, so each
+/// depth limits array and object nesting: a JSON document read by a method at depth `d` takes
+/// 994 less `d` levels, and a JSON-lines record takes 993 less `d`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frames {
+    /// The depth inside `Evidence.status` at the script's first call of it.
+    pub status: usize,
+    /// The depth inside `recorded` of `common.py`, which makes the script's first call of
+    /// `Evidence.findings` and calls `swept_setup`.
+    pub recorded: usize,
+    /// The depth inside `Evidence.history` at the script's first call of it.
+    pub history: usize,
+    /// The depth inside `Evidence.suspects` at the script's first call of it.
+    pub suspects: usize,
+}
+
+impl Frames {
+    /// `under` gives the depths of a script whose `recorded` runs at depth `recorded` and makes
+    /// the first call of each read.
+    pub const fn under(recorded: usize) -> Self {
+        Self {
+            status: recorded + 1,
+            recorded,
+            history: recorded + 1,
+            suspects: recorded + 1,
+        }
+    }
+}
+
+/// The depths of `chaos/judges/core/validity.py`, whose `recorded` runs at depth 6.
+pub const FRAMES: Frames = Frames::under(STATUS_FRAME - 1);
 
 pub(super) enum Unread {
     /// `read` returns `Absent` if `name.to_os()` returns `None` or the regular-file listing omits `name`.
@@ -66,11 +99,11 @@ pub struct Evidence {
     lines: BTreeMap<String, Rc<Vec<Value>>>,
     /// [`Evidence::judged_as`] overrides the copied sweep status for `body` when given `Some(status)`.
     pub(super) status: Option<Object>,
-    /// The depth of the interpreter's call stack inside the script's `Evidence.status` where the
-    /// judge's script first calls it; [`Family::status_frame`] gives it.
+    /// The depths of the interpreter's call stack at the first reads of the judge's script, which
+    /// [`Family::frames`] gives.
     ///
-    /// [`Family::status_frame`]: super::judge::Family::status_frame
-    pub(super) status_frame: usize,
+    /// [`Family::frames`]: super::judge::Family::frames
+    pub(super) frames: Frames,
     /// The number of the descriptor the script's interpreter opens for an evidence file: 4 behind
     /// the evidence directory alone, and 5 where a receipt's directory is open too.
     pub(super) file_descriptor: usize,
@@ -86,6 +119,9 @@ fn absent(error: &ReadError) -> bool {
 }
 
 fn refused(name: &str, error: &ReadError, descriptor: usize) -> Verdict {
+    if matches!(error, ReadError::Memory) {
+        return fault("MemoryError: ");
+    }
     let (class, words) = error.raised(&Text::from(name), descriptor);
     unreadable(name, class, &words)
 }
@@ -97,25 +133,14 @@ fn unparsed(name: &str, error: &ParseError) -> Verdict {
     unreadable(name, error.class(), &Text::from(error.to_string()))
 }
 
-/// `kind` is an entry's kind as the listing read it, and `None` for an entry that left the directory
-/// before its kind was read.
-fn kind(read: io::Result<FileType>) -> io::Result<Option<FileType>> {
-    match read {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        read => read.map(Some),
-    }
-}
-
 /// `listed` gives each entry's name with its kind, read without following a link, in code point order
-/// of the names. It lists the entry of `directory` under procfs (`entry_of`), the directory that
-/// `directory` holds open, so it needs `/proc`.
-fn listed(directory: &File) -> io::Result<Vec<(Text, Option<FileType>)>> {
-    let through = entry_of(directory.as_fd());
-    let mut entries = Vec::new();
-    for entry in std::fs::read_dir(through)? {
-        let entry = entry?;
-        entries.push((Text::from_os(&entry.file_name()), kind(entry.file_type())?));
-    }
+/// of the names. It lists the directory that `directory` holds open through the descriptor
+/// ([`listed_under`]).
+fn listed(directory: &File) -> io::Result<Vec<(Text, Option<Kind>)>> {
+    let mut entries: Vec<(Text, Option<Kind>)> = listed_under(directory.as_fd())?
+        .into_iter()
+        .map(|(name, kind)| (Text::from_os(&name), kind))
+        .collect();
     entries.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(entries)
 }
@@ -162,10 +187,8 @@ impl Evidence {
             let rule = "the evidence directory is unreadable: ";
             Verdict::new(INVALID, text!(rule, class_of(&error)))
         })?;
-        let is = |entry: &(Text, Option<FileType>), kind: fn(&FileType) -> bool| {
-            entry.1.as_ref().is_some_and(kind)
-        };
-        let nonregular = |entry: &&(Text, Option<FileType>)| !is(entry, FileType::is_file);
+        let is = |entry: &(Text, Option<Kind>), kind: Kind| entry.1 == Some(kind);
+        let nonregular = |entry: &&(Text, Option<Kind>)| !is(entry, Kind::Regular);
         let problem = entries.iter().find(nonregular).map(|(other, _)| {
             let (rule, kind) = (
                 "the evidence directory holds ",
@@ -181,7 +204,7 @@ impl Evidence {
             }
             Some(_) => {}
         }
-        let names = |kind: fn(&FileType) -> bool| -> Vec<Text> {
+        let names = |kind: Kind| -> Vec<Text> {
             let picked = entries.iter().filter(|entry| is(entry, kind));
             picked.map(|entry| entry.0.clone()).collect()
         };
@@ -190,14 +213,14 @@ impl Evidence {
             name,
             run: Rc::default(),
             problem,
-            regular: names(FileType::is_file),
-            links: names(FileType::is_symlink),
+            regular: names(Kind::Regular),
+            links: names(Kind::Link),
             digests: BTreeMap::new(),
             refused: BTreeSet::new(),
             objects: BTreeMap::new(),
             lines: BTreeMap::new(),
             status: None,
-            status_frame: STATUS_FRAME,
+            frames: FRAMES,
             file_descriptor: 4,
         };
         evidence.run = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD))?;
@@ -270,7 +293,8 @@ impl Evidence {
         };
         let levels = match name {
             "run.json" => RECORD_LEVELS,
-            "sweep-status.json" => 994usize.saturating_sub(self.status_frame),
+            "sweep-status.json" => 994usize.saturating_sub(self.frames.status),
+            "findings.json" => 993usize.saturating_sub(self.frames.recorded),
             _ => DOCUMENT_LEVELS,
         };
         let value = parse_within(&data, levels).map_err(|error| unparsed(name, &error))?;
@@ -311,10 +335,14 @@ impl Evidence {
         let frames = framed
             .split(|&byte| byte == b'\n')
             .filter(|frame| !blank(frame));
+        let levels = match name {
+            "history.jsonl" => 993usize.saturating_sub(self.frames.history),
+            "suspects.jsonl" => 993usize.saturating_sub(self.frames.suspects),
+            _ => LINE_LEVELS,
+        };
         let mut records = Vec::new();
         for frame in frames {
-            let record =
-                parse_within(frame, LINE_LEVELS).map_err(|error| unparsed(name, &error))?;
+            let record = parse_within(frame, levels).map_err(|error| unparsed(name, &error))?;
             records.try_reserve(1).map_err(|_| fault("MemoryError: "))?;
             records.push(record);
         }
@@ -343,8 +371,9 @@ impl Evidence {
     ///
     /// # Errors
     ///
-    /// `digests` continues after `Unread::Absent` and returns on the first `Unread::Refused`. A system
-    /// error's text ends with the quoted name of the file, and a file that became a directory gives
+    /// `digests` continues after `Unread::Absent` and returns on the first `Unread::Refused`. The
+    /// text of a failed open ends with the quoted name of the file, the text of a failure on the
+    /// opened file is the OS error text, and a file that became a directory gives
     /// the text of [`ReadError::raised`].
     pub fn digests(&mut self) -> Result<Object, ReadError> {
         let descriptor = self.descriptor();
@@ -356,6 +385,10 @@ impl Evidence {
                 Err(Unread::Refused(ReadError::System(error))) => {
                     let named = words_of(&error, Some(&name)).to_string();
                     return Err(ReadError::System(io::Error::new(error.kind(), named)));
+                }
+                Err(Unread::Refused(ReadError::Opened(error))) => {
+                    let words = words_of(&error, None).to_string();
+                    return Err(ReadError::Opened(io::Error::new(error.kind(), words)));
                 }
                 Err(Unread::Refused(error @ ReadError::Directory(_))) => {
                     let (_, words) = error.raised(&name, descriptor);

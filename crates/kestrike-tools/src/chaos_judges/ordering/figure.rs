@@ -24,8 +24,8 @@ use super::super::core::values::{
     Count, count, counted, cut, fault, held, member, object, string, total,
 };
 use super::super::core::{
-    BROKEN, Code, Evidence, Family, HELD, INCOMPLETE, INVALID, Section, Verdict, minimum, recorded,
-    recorded_exit,
+    BROKEN, Code, Evidence, Family, Frames, HELD, INCOMPLETE, INVALID, Section, Verdict, minimum,
+    recorded, recorded_exit,
 };
 use super::bound::{Rounding, ceiling, floored, lower_bound, percent, written, yardstick};
 use super::records::{self, NO_EFFECT, listed, named, shown};
@@ -402,10 +402,14 @@ impl Family for Figure {
         self.measured.clone()
     }
 
-    /// `chaos/judges/ordering/figure.py` first calls `Evidence.status` at depth 4 of the interpreter's
-    /// call stack, so it reads a sweep status of 990 nested arrays.
-    fn status_frame(&self) -> usize {
-        4
+    /// The depths at which `chaos/judges/ordering/figure.py` first makes each read.
+    fn frames(&self) -> Frames {
+        Frames {
+            status: 4,
+            recorded: 4,
+            history: 6,
+            suspects: 5,
+        }
     }
 
     fn decide(

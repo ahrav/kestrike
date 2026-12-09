@@ -25,7 +25,7 @@ use super::values::{
     Count, Sum, count, counted, cut, equals, fault, held, member, natural, object, quoted, shown,
     string, total, whole,
 };
-use super::{INVALID, Verdict, finite, identity, same};
+use super::{INVALID, Verdict, finite, identity, nesting, same};
 
 const SINGLES: [&str; 7] = [
     "--root",
@@ -107,13 +107,35 @@ pub fn sweep_options(argv: &Value) -> Result<(BTreeMap<&'static str, Text>, Sets
 /// `swept_setup` returns the verdict of [`scenario_counts`], [`scenario_profiles`] or
 /// [`sweep_options`] where one fails. Otherwise `INVALID` names the first field that fails its
 /// comparison, in the order `workers`, `batch_s`, `for_s`, `deadline_s`, `counts`, `profiles`,
-/// `campaign`, `root`, `archive`.
+/// `campaign`, `root`, `archive`. A compared value nested past what the script's `same` encodes at
+/// its depth is the `INVALID` verdict of a judge fault, ahead of the fields: `load.workers`,
+/// `load.batch_s` and `load.for_s` beside a whole number of the record, then `deadline_s` of the
+/// record and of the row, then the record's `counts`.
 pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict> {
     let run = evidence.run();
     let load = held(scenario, "load");
     let counts = Value::Object(scenario_counts(scenario)?);
     let profiles = scenario_profiles(scenario)?;
     let (options, sets) = sweep_options(member(held(run, "commands"), "sweep"))?;
+    // The script's `swept_setup` runs one call below `recorded`, its `agrees` one below that, and
+    // `same` encodes 995 nested arrays and objects less the depth of its caller.
+    let levels = 994usize.saturating_sub(evidence.frames.recorded);
+    let loaded = ["workers", "batch_s", "for_s"]
+        .into_iter()
+        .filter(|key| whole(held(run, key)).is_some())
+        .map(|key| (member(load, key), levels.saturating_sub(1)));
+    let compared = [
+        (held(run, "deadline_s"), levels),
+        (held(scenario, "deadline_s"), levels),
+        (held(run, "counts"), levels),
+    ];
+    if loaded
+        .chain(compared)
+        .any(|(value, levels)| nesting(value) > levels)
+    {
+        let words = "RecursionError: maximum recursion depth exceeded while encoding a JSON object";
+        return Err(fault(words));
+    }
     let option = |flag: &str| options.get(flag);
     let agrees = |key: &str, flag: &str| {
         let value = held(run, key);

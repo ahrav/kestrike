@@ -7,8 +7,22 @@ use std::path::PathBuf;
 
 use super::super::evidence_support::{Run, object, scenario, told};
 use super::super::{BROKEN, Code, Evidence, HELD, INCOMPLETE, INVALID, Verdict, row_digest, stamp};
-use super::{Family, Section, Start, judge, rows_of};
+use super::{Family, Section, Start, Unhashed, rows_of};
 use crate::json::{Object, Text, Value};
+
+/// `judge` is [`super::judge_hashed`] with the build's digest as the digest of the judged tree: the
+/// scratch trees supply the ledger and the receipts, and the build supplies the source digest.
+fn judge(
+    start: &Start<'_>,
+    args: &[OsString],
+    family: &mut dyn Family,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let compiled = crate::judges::digest("chaos_judges").expect("the build's digest");
+    let hashed = || Ok(compiled.to_owned());
+    super::judge_hashed(start, args, family, out, err, &hashed)
+}
 
 /// A tree with a ledger and a receipt directory for the run `r-one`, beside the run's evidence.
 struct Tree {
@@ -1024,7 +1038,10 @@ fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_d
         let calls = Cell::new(0);
         let hashed = || {
             let at = calls.replace(calls.get() + 1);
-            digests[at].map(str::to_owned)
+            digests[at].map(str::to_owned).map_err(|class| Unhashed {
+                class,
+                words: Text::from("[Errno 13] Permission denied: 'judge.rs'"),
+            })
         };
         let args: Vec<OsString> = vec![
             "i-one".into(),
@@ -1041,13 +1058,11 @@ fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_d
         (exit, text(out), text(err), filed, calls.get())
     };
 
-    let (exit, out, err, filed, calls) = judged(&[Err("FileNotFoundError")], "a.json");
-    assert_eq!(
-        (exit, out.as_str(), err.as_str()),
-        (0, "i-one: held: d\n", "")
-    );
-    assert!(filed.expect("a receipt").contains(compiled));
-    assert_eq!(calls, 1);
+    let (exit, out, err, filed, calls) = judged(&[Err("PermissionError")], "a.json");
+    let line = "i-one: cannot read the judge: PermissionError: [Errno 13] Permission denied: \
+                'judge.rs'\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line));
+    assert_eq!((filed, calls), (None, 1));
 
     let (exit, out, err, filed, calls) = judged(&[Ok(compiled), Ok(compiled)], "b.json");
     assert_eq!(
@@ -1075,4 +1090,212 @@ fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_d
     let line = "i-one: cannot report the verdict: PermissionError\n";
     assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line));
     assert_eq!(filed, None);
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` beside a source file it cannot open
+/// writes `<row>: cannot read the judge: PermissionError: [Errno 13] Permission denied:
+/// 'extra.py'` on standard error, writes no verdict line and exits 2. The tool reads its sources
+/// below `crates/kestrike-tools` of the judged tree, so a tree without them gives the same line
+/// with the read error's class and message.
+#[test]
+fn a_tree_without_the_judge_s_sources_is_refused_before_the_ledger_is_read() {
+    let tree = Tree::sound();
+    let mut family = Fixed::new(Section::Invariants, HELD, "d");
+    let args: Vec<OsString> = vec![
+        "i-one".into(),
+        "--evidence".into(),
+        tree.run.directory().into(),
+        "--receipt".into(),
+        tree.receipt("new.json").into(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = super::judge(&tree.start(), &args, &mut family, &mut out, &mut err);
+    let absent = Text::from_os(tree.top.join("crates").as_os_str()).repr();
+    let line = format!(
+        "i-one: cannot read the judge: FileNotFoundError: [Errno 2] No such file or directory: \
+         {absent}\n"
+    );
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+    assert_eq!((exit, text(out), text(err)), (2, String::new(), line));
+    assert_eq!(family.decided, 0);
+    assert!(!tree.receipt("new.json").exists());
+
+    fs::create_dir_all(tree.top.join("crates/kestrike-tools/src")).expect("the package");
+    std::os::unix::fs::symlink("/", tree.top.join("crates/kestrike-tools/src/chaos_judges"))
+        .expect("a link");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = super::judge(&tree.start(), &args, &mut family, &mut out, &mut err);
+    let err = text(err);
+    let head = "i-one: cannot read the judge: ValueError: ";
+    assert!(
+        err.starts_with(head) && err.ends_with("is a link or another entry\n"),
+        "{err}"
+    );
+    assert_eq!((exit, text(out), family.decided), (2, String::new(), 0));
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` started without arguments wrote each
+/// usage block of `SHAPES` for the value of `COLUMNS` and the columns of the terminal on its
+/// standard output that the rows name; `set: None` means `COLUMNS` is unset, and
+/// `terminal: None` means standard output is a pipe.
+#[test]
+fn the_usage_wraps_at_the_columns_the_script_s_reader_takes() {
+    const SHAPES: [&str; 5] = [
+        "usage: validity.py --evidence EVIDENCE [--receipt RECEIPT] row\n",
+        "usage: validity.py --evidence EVIDENCE\n                   [--receipt RECEIPT]\n                   row\n",
+        "usage: validity.py\n                   --evidence\n                   EVIDENCE\n                   [--receipt RECEIPT]\n                   row\n",
+        "usage: validity.py\n       --evidence\n       EVIDENCE\n       [--receipt RECEIPT]\n       row\n",
+        "usage: validity.py --evidence EVIDENCE [--receipt RECEIPT]\n                   row\n",
+    ];
+    let rows: [(Option<&str>, Option<u16>, usize); 56] = [
+        (None, None, 0),
+        (Some(""), None, 0),
+        (Some("0"), None, 0),
+        (Some("-5"), None, 0),
+        (Some("40"), None, 1),
+        (Some(" 40 "), None, 1),
+        (Some("4_0"), None, 1),
+        (Some("+40"), None, 1),
+        (Some("040"), None, 1),
+        (Some("\u{664}\u{660}"), None, 1),
+        (Some("40.0"), None, 0),
+        (Some("abc"), None, 0),
+        (Some("0x28"), None, 0),
+        (Some("1e2"), None, 0),
+        (Some("30"), None, 2),
+        (Some("20"), None, 3),
+        (Some("12"), None, 3),
+        (Some("3"), None, 3),
+        (Some("1"), None, 3),
+        (Some("62"), None, 4),
+        (Some("63"), None, 4),
+        (Some("64"), None, 0),
+        (Some("99999999999999999999999"), None, 0),
+        (Some("\t25\n"), None, 3),
+        (Some("2_5"), None, 3),
+        (Some("_25"), None, 0),
+        (Some("25_"), None, 0),
+        (Some("\u{ff14}\u{ff10}"), None, 1),
+        (None, Some(40), 1),
+        (Some(""), Some(40), 1),
+        (Some("0"), Some(40), 1),
+        (Some("-5"), Some(40), 1),
+        (Some("abc"), Some(40), 1),
+        (Some("30"), Some(40), 2),
+        (Some(" 40 "), Some(40), 1),
+        (None, Some(0), 3),
+        (Some(""), Some(0), 3),
+        (Some("0"), Some(0), 3),
+        (Some("-5"), Some(0), 3),
+        (Some("abc"), Some(0), 3),
+        (Some("30"), Some(0), 2),
+        (Some(" 40 "), Some(0), 1),
+        (None, Some(120), 0),
+        (Some(""), Some(120), 0),
+        (Some("0"), Some(120), 0),
+        (Some("-5"), Some(120), 0),
+        (Some("abc"), Some(120), 0),
+        (Some("30"), Some(120), 2),
+        (Some(" 40 "), Some(120), 1),
+        (None, Some(25), 3),
+        (Some(""), Some(25), 3),
+        (Some("0"), Some(25), 3),
+        (Some("-5"), Some(25), 3),
+        (Some("abc"), Some(25), 3),
+        (Some("30"), Some(25), 2),
+        (Some(" 40 "), Some(25), 1),
+    ];
+    for (set, terminal, shape) in rows {
+        let width = super::columns(set.map(std::ffi::OsStr::new), terminal);
+        let block = super::usage("validity.py", width);
+        assert_eq!(block, SHAPES[shape], "{set:?} on {terminal:?}");
+    }
+}
+
+/// Under Python 3.9.25 with an address space limit, `chaos/judges/core/validity.py` ended a
+/// refused reservation in the read of an evidence file for the receipt's digest with its
+/// interpreter's traceback, whose last line is `MemoryError`, exit 1, no verdict line and no
+/// receipt.
+#[test]
+fn a_refused_reservation_in_the_digest_pass_ends_the_judge_as_the_script_s_interpreter_ends() {
+    let tree = Tree::sound();
+    tree.run.write("extra.bin", &vec![b'x'; 1 << 20]);
+    let mut family = Fixed::new(Section::Invariants, HELD, "d");
+    let judged = crate::heap::limited(1 << 16, || {
+        tree.judge(&mut family, "i-one", Some("new.json"))
+    });
+    assert_eq!(judged, (1, String::new(), "MemoryError\n".to_owned()));
+    assert!(!tree.receipt("new.json").exists());
+    let judged = tree.judge(&mut family, "i-one", Some("new.json"));
+    assert_eq!(judged, (0, "i-one: held: d\n".to_owned(), String::new()));
+    assert!(tree.receipt("new.json").is_file());
+}
+
+/// `nested` returns an empty array for `levels` 0 or 1; each additional level wraps it in a
+/// singleton array.
+fn nested(levels: usize) -> Value {
+    let mut value = Value::Array(Vec::new());
+    for _ in 1..levels {
+        value = Value::Array(vec![value]);
+    }
+    value
+}
+
+/// Under Python 3.9.25, each of the six frozen judges printed a member of `run.json` nested 989
+/// arrays deep in its verdict, wrote a receipt with a `harness` member nested as deep, and hashed
+/// a scenario row with a member nested as deep: the deepest values its reads take.
+#[test]
+fn the_deepest_values_the_reads_take_are_printed_filed_and_hashed_as_the_scripts_do() {
+    let tree = Tree::sound();
+    let mut record = tree.run.record();
+    fs::remove_file(tree.run.directory().join("run.json")).expect("the record leaves");
+    record.insert("signal", nested(989));
+    tree.run.write_record(&record);
+    let mut family = Fixed::new(Section::Invariants, HELD, "d");
+    let (exit, out, err) = tree.judge(&mut family, "i-one", Some("stopped.json"));
+    let line = format!(
+        "i-one: incomplete: the run was stopped: deadline fired False, signal {}{}\n",
+        "[".repeat(989),
+        "]".repeat(989)
+    );
+    assert_eq!((exit, out, err), (3, line, String::new()));
+    assert!(tree.receipt("stopped.json").is_file());
+
+    let tree = Tree::sound();
+    let mut record = tree.run.record();
+    fs::remove_file(tree.run.directory().join("run.json")).expect("the record leaves");
+    let mut harness = Object::new();
+    harness.insert("a", nested(988));
+    record.insert("harness", Value::Object(harness));
+    tree.run.write_record(&record);
+    let (exit, out, err) = tree.judge(&mut family, "i-one", Some("deep.json"));
+    assert_eq!(
+        (exit, out.as_str(), err.as_str()),
+        (0, "i-one: held: d\n", "")
+    );
+    let filed = fs::read_to_string(tree.receipt("deep.json")).expect("a receipt");
+    assert_eq!(
+        filed.matches('[').count(),
+        988 + 1,
+        "the harness and the command"
+    );
+
+    let mut row = scenario();
+    row.insert("zz", nested(989));
+    let ledger = format!(
+        r#"{{"invariants": [{{"id": "i-one"}}], "scenarios": [{}]}}"#,
+        crate::json::line(&Value::Object(row.clone()))
+    );
+    let tree = Tree::new(&ledger);
+    let mut record = tree.run.record();
+    let digest = row_digest(&row);
+    record.insert("scenario_row", Value::String(Text::from(digest.as_str())));
+    tree.run.write_record(&record);
+    let (exit, out, err) = tree.judge(&mut family, "i-one", Some("row.json"));
+    assert_eq!(
+        (exit, out.as_str(), err.as_str()),
+        (0, "i-one: held: d\n", "")
+    );
+    let filed = fs::read_to_string(tree.receipt("row.json")).expect("a receipt");
+    assert!(filed.contains(&digest));
 }
