@@ -610,7 +610,8 @@ when the step's test selection or the nightly pin changes.
   shard a volume record names, at weight 1, the profile held 48 harnesses,
   and the three new ones sorted into the first batch. No budget kept four
   batches there: from 42 to 50 one batch held three proofs of weight 14,
-  which `scripts/test-judge-kani.py` refuses, and at 40 and 41 the fourth
+  which `each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses`
+  of `crates/kestrike-tools/src/kani/declaration_tests.rs` refuses, and at 40 and 41 the fourth
   of five batches held the ownership round-trip proof beside the
   inverted-role control. The budget of 39 cut five batches
   of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
@@ -663,7 +664,7 @@ when the step's test selection or the nightly pin changes.
   it runs alone in a `scheduled` batch; the `pr` budget is larger, and a `pr`
   batch can hold several such harnesses beside weight-1 ones. Measure both
   from the CBMC command Kani prints for the harness under the lane's own
-  CBMC arguments, which `python3 scripts/judge-kani.py arguments` prints:
+  CBMC arguments, which `bash scripts/tool.sh judge-kani arguments` prints:
   `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
   with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
   line names the command, which holds those arguments and ends with
@@ -677,13 +678,13 @@ when the step's test selection or the nightly pin changes.
   writes `kani.argv`, `kani.txt` and `kani.exit`; a profile of several
   writes `kani-N.argv`, `kani-N.txt` and `kani-N.exit` for batch N. The
   lane writes `kani-run.json` as the batches run, and
-  `scripts/judge-kani.py` credits the profile only when every batch credits
+  the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
   argument omitted and once under it, each with `--export-json`, records
-  both commands and has `scripts/judge-kani.py compare` compare the two
+  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
   runs. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
@@ -715,7 +716,7 @@ when the step's test selection or the nightly pin changes.
   memory. The argument reaches every harness and disables no check. Where it
   lets symbolic execution decide a loop exit, CBMC states no unwinding
   assertion for that loop, so a harness's check total can fall: the
-  ownership round-trip proof reports one check fewer. `scripts/judge-kani.py`
+  ownership round-trip proof reports one check fewer. The tool `judge-kani`
   refuses a run with another list. The list holds for the Kani release and
   the size under which every harness of the `compared` list met that
   comparison, 0.68.0 with CBMC 6.11.0 at size 128. On 2026-11-24 that was
@@ -729,6 +730,64 @@ when the step's test selection or the nightly pin changes.
   comparison: the change records the new release or size in `COMPARED` and
   the declaration, runs both arms, and keeps the record only when `compare`
   accepts every compared harness.
+- The `genmc` lane's judge is the tool `judge-genmc`, which the lane starts
+  as `bash scripts/tool.sh judge-genmc <command>`. The tool takes the
+  options `--profile`, `--toolchain`, `--evidence` and `--revision`, each with
+  one value; the lane passes the first three and no `--revision`. `options`
+  prints the `options` of `verification/genmc/expected.json`
+  and `cases --profile PROFILE` the cases of the `pr` profile with those of
+  `PROFILE`, each once and sorted, one to a line; both exit 0.
+  `identity --toolchain PREFIX --evidence DIR` reads `PREFIX/identity.json`,
+  which `verification/genmc/provision.sh` writes, checks it against the
+  declaration and the installed files on the lane's host, makes `DIR` with
+  its parents, writes `identity.json` and `pins.txt` there, prints
+  `{"identity": "DIR/identity.json"}` and exits 0. `config --evidence DIR`
+  reads `DIR/cargo-config.json` and refuses a `build` key, an `env` name or a
+  table that shapes the build; a `target` table that equals the repository's
+  aarch64 table of `-C target-feature=+lse` flags is admitted. It exits 0
+  with both streams empty where it admits the file.
+  `derive --profile PROFILE --evidence DIR --revision SHA` judges the case
+  runs in `DIR` away from the lane's host, writes no file, prints one JSON
+  object whose members are the receipt as `receipt` and the report as
+  `report`, and exits 0 whatever the report credits; each of the three
+  options is required, and an empty value or `--` is a usage fault.
+  `declared-sources` prints one JSON array of the absolute paths of the
+  sources the declaration binds (the kernel package's files, the production
+  sources its `#[path]` attributes include and the production sources the
+  declaration lists as transcribed) and exits 0.
+  `judge --profile PROFILE --toolchain PREFIX --evidence DIR [--revision SHA]`
+  judges the profile's case runs in `DIR`, writes `report.json` and then
+  `receipt.json` there, prints the report as one line, writes
+  `judge-genmc: <reason>` on standard error where the report holds a reason,
+  and exits with the report's code: 0 credited, 1 outcome mismatch, 2 tool
+  failure, 3 incomplete. Where `--revision` is absent, empty or `--`, the
+  receipt names the revision Git gives for `HEAD`; another value stands in
+  the receipt as given. A usage fault exits 2 behind the usage
+  text. An error a command returns in the place of its result exits 2 with
+  one line `judge-genmc: <words>` where it is a refusal, an operating-system
+  error or a missing key, and 1 with one such line otherwise. For `judge`
+  that line stands in the place of the printed report: an error ahead of the
+  write of `report.json` (a failed revision lookup, a failed listing of
+  `DIR`, a refusal of the receipt's inputs, a refused write of `report.json`)
+  leaves `DIR` as it stood, and one behind it (a refused write of
+  `receipt.json`, a sum of executions past 4,300 digits) leaves the new
+  `report.json` beside the `receipt.json` that stood before it, where one
+  stood. On Linux the tool catches
+  SIGXFSZ ahead of every command; where installing that handler fails, it
+  writes one line and exits 2, or 120 where that write returns an error, and
+  that line's write past the soft file size limit can end the process by the
+  signal. A write of a standard stream that returns an error exits 120; off
+  Linux SIGXFSZ keeps the action the process started with, so a write past
+  the soft file size limit ends the process by the signal where that action
+  is the default one.
+  The launcher's own failures exit 127. `identity`, `judge`, `derive` and
+  `declared-sources` are served on Linux alone.
+  `scripts/verify-receipts.py` starts `cases`, `derive` and
+  `declared-sources`, each through the tool
+  `bounded-start` with each value attached to its option by `=`. That tool
+  passes on one line of standard error of at most 4,096 bytes, so a refusal
+  whose line holds a line feed or runs longer reaches the caller as
+  `bounded-start`'s exit 125 with its own line, and so does a usage fault.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other
@@ -857,14 +916,11 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins; `quint/check.py` and
-  `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
-  the runner as `bash scripts/tool.sh quint-check`, which replaces its own
-  process with `quint/check.py` and the same operands, so the lane's
-  deadline signals the script as before, and the judge credits a run
-  recorded under that command alone; the first start of the launcher builds
-  the tool inside that deadline. Its self-tests
-  run in the fast tier. Schedule and dispatch split every declared case
+  pins. `bash scripts/tool.sh quint-check` runs all families through the
+  Rust runner. The launcher builds the runner within the lane's deadline.
+  The tool `judge-quint` judges recorded runs and joined shards against the
+  Rust case declarations. The workspace suite runs the listing and replay
+  tests. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. In each job the lane step gives the runner a 360-minute
   deadline inside the step's own 450-minute limit, and the job's limit is 475
@@ -878,7 +934,7 @@ when the step's test selection or the nightly pin changes.
   socket of the same number, and a runner that finds the number claimed
   draws another port.
   Outside GitHub the two shards and their join run under a host run, whose
-  name `python3 scripts/judge-quint.py host-run` mints and `QUINT_HOST_RUN`
+  name `bash scripts/tool.sh judge-quint host-run` mints and `QUINT_HOST_RUN`
   holds in the place of GitHub's run and attempt:
   `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
   and `bash scripts/rust-lane.sh quint join`, as
@@ -1710,7 +1766,9 @@ times, and the receipt's `judge_sha256` and the judge digests of its
 `owning_judges_sha256` are the build's: `judge` holds the checkout's commit and
 tracked files to the inputs' revision and compares no source of the tool with
 those digests. A fresh build compiles the sources that stand in the checkout, so
-the code that judges is the revision's. The plain form below serves a look at
+the code that judges is the revision's. The receipt verifier's GenMC judgment
+starts `judge-genmc` from the shared binary
+under `target/tools`, which no fresh build binds. The plain form below serves a look at
 the record.
 
 `bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
@@ -3027,7 +3085,8 @@ require:
 - `bash scripts/tool.sh select-tests check` and
   `python3 scripts/verify-receipts.py admit` for a change to the test inventory
   or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
-  (`scripts/judge-*.py`), the obligation catalog and
+  (`scripts/judge-*.py`, and the Kani judge's library under
+  `crates/kestrike-tools/src/kani/`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census, the census tool's sources (at or
   under `crates/kestrike-tools/src/classify_atomics/` and
@@ -3036,7 +3095,8 @@ require:
   `crates/kestrike-tools/src/production_text.rs` and
   `crates/kestrike-tools/src/rust_text.rs`), the Quint runner and a file at or under the TLC or Quint runner libraries,
   `crates/kestrike-tools/src/tla_check/` and
-  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  `crates/kestrike-tools/src/quint_check/`, or the Quint judge's library
+  `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks. The selection check runs at a tip that holds
   `scripts/test-inventory.json`. It is the pushing checkout's image on the tip's
@@ -3048,7 +3108,15 @@ require:
   `bash scripts/tool.sh select-tests check` on a Linux host. `check` runs the
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
-  `cargo test -p kestrike-tools --lib -- selector::`;
+  `cargo test -p kestrike-tools --lib -- selector::`. The admission's row gets `KESTRIKE_TOOLS_IMAGE`,
+  which names the image the hook runs, and the verifier starts that image with
+  the tip's worktree as the checkout for each `judge-quint` word, as the links
+  row below does, so a `judge-quint` word builds nothing in the worktree. Without the
+  variable the verifier starts `bash scripts/tool.sh judge-quint`. On a host
+  that is not Linux the hook prints a line for the admission's row and does
+  not run it, since the Quint judge's tool runs on Linux alone, so a writer
+  there runs `python3 scripts/verify-receipts.py admit` on a Linux host
+  before the push;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
@@ -4316,9 +4384,9 @@ pull request that cites a mutation report, follow
   other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The judges and the tag comparison write
-  through `scripts/hit-gate.py`'s `write_receipt` and the tool
-  `scan-barriers` through the `write_receipt` of
+  of an absolute value. The Python judges and the tag comparison write
+  through `scripts/hit-gate.py`'s `write_receipt`, and the tools `judge-genmc`,
+  `hit-gate` and `scan-barriers` through its twin `write_receipt` of
   `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell
@@ -4330,7 +4398,7 @@ pull request that cites a mutation report, follow
   a file that a repository above it tracks, holds a Git work tree (a `.git`
   entry at any depth) or holds a directory under a record's name; a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
-  the directory's physical path for its judge, `scripts/judge-quint.py`.
+  the directory's physical path for its judge, the tool `judge-quint`.
   `rust-lane.sh quint join` keeps the value the fold left and ends at an
   `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a

@@ -160,10 +160,7 @@ fn a_run_whose_judging_scripts_differ_from_head_is_refused() {
     assert_eq!(ran.code(), Some(2), "{}", ran.stderr);
     assert!(ran.stderr.contains("differ from HEAD"), "{}", ran.stderr);
     nothing_ran(&fixture, &ran);
-    for (index, unread) in ["scripts/judge-genmc.py", "scripts/judge-rc11.py"]
-        .iter()
-        .enumerate()
-    {
+    for (index, unread) in ["scripts/judge-rc11.py"].iter().enumerate() {
         let mut changed = head_bytes(&fixture.repo, unread);
         changed.push(b'\n');
         replace_entry(&fixture.repo, unread, &changed);

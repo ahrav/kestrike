@@ -337,6 +337,17 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         ["summary"],
         "the join runs no case"
     );
+    let (before_judge, judge) = join
+        .split_once("      - name: Judge all Quint shards\n")
+        .expect("the join judges its shards");
+    assert_in(
+        "rustup toolchain install \"$STABLE\" --profile minimal",
+        before_judge,
+    );
+    assert!(
+        judge.starts_with("        run: bash scripts/tool.sh judge-quint judge "),
+        "{judge}"
+    );
     assert_eq!(find_all(r"timeout-minutes: (\d+)", join).len(), 1, "{join}");
     let refused = "      - name: Raw shards of a refused judgment\n        if: failure() && steps.prepare.outputs.path != ''\n";
     assert_in(refused, join);
@@ -559,9 +570,9 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
+            "name: Pinned toolchain",
             "name: Pinned toolchain and the judge-tlc build",
             "name: Every selected lane credited its declared domain",
-            "name: Pinned toolchain",
             "name: The Verus trust inventory matches its sources",
         ]
     );
@@ -581,16 +592,16 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
          bash scripts/tool.sh judge-tlc -h > /dev/null\n          \
          fi"
     );
-    assert!(steps[5].ends_with(&toolchain), "{}", steps[5]);
+    assert!(steps[6].ends_with(&toolchain), "{}", steps[6]);
     assert!(
-        steps[5].starts_with(
+        steps[6].starts_with(
             "name: Pinned toolchain and the judge-tlc build\n        timeout-minutes: 10\n"
         ),
         "{}",
-        steps[5]
+        steps[6]
     );
     assert_in("    timeout-minutes: 25\n    steps:", gate);
-    let [install, reconcile] = [steps[7], steps[8]];
+    let [install, reconcile] = [steps[5], steps[8]];
     for step in [install, reconcile] {
         assert_in(
             &format!("\n        if: >-\n          {guard}\n        run:"),

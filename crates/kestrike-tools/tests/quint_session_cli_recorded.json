@@ -1,0 +1,3552 @@
+{
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "python": "3.9.25",
+    "blobs": {
+      "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
+      "quint/session.qnt": "b961b316b5251da9e71b399cfee064d302024397"
+    }
+  },
+  "family": "session",
+  "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\"\nread status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
+  "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\"\nread status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
+  "git": "#!/bin/sh\nif [ \"$3\" = rev-parse ]; then printf '%s\\n' '7592e8ab22ec6810fe3fce64e2ad1d23224842c1'; fi\n",
+  "names": [
+    "typecheck",
+    "connect-replay",
+    "simulation",
+    "reach-witnessHello",
+    "reach-witnessStaleHello",
+    "reach-witnessChallenge",
+    "reach-witnessChallengeMismatch",
+    "reach-witnessChallengeStale",
+    "reach-witnessOwnerActivation",
+    "reach-witnessConfirmMismatch",
+    "reach-witnessConfirmRepeat",
+    "reach-witnessConfirmStale",
+    "reach-witnessReadyRepeat",
+    "reach-witnessReadyStale",
+    "reach-witnessClientActivation",
+    "reach-witnessReadyMismatch",
+    "reach-witnessOwnerData",
+    "reach-witnessClientData",
+    "reach-witnessStaleData",
+    "reach-witnessOwnerStaleData",
+    "reach-witnessReplacement",
+    "reach-witnessDisplacement",
+    "reach-witnessPendingDisplaced",
+    "reach-witnessRestart",
+    "reach-witnessDisplacedRestart",
+    "reach-witnessLose",
+    "reach-witnessDuplicate",
+    "reach-witnessReboot",
+    "reach-witnessRekey",
+    "reach-witnessReopen",
+    "reach-witnessReopenWindow",
+    "reach-witnessAllActive",
+    "safety",
+    "progress",
+    "broken-progress",
+    "mutant-reuse-epoch",
+    "mutant-data-ignores-epoch",
+    "mutant-hello-drops-active",
+    "mutant-reopen-untracked",
+    "mutant-mismatch-drops-pending",
+    "mutant-confirm-shifts-epoch",
+    "mutant-ready-skips-pending",
+    "mutant-step-drops-reboot"
+  ],
+  "logs": {
+    "typecheck": [
+      0,
+      ""
+    ],
+    "connect-replay": [
+      0,
+      "q1 connect replay: traces=60 actions=120 longest=3 per_action=init:1,retry:1,deliverToOwner:1,deliverToClient:1,clientData:1,ownerData:1,reboot:1,reopen:1,lose:1,duplicate:1,rekey:1,stabilize:1 agreement=all\ntest result: ok. 1 passed;\n"
+    ],
+    "simulation": [
+      0,
+      "[ok] No violation found\nTrace length statistics: max=41, min=41, average=41.0\nwitnessHello was witnessed in 1 trace(s) out of 400 explored\nwitnessStaleHello was witnessed in 1 trace(s) out of 400 explored\nwitnessChallenge was witnessed in 1 trace(s) out of 400 explored\nwitnessChallengeMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessChallengeStale was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerActivation was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmRepeat was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmStale was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyRepeat was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyStale was witnessed in 1 trace(s) out of 400 explored\nwitnessClientActivation was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerData was witnessed in 1 trace(s) out of 400 explored\nwitnessClientData was witnessed in 1 trace(s) out of 400 explored\nwitnessStaleData was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerStaleData was witnessed in 1 trace(s) out of 400 explored\nwitnessReplacement was witnessed in 1 trace(s) out of 400 explored\nwitnessDisplacement was witnessed in 1 trace(s) out of 400 explored\nwitnessPendingDisplaced was witnessed in 1 trace(s) out of 400 explored\nwitnessRestart was witnessed in 1 trace(s) out of 400 explored\nwitnessDisplacedRestart was witnessed in 1 trace(s) out of 400 explored\nwitnessLose was witnessed in 1 trace(s) out of 400 explored\nwitnessDuplicate was witnessed in 1 trace(s) out of 400 explored\nwitnessReboot was witnessed in 1 trace(s) out of 400 explored\nwitnessRekey was witnessed in 1 trace(s) out of 400 explored\nwitnessReopen was witnessed in 1 trace(s) out of 400 explored\nwitnessReopenWindow was witnessed in 1 trace(s) out of 400 explored\nwitnessAllActive was witnessed in 1 trace(s) out of 400 explored\n"
+    ],
+    "reach-witnessHello": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessStaleHello": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessChallenge": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessChallengeMismatch": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessChallengeStale": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessOwnerActivation": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessConfirmMismatch": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessConfirmRepeat": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessConfirmStale": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessReadyRepeat": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessReadyStale": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessClientActivation": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessReadyMismatch": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessOwnerData": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessClientData": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessStaleData": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessOwnerStaleData": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessReplacement": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessDisplacement": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessPendingDisplaced": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessRestart": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessDisplacedRestart": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessLose": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessDuplicate": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessReboot": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessRekey": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessReopen": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessReopenWindow": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "reach-witnessAllActive": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "safety": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n"
+    ],
+    "progress": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n"
+    ],
+    "broken-progress": [
+      1,
+      "[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ session_last = [peer |-> \"c1\", pendingDisplaced |-> TRUE]\n\nState 2: <action>\n/\\ session_last = [peer |-> \"c1\", act |-> \"retry\", verdict |-> \"confirm\"]\n\nState 3: <action>\n/\\ session_last = [peer |-> \"c1\", act |-> \"deliverToOwner\", kind |-> \"confirm\", verdict |-> \"mismatch\", pendingForeign |-> TRUE]\n\nBack to state 2\n"
+    ],
+    "mutant-reuse-epoch": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "mutant-data-ignores-epoch": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "mutant-hello-drops-active": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "mutant-reopen-untracked": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "mutant-mismatch-drops-pending": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "mutant-confirm-shifts-epoch": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "mutant-ready-skips-pending": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "mutant-step-drops-reboot": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n"
+    ]
+  },
+  "rows": [
+    {
+      "id": "run-typecheck",
+      "names": [
+        "typecheck"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  typecheck\nPASS typecheck\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "typecheck/": "",
+        "typecheck/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "typecheck/quint.log": "arg=typecheck\narg=session.qnt\n",
+        "typecheck/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "typecheck",
+            "command": [
+              "typecheck",
+              "session.qnt"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-connect-replay",
+      "names": [
+        "connect-replay"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  connect-replay\nPASS connect-replay\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "connect-replay/": "",
+        "connect-replay/bin/": "",
+        "connect-replay/bin/quint": "#!/bin/sh\nif [ \"$1\" = run ]; then exec {dir}/quint \"$@\" --backend typescript; fi\nexec {dir}/quint \"$@\"\n",
+        "connect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=net::q1_replay_tests::connect_replays_generated_q1_traces\narg=--nocapture\nq1 connect replay: traces=60 actions=120 longest=3 per_action=init:1,retry:1,deliverToOwner:1,deliverToClient:1,clientData:1,ownerData:1,reboot:1,reopen:1,lose:1,duplicate:1,rekey:1,stabilize:1 agreement=all\ntest result: ok. 1 passed;\n",
+        "connect-replay/replay.qnt": "dadb016a16b099c18556706c5128ee764e201e8ad5079ff9bdfaa1c7a08fc040",
+        "connect-replay/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "connect-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "connect-replay",
+            "command": [
+              "test",
+              "-p",
+              "kestrike",
+              "--lib",
+              "--",
+              "--ignored",
+              "--exact",
+              "net::q1_replay_tests::connect_replays_generated_q1_traces",
+              "--nocapture"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "traces": 60,
+            "actions": 120,
+            "longest": 3,
+            "per_action": {
+              "init": 1,
+              "retry": 1,
+              "deliverToOwner": 1,
+              "deliverToClient": 1,
+              "clientData": 1,
+              "ownerData": 1,
+              "reboot": 1,
+              "reopen": 1,
+              "lose": 1,
+              "duplicate": 1,
+              "rekey": 1,
+              "stabilize": 1
+            },
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "replay.qnt": "dadb016a16b099c18556706c5128ee764e201e8ad5079ff9bdfaa1c7a08fc040"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-simulation",
+      "names": [
+        "simulation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  simulation\nPASS simulation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "simulation/": "",
+        "simulation/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "simulation/quint.log": "arg=run\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=typescript\narg=--seed\narg=0x51\narg=--max-samples\narg=400\narg=--max-steps\narg=40\narg=--invariant\narg=safety\narg=--witnesses\narg=witnessHello\narg=witnessStaleHello\narg=witnessChallenge\narg=witnessChallengeMismatch\narg=witnessChallengeStale\narg=witnessOwnerActivation\narg=witnessConfirmMismatch\narg=witnessConfirmRepeat\narg=witnessConfirmStale\narg=witnessReadyRepeat\narg=witnessReadyStale\narg=witnessClientActivation\narg=witnessReadyMismatch\narg=witnessOwnerData\narg=witnessClientData\narg=witnessStaleData\narg=witnessOwnerStaleData\narg=witnessReplacement\narg=witnessDisplacement\narg=witnessPendingDisplaced\narg=witnessRestart\narg=witnessDisplacedRestart\narg=witnessLose\narg=witnessDuplicate\narg=witnessReboot\narg=witnessRekey\narg=witnessReopen\narg=witnessReopenWindow\narg=witnessAllActive\n[ok] No violation found\nTrace length statistics: max=41, min=41, average=41.0\nwitnessHello was witnessed in 1 trace(s) out of 400 explored\nwitnessStaleHello was witnessed in 1 trace(s) out of 400 explored\nwitnessChallenge was witnessed in 1 trace(s) out of 400 explored\nwitnessChallengeMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessChallengeStale was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerActivation was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmRepeat was witnessed in 1 trace(s) out of 400 explored\nwitnessConfirmStale was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyRepeat was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyStale was witnessed in 1 trace(s) out of 400 explored\nwitnessClientActivation was witnessed in 1 trace(s) out of 400 explored\nwitnessReadyMismatch was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerData was witnessed in 1 trace(s) out of 400 explored\nwitnessClientData was witnessed in 1 trace(s) out of 400 explored\nwitnessStaleData was witnessed in 1 trace(s) out of 400 explored\nwitnessOwnerStaleData was witnessed in 1 trace(s) out of 400 explored\nwitnessReplacement was witnessed in 1 trace(s) out of 400 explored\nwitnessDisplacement was witnessed in 1 trace(s) out of 400 explored\nwitnessPendingDisplaced was witnessed in 1 trace(s) out of 400 explored\nwitnessRestart was witnessed in 1 trace(s) out of 400 explored\nwitnessDisplacedRestart was witnessed in 1 trace(s) out of 400 explored\nwitnessLose was witnessed in 1 trace(s) out of 400 explored\nwitnessDuplicate was witnessed in 1 trace(s) out of 400 explored\nwitnessReboot was witnessed in 1 trace(s) out of 400 explored\nwitnessRekey was witnessed in 1 trace(s) out of 400 explored\nwitnessReopen was witnessed in 1 trace(s) out of 400 explored\nwitnessReopenWindow was witnessed in 1 trace(s) out of 400 explored\nwitnessAllActive was witnessed in 1 trace(s) out of 400 explored\n",
+        "simulation/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "simulation/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "simulation",
+            "command": [
+              "run",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "typescript",
+              "--seed",
+              "0x51",
+              "--max-samples",
+              "400",
+              "--max-steps",
+              "40",
+              "--invariant",
+              "safety",
+              "--witnesses",
+              "witnessHello",
+              "witnessStaleHello",
+              "witnessChallenge",
+              "witnessChallengeMismatch",
+              "witnessChallengeStale",
+              "witnessOwnerActivation",
+              "witnessConfirmMismatch",
+              "witnessConfirmRepeat",
+              "witnessConfirmStale",
+              "witnessReadyRepeat",
+              "witnessReadyStale",
+              "witnessClientActivation",
+              "witnessReadyMismatch",
+              "witnessOwnerData",
+              "witnessClientData",
+              "witnessStaleData",
+              "witnessOwnerStaleData",
+              "witnessReplacement",
+              "witnessDisplacement",
+              "witnessPendingDisplaced",
+              "witnessRestart",
+              "witnessDisplacedRestart",
+              "witnessLose",
+              "witnessDuplicate",
+              "witnessReboot",
+              "witnessRekey",
+              "witnessReopen",
+              "witnessReopenWindow",
+              "witnessAllActive"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "traces": 400,
+            "lengths": {
+              "max": 41,
+              "min": 41,
+              "average": 41.0
+            },
+            "witnessed": {
+              "witnessAllActive": 1,
+              "witnessChallenge": 1,
+              "witnessChallengeMismatch": 1,
+              "witnessChallengeStale": 1,
+              "witnessClientActivation": 1,
+              "witnessClientData": 1,
+              "witnessConfirmMismatch": 1,
+              "witnessConfirmRepeat": 1,
+              "witnessConfirmStale": 1,
+              "witnessDisplacedRestart": 1,
+              "witnessDisplacement": 1,
+              "witnessDuplicate": 1,
+              "witnessHello": 1,
+              "witnessLose": 1,
+              "witnessOwnerActivation": 1,
+              "witnessOwnerData": 1,
+              "witnessOwnerStaleData": 1,
+              "witnessPendingDisplaced": 1,
+              "witnessReadyMismatch": 1,
+              "witnessReadyRepeat": 1,
+              "witnessReadyStale": 1,
+              "witnessReboot": 1,
+              "witnessRekey": 1,
+              "witnessReopen": 1,
+              "witnessReopenWindow": 1,
+              "witnessReplacement": 1,
+              "witnessRestart": 1,
+              "witnessStaleData": 1,
+              "witnessStaleHello": 1
+            },
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessHello",
+      "names": [
+        "reach-witnessHello"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessHello\nPASS reach-witnessHello\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessHello/": "",
+        "reach-witnessHello/case.qnt": "d2fb8ebdebf6c95a13adc02e61704717f3d187db017ba849fa57d220bfac89d4",
+        "reach-witnessHello/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessHello/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessHello/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessHello/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessHello",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessHello/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "d2fb8ebdebf6c95a13adc02e61704717f3d187db017ba849fa57d220bfac89d4"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessStaleHello",
+      "names": [
+        "reach-witnessStaleHello"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessStaleHello\nPASS reach-witnessStaleHello\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessStaleHello/": "",
+        "reach-witnessStaleHello/case.qnt": "8b4ae90698118bc78b15d6305953283c6be983f5bdc6fe04f050170e6dee3de6",
+        "reach-witnessStaleHello/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessStaleHello/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessStaleHello/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessStaleHello/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessStaleHello",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessStaleHello/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "8b4ae90698118bc78b15d6305953283c6be983f5bdc6fe04f050170e6dee3de6"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessChallenge",
+      "names": [
+        "reach-witnessChallenge"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallenge\nPASS reach-witnessChallenge\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessChallenge/": "",
+        "reach-witnessChallenge/case.qnt": "a4cb105e40e99943d2bc623870d06e829ad7e6972911d4cd34f01dd6016eb781",
+        "reach-witnessChallenge/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessChallenge/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessChallenge/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessChallenge/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessChallenge",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessChallenge/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "a4cb105e40e99943d2bc623870d06e829ad7e6972911d4cd34f01dd6016eb781"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessChallengeMismatch",
+      "names": [
+        "reach-witnessChallengeMismatch"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallengeMismatch\nPASS reach-witnessChallengeMismatch\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessChallengeMismatch/": "",
+        "reach-witnessChallengeMismatch/case.qnt": "e0a0a37e6e3781e70c98f59c702dae4d7d5cd0f5cd030e76b661f1a89d71179d",
+        "reach-witnessChallengeMismatch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessChallengeMismatch/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessChallengeMismatch/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessChallengeMismatch/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessChallengeMismatch",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessChallengeMismatch/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "e0a0a37e6e3781e70c98f59c702dae4d7d5cd0f5cd030e76b661f1a89d71179d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessChallengeStale",
+      "names": [
+        "reach-witnessChallengeStale"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessChallengeStale\nPASS reach-witnessChallengeStale\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessChallengeStale/": "",
+        "reach-witnessChallengeStale/case.qnt": "7501800b5c8faa755bb9d1a14b5c862cb074e7a64aa174b006dc385466425a9e",
+        "reach-witnessChallengeStale/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessChallengeStale/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessChallengeStale/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessChallengeStale/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessChallengeStale",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessChallengeStale/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "7501800b5c8faa755bb9d1a14b5c862cb074e7a64aa174b006dc385466425a9e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessOwnerActivation",
+      "names": [
+        "reach-witnessOwnerActivation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerActivation\nPASS reach-witnessOwnerActivation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessOwnerActivation/": "",
+        "reach-witnessOwnerActivation/case.qnt": "7f9a0a7455a39e7b544ae289e62edaf6d8ba5a4622e0c43c35d176fcf8cb7332",
+        "reach-witnessOwnerActivation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessOwnerActivation/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessOwnerActivation/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessOwnerActivation/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessOwnerActivation",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessOwnerActivation/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "7f9a0a7455a39e7b544ae289e62edaf6d8ba5a4622e0c43c35d176fcf8cb7332"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessConfirmMismatch",
+      "names": [
+        "reach-witnessConfirmMismatch"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmMismatch\nPASS reach-witnessConfirmMismatch\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessConfirmMismatch/": "",
+        "reach-witnessConfirmMismatch/case.qnt": "3bf96993b3c448f26626fd14384bec11a4526b01a8ea1a6175b17b84dcac1149",
+        "reach-witnessConfirmMismatch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessConfirmMismatch/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessConfirmMismatch/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessConfirmMismatch/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessConfirmMismatch",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessConfirmMismatch/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "3bf96993b3c448f26626fd14384bec11a4526b01a8ea1a6175b17b84dcac1149"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessConfirmRepeat",
+      "names": [
+        "reach-witnessConfirmRepeat"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmRepeat\nPASS reach-witnessConfirmRepeat\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessConfirmRepeat/": "",
+        "reach-witnessConfirmRepeat/case.qnt": "515a29ccaba21f39af1d68da4d54fb9be8d1e4a1c2e7d4ba12d541b834dd2b5d",
+        "reach-witnessConfirmRepeat/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessConfirmRepeat/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessConfirmRepeat/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessConfirmRepeat/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessConfirmRepeat",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessConfirmRepeat/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "515a29ccaba21f39af1d68da4d54fb9be8d1e4a1c2e7d4ba12d541b834dd2b5d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessConfirmStale",
+      "names": [
+        "reach-witnessConfirmStale"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessConfirmStale\nPASS reach-witnessConfirmStale\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessConfirmStale/": "",
+        "reach-witnessConfirmStale/case.qnt": "c6a60b323a7166608547686bcaf7369a84cfb63bd24a9772b333066ce6d93b76",
+        "reach-witnessConfirmStale/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessConfirmStale/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessConfirmStale/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessConfirmStale/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessConfirmStale",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessConfirmStale/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "c6a60b323a7166608547686bcaf7369a84cfb63bd24a9772b333066ce6d93b76"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessReadyRepeat",
+      "names": [
+        "reach-witnessReadyRepeat"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyRepeat\nPASS reach-witnessReadyRepeat\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessReadyRepeat/": "",
+        "reach-witnessReadyRepeat/case.qnt": "5ae141b53afb30ba79bb76bd806542ba11e28d08e4120dbe373785e09bb1152f",
+        "reach-witnessReadyRepeat/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReadyRepeat/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessReadyRepeat/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessReadyRepeat/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessReadyRepeat",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessReadyRepeat/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "5ae141b53afb30ba79bb76bd806542ba11e28d08e4120dbe373785e09bb1152f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessReadyStale",
+      "names": [
+        "reach-witnessReadyStale"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyStale\nPASS reach-witnessReadyStale\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessReadyStale/": "",
+        "reach-witnessReadyStale/case.qnt": "2ea4b7c6ea580983d692ca02985a3c2077d00b768544616d8a8f6b9ba0f976e1",
+        "reach-witnessReadyStale/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReadyStale/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessReadyStale/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessReadyStale/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessReadyStale",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessReadyStale/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "2ea4b7c6ea580983d692ca02985a3c2077d00b768544616d8a8f6b9ba0f976e1"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessClientActivation",
+      "names": [
+        "reach-witnessClientActivation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessClientActivation\nPASS reach-witnessClientActivation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessClientActivation/": "",
+        "reach-witnessClientActivation/case.qnt": "8596bb63cd8e23afbf0bca69dd5d198673a2ca9b9960a8f1dc298b45dcc7c4a0",
+        "reach-witnessClientActivation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessClientActivation/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessClientActivation/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessClientActivation/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessClientActivation",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessClientActivation/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "8596bb63cd8e23afbf0bca69dd5d198673a2ca9b9960a8f1dc298b45dcc7c4a0"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessReadyMismatch",
+      "names": [
+        "reach-witnessReadyMismatch"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReadyMismatch\nPASS reach-witnessReadyMismatch\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessReadyMismatch/": "",
+        "reach-witnessReadyMismatch/case.qnt": "248750dd9d1ffca4afed8dddbabf67bfa58c4448194c800a6818016df9873cb9",
+        "reach-witnessReadyMismatch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReadyMismatch/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessReadyMismatch/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessReadyMismatch/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessReadyMismatch",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessReadyMismatch/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "248750dd9d1ffca4afed8dddbabf67bfa58c4448194c800a6818016df9873cb9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessOwnerData",
+      "names": [
+        "reach-witnessOwnerData"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerData\nPASS reach-witnessOwnerData\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessOwnerData/": "",
+        "reach-witnessOwnerData/case.qnt": "16d670a2deedd9d016486ae554e0ef49371240d1d103a549f997098624f1b60a",
+        "reach-witnessOwnerData/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessOwnerData/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessOwnerData/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessOwnerData/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessOwnerData",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessOwnerData/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "16d670a2deedd9d016486ae554e0ef49371240d1d103a549f997098624f1b60a"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessClientData",
+      "names": [
+        "reach-witnessClientData"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessClientData\nPASS reach-witnessClientData\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessClientData/": "",
+        "reach-witnessClientData/case.qnt": "cba113cb095dca55c8053ff0aa857c0630187a073ce6fe76295107a32521f063",
+        "reach-witnessClientData/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessClientData/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessClientData/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessClientData/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessClientData",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessClientData/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "cba113cb095dca55c8053ff0aa857c0630187a073ce6fe76295107a32521f063"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessStaleData",
+      "names": [
+        "reach-witnessStaleData"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessStaleData\nPASS reach-witnessStaleData\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessStaleData/": "",
+        "reach-witnessStaleData/case.qnt": "28710559e59e69ac5ae9c8f773e3204d2c5a8c9c8f52aabd7f3f88ae79e8cc18",
+        "reach-witnessStaleData/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessStaleData/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessStaleData/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessStaleData/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessStaleData",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessStaleData/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "28710559e59e69ac5ae9c8f773e3204d2c5a8c9c8f52aabd7f3f88ae79e8cc18"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessOwnerStaleData",
+      "names": [
+        "reach-witnessOwnerStaleData"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessOwnerStaleData\nPASS reach-witnessOwnerStaleData\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessOwnerStaleData/": "",
+        "reach-witnessOwnerStaleData/case.qnt": "62f768324d263ef20d771208991c04cca1123a88cfc761f9bb5b5b359223a52e",
+        "reach-witnessOwnerStaleData/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessOwnerStaleData/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessOwnerStaleData/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessOwnerStaleData/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessOwnerStaleData",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessOwnerStaleData/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "62f768324d263ef20d771208991c04cca1123a88cfc761f9bb5b5b359223a52e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessReplacement",
+      "names": [
+        "reach-witnessReplacement"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReplacement\nPASS reach-witnessReplacement\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessReplacement/": "",
+        "reach-witnessReplacement/case.qnt": "a2f514c2a48c600585d3d585635f7b597161ee61837e0a99442f27ac82c1eff3",
+        "reach-witnessReplacement/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReplacement/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessReplacement/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessReplacement/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessReplacement",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessReplacement/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "a2f514c2a48c600585d3d585635f7b597161ee61837e0a99442f27ac82c1eff3"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessDisplacement",
+      "names": [
+        "reach-witnessDisplacement"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDisplacement\nPASS reach-witnessDisplacement\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessDisplacement/": "",
+        "reach-witnessDisplacement/case.qnt": "a6f873be2a6ad261849a904ac5a7b3815c23959af7c5c61d9cec7b7d86a08110",
+        "reach-witnessDisplacement/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessDisplacement/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessDisplacement/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessDisplacement/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessDisplacement",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessDisplacement/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "a6f873be2a6ad261849a904ac5a7b3815c23959af7c5c61d9cec7b7d86a08110"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessPendingDisplaced",
+      "names": [
+        "reach-witnessPendingDisplaced"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessPendingDisplaced\nPASS reach-witnessPendingDisplaced\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessPendingDisplaced/": "",
+        "reach-witnessPendingDisplaced/case.qnt": "70a66c2d2cf9c038cf273cef5e5a8965086cea73af61154edfb80eeffd2bd184",
+        "reach-witnessPendingDisplaced/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessPendingDisplaced/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessPendingDisplaced/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessPendingDisplaced/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessPendingDisplaced",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessPendingDisplaced/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "70a66c2d2cf9c038cf273cef5e5a8965086cea73af61154edfb80eeffd2bd184"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessRestart",
+      "names": [
+        "reach-witnessRestart"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessRestart\nPASS reach-witnessRestart\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessRestart/": "",
+        "reach-witnessRestart/case.qnt": "1a0867ffcd3bc36b4222011de1e196907649b0d6a8d1f7a3d92c70a3d0da91ae",
+        "reach-witnessRestart/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessRestart/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessRestart/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessRestart/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessRestart",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessRestart/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "1a0867ffcd3bc36b4222011de1e196907649b0d6a8d1f7a3d92c70a3d0da91ae"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessDisplacedRestart",
+      "names": [
+        "reach-witnessDisplacedRestart"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDisplacedRestart\nPASS reach-witnessDisplacedRestart\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessDisplacedRestart/": "",
+        "reach-witnessDisplacedRestart/case.qnt": "7b760540a6098bfce356d8558d99d0a74cfcf0b9ace4efca7fa7c3ba958a8380",
+        "reach-witnessDisplacedRestart/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessDisplacedRestart/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessDisplacedRestart/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessDisplacedRestart/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessDisplacedRestart",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessDisplacedRestart/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "7b760540a6098bfce356d8558d99d0a74cfcf0b9ace4efca7fa7c3ba958a8380"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessLose",
+      "names": [
+        "reach-witnessLose"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessLose\nPASS reach-witnessLose\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessLose/": "",
+        "reach-witnessLose/case.qnt": "e63eb99ce2b26f763d24a9344d237ecbb864358b8774619bfb95d856b9ff83c4",
+        "reach-witnessLose/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessLose/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessLose/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessLose/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessLose",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessLose/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "e63eb99ce2b26f763d24a9344d237ecbb864358b8774619bfb95d856b9ff83c4"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessDuplicate",
+      "names": [
+        "reach-witnessDuplicate"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessDuplicate\nPASS reach-witnessDuplicate\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessDuplicate/": "",
+        "reach-witnessDuplicate/case.qnt": "469a9473e37896074e97176bcee5d532238d4f0a20d353ab504a2f88cc15c59d",
+        "reach-witnessDuplicate/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessDuplicate/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessDuplicate/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessDuplicate/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessDuplicate",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessDuplicate/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "469a9473e37896074e97176bcee5d532238d4f0a20d353ab504a2f88cc15c59d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessReboot",
+      "names": [
+        "reach-witnessReboot"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReboot\nPASS reach-witnessReboot\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessReboot/": "",
+        "reach-witnessReboot/case.qnt": "368414db83bf9bdd2d9915fca9f326c3509f207f6b8ef45ee17e29e97f7701bf",
+        "reach-witnessReboot/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReboot/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessReboot/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessReboot/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessReboot",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessReboot/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "368414db83bf9bdd2d9915fca9f326c3509f207f6b8ef45ee17e29e97f7701bf"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessRekey",
+      "names": [
+        "reach-witnessRekey"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessRekey\nPASS reach-witnessRekey\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessRekey/": "",
+        "reach-witnessRekey/case.qnt": "eb726829567d06d62cabe34a82825cd2ca19f0ea33fafd5012b05ccefc566499",
+        "reach-witnessRekey/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessRekey/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessRekey/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessRekey/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessRekey",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessRekey/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "eb726829567d06d62cabe34a82825cd2ca19f0ea33fafd5012b05ccefc566499"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessReopen",
+      "names": [
+        "reach-witnessReopen"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReopen\nPASS reach-witnessReopen\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessReopen/": "",
+        "reach-witnessReopen/case.qnt": "ae4e3918d3033d3614900c015e628ecba7247f84a34400601c7312e665b89a51",
+        "reach-witnessReopen/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReopen/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessReopen/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessReopen/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessReopen",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessReopen/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "ae4e3918d3033d3614900c015e628ecba7247f84a34400601c7312e665b89a51"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessReopenWindow",
+      "names": [
+        "reach-witnessReopenWindow"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessReopenWindow\nPASS reach-witnessReopenWindow\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessReopenWindow/": "",
+        "reach-witnessReopenWindow/case.qnt": "ca79c63dfa1e402371f89b0110a600750a61e5fa9c04da7fb2860ad8ccb5ec5d",
+        "reach-witnessReopenWindow/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessReopenWindow/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessReopenWindow/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessReopenWindow/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessReopenWindow",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessReopenWindow/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "ca79c63dfa1e402371f89b0110a600750a61e5fa9c04da7fb2860ad8ccb5ec5d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-reach-witnessAllActive",
+      "names": [
+        "reach-witnessAllActive"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  reach-witnessAllActive\nPASS reach-witnessAllActive\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "reach-witnessAllActive/": "",
+        "reach-witnessAllActive/case.qnt": "596dfde63d5f58fd57c5eced6e11b3541b465f140df7309da5b595692fbb813d",
+        "reach-witnessAllActive/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/reach-witnessAllActive/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "reach-witnessAllActive/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "reach-witnessAllActive/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "reach-witnessAllActive",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/reach-witnessAllActive/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "596dfde63d5f58fd57c5eced6e11b3541b465f140df7309da5b595692fbb813d"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-safety",
+      "names": [
+        "safety"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  safety\nPASS safety\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "safety/": "",
+        "safety/case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b",
+        "safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n",
+        "safety/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "safety",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/safety/tlc.json",
+              "--invariant",
+              "safety"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "3",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-progress",
+      "names": [
+        "progress"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  progress\nPASS progress\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "progress/": "",
+        "progress/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/progress/tlc.json\narg=--temporal\narg=progress\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n",
+        "progress/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "progress/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "progress",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/progress/tlc.json",
+              "--temporal",
+              "progress"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 2,
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-broken-progress",
+      "names": [
+        "broken-progress"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  broken-progress\nPASS broken-progress\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "broken-progress/": "",
+        "broken-progress/case.qnt": "dec409514d60bdaedc9536479747cf20c53b3683d60bc06bd15405a1a68251b9",
+        "broken-progress/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/broken-progress/tlc.json\narg=--temporal\narg=progress\n[violation] Found an issue\nError: Temporal property q_temporalProps was violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ session_last = [peer |-> \"c1\", pendingDisplaced |-> TRUE]\n\nState 2: <action>\n/\\ session_last = [peer |-> \"c1\", act |-> \"retry\", verdict |-> \"confirm\"]\n\nState 3: <action>\n/\\ session_last = [peer |-> \"c1\", act |-> \"deliverToOwner\", kind |-> \"confirm\", verdict |-> \"mismatch\", pendingForeign |-> TRUE]\n\nBack to state 2\n",
+        "broken-progress/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "broken-progress/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "broken-progress",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/broken-progress/tlc.json",
+              "--temporal",
+              "progress"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "-1"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 3,
+            "lasso": [
+              2,
+              3
+            ],
+            "inputs": {
+              "session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+              "case.qnt": "dec409514d60bdaedc9536479747cf20c53b3683d60bc06bd15405a1a68251b9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-mutant-reuse-epoch",
+      "names": [
+        "mutant-reuse-epoch"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  mutant-reuse-epoch\nPASS mutant-reuse-epoch\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "mutant-reuse-epoch/": "",
+        "mutant-reuse-epoch/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "mutant-reuse-epoch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-reuse-epoch/tlc.json\narg=--invariant\narg=distinctEpochs\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "mutant-reuse-epoch/session.qnt": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e",
+        "mutant-reuse-epoch/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "mutant-reuse-epoch",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/mutant-reuse-epoch/tlc.json",
+              "--invariant",
+              "distinctEpochs"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "15540761612fadb5f2387edcec7260f5cd281c1bb596b9235973c0dc4c6ebb5e",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-mutant-data-ignores-epoch",
+      "names": [
+        "mutant-data-ignores-epoch"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  mutant-data-ignores-epoch\nPASS mutant-data-ignores-epoch\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "mutant-data-ignores-epoch/": "",
+        "mutant-data-ignores-epoch/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "mutant-data-ignores-epoch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-data-ignores-epoch/tlc.json\narg=--invariant\narg=dataNamesActive\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "mutant-data-ignores-epoch/session.qnt": "cdeab5d17af05b0090b3ae1fc6da66871c6e10617844945787490ed43d7bba1d",
+        "mutant-data-ignores-epoch/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "mutant-data-ignores-epoch",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/mutant-data-ignores-epoch/tlc.json",
+              "--invariant",
+              "dataNamesActive"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "cdeab5d17af05b0090b3ae1fc6da66871c6e10617844945787490ed43d7bba1d",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-mutant-hello-drops-active",
+      "names": [
+        "mutant-hello-drops-active"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  mutant-hello-drops-active\nPASS mutant-hello-drops-active\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "mutant-hello-drops-active/": "",
+        "mutant-hello-drops-active/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "mutant-hello-drops-active/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-hello-drops-active/tlc.json\narg=--invariant\narg=agreement\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "mutant-hello-drops-active/session.qnt": "4f1d361dae4add11adba5c4625f138415177ccfc48686bfd3f10beb2a785a316",
+        "mutant-hello-drops-active/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "mutant-hello-drops-active",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/mutant-hello-drops-active/tlc.json",
+              "--invariant",
+              "agreement"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "4f1d361dae4add11adba5c4625f138415177ccfc48686bfd3f10beb2a785a316",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-mutant-reopen-untracked",
+      "names": [
+        "mutant-reopen-untracked"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  mutant-reopen-untracked\nPASS mutant-reopen-untracked\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "mutant-reopen-untracked/": "",
+        "mutant-reopen-untracked/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "mutant-reopen-untracked/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-reopen-untracked/tlc.json\narg=--invariant\narg=agreement\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "mutant-reopen-untracked/session.qnt": "01301c60c1c18907de7aee41977649d0023ddfa38577f196d860d3594a9af58b",
+        "mutant-reopen-untracked/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "mutant-reopen-untracked",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/mutant-reopen-untracked/tlc.json",
+              "--invariant",
+              "agreement"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "01301c60c1c18907de7aee41977649d0023ddfa38577f196d860d3594a9af58b",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-mutant-mismatch-drops-pending",
+      "names": [
+        "mutant-mismatch-drops-pending"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  mutant-mismatch-drops-pending\nPASS mutant-mismatch-drops-pending\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "mutant-mismatch-drops-pending/": "",
+        "mutant-mismatch-drops-pending/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "mutant-mismatch-drops-pending/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-mismatch-drops-pending/tlc.json\narg=--invariant\narg=staleChangesNothing\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "mutant-mismatch-drops-pending/session.qnt": "8ebf17562a02034efefed587f9c30620be0436475f909cbcfeb9e07b2bb93ab0",
+        "mutant-mismatch-drops-pending/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "mutant-mismatch-drops-pending",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/mutant-mismatch-drops-pending/tlc.json",
+              "--invariant",
+              "staleChangesNothing"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "8ebf17562a02034efefed587f9c30620be0436475f909cbcfeb9e07b2bb93ab0",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-mutant-confirm-shifts-epoch",
+      "names": [
+        "mutant-confirm-shifts-epoch"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  mutant-confirm-shifts-epoch\nPASS mutant-confirm-shifts-epoch\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "mutant-confirm-shifts-epoch/": "",
+        "mutant-confirm-shifts-epoch/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "mutant-confirm-shifts-epoch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-confirm-shifts-epoch/tlc.json\narg=--invariant\narg=activationBinds\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "mutant-confirm-shifts-epoch/session.qnt": "1b89f9432cc20b5f5e48c2a37b5b5bf7257d71c7423671dac8d0a1e82884e602",
+        "mutant-confirm-shifts-epoch/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "mutant-confirm-shifts-epoch",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/mutant-confirm-shifts-epoch/tlc.json",
+              "--invariant",
+              "activationBinds"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "1b89f9432cc20b5f5e48c2a37b5b5bf7257d71c7423671dac8d0a1e82884e602",
+              "case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-mutant-ready-skips-pending",
+      "names": [
+        "mutant-ready-skips-pending"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  mutant-ready-skips-pending\nPASS mutant-ready-skips-pending\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "mutant-ready-skips-pending/": "",
+        "mutant-ready-skips-pending/case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b",
+        "mutant-ready-skips-pending/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-ready-skips-pending/tlc.json\narg=--invariant\narg=activationBinds\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "mutant-ready-skips-pending/session.qnt": "627e9090e9d4da0f6c4d93b9b5419870bddee0adcb08c31a752b84f461043dc5",
+        "mutant-ready-skips-pending/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "mutant-ready-skips-pending",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/mutant-ready-skips-pending/tlc.json",
+              "--invariant",
+              "activationBinds"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "3",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "session.qnt": "627e9090e9d4da0f6c4d93b9b5419870bddee0adcb08c31a752b84f461043dc5",
+              "case.qnt": "a3f2e821a7c1cbd25a52d4fbffe0908eaf8bed0ecf45c367cf34c31f547f4d2b"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-mutant-step-drops-reboot",
+      "names": [
+        "mutant-step-drops-reboot"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  mutant-step-drops-reboot\nPASS mutant-step-drops-reboot\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "mutant-step-drops-reboot/": "",
+        "mutant-step-drops-reboot/case.qnt": "368414db83bf9bdd2d9915fca9f326c3509f207f6b8ef45ee17e29e97f7701bf",
+        "mutant-step-drops-reboot/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=q1case\narg=--backend\narg=tlc\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--tlc-config\narg={dir}/out/mutant-step-drops-reboot/tlc.json\narg=--invariant\narg=unreached\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n",
+        "mutant-step-drops-reboot/session.qnt": "a61449271e7865616228979668f42ecee7320bff448670d7aa54737832e7bd2c",
+        "mutant-step-drops-reboot/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "mutant-step-drops-reboot",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "q1case",
+              "--backend",
+              "tlc",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--tlc-config",
+              "{dir}/out/mutant-step-drops-reboot/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "CLIENTS": "Set(\"c1\", \"c2\")",
+              "BOOTS": "2",
+              "REKEYS": "1",
+              "FAULTS": "2",
+              "CAP_TO_OWNER": "2",
+              "CAP_TO_CLIENT": "1",
+              "COPIES": "2",
+              "REPEATS": "2"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 2,
+            "inputs": {
+              "session.qnt": "a61449271e7865616228979668f42ecee7320bff448670d7aa54737832e7bd2c",
+              "case.qnt": "368414db83bf9bdd2d9915fca9f326c3509f207f6b8ef45ee17e29e97f7701bf"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "typecheck-error",
+      "names": [
+        "typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  typecheck\n",
+      "stderr": "quint-check: typecheck: the model does not typecheck\n",
+      "files": {
+        "typecheck/": "",
+        "typecheck/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "typecheck/quint.log": "arg=typecheck\narg=session.qnt\nerror in model\n",
+        "typecheck/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "typecheck",
+          "reason": "typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "override": [
+        0,
+        "error in model\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "child-nonzero",
+      "names": [
+        "typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  typecheck\n",
+      "stderr": "quint-check: typecheck: the model does not typecheck\n",
+      "files": {
+        "typecheck/": "",
+        "typecheck/case.qnt": "4bdf7045b53b6f82dfdbdd01952f0f60fa08ddffb04acad675544a18a07bfa3f",
+        "typecheck/quint.log": "arg=typecheck\narg=session.qnt\n",
+        "typecheck/session.qnt": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e",
+        "typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "typecheck",
+          "reason": "typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "override": [
+        7,
+        ""
+      ],
+      "python_exception": "RuntimeError"
+    }
+  ]
+}

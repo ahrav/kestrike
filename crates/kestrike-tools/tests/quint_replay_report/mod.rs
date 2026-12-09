@@ -1,0 +1,533 @@
+#![cfg(target_os = "linux")]
+//! Each `<family>_run_recorded.json` holds starts of `quint/check.py` on the cases of one of the
+//! families report, saturation, watermark and window, recorded at the commit [`RECORDED`]: one
+//! start for each case, one that names every case, and one for each probe that
+//! [`probes::Declared::probes`] selects for the family. A probe's report or signal makes its case
+//! fail. A test case starts `bash scripts/tool.sh quint-check` on the same words in a Git tree of
+//! its own, whose launcher execs the test binary, and compares the exit code, standard output,
+//! standard error and every entry under the output directory with the row.
+//!
+//! The tree uses the model recorded in the head, so the rows remain valid when the checkout's model
+//! changes. [`checked`] refuses a document whose head names another commit, other blobs than the
+//! family's declared recording or other stand-ins than this module's, whose model text is not the
+//! recorded blob, or whose rows are not the family's cases, the start of every case and the
+//! family's probes, in that order, each with the reports and the selector [`probes`] gives it.
+
+mod controls;
+mod probes;
+mod state;
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path};
+use std::time::Duration;
+
+use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::red_green::tree::blob_id;
+
+use state::State;
+
+const TOOL: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+const LIMIT: Duration = Duration::from_secs(120);
+/// `RUNNER` identifies the `quint/check.py` blob used to record every row.
+const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
+/// `RECORDED` is the commit whose `quint/check.py`, family modules and models the recorder ran.
+const RECORDED: &str = "57a616d90502a5e3190b1b9ce86f0e464dc7a792";
+const PYTHON: &str = "3.9.25";
+
+/// The `quint` stand-in logs its working directory, `PATH`, `TMPDIR`, `LC_ALL`, `PROBE`, `REPORT`,
+/// executable path and arguments, and writes `$report` to standard error on normal completion. It
+/// exits with the status in `$report.exit` if that file exists, or 0 otherwise. `PROBE` can make
+/// the stand-in signal itself (`term`, `kill`) or the runner (`signal-<name>`).
+const QUINT: &str = r#"#!/bin/sh
+[ "$1" != --version ] || exec echo 0.33.0
+printf '%s\n' "cwd=$PWD" "path=$PATH" "tmp=${TMPDIR-unset}" "locale=$LC_ALL" "probe=$PROBE" "report=$REPORT" "exec=$0"
+printf 'arg=%s\n' "$@"
+report=$REPORT/${PWD##*/}
+if [ "$1" = verify ]; then mkdir _apalache-out; fi
+case "$PROBE" in
+  term) kill -s TERM "$$" ;;
+  kill) kill -s KILL "$$" ;;
+  signal-*)
+    echo signal-ready
+    kill -s "${PROBE#signal-}" "$SIGNAL_PID"
+    exec sleep 30 ;;
+esac
+cat "$report" >&2
+[ ! -e "$report.exit" ] || exit "$(cat "$report.exit")"
+"#;
+const JAVA: &str = "#!/bin/sh\necho stub\n";
+/// The tree's `scripts/tool.sh`: it execs the test binary with the tree as its top, and
+/// `SIGNAL_PID` names that process to the stand-in of `quint`.
+const LAUNCHER: &str = "#!/bin/sh\nSIGNAL_PID=$$ exec \"$TOOL_UNDER_TEST\" \"${0%/*}/..\" \"$@\"\n";
+
+/// Each family pairs its recorded runs with the case declarations from `src/quint_check/` that
+/// constrain their order.
+struct Family {
+    name: &'static str,
+    runs: &'static str,
+    declared: &'static str,
+    rows: usize,
+}
+
+const FAMILIES: [Family; 4] = [
+    Family {
+        name: "report",
+        runs: include_str!("report_run_recorded.json"),
+        declared: include_str!("../../src/quint_check/report_recorded.json"),
+        rows: 89,
+    },
+    Family {
+        name: "saturation",
+        runs: include_str!("saturation_run_recorded.json"),
+        declared: include_str!("../../src/quint_check/saturation_recorded.json"),
+        rows: 54,
+    },
+    Family {
+        name: "watermark",
+        runs: include_str!("watermark_run_recorded.json"),
+        declared: include_str!("../../src/quint_check/watermark_recorded.json"),
+        rows: 94,
+    },
+    Family {
+        name: "window",
+        runs: include_str!("window_run_recorded.json"),
+        declared: include_str!("../../src/quint_check/window_recorded.json"),
+        rows: 96,
+    },
+];
+
+fn object(value: &Value) -> Result<&Object, String> {
+    match value {
+        Value::Object(members) => Ok(members),
+        other => Err(format!("{other:?} is no object")),
+    }
+}
+
+fn member<'a>(of: &'a Object, key: &str) -> Result<&'a Value, String> {
+    of.get(key).ok_or_else(|| format!("no member {key}"))
+}
+
+fn string(value: &Value) -> Result<&str, String> {
+    match value {
+        Value::String(text) => text.to_str().ok_or_else(|| format!("{text} is no UTF-8")),
+        other => Err(format!("{other:?} is no text")),
+    }
+}
+
+fn text<'a>(of: &'a Object, key: &str) -> Result<&'a str, String> {
+    string(member(of, key)?).map_err(|error| format!("{key}: {error}"))
+}
+
+fn array<'a>(of: &'a Object, key: &str) -> Result<&'a [Value], String> {
+    match member(of, key)? {
+        Value::Array(items) => Ok(items),
+        other => Err(format!("{key}: {other:?} is no array")),
+    }
+}
+
+fn status(value: &Value) -> Result<i32, String> {
+    match value {
+        Value::Integer(code) => code
+            .to_string()
+            .parse()
+            .map_err(|_| format!("{code} is no exit status")),
+        other => Err(format!("{other:?} is no exit status")),
+    }
+}
+
+/// `file_name` passes a case's name that is one component of a path, since a start writes the
+/// case's report under that name.
+fn file_name(name: &str) -> Result<&str, String> {
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) if !name.contains('/') => Ok(name),
+        _ => Err(format!("{name:?} is no file name")),
+    }
+}
+
+/// What a row records of one entry under the output directory.
+#[derive(Debug, PartialEq)]
+enum Entry<'a> {
+    Directory,
+    /// The SHA-256 of a model's or an instance's bytes, or of a file's marked text.
+    Digest(&'a str),
+    Text(&'a str),
+}
+
+/// The count of a row's members, each a field of [`Row`].
+const MEMBERS: usize = 10;
+
+struct Row<'a> {
+    label: &'a str,
+    rule: Option<&'a str>,
+    cases: Vec<&'a str>,
+    probe: &'a str,
+    /// Each case's report and the exit status its command ends with, `None` being 0.
+    reports: Vec<(&'a str, &'a str, Option<i32>)>,
+    exit: i32,
+    stdout: &'a str,
+    stderr: &'a str,
+    /// The class and the sentence of the script's refusal.
+    refusal: Option<(&'a str, &'a str)>,
+    files: BTreeMap<&'a str, Entry<'a>>,
+}
+
+impl<'a> Row<'a> {
+    fn read(value: &'a Value) -> Result<Self, String> {
+        let row = object(value)?;
+        let label = text(row, "label")?;
+        Self::members(row, label).map_err(|error| format!("{label}: {error}"))
+    }
+
+    fn members(row: &'a Object, label: &'a str) -> Result<Self, String> {
+        if row.len() != MEMBERS {
+            return Err(format!("the row holds other members than its {MEMBERS}"));
+        }
+        let rule = match member(row, "rule")? {
+            Value::Null => None,
+            rule => Some(string(rule)?),
+        };
+        let cases = array(row, "cases")?
+            .iter()
+            .map(|case| string(case).and_then(file_name))
+            .collect::<Result<_, _>>()?;
+        let mut reports = Vec::new();
+        for (name, pair) in object(member(row, "reports")?)?.iter() {
+            let name = file_name(name.to_str().ok_or("a report's name is no UTF-8")?)?;
+            let Value::Array(pair) = pair else {
+                return Err(format!("the report of {name} is no pair"));
+            };
+            let [report, exit] = pair.as_slice() else {
+                return Err(format!("the report of {name} is no pair"));
+            };
+            let exit = match exit {
+                Value::Null => None,
+                exit => Some(status(exit)?),
+            };
+            reports.push((name, string(report)?, exit));
+        }
+        let refusal = match member(row, "refusal")? {
+            Value::Null => None,
+            Value::Array(pair) => match pair.as_slice() {
+                [class, sentence] => Some((string(class)?, string(sentence)?)),
+                _ => return Err("the refusal is no pair".into()),
+            },
+            other => return Err(format!("{other:?} is no refusal")),
+        };
+        let mut files = BTreeMap::new();
+        for (name, entry) in object(member(row, "files")?)?.iter() {
+            let name = name.to_str().ok_or("a file's name is no UTF-8")?;
+            let entry = match entry {
+                Value::Null if name.ends_with('/') => Entry::Directory,
+                Value::String(_) => Entry::Text(string(entry)?),
+                Value::Object(digest) if digest.len() == 1 => {
+                    Entry::Digest(text(digest, "sha256")?)
+                }
+                other => return Err(format!("{name} records {other:?}")),
+            };
+            files.insert(name, entry);
+        }
+        Ok(Row {
+            label,
+            rule,
+            cases,
+            probe: text(row, "probe")?,
+            reports,
+            exit: status(member(row, "exit")?)?,
+            stdout: text(row, "stdout")?,
+            stderr: text(row, "stderr")?,
+            refusal,
+            files,
+        })
+    }
+
+    /// `recorded` holds the row's entries to what a start of its cases writes: the record, each
+    /// case's directory with its model copy, its instance, its `tlc.json` and its log, and behind
+    /// a stopped runner the directory `_apalache-out` that the stopped command left. A row of one
+    /// case holds the log and `tlc.json` as text, and a row of several cases as digests.
+    ///
+    /// # Errors
+    ///
+    /// `recorded` names the first entry that is missing or of another kind, or that such a start
+    /// does not write.
+    fn recorded(&self, family: &str, stopped: bool) -> Result<(), String> {
+        let label = self.label;
+        type Kind = fn(&Entry<'_>) -> bool;
+        let text: Kind = |entry| matches!(entry, Entry::Text(_));
+        let digest: Kind = |entry| matches!(entry, Entry::Digest(_));
+        let directory: Kind = |entry| matches!(entry, Entry::Directory);
+        let written = if self.cases.len() > 1 { digest } else { text };
+        let mut wanted: Vec<(String, Kind)> = vec![("results.json".into(), text)];
+        for case in &self.cases {
+            wanted.push((format!("{case}/"), directory));
+            wanted.push((format!("{case}/case.qnt"), digest));
+            wanted.push((format!("{case}/{family}.qnt"), digest));
+            wanted.push((format!("{case}/quint.log"), written));
+            wanted.push((format!("{case}/tlc.json"), written));
+            if stopped {
+                wanted.push((format!("{case}/_apalache-out/"), directory));
+            }
+        }
+        for (file, kind) in &wanted {
+            match self.files.get(file.as_str()) {
+                None => return Err(format!("{label}: the row records no {file}")),
+                Some(entry) if !kind(entry) => {
+                    return Err(format!("{label}: the row records {file} as another kind"));
+                }
+                Some(_) => (),
+            }
+        }
+        let named = |file: &&str| wanted.iter().any(|(name, _)| name == *file);
+        match self.files.keys().find(|file| !named(file)) {
+            Some(file) => Err(format!(
+                "{label}: the row records {file}, which its start does not write"
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A document that [`checked`] passed: the model of its head, and its rows.
+struct Corpus<'a> {
+    family: &'static str,
+    model: &'a str,
+    rows: Vec<Row<'a>>,
+}
+
+/// `provenance` holds the head to the recorded commit, the script's blob, the interpreter, the two
+/// blobs the family's declared recording names, a model text of the recorded blob, and this
+/// module's stand-ins.
+fn provenance(family: &Family, head: &Object, declared: &Value) -> Result<(), String> {
+    let commit = text(head, "commit")?;
+    if commit != RECORDED {
+        return Err(format!(
+            "the rows were recorded at {commit}, where {RECORDED} stands"
+        ));
+    }
+    let named = object(member(object(declared)?, "recorded")?)?;
+    for (document, head) in [
+        ("the run recording", head),
+        ("the declared recording", named),
+    ] {
+        let blob = text(head, "blob")?;
+        if blob != RUNNER {
+            return Err(format!(
+                "{document} names the runner's blob {blob}, where {RUNNER} stands"
+            ));
+        }
+    }
+    if text(head, "python")? != PYTHON {
+        return Err(format!(
+            "the rows were recorded under another Python than {PYTHON}"
+        ));
+    }
+    for key in ["command", "recorder"] {
+        if text(head, key)?.trim().is_empty() {
+            return Err(format!("recorded.{key} is empty"));
+        }
+    }
+    for (key, body) in [("quint", QUINT), ("java", JAVA), ("launcher", LAUNCHER)] {
+        if text(head, key)? != body {
+            return Err(format!("recorded.{key} is not the replay's stand-in"));
+        }
+    }
+    let blobs = object(member(head, "blobs")?)?;
+    let wanted = object(member(named, "blobs")?)?;
+    let model = format!("quint/{}.qnt", family.name);
+    for path in [format!("quint/{}_check.py", family.name), model.clone()] {
+        let (found, wanted) = (text(blobs, &path)?, text(wanted, &path)?);
+        if found != wanted {
+            return Err(format!(
+                "{path} is recorded as blob {found}, declared as {wanted}"
+            ));
+        }
+    }
+    if blobs.len() != 2 {
+        return Err("recorded.blobs names other files than the model and the family module".into());
+    }
+    let held = blob_id::<sha1::Sha1>(text(head, "model")?.as_bytes());
+    if held != text(blobs, &model)? {
+        return Err(format!(
+            "recorded.model is blob {held}, where the head names another"
+        ));
+    }
+    Ok(())
+}
+
+/// `checked` reads `document` as the family's corpus.
+///
+/// # Errors
+///
+/// `checked` returns a sentence for a head [`provenance`] refuses, for a document with no row, and
+/// for the first row that is missing, stands out of place, lacks a member or an output, or records
+/// another start or another end than its place gives: for each declared case and for the start of
+/// every case the reports of [`probes::Declared::passing`] and a passing end, and for each probe
+/// of the family its report, status and selector, its rule and the refusal of its sentence.
+fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, String> {
+    let name = family.name;
+    let document = object(document)?;
+    let head = object(member(document, "recorded")?)?;
+    let (cases, declared) = probes::declared(name, family.declared)?;
+    provenance(family, head, &cases)?;
+    let entries = array(document, "rows")?;
+    if entries.is_empty() {
+        return Err(format!("{name}: the document holds no row"));
+    }
+    let rows = entries
+        .iter()
+        .map(Row::read)
+        .collect::<Result<Vec<_>, _>>()?;
+    let every = format!("{name}/every-case");
+    let probes = declared.probes();
+    let passing = declared.passing();
+    let starts = declared.names().map(str::to_owned).chain([every.clone()]);
+    let labels: Vec<String> = starts
+        .chain(probes.iter().map(|probe| probe.label.clone()))
+        .collect();
+    for (at, label) in labels.iter().enumerate() {
+        match rows.get(at) {
+            None => return Err(format!("{name}: the row {label} is missing")),
+            Some(row) if row.label != label => {
+                let found = row.label;
+                return Err(format!("{name}: row {at} is {found}, where {label} stands"));
+            }
+            Some(_) => (),
+        }
+    }
+    if let Some(row) = rows.get(labels.len()) {
+        return Err(format!(
+            "{name}: the row {} stands behind the last",
+            row.label
+        ));
+    }
+    let (starts, refusing) = rows.split_at(passing.len() + 1);
+    for row in starts {
+        let label = row.label;
+        let together = label == every;
+        let reversed: Vec<&str> = declared.names().rev().collect();
+        let named = if together {
+            row.cases == reversed
+        } else {
+            row.cases == [label]
+        };
+        let reports: Vec<_> = passing
+            .iter()
+            .filter(|(case, ..)| together || *case == label)
+            .map(|(case, report, status)| (*case, report.as_str(), *status))
+            .collect();
+        if !named || !row.probe.is_empty() || row.reports != reports {
+            return Err(format!(
+                "{label}: the row starts other cases, other reports or a probe"
+            ));
+        }
+        if row.rule.is_some() || row.refusal.is_some() || row.exit != 0 || !row.stderr.is_empty() {
+            return Err(format!("{label}: the row records no passing start"));
+        }
+        row.recorded(name, false)?;
+    }
+    for (row, probe) in refusing.iter().zip(&probes) {
+        let label = row.label;
+        let (case, rule, sentence) = (probe.case, probe.rule, probe.sentence.as_str());
+        if row.cases != [case] {
+            return Err(format!("{label}: the row starts other cases than {case}"));
+        }
+        if row.rule != Some(rule) {
+            return Err(format!("{label}: the row names another rule than {rule}"));
+        }
+        if row.probe != probe.selector
+            || row.reports != [(case, probe.report.as_str(), probe.status)]
+        {
+            return Err(format!(
+                "{label}: the row's report, status or selector is not its probe's"
+            ));
+        }
+        let (class, exit) = match rule {
+            "incomplete end" => ("Incomplete", 124),
+            "stopped runner" => ("SystemExit", 143),
+            _ => ("RuntimeError", 1),
+        };
+        if row.refusal != Some((class, sentence)) || row.exit != exit {
+            return Err(format!(
+                "{label}: the row records another end than exit {exit} with {class}: {sentence}"
+            ));
+        }
+        let traced = row
+            .stderr
+            .starts_with("Traceback (most recent call last):\n")
+            && row.stderr.ends_with(&format!("\n{class}: {sentence}\n"));
+        if if exit == 1 {
+            !traced
+        } else {
+            !row.stderr.is_empty()
+        } {
+            return Err(format!(
+                "{label}: the row's standard error is not its refusal's"
+            ));
+        }
+        row.recorded(name, rule == "stopped runner")?;
+    }
+    Ok(Corpus {
+        family: name,
+        model: text(head, "model")?,
+        rows,
+    })
+}
+
+/// `replay` starts each row of `corpus`, or the one row labelled `only`, and returns the count of
+/// rows it started and compared.
+///
+/// # Errors
+///
+/// `replay` returns the first row's label with what differs, and refuses a replay that starts no
+/// row.
+fn replay(corpus: &Corpus<'_>, state: &State, only: Option<&str>) -> Result<usize, String> {
+    let mut executed = 0;
+    for row in &corpus.rows {
+        if only.is_some_and(|label| label != row.label) {
+            continue;
+        }
+        let compared = state.start(row).and_then(|run| state.compared(row, &run));
+        compared.map_err(|error| format!("{}: {error}", row.label))?;
+        executed += 1;
+    }
+    if executed == 0 {
+        return Err("the replay executed no row".into());
+    }
+    Ok(executed)
+}
+
+fn parsed(family: &Family) -> Value {
+    json::parse_unique(family.runs).expect("the document is JSON with no repeated member")
+}
+
+fn whole(family: &Family) {
+    let document = parsed(family);
+    let corpus = checked(family, &document).expect("the document is the family's corpus");
+    let state = State::new(&corpus);
+    assert_eq!(
+        replay(&corpus, &state, None),
+        Ok(family.rows),
+        "{}",
+        family.name
+    );
+}
+
+#[test]
+fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_report_row() {
+    whole(&FAMILIES[0]);
+}
+
+#[test]
+fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_saturation_row() {
+    whole(&FAMILIES[1]);
+}
+
+#[test]
+fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_watermark_row() {
+    whole(&FAMILIES[2]);
+}
+
+#[test]
+fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_window_row() {
+    whole(&FAMILIES[3]);
+}

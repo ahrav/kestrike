@@ -682,7 +682,7 @@ fn each_admission_input_runs_its_checks() {
     let fx = Fixture::new();
     let respelled = format!("{}\n", verus_inventory(b"v\n"));
     let cases: [(&str, &str, bool); 4] = [
-        ("quint/check.py", "x = 1\n", false),
+        ("quint/session.qnt", "module session {}\n", false),
         (
             "verification/atomics/census.json",
             r#"{"surfaces": []}"#,

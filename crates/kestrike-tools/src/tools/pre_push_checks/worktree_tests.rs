@@ -618,6 +618,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             matches!(
                 row.check,
                 Check::SelectTests
+                    | Check::Admit
                     | Check::HostStop
                     | Check::Gameday
                     | Check::Suite
@@ -631,6 +632,12 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             row.check
         );
     }
+    let line = unrunnable(Check::Admit, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the admission starts the Quint judge's tool, which runs on Linux alone, so this host does not \
+         run it; run python3 scripts/verify-receipts.py admit on a Linux host before the push"
+    );
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
     assert!(line.contains("the workspace job runs them"), "{line}");
@@ -3305,9 +3312,8 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 "{:?}",
                 row.check
             );
-            assert_eq!(
-                placed(row.check, false, admission_builds),
-                admit,
+            assert!(
+                !placed(row.check, false, admission_builds),
                 "{:?}",
                 row.check
             );
