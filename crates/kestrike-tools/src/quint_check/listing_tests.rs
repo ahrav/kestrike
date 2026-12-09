@@ -369,9 +369,9 @@ fn the_frozen_listing_holds_each_row_and_each_native_join_projection() {
 #[test]
 fn the_field_listing_holds_the_listing_s_cases_and_asks_for_no_library_input() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let asked = std::cell::Cell::new(0usize);
+    let asked = AtomicUsize::new(0);
     let whole = gathered(&top, |_, _| {
-        asked.set(asked.get() + 1);
+        asked.fetch_add(1, Ordering::Relaxed);
         Ok(vec![("made.qnt".into(), "text".into())])
     })
     .expect("the listing");
@@ -396,5 +396,37 @@ fn the_field_listing_holds_the_listing_s_cases_and_asks_for_no_library_input() {
         }
     }
     assert!(library > 0, "the run table lists a family");
-    assert_eq!(library, asked.get());
+    assert_eq!(library, asked.load(Ordering::Relaxed));
+}
+
+#[test]
+fn each_case_s_inputs_stand_at_its_place_and_the_first_refusal_in_order_ends_the_listing() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = top.join("quint");
+    let cases = DISPATCH.cases(&source).expect("the library's cases");
+    let cases: Vec<&Case> = cases.iter().collect();
+    assert!(cases.len() > 2, "the library declares cases");
+    let named = |case: &Case, _: &Path| Ok(vec![(case.fields().name.clone(), String::new())]);
+    let texts = each_inputs(&cases, &source, &named);
+    assert_eq!(texts.len(), cases.len());
+    for (case, texts) in cases.iter().zip(texts) {
+        let texts = texts.unwrap_or_else(|refusal| panic!("{refusal}"));
+        assert_eq!(texts, [(case.fields().name.clone(), String::new())]);
+    }
+    let library: Vec<&str> = cases
+        .iter()
+        .filter(|case| RUN_TABLE.contains(&case.fields().family.as_str()))
+        .map(|case| case.fields().name.as_str())
+        .collect();
+    assert!(library.len() > 2, "the run table lists cases");
+    let (first, last) = (library[1], library[library.len() - 1]);
+    let refused = gathered(&top, |case, _| {
+        let name = case.fields().name.as_str();
+        if name == first || name == last {
+            Err(crate::quint_check::Refusal(format!("{name}: refused")))
+        } else {
+            Ok(InputTexts::new())
+        }
+    });
+    assert_eq!(refused, Err(Unlisted::Refused(format!("{first}: refused"))));
 }
