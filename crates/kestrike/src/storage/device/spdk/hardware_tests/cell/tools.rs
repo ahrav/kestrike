@@ -6,6 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, PipeReader, PipeWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError};
@@ -505,6 +506,28 @@ pub(crate) fn tool(
     Ok((code, text))
 }
 
+/// The sealed image fd stays open until the kernel resolves the ELF path.
+fn cloexec_above_stderr() -> io::Result<()> {
+    // SAFETY: the syscall takes only register-width integers and changes
+    // descriptor flags in the forked child.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3_i64,
+            0xffff_ffff_i64,
+            libc::CLOSE_RANGE_CLOEXEC as i64,
+            0_i64,
+            0_i64,
+            0_i64,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// `captured` attempts to spawn the child after reader startup succeeds. On either spawn outcome, `captured` drops the `Command` to close its copy of the stdout pipe writer.
 fn captured(
     (inputs, tools): (&Inputs, &Tools),
@@ -541,6 +564,8 @@ fn captured(
                 .args(words)
                 .stdin(Stdio::null())
                 .stdout(out);
+            // SAFETY: the hook calls the kernel and reads errno on failure.
+            unsafe { command.pre_exec(cloexec_above_stderr) };
             let quiet = super::binding::spawn_quiet();
             let spawned = command.spawn();
             drop(quiet);
