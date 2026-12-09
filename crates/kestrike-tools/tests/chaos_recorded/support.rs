@@ -556,8 +556,23 @@ impl Tree {
         tree
     }
 
+    /// # Panics
+    ///
+    /// `below` panics for an empty path and for a path with a component that is no plain name: a
+    /// root, `.` or `..`.
+    pub fn below(&self, path: &str) -> PathBuf {
+        let plain = Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        assert!(
+            plain && !path.is_empty(),
+            "{path:?} names no entry below the tree"
+        );
+        self.root.join(path)
+    }
+
     fn target(&self, path: &str) -> PathBuf {
-        let target = self.root.join(path);
+        let target = self.below(path);
         fs::create_dir_all(target.parent().expect("a target has a parent"))
             .expect("the target's directory is made");
         target
@@ -628,9 +643,9 @@ impl Tree {
                 "the FIFO is made"
             );
         } else if let Some(from) = said("move") {
-            fs::rename(self.root.join(from), &target).expect("the entry is moved");
+            fs::rename(self.below(from), &target).expect("the entry is moved");
         } else if let Some(from) = said("copy") {
-            copied(&self.root.join(from), &target);
+            copied(&self.below(from), &target);
         } else if edit.get("mode").is_some() {
             fs::set_permissions(&target, fs::Permissions::from_mode(mode_of(edit)))
                 .expect("the mode is set");
@@ -827,7 +842,7 @@ impl Outcome {
             }
             let held = &after[path];
             if let Some(text) = entry.get("text").and_then(string) {
-                let gave = fs::read(tree.root.join(path)).unwrap_or_default();
+                let gave = fs::read(tree.below(path)).unwrap_or_default();
                 match adapt(row, Part::File(path), tree.fill(text), &gave) {
                     Ok(owed)
                         if owed.as_bytes() == gave.as_slice() && matches!(held, Entry::File(_)) => {
@@ -848,7 +863,7 @@ impl Outcome {
                     Some(Value::Integer(size)) => size.to_string(),
                     other => panic!("a digest entry's size is an integer: {other:?}"),
                 };
-                let gave = fs::read(tree.root.join(path)).unwrap_or_default();
+                let gave = fs::read(tree.below(path)).unwrap_or_default();
                 let same = hexdigest(&gave) == digest && gave.len().to_string() == size;
                 if !same || !matches!(held, Entry::File(_)) {
                     found.push(format!(
