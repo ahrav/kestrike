@@ -5,6 +5,7 @@ use kestrike_tools::verify_receipts;
 
 use super::workflow::{
     HARDWARE_WORKFLOW, WORKFLOW, job_keys, lane_calls, read, runner, steps, workflow_jobs,
+    workflow_keys,
 };
 use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, sorted};
 
@@ -138,8 +139,11 @@ const GATE: &str = "python3 scripts/verify-receipts.py gate --event \"$GITHUB_EV
                     --action \"$EVENT_ACTION\"";
 
 fn fork_refusal(gate: &str) -> Result<(), String> {
-    if job_keys(gate)?.find("continue-on-error").is_some() {
-        return Err("the gate job holds continue-on-error".into());
+    let job = job_keys(gate)?;
+    for key in ["continue-on-error", "defaults"] {
+        if job.find(key).is_some() {
+            return Err(format!("the gate job holds {key}"));
+        }
     }
     let steps = steps(gate)?;
     let Some((refusal, later)) = steps.split_first() else {
@@ -147,6 +151,12 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
     };
     if refusal.find("continue-on-error").is_some() {
         return Err("the refusal step holds continue-on-error".into());
+    }
+    if let Some(key) = refusal
+        .names()
+        .find(|key| !["name", "if", "run"].contains(key))
+    {
+        return Err(format!("the refusal step holds the key {key}"));
     }
     if refusal.find("if") != Some(FORK) {
         return Err("the first step is not the fork refusal".into());
@@ -186,6 +196,13 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn workflow_defaults(workflow: &str) -> Result<(), String> {
+    if workflow_keys(workflow)?.find("defaults").is_some() {
+        return Err("the workflow holds defaults".into());
+    }
+    Ok(())
+}
+
 #[track_caller]
 fn planted(gate: &str, from: &str, to: &str) -> String {
     assert_eq!(gate.matches(from).count(), 1, "{from:?} in {gate}");
@@ -194,7 +211,9 @@ fn planted(gate: &str, from: &str, to: &str) -> String {
 
 #[test]
 fn the_gate_refuses_a_fork_before_reading_the_checkout() {
-    let jobs = workflow_jobs(&read(WORKFLOW));
+    let workflow = read(WORKFLOW);
+    assert_eq!(workflow_defaults(&workflow), Ok(()));
+    let jobs = workflow_jobs(&workflow);
     assert_eq!(fork_refusal(jobs.get("rust-gate")), Ok(()));
 }
 
@@ -338,6 +357,42 @@ fn a_verifier_step_whose_command_is_not_the_gate_alone_is_refused() {
             "{to:?}"
         );
     }
+}
+
+#[test]
+fn a_refusal_that_runs_under_another_shell_is_refused() {
+    let workflow = read(WORKFLOW);
+    let jobs = workflow_jobs(&workflow);
+    let gate = jobs.get("rust-gate");
+    let run = "        run: exit 1\n";
+    for key in ["shell", "'shell'"] {
+        let checked = planted(gate, run, &format!("{run}        {key}: bash -n {{0}}\n"));
+        assert_eq!(
+            fork_refusal(&checked),
+            Err("the refusal step holds the key shell".into()),
+            "{key}"
+        );
+    }
+    let timeout = "    timeout-minutes: 15\n";
+    let defaults = planted(
+        gate,
+        timeout,
+        &format!("{timeout}    defaults:\n      run:\n        shell: bash -n {{0}}\n"),
+    );
+    assert_eq!(
+        fork_refusal(&defaults),
+        Err("the gate job holds defaults".into())
+    );
+    assert_eq!(workflow_defaults(&workflow), Ok(()));
+    let top = planted(
+        &workflow,
+        "\njobs:\n",
+        "\ndefaults:\n  run:\n    shell: bash -n {0}\n\njobs:\n",
+    );
+    assert_eq!(
+        workflow_defaults(&top),
+        Err("the workflow holds defaults".into())
+    );
 }
 
 #[test]

@@ -407,6 +407,10 @@ pub fn job_keys(job: &str) -> Result<Keyed, String> {
     mapping(&lines(job), 4)
 }
 
+pub fn workflow_keys(workflow: &str) -> Result<Keyed, String> {
+    mapping(&lines(workflow), 0)
+}
+
 /// `steps` returns the steps under the key `steps` of the job body `job`, in order, each as the
 /// [`mapping`] of its keys.
 ///
