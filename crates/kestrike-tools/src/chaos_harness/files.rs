@@ -32,8 +32,9 @@ static CLOSED: AtomicU8 = AtomicU8::new(0);
 
 extern "C" fn note_closed() {
     for descriptor in 0..3_u8 {
-        // SAFETY: `fcntl` with `F_GETFD` takes two integers and reads no memory of the caller.
-        let status = unsafe { libc::fcntl(descriptor.into(), libc::F_GETFD) };
+        // SAFETY: `fcntl` with `F_GETFD` takes three integers and reads no memory of the caller.
+        // The zero is a `c_ulong`, the operand musl's `fcntl` reads.
+        let status = unsafe { libc::fcntl(descriptor.into(), libc::F_GETFD, 0 as libc::c_ulong) };
         if status == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
             CLOSED.fetch_or(1 << descriptor, Ordering::SeqCst);
         }

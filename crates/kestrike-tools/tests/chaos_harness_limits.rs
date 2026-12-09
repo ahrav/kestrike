@@ -140,6 +140,50 @@ fn the_harness_keeps_its_exit_where_a_line_passes_the_file_size_limit() {
     assert_eq!(tree.held("err"), "");
 }
 
+/// With descriptor 1 or 2 open read-only on a regular file, the frozen scripts gave exit 120 for
+/// an answer, a help text, a cause line and a usage error, with the interpreter's two lines on
+/// standard error when standard output was read-only, and kept exit 0 for a dry run's
+/// line and exit 2 for a refusal.
+#[test]
+fn a_read_only_standard_stream_gives_the_scripts_exits() {
+    let tree = Tree::new("echo tsw");
+    drop(tree.file("ro"));
+    let read_only = || File::open(tree.0.join("ro")).expect("the file opens for reading");
+    let unflushed = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' \
+                     encoding='utf-8'>\nOSError: [Errno 9] Bad file descriptor\n";
+    let (probe, harness) = (chaos_reach_probe::NAME, chaos_run_scenario::NAME);
+    let plain = ["/usr/bin/env"];
+    let output: [(&[&str], Option<i32>, &str); 3] = [
+        (&[probe, "identity"], Some(120), unflushed),
+        (&[harness, "--help"], Some(120), unflushed),
+        (&[harness, "ks-a", "run-1", "--dry-run"], Some(0), ""),
+    ];
+    for (words, exit, err) in output {
+        let mut tool = tree.tool(&plain, words);
+        let ran = tool.stdout(read_only()).output().expect("the tool");
+        assert_eq!(
+            said(&ran),
+            (exit, String::new(), err.to_owned()),
+            "{words:?}"
+        );
+    }
+    let error: [(&[&str], Option<i32>); 3] = [
+        (&[probe, "aws", "nothing"], Some(120)),
+        (&[harness], Some(120)),
+        (&[harness, "ks-zz", "run-1", "--dry-run"], Some(2)),
+    ];
+    for (words, exit) in error {
+        let mut tool = tree.tool(&plain, words);
+        let ran = tool.stderr(read_only()).output().expect("the tool");
+        assert_eq!(
+            said(&ran),
+            (exit, String::new(), String::new()),
+            "{words:?}"
+        );
+    }
+    assert_eq!(tree.held("ro"), "");
+}
+
 #[test]
 fn the_probe_reads_each_exit_as_0_under_an_ignored_sigchld() {
     let tree = Tree::new("echo tsw; exit 7");

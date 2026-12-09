@@ -453,8 +453,9 @@ fn a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_a
         for signal in [libc::SIGUSR2, libc::SIGXFSZ, libc::SIGPIPE] {
             assert_ne!(libc::signal(signal, libc::SIG_IGN), libc::SIG_ERR);
         }
+        let descriptor = std::os::fd::AsRawFd::as_raw_fd(&extra);
         assert_eq!(
-            libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&extra), libc::F_SETFD, 0),
+            libc::fcntl(descriptor, libc::F_SETFD, 0 as libc::c_ulong),
             0
         );
     }

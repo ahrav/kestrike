@@ -171,7 +171,8 @@ fn keep_three(most: libc::c_int) {
     const NAME: usize = 19;
     let mark = |descriptor: libc::c_int| {
         // SAFETY: `fcntl` with `F_SETFD` takes three integers and reads no memory of the caller.
-        unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
+        // The flag is a `c_ulong`, the operand musl's `fcntl` reads.
+        unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC as libc::c_ulong) };
     };
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
     // SAFETY: the path is a NUL-terminated literal, and `open` reads no other memory.
@@ -351,12 +352,12 @@ impl Blocked {
     ///
     /// `pause` returns `Ok(())` on `EINTR` and propagates other `ppoll` errors.
     fn pause(&self, pause: Duration) -> io::Result<()> {
-        let time = libc::timespec {
-            tv_sec: libc::time_t::try_from(pause.as_secs()).unwrap_or(libc::time_t::MAX),
-            tv_nsec: i32::try_from(pause.subsec_nanos())
-                .unwrap_or(i32::MAX)
-                .into(),
-        };
+        // SAFETY: all-zero bytes are a valid `timespec`, padding included.
+        let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+        time.tv_sec = libc::time_t::try_from(pause.as_secs()).unwrap_or(libc::time_t::MAX);
+        time.tv_nsec = i32::try_from(pause.subsec_nanos())
+            .unwrap_or(i32::MAX)
+            .into();
         // SAFETY: `ppoll` with no descriptors reads `time` and `previous`, an initialized set,
         // which both outlive the call.
         if unsafe { libc::ppoll(std::ptr::null_mut(), 0, &time, &self.previous) } >= 0 {

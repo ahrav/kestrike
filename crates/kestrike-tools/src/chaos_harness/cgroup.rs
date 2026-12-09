@@ -171,13 +171,24 @@ fn groups_under(
         errors.push(text!("the group ", name, rule));
         return Ok(());
     }
+    let handle = Rc::new(handle);
+    let group = |handle: Rc<File>| Group {
+        handle,
+        name: name.clone(),
+        parent: Rc::clone(parent),
+        inode: status.ino(),
+    };
     if call >= WALK_CALLS {
         let listing = fs::read_dir(format!("/proc/self/fd/{}", handle.as_raw_fd()));
-        if listing.is_ok_and(|mut entries| entries.next().is_some()) {
-            return Err(deep());
+        match listing.map(|mut entries| entries.next()) {
+            Ok(Some(Ok(_))) => return Err(deep()),
+            Ok(None) => {
+                found.push(group(handle));
+                return Ok(());
+            }
+            Ok(Some(Err(_))) | Err(_) => {}
         }
     }
-    let handle = Rc::new(handle);
     let below = children(&handle).unwrap_or_else(|error| {
         let cause = unlisted(&handle, &error);
         errors.push(text!("cannot list the group ", name, ": ", cause));
@@ -193,12 +204,7 @@ fn groups_under(
             errors,
         )?;
     }
-    found.push(Group {
-        handle,
-        name: name.clone(),
-        parent: Rc::clone(parent),
-        inode: status.ino(),
-    });
+    found.push(group(handle));
     Ok(())
 }
 
