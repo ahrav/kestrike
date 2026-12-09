@@ -1120,14 +1120,6 @@ fn listed_judges_the_marker_and_the_command_line_of_one_read() {
         let environ = Err(io::Error::from_raw_os_error(code));
         assert_eq!(listed("/proc/1", environ, unread, token), None, "{code}");
     }
-    for code in [libc::ENOENT, libc::ESRCH] {
-        let gone = || Err(io::Error::from_raw_os_error(code));
-        assert_eq!(
-            listed("/proc/1", Ok(marked.clone()), gone, token),
-            None,
-            "{code}"
-        );
-    }
     let failed = panic::catch_unwind(|| {
         listed(
             "/proc/1",
@@ -1149,4 +1141,20 @@ fn listed_judges_the_marker_and_the_command_line_of_one_read() {
         )
     });
     assert!(failed.is_err(), "a failed environment read fails the scan");
+}
+
+#[test]
+fn a_marked_process_that_leaves_before_cmdline_is_omitted() {
+    let token = b"RUNNER_TRACKING_ID=ours";
+    let marked = b"RUNNER_TRACKING_ID=ours\0";
+    for code in [libc::ENOENT, libc::ESRCH] {
+        let mut read_cmdline = false;
+        let gone = || {
+            read_cmdline = true;
+            Err(io::Error::from_raw_os_error(code))
+        };
+        let entry = listed("/proc/1", Ok(marked.to_vec()), gone, token);
+        assert!(read_cmdline, "the marker matched before the process left");
+        assert_eq!(entry, None, "cmdline failed with {code}");
+    }
 }
