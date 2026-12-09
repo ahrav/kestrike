@@ -28,7 +28,9 @@ use crate::json::{Integer, Object, Text, Value};
 use crate::text::text;
 use crate::{ownership, python};
 
-/// The wall time one aggregate spends reading artifacts and judging lanes.
+/// The wall time one aggregate spends reading artifacts and judging lanes. It leaves fifteen of
+/// the `rust-gate` job's 25 minutes for the checkout, the download, the build of the tools and
+/// the steps behind the aggregate.
 pub const AGGREGATE: Duration = Duration::from_secs(600);
 
 /// The bounded work of one aggregate: its clock, and the children that read one artifact and
