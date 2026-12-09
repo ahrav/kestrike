@@ -87,7 +87,13 @@ case " $* " in
   *" -Zbuild-std "*" --no-run ") [ -z "${STUB_RUN:-}" ] || exit 0 ;;
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
-  *" --exact "*"::negative_control_"*) [ -z "${STUB_CONTROL:-}" ] || { cat "$STUB_CONTROL"; exit "${STUB_CONTROL_EXIT:-1}"; } ;;&
+  *" --exact "*"::negative_control_"*)
+    if [ -n "${STUB_CONTROL_DIR:-}" ]; then
+        while [ "$1" != --exact ]; do shift; done
+        case "$2" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
+        cat "$STUB_CONTROL_DIR/$2" || exit 97
+        exit "${STUB_CONTROL_EXIT:-1}"
+    fi ;;&
   *) [ -z "${STUB_RUN:-}" ] || { cat "$STUB_RUN"; exit "${STUB_RUN_EXIT:-0}"; } ;;
 esac
 [ -z "${STUB_EXIT:-}" ] || exit "$STUB_EXIT"

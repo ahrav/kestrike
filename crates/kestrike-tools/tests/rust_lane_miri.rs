@@ -273,35 +273,61 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
     // before.
     let lane = Lane::new();
     provision(&lane);
-    for (text, exit, passes) in [
-        (all.as_str(), "1", true),
-        ("test result: ok. 1 passed; 0 failed", "0", false),
+    let controls = lane
+        .tree()
+        .make_directory(OsStr::new("control-output"))
+        .unwrap();
+    let count = corpus.controls.len();
+    let own: Vec<_> = corpus
+        .controls
+        .iter()
+        .map(|(_, diagnostic)| diagnostic.as_str())
+        .collect();
+    let mut other = own.clone();
+    other[1] = own[0];
+    assert_ne!(other[1], own[1]);
+    for (texts, exit, refused_at) in [
+        (vec![all.as_str(); count], "1", None),
+        (own, "1", None),
         (
-            "error: Undefined Behavior: an unrelated use after free",
-            "1",
-            false,
+            vec!["test result: ok. 1 passed; 0 failed"; count],
+            "0",
+            Some(0),
         ),
-        (timed_out.as_str(), "124", false),
+        (vec![all.as_str(); count], "0", Some(0)),
+        (
+            vec!["error: Undefined Behavior: an unrelated use after free"; count],
+            "1",
+            Some(0),
+        ),
+        (other, "1", Some(1)),
+        (vec![timed_out.as_str(); count], "124", Some(0)),
     ] {
         let mut command = scoped(&lane, "miri");
         configure_corpus(&lane, &mut command, &corpus, true, &run);
-        stub(&lane, &mut command, "STUB_CONTROL", text);
-        command.env("STUB_CONTROL_EXIT", exit);
+        for ((id, _), text) in corpus.controls.iter().zip(&texts) {
+            controls.replace(Path::new(id), text.as_bytes()).unwrap();
+        }
+        command
+            .env("STUB_CONTROL_DIR", lane.path("control-output"))
+            .env("STUB_CONTROL_EXIT", exit);
         let got: Run = lane.run(command);
         assert_eq!(
             got.code,
-            Some(i32::from(!passes)),
-            "{exit}: {text}: {got:?}"
+            Some(i32::from(refused_at.is_some())),
+            "{exit}: {texts:?}: {got:?}"
         );
-        assert_eq!(lane.read("evidence/control-1.txt").trim(), text);
-        let ran = if passes {
-            &corpus.controls[..]
-        } else {
-            &corpus.controls[..1]
-        };
+        let ran = &corpus.controls[..refused_at.map_or(count, |index| index + 1)];
         let rows: String = ran
             .iter()
-            .map(|(id, diagnostic)| {
+            .zip(&texts)
+            .enumerate()
+            .map(|(index, ((id, diagnostic), text))| {
+                assert_eq!(
+                    lane.read(&format!("evidence/control-{}.txt", index + 1))
+                        .trim(),
+                    *text
+                );
                 let decision = if text.contains(diagnostic) {
                     "found"
                 } else {
@@ -311,10 +337,10 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
             })
             .collect();
         assert_eq!(lane.read("evidence/controls.txt"), rows);
-        if !passes {
+        if let Some(index) = refused_at {
             let failure = lane.read("evidence/failure.txt");
             assert!(
-                failure.contains(&format!("the Miri control {} exited {exit}", ran[0].0)),
+                failure.contains(&format!("the Miri control {} exited {exit}", ran[index].0)),
                 "{failure}"
             );
         }
