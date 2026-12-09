@@ -180,11 +180,8 @@ fn project_names_the_first_file_of_the_judges_library_outside_frozen_paths() {
         unfrozen(&without_lock),
         [tool("Cargo.lock"), script.to_owned()]
     );
-    let first = crate::chaos_contract::tools::judge_files()
-        .next()
-        .expect("a file");
     assert_eq!(
         unfrozen(&["chaos/"]),
-        [tool(&first.to_string()), script.to_owned()]
+        [tool(".cargo/config.toml"), script.to_owned()]
     );
 }
