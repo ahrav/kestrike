@@ -67,7 +67,6 @@ const HELP: &str = concat!(
     "usage: judge-quint [-h] [--shard {0,1}] [--java JAVA] [--node NODE]\n",
     "                   [--apalache APALACHE] [--quint QUINT] [--modules MODULES]\n",
     "                   [--evidence EVIDENCE] [--revision REVISION]\n",
-    "                   [--profile PROFILE]\n",
     "                   {trees,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties}\n\n",
     "Pin the Quint installation and judge the Quint models' cases.\n\n",
     "positional arguments:\n",
@@ -82,10 +81,9 @@ const HELP: &str = concat!(
     "  --modules MODULES\n",
     "  --evidence EVIDENCE\n",
     "  --revision REVISION\n",
-    "  --profile PROFILE\n",
 );
 
-const OPTIONS: [Opt; 11] = [
+const OPTIONS: [Opt; 10] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -108,7 +106,6 @@ const OPTIONS: [Opt; 11] = [
     value(&["--modules"]),
     value(&["--evidence"]),
     value(&["--revision"]),
-    value(&["--profile"]),
 ];
 
 const fn value(names: &'static [&'static str]) -> Opt {

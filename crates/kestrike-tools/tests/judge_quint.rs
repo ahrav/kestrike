@@ -173,6 +173,10 @@ fn a_word_outside_the_twelve_and_a_word_without_its_arguments_exit_2() {
             vec!["host-run", "extra"],
             "judge-quint: error: unrecognized arguments: extra",
         ),
+        (
+            vec!["derive", "--evidence=x", "--profile=pr"],
+            "judge-quint: error: unrecognized arguments: --profile=pr",
+        ),
     ];
     for (args, line) in rows {
         let ended = ran(&args, &[]);
@@ -621,7 +625,6 @@ fn derive_prints_one_object_of_receipt_and_report_at_exit_0_for_refused_evidence
             &format!("--evidence={}", evidence.display()),
             "derive",
             "--revision=",
-            "--profile=quint",
         ],
         &[("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")],
     );
