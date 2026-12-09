@@ -1890,7 +1890,7 @@ fn a_family_with_a_mutant_without_a_recipe_holds_two_more_refusing_rows_on_it() 
 /// `crates/kestrike-tools/tests/standbys_replay.rs` for standbys, against
 /// `standbys/native_recorded.json`, and `crates/kestrike-tools/tests/quint_suffix.rs` for suffix,
 /// against `suffix_run_recorded.json`.
-const BESIDE: [&str; 35] = [
+const BESIDE: [&str; 36] = [
     "burst",
     "gate",
     "grace",
@@ -1915,6 +1915,7 @@ const BESIDE: [&str; 35] = [
     "fill",
     "join",
     "keyops",
+    "loss",
     "mint",
     "overlap",
     "pool",

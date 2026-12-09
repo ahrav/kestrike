@@ -14,8 +14,8 @@ use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
-    Admission, Probe, Reads, admission, changes_ignore, comparison_base, destination_refs, git,
-    holds, holds_check, links, null_id, sent_commits, sources,
+    Probe, Reads, admission_base, changes_ignore, comparison_base, destination_refs, git, holds,
+    holds_check, links, null_id, sent_commits, sources,
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
@@ -46,7 +46,7 @@ pub struct Plan {
     probe: Probe,
     tracked: Vec<OsString>,
     remote: bool,
-    planned: Vec<(Text, Vec<Check>, Admission)>,
+    planned: Vec<(Text, Vec<Check>, Option<Text>)>,
     scans: Vec<(Text, Text)>,
     guarded: Vec<Text>,
     pushed: Vec<Text>,
@@ -154,18 +154,10 @@ impl Plan {
     /// lowercase object id that [`Plan::checks`] gives. `None` stands for a tip the plan holds no entry
     /// for, a tip whose checks hold no `Check::Admit`, or a first admitting line that read no base.
     pub fn admission_base(&self, tip: &Text) -> Option<&Text> {
-        self.admission(tip).and_then(|row| row.base.as_ref())
-    }
-
-    pub(crate) fn admission_builds(&self, tip: &Text) -> bool {
-        self.admission(tip).is_some_and(|row| row.builds)
-    }
-
-    fn admission(&self, tip: &Text) -> Option<&Admission> {
         self.planned
             .iter()
             .find(|(planned, _, _)| planned == tip)
-            .map(|(_, _, row)| row)
+            .and_then(|(_, _, base)| base.as_ref())
     }
 
     /// `object_ids` reads the local and the remote object id of one ref line, as the hook's caller decoded
@@ -241,9 +233,9 @@ impl Plan {
             }
         };
         let mut admitted = if checks.contains(&Check::Admit) {
-            admission(reads, &local)?
+            admission_base(reads, &local)?
         } else {
-            Admission::default()
+            None
         };
         let known = base.as_ref() == Some(&remote);
         let held = known.then_some(&remote);
@@ -274,18 +266,18 @@ impl Plan {
             self.sent_once.insert(commit.clone());
             self.sent.push(commit);
         }
-        let (_, planned, planned_admission) =
+        let (_, planned, planned_base) =
             match self.planned.iter().position(|(tip, _, _)| *tip == local) {
                 Some(at) => &mut self.planned[at],
                 None => {
-                    self.planned.push((local, Vec::new(), Admission::default()));
+                    self.planned.push((local, Vec::new(), None));
                     self.planned.last_mut().expect("a tip was just added")
                 }
             };
         for check in checks {
             if !planned.contains(&check) {
                 if check == Check::Admit {
-                    *planned_admission = std::mem::take(&mut admitted);
+                    *planned_base = admitted.take();
                 }
                 planned.push(check);
             }
@@ -370,7 +362,10 @@ fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<
     if holds_check(reads, local, Check::SelectTests)? {
         checks.push(Check::SelectTests);
     }
-    checks.extend([Check::Admit, Check::Reconcile]);
+    if holds_check(reads, local, Check::Admit)? {
+        checks.push(Check::Admit);
+    }
+    checks.push(Check::Reconcile);
     if registry || holds_check(reads, local, Check::Links)? {
         checks.push(Check::Links);
     }
@@ -410,6 +405,7 @@ fn based_checks(
     let selected = ignore_changed || any(selection_input);
     let held = Held {
         select_tests: selected && holds_check(reads, local, Check::SelectTests)?,
+        admit: selected && holds_check(reads, local, Check::Admit)?,
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
         replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,

@@ -17,7 +17,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     let argvs: Vec<&[&str]> = ORDER.iter().map(|row| row.argv).collect();
     let expected: [&[&str]; 12] = [
         &["bash", "scripts/tool.sh", "select-tests", "check"],
-        &["python3", "scripts/verify-receipts.py", "admit"],
+        &["bash", "scripts/tool.sh", "verify-receipts", "admit"],
         &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
         &["bash", "scripts/tool.sh", "model-links", "check"],
         &[
@@ -109,7 +109,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             row.image,
             matches!(
                 row.check,
-                Check::SelectTests | Check::Reconcile | Check::Links | Check::Replay
+                Check::SelectTests | Check::Admit | Check::Reconcile | Check::Links | Check::Replay
             ),
             "{:?}",
             row.check
@@ -374,7 +374,12 @@ fn the_launcher_the_verifier_and_the_restart_helper_select_the_tlc_row() {
         tla_check: false,
         ..Held::default()
     };
-    for path in ["scripts/tool.sh", "scripts/verify-receipts.py"] {
+    for path in [
+        "scripts/tool.sh",
+        "crates/kestrike-tools/src/verify_receipts/checker.rs",
+        "crates/kestrike-tools/src/control_text/mod.rs",
+        "crates/kestrike-tools/src/tools/verify_receipts.rs",
+    ] {
         let held = selected(&[path], Some(&none), Some(&none));
         assert!(held.contains(&Check::TlaCheck), "{path}");
         let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
@@ -393,7 +398,7 @@ fn each_held_path_names_a_regular_file_of_the_checkout() {
     let regular =
         |path: &str| std::fs::symlink_metadata(top.join(path)).is_ok_and(|found| found.is_file());
     let held: Vec<&str> = ORDER.iter().filter_map(|row| row.held).collect();
-    assert_eq!(held.len(), 10, "{held:?}");
+    assert_eq!(held.len(), 11, "{held:?}");
     for path in held {
         assert!(regular(path), "{path}");
     }
@@ -408,7 +413,10 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
         held,
         [
             (Check::SelectTests, Some("scripts/test-inventory.json")),
-            (Check::Admit, None),
+            (
+                Check::Admit,
+                Some("crates/kestrike-tools/src/tools/verify_receipts.rs"),
+            ),
             (Check::Reconcile, None),
             (
                 Check::Links,
@@ -457,7 +465,6 @@ fn each_admission_input_runs_its_checks() {
         "verification/obligations.json",
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
-        "scripts/verify-receipts.py",
         "verification/atomics/census.json",
         "quint/check.py",
         "verification/intake/dsw-4.json",
@@ -474,6 +481,19 @@ fn each_admission_input_runs_its_checks() {
         let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
         assert_eq!(checks, both, "{path:?}");
     }
+    for path in [
+        "crates/kestrike-tools/src/verify_receipts/catalog.rs",
+        "crates/kestrike-tools/src/control_text/walk.rs",
+    ] {
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, Held::default());
+        assert!(
+            both.iter().all(|check| checks.contains(check)),
+            "{path:?}: {checks:?}"
+        );
+    }
+    let outside = "crates/kestrike-tools/src/verify_receiptsx/catalog.rs";
+    let checks = checks_for(&[outside], Some(&none), Some(&none), false, Held::default());
+    assert!(!checks.contains(&Check::Admit), "{checks:?}");
     let inventory = selected(
         &["verification/verus/inventory.json"],
         Some(&none),
@@ -520,17 +540,27 @@ fn each_admission_input_runs_its_checks() {
         "crates/kestrike-tools/src/tools/classify_atomics.rs",
         "crates/kestrike-tools/src/production_text.rs",
         "crates/kestrike-tools/src/rust_text.rs",
+        "crates/kestrike-tools/src/bounded_start.rs",
+        "crates/kestrike-tools/src/tools/bounded_start.rs",
     ] {
         let checks = selected(&[path], Some(&none), Some(&none));
-        assert_eq!(
-            checks,
-            [Check::SelectTests, Check::Admit, Check::Links],
-            "{path:?}"
-        );
+        let verifier = path.starts_with("crates/kestrike-tools/src/control_text/");
+        let expected: &[Check] = if verifier {
+            &[
+                Check::SelectTests,
+                Check::Admit,
+                Check::Links,
+                Check::TlaCheck,
+            ]
+        } else {
+            &[Check::SelectTests, Check::Admit, Check::Links]
+        };
+        assert_eq!(checks, expected, "{path:?}");
     }
     for path in [
         "crates/kestrike-tools/src/classify_atomics_x.rs",
         "crates/kestrike-tools/src/classes.rs",
+        "crates/kestrike-tools/src/bounded_start_tests.rs",
     ] {
         let checks = selected(&[path], Some(&none), Some(&none));
         assert_eq!(checks, [Check::Links], "{path:?}");

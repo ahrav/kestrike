@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use super::record::at;
 use super::{
-    Digests, ExistingJudges, LANE_TIMEOUT, LaneAdapter, QUINT, RECORD, check, context, judge,
+    Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT, RECORD, check, context, judge,
 };
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::hardware_lane::profile_lane;
@@ -26,7 +26,6 @@ use crate::text::{Text, text};
 
 const TOOL: &str = "acceptance";
 const STREAM_FAILED: u8 = 120;
-const VERIFIER: &str = "scripts/verify-receipts.py";
 const LANE: &Lane<'static> = &profile_lane;
 const UNITS: &[&str] = &COUNTS;
 
@@ -114,13 +113,14 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 ///
 /// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
 /// the lister, the Python command and Git's listing of the tracked files there, each under the limit of
-/// the `Sources`, and `judge` starts the Python command on the checkout's `scripts/verify-receipts.py`
-/// at most once for each lane whose paths and pins pass the lane's checks, under [`LANE_TIMEOUT`]. The
-/// caller keeps the resolved `top` the grandparent of the resolved `scripts/verify-receipts.py`, since
-/// the lane's pins bind the verifier's judgment only where it reads the catalog and the Quint manifest
-/// of the checkout at `top`. The caller also trusts the acceptance record, the inputs file, each path
-/// the inputs file names, each path a campaign so named names, the receipts and samples files that a
-/// hit gate campaign names, the comparison receipt and the evidence files that a sizing inputs file
+/// the `Sources`, and `judge` starts the tool `verify-receipts` of this process's image, [`IMAGE`],
+/// on the resolved `top` at most once for each lane whose paths and pins pass the lane's checks, under
+/// [`LANE_TIMEOUT`]. The lane's pins bind the verifier's judgment since it reads the catalog and the
+/// Quint manifest of the checkout at `top`, and a lane's `judge_sha256` names the verifier that ran
+/// since the child runs the image whose build holds the digests. The caller also trusts the
+/// acceptance record, the inputs file, each path the inputs file names, each path a campaign so
+/// named names, the receipts and samples files that a hit gate campaign names,
+/// the comparison receipt and the evidence files that a sizing inputs file
 /// names and each directory that holds a receipt so named, which the judges read with the caller's
 /// authority, and the parent directory of `judge`'s `--output` path and each directory above it, since
 /// [`hit_gate::write_receipt`] resolves that path by name at each step. The caller ensures that `run`
@@ -129,8 +129,8 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// that SIGPIPE stays ignored.
 ///
 /// For each lane, as [`LaneAdapter::lane`] states, the caller keeps every other writer out of the
-/// evidence tree, bounds the tree's bytes and the time a listing takes, and keeps the verifier, the
-/// catalog and the Quint manifest unchanged. The lane's limit of [`LANE_TIMEOUT`] counts on
+/// evidence tree, bounds the tree's bytes and the time a listing takes, and keeps the catalog and
+/// the Quint manifest unchanged. The lane's limit of [`LANE_TIMEOUT`] counts on
 /// [`std::time::Instant`] from the return of the spawn to the end of both output streams and the exit.
 /// At the deadline of either limit, or after a pipe fault, `run` attempts SIGKILL to the child's PID
 /// alone if `run` has yet to observe the child's exit, including when the status check returns an
@@ -156,7 +156,14 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     match checkout_sources(top, std::env::vars_os().collect()) {
         Ok(mut sources) => {
             let root = sources.root().to_path_buf();
-            command(&root, args, &mut sources, &mut out, &mut err)
+            command(
+                &root,
+                Path::new(IMAGE),
+                args,
+                &mut sources,
+                &mut out,
+                &mut err,
+            )
         }
         Err(error) => refused(&mut err, &unresolved(top, &error)),
     }
@@ -166,13 +173,15 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// for `judge`, the inputs file, under `top` or the paths `args` names, and runs the command over
 /// `sources`. After all reads and checks, `command` calls `written` once for text destined for `out`.
 /// `judge` writes its receipt to `out` when `--output` is absent, empty or `--`, and to the named
-/// path otherwise.
+/// path otherwise. `judge` starts `image` as the verifier at most once per lane and only when the
+/// lane's paths and pins pass its checks.
 ///
 /// `command` returns 0 for help, for `check`'s text and for a receipt whose `accepted` is the boolean
 /// `true`, 1 for any other receipt, 2 for a usage error or refusal reported on `err`, and 120 if a
 /// write or flush on `out` or `err` fails.
 fn command(
     top: &Path,
+    image: &Path,
     args: &[OsString],
     sources: &mut Sources,
     out: &mut dyn Write,
@@ -205,10 +214,12 @@ fn command(
         Parsed::Refused { code, text } => {
             return written(err, &text).map_or(STREAM_FAILED, |()| code);
         }
-        Parsed::Run((word, values)) => match commanded(top, words[word].word, &values, sources) {
-            Ok(ended) => ended,
-            Err(refusal) => return refused(err, &refusal),
-        },
+        Parsed::Run((word, values)) => {
+            match commanded(top, image, words[word].word, &values, sources) {
+                Ok(ended) => ended,
+                Err(refusal) => return refused(err, &refusal),
+            }
+        }
     };
     match ended {
         Ended::Printed(text) => delivered(out, err, &text, || 0),
@@ -256,6 +267,7 @@ fn delivered(
 /// returns [`Refusal::unfit`].
 fn commanded(
     top: &Path,
+    image: &Path,
     word: &str,
     values: &Values,
     sources: &mut Sources,
@@ -303,7 +315,7 @@ fn commanded(
         (Text::from(hexdigest(&data)), Text::from(hexdigest(&raw)));
     drop((data, raw));
     let (digests, judge_sha256) = (digests()?, digest("acceptance")?);
-    let adapter = adapter(top, sources);
+    let adapter = adapter(top, image, sources);
     let mut constants = Constants::new();
     let mut judges = ExistingJudges::new(
         &ctx,
@@ -349,10 +361,9 @@ fn digests() -> Result<Digests, Refusal> {
 
 /// `adapter` places the catalog and the Quint manifest under `top` whatever `--obligations` names;
 /// [`ExistingJudges::new`] sets the digests the lane compares their bytes with.
-fn adapter(top: &Path, sources: &Sources) -> LaneAdapter {
+fn adapter(top: &Path, image: &Path, sources: &Sources) -> LaneAdapter {
     LaneAdapter {
-        interpreter: PathBuf::from(sources.python()),
-        verifier: top.join(VERIFIER),
+        image: image.to_path_buf(),
         catalog: top.join(OBLIGATIONS),
         quint: top.join(QUINT),
         top: top.to_path_buf(),

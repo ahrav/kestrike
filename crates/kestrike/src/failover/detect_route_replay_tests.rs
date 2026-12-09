@@ -575,7 +575,7 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
     }
 }
 
-pub(in crate::failover) struct ReplayScratch(std::path::PathBuf);
+pub(crate) struct ReplayScratch(std::path::PathBuf);
 impl ReplayScratch {
     fn create(base: &std::path::Path, name: &str) -> ReplayScratch {
         ReplayScratch(crate::scratch::own_dir(
@@ -601,7 +601,7 @@ impl ReplayScratch {
         command
     }
 
-    pub(in crate::failover) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
+    pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
         let scratch = Self::create(&std::env::temp_dir(), name);
         let status = crate::bind::fixture::status_quiet(&mut scratch.start(tool, args)).unwrap();
         assert!(status.success(), "trace generation completed");
@@ -626,7 +626,7 @@ impl ReplayScratch {
         scratch
     }
 
-    pub(in crate::failover) fn trace(&self, name: &str) -> String {
+    pub(crate) fn trace(&self, name: &str) -> String {
         std::fs::read_to_string(self.0.join(format!("{name}.itf.json"))).unwrap()
     }
 }

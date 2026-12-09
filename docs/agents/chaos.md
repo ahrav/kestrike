@@ -25,7 +25,7 @@ skill `chaos-enrollment` of plugin `chaos-testing`, and
 | run | one harness invocation: one `campaign sweep` of a new root under its own campaign name, then `sweep-status`, `confirm`, `findings`; kept under the run directory of the contract |
 | evidence | the harness's copies from the root (sweep-status.json, suspects.jsonl, findings.json) and its own history.jsonl and run.json |
 | judge | a script under the contract's judge directory that reads the evidence and its rows and exits 0 held, 1 broken, 2 invalid, 3 incomplete |
-| chaos receipt | the judge's record for one row of one run, named by the run id and the row; not a CI lane receipt of `scripts/verify-receipts.py` |
+| chaos receipt | the judge's record for one row of one run, named by the run id and the row; not a CI lane receipt of the tool `verify-receipts` |
 | fence | a boundary of the worker's credentials or of the harness, with a probe and its refusal receipt |
 | witness, control | a live run in which the check ran on real data; a run of an existing planted control or failing history, or the scenario's own sweep under a control build that the row's `control.how` states, its defect recorded as a label |
 

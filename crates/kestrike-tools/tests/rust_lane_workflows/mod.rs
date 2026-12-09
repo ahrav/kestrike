@@ -556,21 +556,21 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         [
             "name: Fork pull requests run no lanes",
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "name: Pinned toolchain",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
-            "name: Pinned toolchain",
             "name: Pinned toolchain and the judge-tlc build",
             "name: Every selected lane credited its declared domain",
-            "name: Pinned toolchain",
             "name: The Verus trust inventory matches its sources",
         ]
     );
     let guard = "always() && (github.event_name != 'pull_request' ||\n          \
                  github.event.pull_request.head.repo.full_name == github.repository)";
     assert!(
-        [steps[2], steps[4], steps[5]]
+        [steps[2], steps[3]]
             .iter()
-            .chain(&steps[7..])
+            .chain(&steps[5..])
+            .filter(|step| !step.starts_with("name: Pinned toolchain and the judge-tlc build"))
             .all(|step| step.contains(guard)),
         "{steps:?}"
     );
@@ -587,7 +587,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         steps[6]
     );
     assert_in("    timeout-minutes: 25\n    steps:", gate);
-    let [install, reconcile] = [steps[8], steps[9]];
+    let [install, reconcile] = [steps[3], steps[8]];
     for step in [install, reconcile] {
         assert_in(
             &format!("\n        if: >-\n          {guard}\n        run:"),
@@ -614,10 +614,6 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         gate,
     );
     assert_in("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", gate);
-    assert_in(
-        "exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal",
-        steps[5],
-    );
 }
 
 fn after<'a>(text: &'a str, separator: &str) -> &'a str {
@@ -758,7 +754,7 @@ fn software_jobs_use_only_dedicated_build_runner_roles() {
     assert_not_in("--ignored fis_controller::", jobs.get("lane-script"));
     assert_in("if: always()", jobs.get("rust-gate"));
     assert_in(
-        "python3 scripts/verify-receipts.py gate",
+        "bash scripts/tool.sh verify-receipts gate",
         jobs.get("rust-gate"),
     );
     assert_in("CARGO_BUILD_JOBS: \"4\"", &text);
@@ -911,7 +907,7 @@ fn each_qualified_job_spells_its_own_lane_in_every_step() {
             body,
         );
         assert_in(
-            &format!("verify-receipts.py credit --job {job} --evidence evidence"),
+            &format!("bash scripts/tool.sh verify-receipts credit --job {job} --evidence evidence"),
             body,
         );
         assert_in(&format!("evidence-{job}-${{{{ github.run_id"), body);

@@ -21,6 +21,7 @@ pub const RUN_TABLE: &[&str] = &[
     "join",
     "keyops",
     "lookup",
+    "loss",
     "marklog",
     "mempool",
     "mint",

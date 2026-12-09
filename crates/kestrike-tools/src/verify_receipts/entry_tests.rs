@@ -1,7 +1,10 @@
 //! `gate` rejects `--base` before checking `RESULTS` and rejects unsupported events before decoding it.
 
+use super::entry::delivered;
 use super::{run, test_support::execute};
+use crate::environ::Environ;
 use crate::heap::limited;
+use crate::paths::tests::Scratch;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -18,24 +21,91 @@ fn a_base_with_another_command_is_an_argument_error() {
 }
 
 #[test]
-fn admit_receipt_credit_and_aggregate_are_invalid_gate_commands() {
-    for word in ["admit", "receipt", "credit", "aggregate"] {
-        for line in [
-            &[word][..],
-            &["--event", "push", word],
-            &["--read-only", word, "--help"],
-            &["--event", "push", "--", word],
-        ] {
-            let (code, out, err) = execute(line, Some(b"{}"));
-            assert_eq!((code, out.as_str()), (2, ""), "{line:?}");
-            assert!(
-                err.ends_with(&format!(
-                    "error: argument command: invalid choice: '{word}' (choose from 'gate')\n"
-                )),
-                "{err}"
-            );
-        }
+fn a_word_outside_the_five_commands_is_an_invalid_choice() {
+    for line in [
+        &["merge"][..],
+        &["--event", "push", "merge"],
+        &["--read-only", "merge", "--help"],
+        &["--event", "push", "--", "merge"],
+    ] {
+        let (code, out, err) = execute(line, Some(b"{}"));
+        assert_eq!((code, out.as_str()), (2, ""), "{line:?}");
+        assert!(
+            err.ends_with(
+                "error: argument command: invalid choice: 'merge' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n"
+            ),
+            "{err}"
+        );
     }
+}
+
+#[test]
+fn each_command_refuses_the_arguments_it_lacks_before_it_reads_a_file() {
+    let aggregate = "aggregate needs --lanes and --event, one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']";
+    let identity = "aggregate needs the expected --revision, --run and --run-attempt";
+    for (line, error) in [
+        (&["aggregate"][..], aggregate),
+        (
+            &["aggregate", "--lanes", "l", "--event", "merge_group"],
+            aggregate,
+        ),
+        (&["aggregate", "--event", "push"], aggregate),
+        (&["aggregate", "--lanes", "l", "--event", "push"], identity),
+        (
+            &[
+                "aggregate",
+                "--lanes",
+                "l",
+                "--event",
+                "push",
+                "--revision",
+                "r",
+                "--run",
+                "1",
+                "--run-attempt",
+                "",
+            ],
+            identity,
+        ),
+        (
+            &["credit", "--evidence", "e"],
+            "credit needs --job and --evidence",
+        ),
+        (
+            &["receipt", "--job", "miri"],
+            "receipt needs --job and --evidence",
+        ),
+        (
+            &["credit", "--job", "kani", "--evidence", "e"],
+            "the kani job needs --module",
+        ),
+        (&["admit", "--job", "loom"], "the loom job needs --module"),
+        (
+            &["credit", "--job", "loom", "--evidence", "e", "--base", "b"],
+            "--base names the commit admit compares the catalog with",
+        ),
+    ] {
+        let (code, out, err) = execute(line, None);
+        assert_eq!((code, out.as_str()), (2, ""), "{line:?}");
+        assert!(
+            err.ends_with(&format!("error: {error}\n")),
+            "{line:?}: {err}"
+        );
+    }
+    let top = Scratch::new("entry-credit");
+    let args = [
+        "credit",
+        "--job",
+        "miri",
+        "--evidence",
+        "e",
+        "--module",
+        "m",
+    ]
+    .map(OsString::from);
+    let (mut out, mut err) = (vec![], vec![]);
+    let code = delivered(&top.0, &args, (&Environ::new(), None), &mut out, &mut err);
+    assert_ne!((code, out.as_slice()), (2, &b""[..]));
 }
 
 #[test]

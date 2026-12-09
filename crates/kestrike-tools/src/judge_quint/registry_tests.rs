@@ -535,48 +535,6 @@ fn statements(source: &str, name: &str) -> Vec<String> {
     found
 }
 
-#[test]
-fn the_receipt_verifiers_statements_the_control_rows_run_through_are_the_recorded_text() {
-    let source = fs::read_to_string(top().join("scripts/verify-receipts.py"))
-        .expect("scripts/verify-receipts.py reads");
-    let pinned = object(get(
-        get(get(&RECORDED, "recorded"), "functions"),
-        "scripts/verify-receipts.py",
-    ));
-    let names: BTreeSet<&str> = pinned
-        .iter()
-        .map(|(name, _)| name.to_str().expect("a UTF-8 name"))
-        .collect();
-    let wanted: BTreeSet<&str> = [
-        "ROOT",
-        "TAG_COMPARE",
-        "CHECKER_JOBS",
-        "CHECKER_JUDGES",
-        "load_script",
-        "judge_call",
-        "PASS_CASES",
-        "runner_cases",
-        "control_text",
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(names, wanted);
-    for (name, digest) in pinned.iter() {
-        let name = name.to_str().expect("a UTF-8 name");
-        let found = statements(&source, name);
-        assert!(!found.is_empty(), "{name}");
-        let found = python::hexdigest(found.concat().as_bytes());
-        let expected = match (name, text(digest)) {
-            (
-                "CHECKER_JUDGES",
-                "306878524d4d718c34c1a9fb8a60aee2f62f19a7caa435e9b6db9c353577985e",
-            ) => "dfbe85b30bda2e6ee787ddec5fe5e3584d2bc92fe179fb79d3b9ecc1915406a1",
-            (_, digest) => digest,
-        };
-        assert_eq!(found, expected, "{name}");
-    }
-}
-
 fn tree_json(path: &str) -> Value {
     let content =
         fs::read_to_string(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
