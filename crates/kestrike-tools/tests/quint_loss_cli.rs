@@ -67,7 +67,7 @@ fn check_model(root: &Path) -> Result<(), String> {
 }
 
 #[test]
-fn loss_cli_refuses_a_changed_live_model() {
+fn loss_cli_refuses_a_changed_live_model_before_starting_a_case() {
     let root = scratch("#!/bin/sh\nexit 99\n");
     let top = root.0.join("top");
     fs::create_dir_all(top.join("quint")).unwrap();
@@ -75,7 +75,7 @@ fn loss_cli_refuses_a_changed_live_model() {
     fs::write(top.join(SOURCES.model_path), model).unwrap();
     let actual = blob_id::<sha1::Sha1>(model);
     assert_eq!(
-        check_model(&top),
+        replay(&top, DOCUMENT, |_| panic!("model drift started a case")),
         Err(format!(
             "{} is blob {actual}, recorded {}: record the loss corpus again",
             SOURCES.model_path, SOURCES.model_blob
@@ -83,7 +83,7 @@ fn loss_cli_refuses_a_changed_live_model() {
     );
 }
 
-fn replay(document: &str, compare: impl FnOnce(&str)) -> Result<(), String> {
+fn replay(root: &Path, document: &str, compare: impl FnOnce(&str)) -> Result<(), String> {
     let Value::Object(record) = json::parse_unique(document).map_err(|error| error.to_string())?
     else {
         return Err("expected a loss CLI recording object".into());
@@ -92,6 +92,7 @@ fn replay(document: &str, compare: impl FnOnce(&str)) -> Result<(), String> {
     {
         return Err(MISSING_CARGO.into());
     }
+    check_model(root)?;
     compare(document);
     Ok(())
 }
@@ -102,19 +103,22 @@ fn loss_cli_requires_a_cargo_stand_in_before_launch() {
         panic!("expected a loss CLI recording object");
     };
     assert!(record.remove("cargo").is_some());
-    let without_cargo = json::indented_in_order(&Value::Object(record));
-    assert_eq!(
-        replay(&without_cargo, |_| panic!(
-            "loss replay reached the launch tripwire"
-        )),
-        Err(MISSING_CARGO.into())
-    );
+    let without_cargo = json::indented_in_order(&Value::Object(record.clone()));
+    record.insert("cargo", Value::String("".into()));
+    let empty_cargo = json::indented_in_order(&Value::Object(record));
+    for document in [without_cargo, empty_cargo] {
+        assert_eq!(
+            replay(&tree(), &document, |_| panic!(
+                "loss replay reached the launch tripwire"
+            )),
+            Err(MISSING_CARGO.into())
+        );
+    }
 }
 
 #[test]
 fn loss_cases_match_the_recorded_cli() {
-    check_model(&tree()).unwrap_or_else(|error| panic!("{error}"));
-    replay(DOCUMENT, compare_cases).unwrap();
+    replay(&tree(), DOCUMENT, compare_cases).unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn compare_cases(document: &str) {

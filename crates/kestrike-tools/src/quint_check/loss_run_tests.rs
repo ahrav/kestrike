@@ -126,13 +126,9 @@ fn replay_at(
     for value in &rows {
         let row = object(value);
         let case = object(row.get("case").unwrap());
-        if !string(case, "name").is_some_and(|name| {
-            !name.contains('/')
-                && matches!(
-                    Path::new(name).components().next(),
-                    Some(std::path::Component::Normal(_))
-                )
-        }) {
+        if !string(case, "name")
+            .is_some_and(|name| crate::paths::single(std::ffi::OsStr::new(name)))
+        {
             return Err(format!(
                 "{}: recorded case name is not a file name",
                 text(row.get("label").unwrap())
@@ -252,6 +248,15 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
         };
         case.insert("name", Value::String("../not-a-case-leaf".into()));
     });
+    let nul_name = changed(DOCUMENT, |_, rows| {
+        let Value::Object(row) = &mut rows[CASES] else {
+            panic!("expected a control");
+        };
+        let Some(Value::Object(case)) = row.get_mut("case") else {
+            panic!("expected a case");
+        };
+        case.insert("name", Value::String("not\0a-case-leaf".into()));
+    });
     fn unstarted(_: &Case, _: &mut dyn FnMut() -> (End, Evidence)) -> Option<(End, Evidence)> {
         panic!("invalid corpus started a case");
     }
@@ -273,6 +278,10 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
     );
     assert_eq!(
         replay(&invalid_name, unstarted),
+        Err("self-test-76-loss-replay: recorded case name is not a file name".into())
+    );
+    assert_eq!(
+        replay(&nul_name, unstarted),
         Err("self-test-76-loss-replay: recorded case name is not a file name".into())
     );
     assert_eq!(
