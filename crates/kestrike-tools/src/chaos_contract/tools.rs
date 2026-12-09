@@ -12,12 +12,12 @@ use crate::tools;
 pub const PACKAGE: &str = "crates/kestrike-tools";
 
 /// `kept` returns `false` when `judges::files(library)` returns `None`; otherwise it checks `frozen`
-/// against repository-relative paths prefixed with `PACKAGE/`.
+/// against each hashed path below the repository's top, as `judges::below_top` gives it.
 pub fn kept(library: &str, frozen: &[Text]) -> bool {
     crate::judges::files(library).is_some_and(|files| {
         files
             .iter()
-            .all(|path| under(&Text::from(format!("{PACKAGE}/{path}")), frozen))
+            .all(|path| under(&Text::from(crate::judges::below_top(path)), frozen))
     })
 }
 
@@ -68,7 +68,7 @@ pub fn digest_line(path: &str, data: &[u8]) -> String {
 
 /// `digest_of` computes a build digest over `files`, the hashed paths relative to the package's
 /// directory in digest-line order. Until the first `None`, `digest_of` calls `bytes` in that order
-/// with the path below the repository's top (`PACKAGE`, a slash and the package-relative path), and
+/// with the path below the repository's top that `judges::below_top` gives for it, and
 /// gives `None` where a read gives none.
 pub fn digest_of<S: AsRef<str>>(
     files: &[S],
@@ -77,7 +77,7 @@ pub fn digest_of<S: AsRef<str>>(
     let mut lines = String::new();
     for path in files {
         let path = path.as_ref();
-        let data = bytes(&format!("{PACKAGE}/{path}"))?;
+        let data = bytes(&crate::judges::below_top(path))?;
         lines.push_str(&digest_line(path, &data));
     }
     Some(hex(&Sha256::digest(lines.as_bytes())))
