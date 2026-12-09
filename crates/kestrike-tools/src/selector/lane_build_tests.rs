@@ -441,8 +441,8 @@ fn all_hold(attributes: &[String], arch: &str) -> Result<bool, Fault> {
 }
 
 /// `lane_compiles` tells whether the workspace lane's build on `arch` compiles the fn the test ID `test`
-/// names from `root`, or with `module` the module the path names: every `cfg` on the way holds, the inner
-/// attributes of each scope and the outer attributes of one declaration of each step.
+/// names from `root` as a `#[test]` fn, or with `module` the module the path names: every `cfg` on the way
+/// holds, the inner attributes of each scope and the outer attributes of one declaration of each step.
 fn lane_compiles(
     root: &str,
     directory: &Path,
@@ -478,7 +478,8 @@ fn lane_compiles(
         }
         let mut any = false;
         for attributes in &found {
-            any = attributes_hold(attributes, arch)? || any;
+            let runs = kind == "mod" || TEST_ATTRIBUTE.is_match(attributes);
+            any = (runs && attributes_hold(attributes, arch)?) || any;
         }
         if !any {
             return Ok(false);
@@ -763,11 +764,27 @@ fn each_lane_architecture_lists_every_required_control() {
                 reason(&report)
             );
             let controls = listed_names(required, &["tests"]);
-            if let Some(control) = names.iter().find(|name| controls.contains(name)) {
+            let unbuilt = listed_names(required, &["unbuilt", arch]);
+            let active: Vec<&String> = controls
+                .iter()
+                .filter(|control| {
+                    !unbuilt
+                        .iter()
+                        .any(|module| control.starts_with(&format!("{module}::")))
+                })
+                .collect();
+            for control in &active {
+                assert!(
+                    names.contains(control),
+                    "a listing of {} on {arch} omits the required control {control}",
+                    root.target
+                );
+            }
+            if let Some(control) = active.first() {
                 let renamed: Vec<String> = names
                     .iter()
                     .map(|name| {
-                        if name == control {
+                        if name == *control {
                             format!("{name}_renamed")
                         } else {
                             name.clone()
@@ -822,6 +839,7 @@ const CFG_ROOT: &str = concat!(
     "    #[cfg(feature = \"wide\")]\n    #[test]\n    fn featured() {}\n",
     "    #[cfg_attr(test, cfg(any()))]\n    #[test]\n    fn wrapped() {}\n",
     "    #[cfg_attr(test, allow(dead_code))]\n    #[test]\n    fn allowed() {}\n",
+    "    #[cfg(test)]\n    fn helper() {}\n",
     "}\n",
 );
 
@@ -849,6 +867,7 @@ fn a_cfg_on_the_way_to_a_control_keeps_it_from_the_architecture_it_excludes() {
         ("tests::deeper::held", (true, false)),
         ("tests::gated_first", (false, true)),
         ("tests::allowed", (true, true)),
+        ("tests::helper", (false, false)),
     ] {
         assert_eq!(
             on_both(CFG_ROOT, directory, test, false),
@@ -1048,7 +1067,11 @@ fn a_required_module_is_listed_by_a_test_its_sources_compile_on_the_architecture
             &[module],
         );
         let found = lane_listing(WITNESS_ROOT, directory, &declared, "aarch64").expect_err(module);
-        let (Fault::Value(words) | Fault::Lookup(words)) = &found;
+        let words = match (&found, module) {
+            (Fault::Lookup(words), "absent") => words,
+            (Fault::Value(words), "included" | "void") => words,
+            (other, _) => panic!("{module}: another kind of fault: {other:?}"),
+        };
         assert!(words.contains(fault), "{module}: {words}");
     }
     let ignored = ["hollow::only_x86".to_owned(), "mixed::plain".to_owned()];
@@ -1210,8 +1233,10 @@ fn every_required_witness_names_a_source_test() {
             let mut pending = vec![path.clone()];
             while let Some(directory) = pending.pop() {
                 for entry in fs::read_dir(&directory).expect("the directory lists") {
-                    let entry = entry.expect("an entry").path();
-                    if entry.is_dir() {
+                    let entry = entry.expect("an entry");
+                    let kind = entry.file_type().expect("the entry's type reads");
+                    let entry = entry.path();
+                    if kind.is_dir() {
                         pending.push(entry);
                     } else if entry.extension().is_some_and(|extension| extension == "rs") {
                         found.push(entry);

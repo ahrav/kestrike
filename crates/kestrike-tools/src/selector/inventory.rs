@@ -32,7 +32,9 @@ use std::path::Path;
 use super::input::read;
 use super::lane::{selection_of, unbuilt};
 use super::pattern::Pattern;
-use super::registry::{Key, MAX_REGISTRY_DEPTH, Registry, depth, load_registry, revision_like};
+#[cfg(doc)]
+use super::registry::load_registry;
+use super::registry::{Key, MAX_REGISTRY_DEPTH, Registry, depth, registry_through, revision_like};
 use super::summaries::{Error, INVENTORY_MISMATCH, Refusal, TOOL_FAILURE};
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
@@ -1171,19 +1173,23 @@ fn sanitized_and_lanes(
     Ok(Value::Object(declared))
 }
 
-/// `parsed` reads the file at `path` through [`read`] and parses it as the JSON document `kind` names
+/// `parsed` reads the file at `path` through `reader` and parses it as the JSON document `kind` names
 /// in a reason.
 ///
 /// # Errors
 ///
-/// `parsed` propagates refusals and faults from [`read`]. It returns [`Error::Refused`] with
+/// `parsed` propagates refusals and faults from `reader`. It returns [`Error::Refused`] with
 /// [`TOOL_FAILURE`], `unreadable <kind> <path>: ` and the words of [`json::Error`], for a text that
 /// is no JSON and nests at most [`json::MAX_DEPTH`] levels. It returns [`Error::Fault`] for a text
 /// whose parse the allocator refuses, when the parser reports [`json::DEPTH_REASON`], or when parsing
 /// succeeds and brackets outside strings nest past [`MAX_REGISTRY_DEPTH`] levels.
-fn parsed(path: &Path, kind: &str) -> Result<Value, Error> {
-    let text = read(path)?;
-    // `read` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
+fn parsed(
+    path: &Path,
+    kind: &str,
+    reader: fn(&Path) -> Result<Text, Error>,
+) -> Result<Value, Error> {
+    let text = reader(path)?;
+    // `reader` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
     let content = text.to_str().expect("a text decoded from UTF-8");
     let fault = |words: Text| Error::Fault(text!("the ", kind, " ", path, words));
     let deep = || fault(text!(" nests past ", MAX_REGISTRY_DEPTH, " levels"));
@@ -1215,7 +1221,23 @@ fn parsed(path: &Path, kind: &str) -> Result<Value, Error> {
 /// [`check_inventory`] gives, or its fault; an error of [`load_registry`]; an error of [`parsed`] for
 /// the catalog; and an error of [`declare`].
 pub fn load_inventory(inventory: &Path, registry: &Path, catalog: &Path) -> Result<Value, Error> {
-    let document = parsed(inventory, "inventory")?;
+    declared_with_registry(inventory, registry, catalog, read).map(|loaded| loaded.declared)
+}
+
+pub(super) struct Documents {
+    pub declared: Value,
+    pub registry: Registry,
+    pub committed: Value,
+    pub catalog: Value,
+}
+
+pub(super) fn declared_with_registry(
+    inventory: &Path,
+    registry: &Path,
+    catalog: &Path,
+    reader: fn(&Path) -> Result<Text, Error>,
+) -> Result<Documents, Error> {
+    let document = parsed(inventory, "inventory", reader)?;
     if let Some(problem) = check_inventory(&document)? {
         let words = text!("malformed inventory ", inventory, ": ", problem);
         return Err(refused(TOOL_FAILURE, words));
@@ -1228,9 +1250,14 @@ pub fn load_inventory(inventory: &Path, registry: &Path, catalog: &Path) -> Resu
     let Some(baseline) = baseline.to_str() else {
         return Err(unread("the inventory's baseline", "a revision", None));
     };
-    let rows = load_registry(registry, baseline)?;
-    let records = parsed(catalog, "catalog")?;
-    declare(&document, &rows, &records)
+    let rows = registry_through(registry, baseline, reader)?;
+    let records = parsed(catalog, "catalog", reader)?;
+    Ok(Documents {
+        declared: declare(&document, &rows, &records)?,
+        registry: rows,
+        committed: document,
+        catalog: records,
+    })
 }
 
 #[cfg(test)]

@@ -814,5 +814,51 @@
     "volume-stalled",
     "warm-after-stall",
     "withdrawn"
-  ]
+  ],
+  "targets": {
+    "kestrike": "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)",
+    "net_unit": "     Running src/net_unit.rs (target/debug/deps/net_unit-89abcdef)",
+    "sim_worker": "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)"
+  },
+  "unselected": {
+    "campaigns": {
+      "required": false,
+      "names": []
+    },
+    "long-run": {
+      "required": true,
+      "names": [
+        "worker::the_protocol_reports_failures_and_refusals"
+      ]
+    },
+    "search": {
+      "required": false,
+      "names": [
+        "bind::binder_tests::a_bind_that_dies_midway_leaves_a_record_release_restores",
+        "storage::writable_tests::with_reads_holding_every_read_slot_a_fill_still_publishes"
+      ]
+    },
+    "search-nightly": {
+      "required": false,
+      "names": [
+        "bind::binder_tests::a_bind_that_dies_midway_leaves_a_record_release_restores",
+        "storage::writable_tests::with_reads_holding_every_read_slot_a_fill_still_publishes",
+        "net::serve_search_tests::the_shallow_search_exhausts_its_bound"
+      ]
+    },
+    "isa-x86-64": {
+      "required": false,
+      "names": [
+        "bind::binder_tests::a_bind_that_dies_midway_leaves_a_record_release_restores",
+        "storage::writable_tests::with_reads_holding_every_read_slot_a_fill_still_publishes"
+      ]
+    },
+    "isa-aarch64": {
+      "required": false,
+      "names": [
+        "bind::binder_tests::a_bind_that_dies_midway_leaves_a_record_release_restores",
+        "storage::writable_tests::with_reads_holding_every_read_slot_a_fill_still_publishes"
+      ]
+    }
+  }
 }

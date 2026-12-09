@@ -263,7 +263,7 @@ fn utf8(bytes: &[u8]) -> Result<&str, Ended> {
         .map_err(|error| Ended::Rejected(text!("UnicodeDecodeError: ", error.to_string())))
 }
 
-fn writable_and_searchable(directory: &OsStr) -> bool {
+pub(crate) fn writable_and_searchable(directory: &OsStr) -> bool {
     let Ok(path) = CString::new(directory.as_bytes()) else {
         return false;
     };

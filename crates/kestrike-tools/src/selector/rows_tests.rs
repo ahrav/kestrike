@@ -754,3 +754,90 @@ fn each_id_of_fleet_judges_has_a_judge_and_another_id_has_none() {
     let reason = "the closing line names 4 runs and totals [4, 160, 480], the root lines 3 and [3, 120, 360]";
     assert_eq!(judged, Some(Ok(vec![Text::from(reason)])));
 }
+
+/// The fleet's case `the_cycle_set_judge_reads_the_fleets_delay_and_round_counts` asserts its own four
+/// constants against the fleet's values; this case holds each of those constants to its namesake of the
+/// cycle-set judge, so the two crates' counts agree.
+#[test]
+fn the_fleet_case_s_four_constants_are_the_cycle_set_judge_s() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/net/takeover_history_tests/fleet/tests.rs");
+    let text = std::fs::read_to_string(&path).expect("the fleet's cases read");
+    for (name, judge) in [
+        ("FLEET_LINK_ROUNDS", super::FLEET_LINK_ROUNDS),
+        ("FLEET_CYCLE_ROUNDS", super::FLEET_CYCLE_ROUNDS),
+        ("FLEET_CYCLE_ZONES", super::FLEET_CYCLE_ZONES),
+        ("FLEET_CYCLE_RECONCILERS", super::FLEET_CYCLE_RECONCILERS),
+    ] {
+        let prefix = format!("const {name}: u64 = ");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .collect();
+        assert_eq!(lines.len(), 1, "{name} stands once");
+        let value: u64 = lines[0]
+            .strip_suffix(';')
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("{name} holds a count"));
+        assert_eq!(value, judge, "{name}");
+    }
+}
+
+const HEAD: &str = "{\"commit\": \"9b4b27093594c736dec9849eda09630fd5558b7d\", \
+    \"interpreter\": \"CPython 3.9.25\", \"architecture\": \"aarch64\", \
+    \"command\": [\"python3\", \"-I\", \"-B\", \"-c\", \"<program>\", \
+    \"9b4b27093594c736dec9849eda09630fd5558b7d\"], \
+    \"loaded\": [{\"path\": \"crates/campaign-monitor/Cargo.toml\", \
+    \"blob\": \"a87b0810f10fd856863b73574fa9af2511d618f0\"}, \
+    {\"path\": \"crates/campaign-supervisor/Cargo.toml\", \
+    \"blob\": \"68c90230ecd46d48828b082526dbb46ce1913633\"}, \
+    {\"path\": \"crates/kept-threads/Cargo.toml\", \
+    \"blob\": \"af7cb8d77fae28c34fdce2ba9ff5a425fe6bfdfa\"}, \
+    {\"path\": \"crates/kestrike/Cargo.toml\", \
+    \"blob\": \"431880380b6ede6539ba10f70f1d0ce7f6684a92\"}, \
+    {\"path\": \"crates/kestrike-aws/Cargo.toml\", \
+    \"blob\": \"9e4a174667283978670d7c03331aa45ffef6ad8e\"}, \
+    {\"path\": \"crates/kestrike-reconciler/Cargo.toml\", \
+    \"blob\": \"66bdc31e412a1c04b48a7519a685a03af581b074\"}, \
+    {\"path\": \"crates/kestrike-tools/Cargo.toml\", \
+    \"blob\": \"fc9cb0d5cb09c1a8afb27675f8edf73d4ddd018d\"}, \
+    {\"path\": \"crates/sim-host/Cargo.toml\", \
+    \"blob\": \"737ab896341e43b632afe38e8a968c4f750b1bfa\"}, \
+    {\"path\": \"crates/source-anchors/Cargo.toml\", \
+    \"blob\": \"ad66871264a8cbc01da37a249ababebf29c6e2ce\"}, \
+    {\"path\": \"crates/spdk-sys/Cargo.toml\", \
+    \"blob\": \"8791e03073026c25b5820d42a670a44de1aec58e\"}, \
+    {\"path\": \"scripts/rust-lane.sh\", \
+    \"blob\": \"cd67ce16805aebbcb2146a3e300519ad49527f0e\"}, \
+    {\"path\": \"scripts/select-tests.py\", \
+    \"blob\": \"84629a5c5fe63e1706d18a49f043febe83d628e3\"}, \
+    {\"path\": \"scripts/test-inventory.json\", \
+    \"blob\": \"b584529387e636d55aaaa4bd55920a80e2777327\"}, \
+    {\"path\": \"scripts/test-registry.json\", \
+    \"blob\": \"ebb4c627ebae623cd59336bcc70fc7532ed17f5a\"}, \
+    {\"path\": \"scripts/test-select-tests.py\", \
+    \"blob\": \"cb822300ab9d02bd5229819e81ed814bbfcf04e1\"}, \
+    {\"path\": \"scripts/verify-receipts.py\", \
+    \"blob\": \"8fff930e2d2b78ac0d9b951514e846dfb4b4e927\"}, \
+    {\"path\": \"verification/obligations.json\", \
+    \"blob\": \"681bb4b3a4fdf4e0118c9a423050664ba70c7b17\"}], \
+    \"program\": \"ca6ce95929985938e825295f4b1e035cf3d983612394bb78ad18568b8c1d7fd6\", \
+    \"top\": \"a refusal s reason names the recorder s tree as <top>, \
+    and a row marked absolute joins its crate to that tree\", \
+    \"cases\": \"a row s case names the self-test case whose arrangement it records, \
+    at the commit above, or composed\"}";
+
+#[test]
+fn the_head_pins_the_commit_the_interpreter_the_machine_each_blob_and_the_program() {
+    use sha2::{Digest, Sha256};
+    let Value::Object(head) = at(&RECORDED, "recorded") else {
+        panic!("the head is a map");
+    };
+    let program = Sha256::digest(str_of(at(at(&RECORDED, "recorded"), "program")).as_bytes());
+    let mut pinned = head.clone();
+    pinned.insert(
+        "program",
+        Value::String(Text::from(crate::python::hex(&program))),
+    );
+    assert_eq!(json::line(&Value::Object(pinned)), HEAD);
+}

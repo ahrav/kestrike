@@ -392,7 +392,6 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tools/tla_check/mod.rs",
         "crates/kestrike-tools/tests/tla_check/mod.rs",
         "crates/kestrike-tools/src/judge_tlc.rs",
-        "scripts/test-judge-tlc.py",
     ] {
         assert!(
             !selected(path, Held::default()).contains(&Check::TlaCheck),
@@ -490,7 +489,7 @@ fn owning_paths() -> Vec<String> {
         }
     }
     // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 4, "{owning:?}");
+    assert_eq!(owning.len(), 3, "{owning:?}");
     owning
 }
 

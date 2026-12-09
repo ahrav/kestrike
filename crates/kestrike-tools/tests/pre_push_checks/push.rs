@@ -60,6 +60,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::chaos_checks::{CONTROLS, JUDGES_TEST};
+
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
@@ -81,8 +83,33 @@ pub const ADMIT: &str = "bash scripts/tool.sh verify-receipts admit";
 /// under `chaos/` selects the check.
 pub const VALIDATOR: &str = "chaos/tools/validate_contract.py";
 
-/// The line the stand-in logs for the reconciliation.
-pub const RECONCILE: &str = "judge-verus.py reconcile";
+/// The changed files that start both stand-ins at a tip that holds [`VALIDATOR`] and [`JUDGES_TEST`]:
+/// the first selects the contract check and the second the judges' test.
+pub const SELECTED: [(&str, &str); 2] = [("chaos/notes.md", "n\n"), (CONTROLS, "edited\n")];
+
+/// The Verus source that [`VERUS_DECLARATION`] declares and [`verus_inventory`] digests.
+pub const VERUS_SOURCE: &str = "crates/v.rs";
+pub const VERUS_INVENTORY: &str = "verification/verus/inventory.json";
+
+/// The package root of the fixture's Verus tree. [`verus_inventory`] hashes only [`VERUS_SOURCE`], so a
+/// commit that rewrites the root as a comment line changes one path under `verification/verus/` and
+/// keeps every digest the inventory holds.
+pub const VERUS_PACKAGE: &str = "verification/verus/src/lib.rs";
+
+/// The smallest declaration the Verus reconciliation accepts, naming [`VERUS_SOURCE`] as its one
+/// production source.
+pub const VERUS_DECLARATION: &str = r#"{"verus": {"install": "i", "version": "v", "commit": "c", "toolchain": "t", "platform": "p", "z3": "z"}, "command": ["verus", "--no-cheating", "src/lib.rs"], "verified": 1, "sources": ["crates/v.rs"], "tests": {}}"#;
+
+pub fn verus_inventory(source: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(source)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        r#"{{"sources": {{"{VERUS_SOURCE}": "{digest}"}}, "rows": [{{"item": "v", "class": "excluded", "source": "{VERUS_SOURCE}"}}]}}"#
+    )
+}
 
 /// A links registry the check accepts: it enrolls `tla/Lifecycle.tla`, whose one action `A` has a row
 /// with one anchor in `crates/cited.rs`.
@@ -414,6 +441,17 @@ pub struct Run {
 /// The head of the document the tool's image writes to standard output for an `admit` that exits 2.
 pub const CRASHED: &str = r#"{"command": "admit", "code": 2, "#;
 
+pub const RECONCILE_FAILED: &str = "failed: bash scripts/tool.sh judge-verus reconcile";
+
+pub fn reconcile_line(tip: &str) -> String {
+    format!(
+        "pre-push: {}: bash scripts/tool.sh judge-verus reconcile\n",
+        &tip[..12]
+    )
+}
+
+pub const RECONCILE_PASSED: &str = "judge-verus: the trust inventory matches its sources\n";
+
 impl Run {
     /// `admissions` lists the receipt admission's commands the hook announced, in order. Each is the
     /// text behind `pre-push: TIP: ` of a line of standard error whose `TIP` is twelve hexadecimal
@@ -460,6 +498,22 @@ impl Run {
         failed.retain(|command| command.starts_with(ADMIT));
         assert_eq!(failed, commands, "{}", self.stderr);
     }
+
+    pub fn reconciled(&self, tip: &str) -> bool {
+        let announced = self.stderr.contains(&reconcile_line(tip));
+        if !announced || !cfg!(target_os = "linux") {
+            return announced;
+        }
+        let both = format!("{}{}", self.stdout, self.stderr);
+        let starts = self
+            .stderr
+            .lines()
+            .filter(|line| line.ends_with(": bash scripts/tool.sh judge-verus reconcile"))
+            .filter(|line| !line.contains(RECONCILE_FAILED))
+            .count();
+        let passed = both.matches(RECONCILE_PASSED).count();
+        passed == starts || (passed + 1 == starts && both.contains(RECONCILE_FAILED))
+    }
 }
 
 /// The scratch directory, removed on drop, with the repository `repo`, the stand-in's `bin`, the tool's
@@ -505,10 +559,12 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    /// `new` builds the self-test's repository: the reconciliation script as a stub, a Verus inventory
-    /// that names `crates/v.rs` and a plain Rust file, with `origin/main` at that commit. The tool's
-    /// own image runs the test selection's check only at a tip to which a case commits a test
-    /// inventory, and the receipt admission only at a tip that holds [`ADMISSION`].
+    /// `new` builds the self-test's repository: `scripts/judge-verus.py` as a stub, a Verus declaration
+    /// and an inventory whose digest matches `crates/v.rs`, and a plain Rust file, with `origin/main`
+    /// at that commit. This tree holds no script of a check that starts `python3`. The tool's own
+    /// image runs the Verus reconciliation on this tree, the test selection's check only at a tip to
+    /// which a case commits a test inventory, and the receipt admission only at a tip that holds
+    /// [`ADMISSION`].
     pub fn new() -> Self {
         Self::with(&[])
     }
@@ -519,10 +575,11 @@ impl Fixture {
         Self::based(&[], &[(ADMISSION, ARGUMENTS)])
     }
 
-    /// `checking` is [`Fixture::new`] with [`VALIDATOR`] in the base commit, holding [`STUB`], so a
-    /// change under `chaos/` at a tip above the base starts the stand-in for the contract check.
+    /// `checking` is [`Fixture::new`] with [`VALIDATOR`] and [`JUDGES_TEST`] in the base commit, each
+    /// holding [`STUB`]. At a tip above the base a change of `chaos/notes.md` starts the stand-in for
+    /// the contract check, and a change of [`CONTROLS`] starts it for the judges' test.
     pub fn checking() -> Self {
-        Self::based(&[], &[(VALIDATOR, STUB)])
+        Self::based(&[], &[(VALIDATOR, STUB), (JUDGES_TEST, STUB)])
     }
 
     /// `with` is [`Fixture::new`] with `extra` added to the caller's environment before the fixture drops
@@ -616,12 +673,12 @@ impl Fixture {
         };
         fixture.git(&["init", "-q", "-b", "main", "--template="]);
         unpacked(&fixture.repo);
+        let inventory = verus_inventory(b"v\n");
         let mut files = vec![
             ("scripts/judge-verus.py", STUB),
-            (
-                "verification/verus/inventory.json",
-                r#"{"sources": {"crates/v.rs": "d"}}"#,
-            ),
+            ("verification/verus/expected.json", VERUS_DECLARATION),
+            (VERUS_INVENTORY, inventory.as_str()),
+            (VERUS_PACKAGE, ""),
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
             ("Cargo.toml", "[workspace]\n"),
@@ -666,17 +723,16 @@ impl Fixture {
         self.commit_with(files, "change")
     }
 
-    /// `checks` commits the reconciliation script holding `first` and the contract check's script
-    /// holding `second`, each a marker line before the stub, then an edit of the Verus source and a
-    /// file under `chaos/`. It returns the two commits: the remote side and the tip of a push whose
-    /// changed files select both checks.
+    /// `checks` commits the contract check's script holding `first` and the judges' test holding
+    /// `second`, each a marker line before the stub, then the files of [`SELECTED`]. It returns the
+    /// two commits: the remote side and the tip of a push whose changed files select both checks,
+    /// the contract check first.
     pub fn checks(&self, first: &str, second: &str) -> (String, String) {
         let held = self.commit(&[
-            ("scripts/judge-verus.py", &format!("{first}\n{STUB}")),
-            (VALIDATOR, &format!("{second}\n{STUB}")),
+            (VALIDATOR, &format!("{first}\n{STUB}")),
+            (JUDGES_TEST, &format!("{second}\n{STUB}")),
         ]);
-        let head = self.commit(&[("crates/v.rs", "edited\n"), ("chaos/notes.md", "n\n")]);
-        (held, head)
+        (held, self.commit(&SELECTED))
     }
 
     /// `commit_with` is [`Fixture::commit`] with `message` as the commit message.

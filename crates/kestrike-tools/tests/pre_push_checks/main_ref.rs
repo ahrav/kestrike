@@ -3,7 +3,7 @@
 //! remote-tracking ref, and a clone without that ref whose listing still prints a line ends with exit 2.
 
 use super::admit_base::{taught, words};
-use super::push::{ADMISSION, ADMIT, Fixture, RECONCILE, ZERO};
+use super::push::{ADMISSION, ADMIT, Fixture, VERUS_PACKAGE, ZERO, reconcile_line};
 use super::sent::tracks_an_unrelated_root;
 
 const FULL: &str = "refs/remotes/origin/main";
@@ -70,7 +70,10 @@ fn history(mid: (&str, &str), tip: (&str, &str), admits: bool) -> History {
 /// Only a range that starts at the fixture's base holds the Verus source's change, which runs
 /// reconciliation.
 fn source() -> History {
-    let (mid, tip) = (("crates/v.rs", "edited\n"), ("crates/plain.rs", "edited\n"));
+    let (mid, tip) = (
+        (VERUS_PACKAGE, "// edited\n"),
+        ("crates/plain.rs", "edited\n"),
+    );
     history(mid, tip, false)
 }
 
@@ -113,7 +116,7 @@ impl History {
         );
         if !self.admits {
             let reconciled = from == self.fx.base;
-            let ran = reconciled.then(|| RECONCILE.to_owned());
+            let ran = reconciled.then(|| reconcile_line(&self.tip).trim_end().to_owned());
             return (ran.into_iter().collect(), vec![], vec![scan]);
         }
         let announced = vec![scan, format!("pre-push: {tip}: {}", words(&self.main))];
@@ -180,7 +183,13 @@ impl History {
                     .filter(|line| line.contains(" --base ") && !line.contains(": failed: "))
                     .map(str::to_owned)
                     .collect();
-                let shown = (self.fx.ran(), admissions, announced);
+                let reconciled = run
+                    .stderr
+                    .lines()
+                    .filter(|line| line.ends_with(" judge-verus reconcile"))
+                    .map(str::to_owned);
+                let ran = self.fx.ran().into_iter().chain(reconciled).collect();
+                let shown = (ran, admissions, announced);
                 assert_eq!(shown, self.expected(from), "{arm} {refs:?} {remote}");
             }
         }
@@ -272,12 +281,13 @@ fn an_empty_listing_starts_no_merge_base_where_a_branch_carries_the_full_name() 
     tracks_an_unrelated_root(|args| history.fx.git(args));
     history.fx.git(&["branch", FULL, &history.tip]);
     history.fx.wrap_git_around(LOGGED);
-    for (remote, ran) in [(ZERO, &[RECONCILE][..]), (history.mid.as_str(), &[][..])] {
+    for remote in [ZERO, history.mid.as_str()] {
         history.fx.clear();
         let run = history.fx.push(&[(&history.tip, remote)]);
         assert_eq!(run.code, Some(1), "{remote}: {}", run.stderr);
         run.admitted(&[ADMIT]);
-        assert_eq!(history.fx.ran(), ran, "{remote}");
+        assert!(history.fx.ran().is_empty(), "{remote}");
+        assert_eq!(run.reconciled(&history.tip), remote == ZERO, "{remote}");
         let skipped = run
             .stderr
             .contains("no comparison base; weakened-test scan skipped");

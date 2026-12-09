@@ -82,9 +82,60 @@ fn shown(found: &[Text]) -> Vec<String> {
     found.iter().map(ToString::to_string).collect()
 }
 
+fn checked(top: &Path, err: &mut dyn std::io::Write) -> (u8, Vec<u8>) {
+    let mut out = Vec::new();
+    let code = crate::selector::serve(top, &["check".into()], &mut out, err);
+    (code, out)
+}
+
 #[test]
 fn the_checkout_holds_every_rule() {
-    assert_eq!(shown(&problems(&top())), Vec::<String>::new());
+    let mut err = Vec::new();
+    let (code, out) = checked(&top(), &mut err);
+    assert_eq!(
+        (code, out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
+        (0, &b""[..], "")
+    );
+}
+
+/// A writer whose every write fails.
+struct Failing;
+
+impl std::io::Write for Failing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn check_writes_each_problem_on_standard_error_and_exits_2() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let row = first_row(registry, "ordinary", "kestrike");
+        let cause = format!("{} edited", field(row, "cause"));
+        set(row, "cause", &cause);
+    });
+    let mut err = Vec::new();
+    let (code, out) = checked(&scratch.scratch.0, &mut err);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    let err = String::from_utf8(err).expect("UTF-8");
+    let expected: Vec<String> = shown(&problems(&scratch.scratch.0))
+        .into_iter()
+        .map(|problem| format!("select-tests: {problem}"))
+        .collect();
+    assert!(expected.len() >= 2, "{expected:?}");
+    assert_eq!(err.lines().collect::<Vec<_>>(), expected);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("select-tests: ordinary: the registry's cause ")),
+        "{err}"
+    );
+    assert_eq!(checked(&scratch.scratch.0, &mut Failing).0, 120);
 }
 
 #[test]
@@ -94,6 +145,27 @@ fn a_registry_the_load_refuses_is_the_one_problem() {
     let found = shown(&problems(&scratch.scratch.0));
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with("unreadable registry "), "{found:?}");
+}
+
+/// A control sequence that the lane's reader removes stands in the bytes `check` parses.
+#[test]
+fn a_control_sequence_in_a_committed_document_is_the_one_problem() {
+    for (file, kind) in [
+        ("scripts/test-inventory.json", "inventory"),
+        ("scripts/test-registry.json", "registry"),
+        ("verification/obligations.json", "catalog"),
+    ] {
+        let scratch = Top::new();
+        let path = scratch.scratch.0.join(file);
+        let text = fs::read_to_string(&path).expect("the file reads");
+        fs::write(&path, text.replacen('{', "{\x1b[0m", 1)).expect("written");
+        let found = shown(&problems(&scratch.scratch.0));
+        assert_eq!(found.len(), 1, "{file}: {found:?}");
+        assert!(
+            found[0].starts_with(&format!("unreadable {kind} ")),
+            "{file}: {found:?}"
+        );
+    }
 }
 
 fn rule(top: &Top, rule: super::Rule) -> Vec<String> {
@@ -157,13 +229,40 @@ fn a_miri_row_outside_the_interpreter_classes_is_a_problem() {
     );
 }
 
-fn put_row(id: &str, class: &str) -> (String, String, String, String) {
+fn put_row(id: &str, class: &str) -> (String, Text, String, String) {
     (
         "ordinary".to_owned(),
-        id.to_owned(),
+        Text::from(id),
         class.to_owned(),
         "kestrike".to_owned(),
     )
+}
+
+#[test]
+fn a_put_row_whose_id_holds_a_lone_surrogate_stands_in_the_census() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let rows = rows(registry);
+        let mut row = rows
+            .iter()
+            .find(|row| field(row, "cfg") == "ordinary" && field(row, "target") == "kestrike")
+            .expect("an ordinary row of kestrike")
+            .clone();
+        let codes = "net::put_tests::zz".chars().map(u32::from).chain([0xdcff]);
+        let id = Text::from_code_points(codes).expect("code points of a text");
+        if let Value::Object(object) = &mut row {
+            object.insert("id", Value::String(id));
+        }
+        set(&mut row, "class", "flaky-quarantine");
+        set(&mut row, "cause", "flaky: the PUT races its own retry");
+        rows.push(row);
+    });
+    let found = rule(&scratch, super::put_census);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("the registry [") && found[0].contains("'net::put_tests::zz\\udcff'"),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -314,8 +413,12 @@ fn at_mut<'a>(value: &'a mut Value, path: &[&str]) -> &'a mut Value {
 }
 
 fn push_name(value: &mut Value, path: &[&str], name: &str) {
+    push_text(value, path, Text::from(name));
+}
+
+fn push_text(value: &mut Value, path: &[&str], name: Text) {
     match at_mut(value, path) {
-        Value::Array(items) => items.push(Value::String(Text::from(name))),
+        Value::Array(items) => items.push(Value::String(name)),
         other => panic!("{other:?} is no list"),
     }
 }
@@ -336,6 +439,86 @@ fn a_loom_test_outside_its_module_is_a_problem() {
     );
 }
 
+fn surrogate_bearing(name: &str) -> Text {
+    let codes = name.chars().map(u32::from).chain([0xdcff]);
+    Text::from_code_points(codes).expect("code points of a text")
+}
+
+#[test]
+fn a_loom_test_with_no_utf_8_spelling_outside_its_module_is_a_problem() {
+    let scratch = Top::new();
+    let stray = surrogate_bearing("storage::stray_model::a_case");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_text(inventory, &["loom", "credit_model", "tests"], stray.clone());
+    });
+    let found = rule(&scratch, super::loom_keys);
+    assert_eq!(
+        found,
+        [format!(
+            "loom module credit_model declares {stray}, which lies outside the module"
+        )]
+    );
+}
+
+#[test]
+fn a_native_chain_judge_with_no_utf_8_spelling_is_a_problem() {
+    let scratch = Top::new();
+    let judge = surrogate_bearing("native::chain_tests::a_judge");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["asan", "required", "kestrike", "tests"];
+        push_text(inventory, &path, judge.clone());
+    });
+    let found = rule(&scratch, super::native_chain_judges);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].ends_with(", not the four judges"), "{found:?}");
+    let unspelled = format!("the native-chain judge {judge} has no UTF-8 spelling");
+    assert_eq!(found[1], unspelled);
+}
+
+#[test]
+fn a_failover_unit_test_with_no_utf_8_spelling_is_a_problem() {
+    let scratch = Top::new();
+    let stray = surrogate_bearing("failover::route_tests::a_case_no_record_cites");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["ordinary", "kestrike", "required", "failover_unit", "tests"];
+        push_text(inventory, &path, stray.clone());
+    });
+    let found = rule(&scratch, super::failover_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "failover_unit's tests in scripts/test-inventory.json hold {stray}, which no record of the workspace job cites"
+        )]
+    );
+}
+
+#[test]
+fn a_workspace_citation_with_no_utf_8_spelling_is_a_problem_of_net_unit() {
+    let scratch = Top::new();
+    let cited = surrogate_bearing("net::cited_case");
+    scratch.edit("verification/obligations.json", |catalog| {
+        let tests = records(catalog)
+            .iter_mut()
+            .filter(|record| matches!(super::at(record, &["job"]), Some(Value::String(job)) if *job == "workspace"))
+            .find_map(|record| match record {
+                Value::Object(record) => match record.get_mut("tests") {
+                    Some(Value::Array(tests)) => Some(tests),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a workspace record cites tests");
+        tests.push(Value::String(cited.clone()));
+    });
+    let found = rule(&scratch, super::net_unit_cited);
+    assert_eq!(
+        found,
+        [format!(
+            "the cited test {cited} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+        )]
+    );
+}
+
 #[test]
 fn a_required_worker_module_with_no_case_is_a_problem() {
     let scratch = Top::new();
@@ -351,6 +534,44 @@ fn a_required_worker_module_with_no_case_is_a_problem() {
         found,
         ["the required worker module nowhere names no case of crates/kestrike/src/worker.rs"]
     );
+}
+
+#[test]
+fn a_required_worker_name_with_no_utf_8_spelling_is_a_missing_witness() {
+    for (kind, name) in [
+        ("modules", "worker"),
+        (
+            "tests",
+            "branch::forked_suffixes_keep_the_pending_put_prefix",
+        ),
+    ] {
+        for surrogate in [None, Some(0xdcff)] {
+            let codes = name.chars().map(u32::from).chain(surrogate);
+            let added = Text::from_code_points(codes).expect("code points of a text");
+            let scratch = Top::new();
+            scratch.edit("scripts/test-inventory.json", |inventory| {
+                let path = ["ordinary", "kestrike", "required", "sim_worker", kind];
+                match at_mut(inventory, &path) {
+                    Value::Array(items) => {
+                        let at = items
+                            .iter()
+                            .position(|item| *item == Value::String(Text::from(name)));
+                        items[at.expect("the name stands")] = Value::String(added.clone());
+                    }
+                    other => panic!("{other:?} is no list"),
+                }
+            });
+            let found = rule(&scratch, super::worker_witnesses);
+            let singular = kind.trim_end_matches('s');
+            let missing = format!(
+                "the required worker {singular} {added} names no case of crates/kestrike/src/worker.rs"
+            );
+            match surrogate {
+                None => assert_eq!(found, Vec::<String>::new()),
+                Some(_) => assert_eq!(found, [missing]),
+            }
+        }
+    }
 }
 
 #[test]
@@ -425,7 +646,7 @@ fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
     let cited = super::cited(&Top::new().loaded());
     let dropped = committed_names(&path)
         .into_iter()
-        .find(|test| cited.contains(test))
+        .find(|test| cited.contains(&Text::from(test.as_str())))
         .expect("a cited net_unit test");
     scratch.edit("scripts/test-inventory.json", |inventory| {
         if let Value::Array(tests) = at_mut(inventory, &path) {
@@ -506,6 +727,15 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
             "scripts/rust-lane.sh".to_owned(),
             format!("export {name}=shipped\n"),
         ),
+        (
+            ".cargo/config.toml".to_owned(),
+            format!("[env]\n{name} = \"shipped\"\n"),
+        ),
+        (
+            ".github/workflows/ci.yml".to_owned(),
+            format!("env:\n  {name}: shipped\n"),
+        ),
+        ("crates/kestrike/target/kept.rs".to_owned(), name.clone()),
         ("docs/unnamed.md".to_owned(), "no name\n".to_owned()),
     ];
     for (path, text) in &tracked {
@@ -515,7 +745,13 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     }
     fs::write(scratch.0.join("untracked.md"), &name).expect("the file is written");
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
+        let mut command = std::process::Command::new("git");
+        for (variable, _) in std::env::vars_os() {
+            if variable.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(variable);
+            }
+        }
+        let status = command
             .arg("-C")
             .arg(&scratch.0)
             .args(args)
@@ -532,23 +768,19 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     add.extend(tracked.iter().map(|(path, _)| path.as_str()));
     git(&add);
     let listed = super::tracked(&scratch.0).expect("the listing reads");
-    assert_eq!(listed.len(), 4, "{listed:?}");
+    assert_eq!(listed.len(), 7, "{listed:?}");
     assert!(!listed.iter().any(|path| path == "untracked.md"));
-    let found: std::collections::BTreeSet<String> = listed
-        .iter()
-        .filter(|path| {
-            super::regular_bytes(&scratch.0.join(path))
-                .expect("the file reads")
-                .is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains(&name))
-        })
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect();
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert!(!found.contains("untracked.md"), "{found:?}");
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
     let found = super::measure_problems(&found, &[probe.to_owned(), probe.to_owned()]);
     assert_eq!(
         shown(&found),
         [
-            "scripts/rust-lane.sh names the measure tick's variable outside the seam, the rig and the registry"
+            ".cargo/config.toml names the measure tick's variable outside the seam, the rig and the registry",
+            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig and the registry",
+            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig and the registry",
+            "scripts/rust-lane.sh names the measure tick's variable outside the seam, the rig and the registry",
         ]
     );
 }
@@ -656,4 +888,315 @@ fn a_bound_the_sample_lines_miss_leaves_its_lane_and_row_uncredited() {
             "the sample run of the qualified lane search leaves its row serve-search-shallow uncredited"
         ]
     );
+}
+
+#[test]
+fn a_control_sequence_in_a_cohort_member_reaches_the_judge_as_a_lane_run_reads_it() {
+    for planted in ["", "\x1b[1m"] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            let row = lane_row(inventory, "campaigns", "history-cohorts");
+            match at_mut(row, &["members"]) {
+                Value::Array(members) => {
+                    members[0] = Value::String(Text::from(format!("c1{planted}").as_str()));
+                }
+                other => panic!("{other:?} is no list"),
+            }
+        });
+        let found = rule(&scratch, super::super::samples::sampled_runs);
+        let refused = "the sample run of the qualified lane campaigns is not credited: ";
+        match planted {
+            "" => assert_eq!(found, Vec::<String>::new()),
+            _ => assert!(
+                found
+                    .first()
+                    .is_some_and(|first| first.starts_with(refused)),
+                "{found:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_torn_row_record_whose_tests_hold_more_than_the_case_is_a_problem() {
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::torn_row_record), Vec::<String>::new());
+    scratch.edit("verification/obligations.json", |catalog| {
+        let record = records(catalog)
+            .iter_mut()
+            .find(|record| field(record, "id") == "warm-cycles-expose-no-entry-of-a-torn-row-unit")
+            .expect("the record");
+        match at_mut(record, &["tests"]) {
+            Value::Array(tests) => tests.push(Value::Null),
+            other => panic!("{other:?} is no list"),
+        }
+    });
+    let found = rule(&scratch, super::torn_row_record);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("the catalog's records that name cycles::torn_row_units"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_inventory_without_the_worker_s_witnesses_is_a_problem() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Object(required) = at_mut(inventory, &["ordinary", "kestrike", "required"]) {
+            required.remove("sim_worker");
+        }
+    });
+    let found = rule(&scratch, super::worker_witnesses);
+    assert_eq!(
+        found,
+        ["the ordinary kestrike entry requires no sim_worker witnesses"]
+    );
+}
+
+#[test]
+fn a_registry_id_with_a_lone_surrogate_is_a_problem_of_the_causes() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join("scripts/test-registry.json");
+    let text = fs::read_to_string(&path).expect("the registry reads");
+    let (id, cause) = {
+        let mut registry = json::parse(&text).expect("JSON");
+        let row = first_row(&mut registry, "ordinary", "kestrike");
+        (field(row, "id").to_owned(), field(row, "cause").to_owned())
+    };
+    let name = id.rsplit("::").next().expect("a name");
+    let surrogate = format!("{}\\udc80", &id[..id.len() - name.len()]);
+    let quoted = format!(
+        "\"id\": {}",
+        json::line(&Value::String(Text::from(id.as_str())))
+    );
+    assert!(text.contains(&quoted), "{quoted}");
+    let edited = text.replacen(&quoted, &format!("\"id\": \"{surrogate}\""), 1);
+    fs::write(&path, edited).expect("the registry is written");
+    let found = rule(&scratch, super::registry_causes);
+    let shown_cause = Text::from(cause.as_str()).repr();
+    assert!(
+        found.iter().any(|problem| problem.contains(&format!(
+            "the source ignore attribute of {name} with cause {shown_cause} has no registry row"
+        ))),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|problem| problem.contains("\\udc80")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_socket_at_a_tracked_path_is_read_as_no_file() {
+    let scratch = Scratch::new("selector-measure-socket");
+    let held = scratch.0.join("held.md");
+    fs::write(&held, ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat()).expect("the file is written");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        for (variable, _) in std::env::vars_os() {
+            if variable.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(variable);
+            }
+        }
+        let status = command
+            .arg("-C")
+            .arg(&scratch.0)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "--", "held.md"]);
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["held.md"]);
+    fs::remove_file(&held).expect("the file goes");
+    let _socket = std::os::unix::net::UnixListener::bind(&held).expect("the socket is bound");
+    assert_eq!(super::regular_bytes(&held).expect("read"), None);
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn an_entry_under_a_regular_file_is_read_as_no_file() {
+    let scratch = Scratch::new("selector-measure-under");
+    let held = scratch.0.join("held.md");
+    fs::write(&held, "text").expect("the file is written");
+    assert_eq!(
+        super::regular_bytes(&held.join("child")).expect("read"),
+        None
+    );
+}
+
+#[test]
+fn a_source_reads_its_line_ends_as_python_does_and_refuses_a_pipe() {
+    let scratch = Scratch::new("selector-source");
+    let crlf = scratch.0.join("crlf.rs");
+    fs::write(&crlf, "a\r\nb\rc\n").expect("the file is written");
+    assert_eq!(super::source(&crlf).expect("read"), "a\nb\nc\n");
+    let pipe = scratch.0.join("pipe.rs");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).expect("a path");
+    // SAFETY: `name` is a NUL-terminated path that stays alive through the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let refused = super::source(&pipe).expect_err("a pipe is no regular file");
+    assert!(
+        refused.to_string().ends_with("no regular file"),
+        "{refused}"
+    );
+    symlink(&crlf, scratch.0.join("link.rs")).expect("the link is made");
+    assert!(super::source(&scratch.0.join("link.rs")).is_err());
+}
+
+#[test]
+fn a_linked_directory_is_no_failover_module() {
+    let scratch = Scratch::new("selector-failover-walk");
+    let directory = scratch.0.join("failover");
+    fs::create_dir_all(directory.join("sub")).expect("the directory is made");
+    fs::write(directory.join("mod.rs"), super::UNIT_TEST).expect("written");
+    fs::write(directory.join("sub/own.rs"), super::UNIT_TEST).expect("written");
+    assert_eq!(
+        super::failover_files(&directory).expect("the walk reads"),
+        ["sub/own.rs"]
+    );
+    symlink(directory.join("sub"), directory.join("alias")).expect("the link is made");
+    assert_eq!(
+        super::failover_files(&directory).expect("the walk reads"),
+        ["sub/own.rs"]
+    );
+}
+
+/// `with_plants` replaces the scratch top's link to the plant store with a directory of copies of each
+/// plant's record, so a case may add a record.
+fn with_plants(scratch: &Top) -> PathBuf {
+    let store = scratch.scratch.0.join("verification/plants");
+    fs::remove_file(&store).expect("the link is removed");
+    fs::create_dir(&store).expect("the store is made");
+    for entry in fs::read_dir(top().join("verification/plants")).expect("listed") {
+        let entry = entry.expect("an entry");
+        let record = entry.path().join("plant.json");
+        if record.is_file() {
+            let copy = store.join(entry.file_name());
+            fs::create_dir(&copy).expect("the plant is made");
+            fs::copy(&record, copy.join("plant.json")).expect("the record is copied");
+        }
+    }
+    store
+}
+
+#[test]
+fn a_plant_with_no_proof_or_a_target_that_is_no_text_is_a_problem() {
+    let scratch = Top::new();
+    let store = with_plants(&scratch);
+    assert_eq!(rule(&scratch, super::plant_targets), Vec::<String>::new());
+    for (name, record) in [
+        ("zz-no-proof", "{\"target\": null}"),
+        (
+            "zz-numbered",
+            "{\"proof\": \"storage::a_case\", \"target\": 7}",
+        ),
+        ("zz-list", "[]"),
+    ] {
+        fs::create_dir(store.join(name)).expect("the plant is made");
+        fs::write(store.join(name).join("plant.json"), record).expect("written");
+    }
+    assert_eq!(
+        rule(&scratch, super::plant_targets),
+        [
+            "the plant zz-list holds no proof",
+            "the plant zz-no-proof holds no proof",
+            "the plant zz-numbered names a target that is no text",
+        ]
+    );
+}
+
+#[test]
+fn a_directory_or_a_dangling_link_at_a_plant_record_s_path_is_that_plant_s_problem() {
+    let record = "{\"proof\": \"storage::a_case\"}";
+    for arm in ["regular", "directory", "dangling"] {
+        let scratch = Top::new();
+        let plant = with_plants(&scratch).join("zz-planted");
+        fs::create_dir(&plant).expect("the plant is made");
+        let path = plant.join("plant.json");
+        match arm {
+            "regular" => fs::write(&path, record).expect("written"),
+            "directory" => fs::create_dir(&path).expect("the directory is made"),
+            _ => symlink(plant.join("absent"), &path).expect("the link is made"),
+        }
+        let found = super::plant_targets(&scratch.loaded()).map(|found| shown(&found));
+        match found {
+            Ok(found) => assert_eq!((arm, found), ("regular", Vec::new())),
+            Err(error) => {
+                let words = shown(&[super::problem_of(&error)]).join("");
+                assert_ne!(arm, "regular", "{words}");
+                let named = format!("unexpected {}: ", path.display());
+                assert!(words.starts_with(&named), "{arm}: {words}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_miri_row_of_another_cause_than_its_ordinary_row_is_a_problem() {
+    let scratch = Top::new();
+    let mut id = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let rows = rows(registry);
+        let ordinary: Vec<String> = rows
+            .iter()
+            .filter(|row| field(row, "cfg") == "ordinary" && field(row, "target") == "kestrike")
+            .map(|row| field(row, "id").to_owned())
+            .collect();
+        let row = rows
+            .iter_mut()
+            .find(|row| {
+                field(row, "cfg") == "miri" && ordinary.iter().any(|id| id == field(row, "id"))
+            })
+            .expect("a miri row with an ordinary twin");
+        id = field(row, "id").to_owned();
+        let cause = format!("{} edited", field(row, "cause"));
+        set(row, "cause", &cause);
+    });
+    let found = rule(&scratch, super::miri_classes);
+    assert_eq!(
+        found,
+        [format!(
+            "the miri row {id} takes another class or cause than its ordinary row"
+        )]
+    );
+}
+
+#[test]
+fn a_miri_row_whose_id_holds_a_lone_surrogate_finds_its_ordinary_twin() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let rows = rows(registry);
+        let twin = |row: &Value, cfg: &str| {
+            field(row, "cfg") == cfg
+                && !["interpreter-exclusion", "brittle-bound"].contains(&field(row, "class"))
+        };
+        let ordinary: Vec<String> = rows
+            .iter()
+            .filter(|row| twin(row, "ordinary") && field(row, "target") == "kestrike")
+            .map(|row| field(row, "id").to_owned())
+            .collect();
+        let id = rows
+            .iter()
+            .find(|row| twin(row, "miri") && ordinary.iter().any(|id| id == field(row, "id")))
+            .map(|row| field(row, "id").to_owned())
+            .expect("a miri row of another class with an ordinary twin");
+        let codes = id.chars().map(u32::from).chain([0xdcff]);
+        let renamed = Text::from_code_points(codes).expect("code points of a text");
+        for row in rows.iter_mut().filter(|row| field(row, "id") == id) {
+            if let Value::Object(object) = row {
+                object.insert("id", Value::String(renamed.clone()));
+            }
+        }
+    });
+    assert_eq!(rule(&scratch, super::miri_classes), Vec::<String>::new());
 }

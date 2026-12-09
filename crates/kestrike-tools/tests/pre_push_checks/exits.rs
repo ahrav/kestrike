@@ -10,9 +10,9 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::chaos_checks::CONTRACT_CHECK;
+use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN, contract_command};
 use super::push::{
-    Fixture, RECONCILE, STUB, directory, executable, finished, spawn_with_input, which,
+    Fixture, SELECTED, STUB, VALIDATOR, directory, executable, finished, spawn_with_input, which,
 };
 
 const PATHSPEC_MODES: [&str; 4] = [
@@ -22,18 +22,11 @@ const PATHSPEC_MODES: [&str; 4] = [
     "GIT_ICASE_PATHSPECS",
 ];
 
-/// An edit of the Verus source and a file under `chaos/` select the reconciliation and the contract
-/// check, each a stand-in at a tip above the base of [`Fixture::checking`].
-const SELECTED: [(&str, &str); 2] = [("crates/v.rs", "edited\n"), ("chaos/notes.md", "n\n")];
-
-/// The command of the reconciliation, as the hook lists it among a push's failures.
-const FIRST: &str = "python3 scripts/judge-verus.py reconcile";
-
 fn reporting(fx: &Fixture) -> String {
     fx.commit(&[
         SELECTED[0],
         SELECTED[1],
-        ("scripts/judge-verus.py", &format!("# env\n{STUB}")),
+        (VALIDATOR, &format!("# env\n{STUB}")),
     ])
 }
 
@@ -69,9 +62,10 @@ fn a_check_runs_in_the_pushed_tip_s_worktree_with_the_push_s_environment_and_out
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(run.stdout, "output of judge-verus.py\n");
+    assert_eq!(run.stdout, "output of validate_contract.py\n");
     assert!(
-        run.stderr.contains("\nerror output of judge-verus.py\n"),
+        run.stderr
+            .contains("\nerror output of validate_contract.py\n"),
         "{}",
         run.stderr
     );
@@ -740,7 +734,7 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
         fx.tmp.display()
     );
     for (pushes, code) in (1..).zip([0, 1]) {
-        let run = fx.push_with(&[(&head, &fx.base)], &[("judge_verus", code)]);
+        let run = fx.push_with(&[(&head, &fx.base)], &[("validate_contract", code)]);
         assert_eq!(run.code, Some(code), "{}", run.stderr);
         let named: Vec<&str> = run
             .stderr
@@ -852,14 +846,17 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
         fx.clear();
         let mut command = fx.tool();
         ignoring_sigchld(&mut command);
-        command.env("STUB_JUDGE_VERUS", code.to_string());
+        command.env("STUB_VALIDATE_CONTRACT", code.to_string());
         let run = finished(spawn_with_input(
             &mut command,
             Fixture::input(&[(&head, &fx.base)]),
         ));
         assert_eq!(run.code, Some(code), "{}", run.stderr);
-        assert_eq!(run.failures(), &[FIRST][..usize::from(code == 1)]);
-        assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
+        assert_eq!(
+            run.failures(),
+            &[contract_command()][..usize::from(code == 1)]
+        );
+        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
         assert_eq!(fx.worktrees(), 1);
         assert!(fx.left().is_empty(), "{:?}", fx.left());
     }
@@ -916,7 +913,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
     assert_eq!(fx.worktrees(), 2, "the worktree stays registered");
     fx.git(&["worktree", "prune"]);
@@ -1116,7 +1113,7 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
         "add\n"
@@ -1306,7 +1303,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     fx.wrap_git_around(log_adds);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
         "add\n"
@@ -1342,7 +1339,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     );
     assert_eq!(
         fx.ran(),
-        [RECONCILE, CONTRACT_CHECK],
+        [CONTRACT_CHECK, JUDGES_RAN],
         "the first tip's checks run and the second tip's do not"
     );
     assert_eq!(
@@ -1583,7 +1580,7 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
     let head = fx.commit(&[
         SELECTED[0],
         SELECTED[1],
-        ("scripts/judge-verus.py", &format!("# locked\n{STUB}")),
+        (VALIDATOR, &format!("# locked\n{STUB}")),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     let left = fx.left();
@@ -1606,7 +1603,7 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
     assert_eq!(left.len(), 1, "{left:?}");
     fx.git(&["worktree", "prune"]);
 }
@@ -1624,7 +1621,7 @@ fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {
     line.extend(format!("{head} refs/heads/x {}\n", fx.base).as_bytes());
     let run = finished(spawn_with_input(&mut fx.tool(), line));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
 }
 
 /// A removal that Git refuses with an interior CRLF and a lone CR in its error prints each as one line

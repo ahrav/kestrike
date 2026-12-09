@@ -319,8 +319,7 @@ fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
 /// - `verus` and `kani`: the list `<tool> committed` prints;
 /// - `tlc`: the declaration, then the files of [`judge_tlc::model_files`];
 /// - `quint`: the declaration, then the list `judge-quint model-files` prints;
-/// - a job of [`TAG_COMPARE`]: the declaration, `scripts/scan-tag-compare.py` and
-///   `scripts/scan-barriers.py`;
+/// - a job of [`TAG_COMPARE`]: the declaration alone;
 /// - every other job, read from its declaration. A declaration with a member `tests` binds
 ///   itself and the paths [`litmus_tests`] resolves against the sibling `litmus` directory. A
 ///   declaration without `tests` binds itself, the RC11 declaration, `provision.sh` and each
@@ -347,10 +346,7 @@ pub fn checker_inputs(
         "verus" | "kani" => return listed("committed"),
         "tlc" => inputs.extend(judge_tlc::model_files(top).map_err(judge_fault)?),
         QUINT => inputs.extend(listed("model-files")?),
-        job if TAG_COMPARE.contains(&job) => {
-            inputs.push(top.join(format!("scripts/{}.py", checker.tool)));
-            inputs.push(top.join("scripts/scan-barriers.py"));
-        }
+        job if TAG_COMPARE.contains(&job) => {}
         _ => {
             let Value::Object(declared) = read_json(&spelled(&declaration))? else {
                 let reason = text!(*checker.declaration, " holds no JSON object");

@@ -27,8 +27,8 @@ block device.
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
-  them for the shell: the hardware lane, `scripts/reproduce-test.py`,
-  `scripts/scan-barriers.py` and `campaign sim archive` read or record the
+  them for the shell: the hardware lane, the tool `reproduce-test`,
+  the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
   debugging needs full symbols.
@@ -51,12 +51,14 @@ block device.
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing changes to `verification/verus/inventory.json` or any source
-  file it names, run `python3 scripts/judge-verus.py reconcile`. Resolve stale
+  file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks).
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
+  not Linux the hook prints the row's line and runs no reconcile, so run the
+  command on a Linux host before the push.
 - Before pushing a change under `chaos/`, run
   `python3 -I chaos/tools/validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,

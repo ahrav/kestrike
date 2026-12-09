@@ -18,7 +18,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
     let expected: [&[&str]; 12] = [
         &["bash", "scripts/tool.sh", "select-tests", "check"],
         &["bash", "scripts/tool.sh", "verify-receipts", "admit"],
-        &["python3", "scripts/judge-verus.py", "reconcile"],
+        &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
         &["bash", "scripts/tool.sh", "model-links", "check"],
         &[
             "cargo",
@@ -106,7 +106,11 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             row.image,
             matches!(
                 row.check,
-                Check::SelectTests | Check::Admit | Check::Links | Check::Replay
+                Check::SelectTests
+                    | Check::Admit
+                    | Check::Reconcile
+                    | Check::Links
+                    | Check::Replay
             ),
             "{:?}",
             row.check
@@ -419,7 +423,6 @@ fn each_admission_input_runs_its_checks() {
         "verification/obligations.json",
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
-        "scripts/scan-tag-compare.py",
         "verification/atomics/census.json",
         "quint/check.py",
         "verification/intake/dsw-4.json",
@@ -466,6 +469,12 @@ fn each_admission_input_runs_its_checks() {
             selected(&[path], Some(&none), Some(&none)).starts_with(&both),
             "{path}"
         );
+        let unheld = Held {
+            suite: false,
+            ..Held::default()
+        };
+        let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
+        assert!(checks.contains(&Check::Suite), "{path}: {checks:?}");
     }
     let beside = selected(
         &["crates/kestrike-tools/src/selector_tests.rs"],
@@ -473,6 +482,7 @@ fn each_admission_input_runs_its_checks() {
         Some(&none),
     );
     assert!(!beside.contains(&Check::SelectTests), "{beside:?}");
+    assert!(!beside.contains(&Check::Suite), "{beside:?}");
     for path in [
         "crates/kestrike-tools/src/classify_atomics",
         "crates/kestrike-tools/src/classify_atomics/judge.rs",
