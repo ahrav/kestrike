@@ -12,8 +12,33 @@ use kestrike_tools::red_green::tree::blob_id;
 use sha1::Sha1;
 
 use super::support::{
-    DOCUMENTS, Document, SCRIPTS, array, document, from_checkout, object, string, text_of, top,
+    DOCUMENTS, Document, SCRIPTS, Tree, array, document, from_checkout, object, string, text_of,
+    top,
 };
+
+#[test]
+fn a_path_that_names_no_entry_below_the_tree_is_refused() {
+    let (document, _) = document("harness_reach_recorded.json");
+    let row = document
+        .rows()
+        .next()
+        .expect("the probe's file holds a row");
+    let tree = Tree::build(&document, row);
+    assert_eq!(
+        tree.below("chaos/ledger.json"),
+        tree.root.join("chaos/ledger.json")
+    );
+    for path in [
+        "",
+        "/etc/hostname",
+        "../beside",
+        "chaos/../../beside",
+        "./chaos",
+    ] {
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.below(path)));
+        assert!(refused.is_err(), "{path:?}");
+    }
+}
 
 /// Each recorded file must contain fewer than `BOUND` bytes.
 const BOUND: usize = 4 << 20;
