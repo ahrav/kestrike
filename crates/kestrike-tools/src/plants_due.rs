@@ -162,14 +162,18 @@ fn named(top: &Path, tree: &Path, cargo: &str) -> Result<Option<Value>, String> 
         .map_err(|error| format!("plant-runner roots printed no JSON value: {error}"))
 }
 
-/// `rooted` holds where `pair` is a target's row of a roots reply: a root that is a nonempty relative
-/// path as text, followed by a JSON boolean.
+/// `rooted` holds where `pair` is a target's row of a roots reply: a root that is a relative path
+/// as text in the form Git lists a path, each component between `/` a plain name as
+/// [`crate::paths::single`] judges it, followed by a JSON boolean. [`due`] compares the root's
+/// bytes with each changed path.
 fn rooted(pair: &[Value]) -> bool {
     let [Value::String(root), Value::Bool(_)] = pair else {
         return false;
     };
-    root.to_os()
-        .is_some_and(|path| !path.is_empty() && !path.as_bytes().starts_with(b"/"))
+    root.to_os().is_some_and(|path| {
+        let mut parts = path.as_bytes().split(|&byte| byte == b'/');
+        parts.all(|part| crate::paths::single(OsStr::from_bytes(part)))
+    })
 }
 
 /// `place` returns where `plant`'s proof stands in `tree`: the root `roots` names for its

@@ -1786,6 +1786,13 @@ fn a_target_s_row_that_is_no_relative_root_with_a_boolean_ends_the_run() {
     };
     let root = |checkout: &Checkout| checkout.append(TARGET_ROOT, ITEM);
     let truthy = format!("[\"{TARGET_ROOT}\", 1]");
+    let spelled =
+        |from: &str, to: &str| format!("[\"{}\", true]", TARGET_ROOT.replacen(from, to, 1));
+    let (dotted, doubled) = (spelled("/", "/./"), spelled("/", "//"));
+    let (parent, slashed) = (
+        spelled("/", "/../crates/"),
+        format!("[\"{TARGET_ROOT}/\", true]"),
+    );
     let rows = [
         ("a root that is a number", "[7, true]"),
         ("a start flag that is a number", truthy.as_str()),
@@ -1794,6 +1801,10 @@ fn a_target_s_row_that_is_no_relative_root_with_a_boolean_ends_the_run() {
             "[\"src/failover_unit.rs\", null]",
         ),
         ("an empty root", "[\"\", true]"),
+        ("a root with a `.` part", dotted.as_str()),
+        ("a root with an empty part", doubled.as_str()),
+        ("a root with a `..` part", parent.as_str()),
+        ("a root that ends in a slash", slashed.as_str()),
         ("an absolute root", "[\"/failover_unit.rs\", true]"),
         ("a root that names no path", "[\"\\ud800\", true]"),
         ("a root that is null", "[null, false]"),
