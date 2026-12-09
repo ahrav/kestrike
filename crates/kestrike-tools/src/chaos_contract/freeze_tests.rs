@@ -254,6 +254,13 @@ fn a_frozen_build_is_the_digest_of_the_commit_s_own_hashed_files() {
     std::os::unix::fs::symlink("nowhere", &link).expect("a link in the library's directory");
     assert_eq!(frozen(&committed(root)), Some(Value::Null));
     std::fs::remove_file(&link).expect("the link leaves");
+    let lock = root.join("Cargo.lock");
+    let locked = std::fs::read(&lock).expect("the lock file is a build input of the harness");
+    std::fs::remove_file(&lock).expect("the lock file leaves");
+    std::os::unix::fs::symlink("nowhere", &lock).expect("a link at a build input");
+    assert_eq!(frozen(&committed(root)), Some(Value::Null));
+    std::fs::remove_file(&lock).expect("the link leaves");
+    std::fs::write(&lock, locked).expect("the lock file stands again");
     let mut unread = (first.0.clone(), BTreeMap::new());
     for path in first.1.keys() {
         unread.1.insert(path.clone(), entry("100644"));
@@ -302,19 +309,29 @@ fn a_frozen_build_is_the_digest_of_the_commit_s_own_hashed_files() {
 
 #[test]
 fn a_library_is_kept_where_frozen_paths_cover_each_of_its_hashed_files() {
-    use crate::chaos_contract::tools::{PACKAGE, kept};
+    use crate::chaos_contract::tools::kept;
     for library in ["chaos_harness", "chaos_judges"] {
         let files = crate::judges::files(library).expect("the build lists the library");
         let every: Vec<Text> = files
             .iter()
-            .map(|path| Text::from(format!("{PACKAGE}/{path}")))
+            .map(|path| Text::from(crate::judges::below_top(path)))
             .collect();
         assert!(kept(library, &every), "{library}");
         assert!(!kept(library, &every[1..]), "{library}");
         assert!(!kept(library, &[]), "{library}");
     }
-    assert!(!kept("chaos_contract", &[Text::from("crates/")]));
-    assert!(kept("chaos_judges", &[Text::from("crates/")]));
+    let tops = [
+        "crates/",
+        ".cargo/",
+        ".github/",
+        "Cargo.lock",
+        "Cargo.toml",
+        "scripts/",
+    ]
+    .map(Text::from);
+    assert!(!kept("chaos_contract", &tops));
+    assert!(kept("chaos_judges", &tops));
+    assert!(!kept("chaos_judges", &tops[..1]), "the build inputs");
 }
 
 #[test]
