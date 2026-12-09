@@ -100,6 +100,24 @@ fn an_input_that_cannot_be_read_writes_the_error_line_and_returns_2() {
     }
 }
 
+/// A record's job that is a list ends the witness reader with an end that names the job, ahead of any
+/// read of the sources. The control arm gives the same test a job that is a text: the reader reads the
+/// sources and finds no item of that name.
+#[test]
+fn a_record_s_job_that_is_a_list_ends_the_witness_reader() {
+    use crate::classify_atomics::{End, Witness};
+
+    let test = Value::String("no_such_witness_test".into());
+    let listed = Value::Array(vec![Value::String("workspace".into())]);
+    let ended = super::witness(&top(), &test, Some(&listed));
+    assert!(
+        matches!(&ended, Err(End::Witness(reason)) if reason == "the record's job ['workspace'] is a list or an object")
+    );
+    let named = Value::String("workspace".into());
+    let read = super::witness(&top(), &test, Some(&named));
+    assert!(matches!(read, Ok(Witness::Text(text)) if text.is_empty()));
+}
+
 #[test]
 fn an_end_of_the_judgment_writes_one_line_and_returns_1() {
     let census = top().join("verification/atomics/census.json");
