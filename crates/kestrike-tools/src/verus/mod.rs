@@ -6,6 +6,8 @@
 
 mod check;
 mod command;
+#[cfg(test)]
+mod commits_support;
 pub mod declaration;
 #[cfg(target_os = "linux")]
 mod identity;
