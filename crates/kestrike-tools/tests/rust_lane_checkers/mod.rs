@@ -99,6 +99,36 @@ fn digest(path: &Path) -> String {
     hexdigest(&fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
 }
 
+fn refuse_evidence_aliases(lane: &Lane, name: &str, contents: &[u8], check: impl Fn()) {
+    use std::os::unix::fs::symlink;
+    use std::os::unix::net::UnixListener;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let artifact = lane.path(name);
+    let same = lane.path("same-artifact-bytes");
+    check();
+    written(&same, contents);
+    fs::remove_file(&artifact).unwrap();
+    symlink(&same, &artifact).unwrap();
+    let link = catch_unwind(AssertUnwindSafe(&check)).expect_err("accepted matching linked bytes");
+    let link = link
+        .downcast_ref::<String>()
+        .expect("the read names the link");
+    let loop_error = io::Error::from_raw_os_error(libc::ELOOP);
+    assert_eq!(*link, format!("{name}: {loop_error}"));
+    fs::remove_file(&artifact).unwrap();
+    fs::remove_file(same).unwrap();
+
+    let _socket = UnixListener::bind(lane.tree().for_child().join(name)).unwrap();
+    let special = catch_unwind(AssertUnwindSafe(&check)).expect_err("accepted a socket");
+    let special = special
+        .downcast_ref::<String>()
+        .expect("the read names the socket");
+    assert_eq!(*special, format!("{name}: expected a bounded regular file"));
+    fs::remove_file(&artifact).unwrap();
+    written(&artifact, contents);
+}
+
 fn checkout(relative: &str) -> PathBuf {
     top().join(relative)
 }

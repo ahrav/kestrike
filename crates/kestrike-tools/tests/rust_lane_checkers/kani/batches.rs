@@ -4,12 +4,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::Value;
-use kestrike_tools::python::equal;
+use kestrike_tools::python::{equal, hexdigest};
 use regex::Regex;
 
 use super::super::{
-    checkout, count, digest, exists, items, made, member, names, object, read_file, string, text,
-    written,
+    checkout, count, exists, items, made, member, names, object, read_file,
+    refuse_evidence_aliases, string, text, written,
 };
 use super::fixture::{BatchLane, HANG};
 use crate::chaos_receipt_replay::defaulted;
@@ -17,7 +17,7 @@ use crate::fis_support::process::Running;
 use crate::pre_push_checks::push::{signal, which};
 use crate::process_support::Stat;
 use crate::restart::executable;
-use crate::rust_lane::pid_record;
+use crate::rust_lane::{Lane, pid_record};
 use crate::rust_lane_deadline::tracked;
 use crate::rust_lane_text::{function, measured_comment, measured_run};
 
@@ -154,11 +154,14 @@ fn expected_files(total: usize, indices: impl Iterator<Item = usize>) -> Vec<Str
 }
 
 #[track_caller]
-fn assert_digests(fixture: &BatchLane, entry: &Value, total: usize, index: usize) {
+fn assert_digests(lane: &Lane, entry: &Value, total: usize, index: usize) {
     let expected = object(
         batch_files(total, index)
             .into_iter()
-            .map(|(kind, name)| (kind, text(digest(&fixture.evidence.join(name)))))
+            .map(|(kind, name)| {
+                let path = lane.path(&format!("evidence/{name}"));
+                (kind, text(hexdigest(&lane.bytes(&path))))
+            })
             .collect(),
     );
     let recorded = member(entry, "digests");
@@ -166,6 +169,32 @@ fn assert_digests(fixture: &BatchLane, entry: &Value, total: usize, index: usize
         equal(recorded, &expected),
         "batch {index}: recorded {recorded:?}, want {expected:?}"
     );
+}
+
+#[test]
+fn kani_batch_digests_require_regular_artifacts_in_the_held_tree() {
+    for (total, index) in [(1, 1), (2, 2)] {
+        let lane = Lane::new();
+        made(&lane.path("evidence"));
+        let files = batch_files(total, index);
+        let entry = object(vec![(
+            "digests",
+            object(
+                files
+                    .iter()
+                    .map(|(kind, _)| (*kind, text(hexdigest(kind.as_bytes()))))
+                    .collect(),
+            ),
+        )]);
+        for (kind, name) in &files {
+            written(&lane.path(&format!("evidence/{name}")), kind);
+        }
+        for (kind, name) in files {
+            refuse_evidence_aliases(&lane, &format!("evidence/{name}"), kind.as_bytes(), || {
+                assert_digests(&lane, &entry, total, index);
+            });
+        }
+    }
 }
 
 fn names_in(entry: &Value) -> Vec<String> {
@@ -231,7 +260,7 @@ fn the_kani_lane_runs_each_batch_in_order_in_its_own_process_and_records_it() {
         assert_eq!(member(&run, "workers"), &count(workers));
         assert_eq!(member(&run, "total"), &count(total));
         for (index, entry) in (1..).zip(recorded) {
-            assert_digests(&fixture, entry, planned.len(), index);
+            assert_digests(&fixture.lane, entry, planned.len(), index);
             assert!(second(entry, "start") <= second(entry, "end"), "{entry:?}");
         }
         assert_eq!(
@@ -571,7 +600,7 @@ fn the_kani_run_record_holds_each_batch_as_its_child_exits() {
     );
     assert_eq!(member(&run, "complete"), &Value::Bool(false));
     assert_eq!(member(&run, "timeout"), &Value::Null);
-    assert_digests(&fixture, &recorded[0], planned.len(), 1);
+    assert_digests(&fixture.lane, &recorded[0], planned.len(), 1);
     assert_eq!(names_in(&recorded[0]), planned[0]);
     let group = -libc::pid_t::try_from(child.pid()).expect("the child's group fits pid_t");
     // SAFETY: `Lane::start` makes the child's group, and the held child keeps its PID until wait.

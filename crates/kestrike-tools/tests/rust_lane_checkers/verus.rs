@@ -10,7 +10,7 @@ use kestrike_tools::python::hexdigest;
 
 use super::{
     checkout, cleared, exists, lane_run, made, member, object, parsed, private_top, quoted,
-    run_file, string, text, written,
+    refuse_evidence_aliases, run_file, string, text, written,
 };
 use crate::pre_push_checks::push::{Run, which};
 use crate::restart::executable;
@@ -298,6 +298,37 @@ fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
         "{failure}\n{step:?}"
     );
     assert_eq!(verus.lane.read("evidence/cargo.d"), library);
-    let receipt = parsed(&verus.lane.path("evidence/receipt.json"));
+    let receipt = receipt_with_log(&verus.lane);
     assert_eq!(string(member(&receipt, "revision")), revision);
+}
+
+fn receipt_with_log(lane: &Lane) -> Value {
+    let receipt =
+        json::parse_unique(&lane.read("evidence/receipt.json")).expect("Verus receipt JSON");
+    let recorded = member(member(&receipt, "inputs"), "verus.txt");
+    assert_eq!(
+        string(recorded),
+        hexdigest(&lane.bytes(&lane.path("evidence/verus.txt")))
+    );
+    receipt
+}
+
+#[test]
+fn verus_receipt_and_log_require_regular_artifacts_in_the_held_tree() {
+    let lane = Lane::new();
+    made(&lane.path("evidence"));
+    let log = b"verification results:: 19 verified, 0 errors\n";
+    let receipt = format!("{{\"inputs\":{{\"verus.txt\":\"{}\"}}}}\n", hexdigest(log));
+    let files = [
+        ("evidence/receipt.json", receipt.as_bytes()),
+        ("evidence/verus.txt", log.as_slice()),
+    ];
+    for (name, bytes) in files {
+        written(&lane.path(name), bytes);
+    }
+    for (name, bytes) in files {
+        refuse_evidence_aliases(&lane, name, bytes, || {
+            receipt_with_log(&lane);
+        });
+    }
 }
