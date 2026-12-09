@@ -236,6 +236,10 @@ const CHAOS_INPUTS: &[&str] = &[
     "../../scripts/tool.sh",
 ];
 
+/// Cargo reads `.cargo/config` in place of `.cargo/config.toml` where both stand, so the build stops
+/// at an entry of any kind at this path. The entry is `ABOVE` and a path below the repository's top.
+const CHAOS_ABSENT: &[&str] = &["../../.cargo/config"];
+
 fn test_named(name: &[u8]) -> bool {
     [b"_tests.rs".as_slice(), b"_support.rs", b"_recorded.json"]
         .iter()
@@ -322,9 +326,13 @@ fn judges(package: &Path) -> Result<String, String> {
                 shared_file(package, file)?;
                 hashed.push((*file).to_owned());
             }
+            let top = checked_top(package)?;
             for input in CHAOS_INPUTS {
-                input_file(package, input)?;
+                input_file(&top, input)?;
                 hashed.push((*input).to_owned());
+            }
+            for path in CHAOS_ABSENT {
+                absent_entry(&top, path)?;
             }
         }
         hashed.sort_unstable();
@@ -363,22 +371,26 @@ fn judges(package: &Path) -> Result<String, String> {
         "];\nconst TEST_ONLY_PATHS: &[&str] = &{TEST_ONLY:?};\nconst PRODUCTION_PATHS: &[&str] = \
          &{PRODUCTION:?};\nconst SHARING_JUDGES: &[&str] = &{CHAOS_JUDGES:?};\nconst SHARED_DIRECTORIES: \
          &[&str] = &{CHAOS_DIRECTORIES:?};\nconst SHARED_FILES: &[&str] = &{CHAOS_FILES:?};\nconst \
-         SHARED_INPUTS: &[&str] = &{CHAOS_INPUTS:?};\n"
+         SHARED_INPUTS: &[&str] = &{CHAOS_INPUTS:?};\nconst SHARED_ABSENT: &[&str] = \
+         &{CHAOS_ABSENT:?};\n"
     ));
     Ok(text)
 }
 
+/// `spelled` reads `path` as written: each part between slashes is a name other than `.` and `..`, so
+/// a path has one spelling, the one a Git listing and `frozen_paths` give it.
 fn spelled(path: &str) -> bool {
     !path.contains(['\\', '\n', '\r'])
         && path.trim_end() == path
-        && Path::new(path)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 /// `shared_file` passes a path of `CHAOS_FILES` that stands as a regular file under directories of the
-/// package, outside `CHAOS_DIRECTORIES`. It rejects a path with a component other than a name, a
-/// backslash, a line feed, a carriage return or trailing whitespace.
+/// package, outside `CHAOS_DIRECTORIES`. It rejects a path that `spelled` refuses: a part between
+/// slashes that is empty, `.` or `..`, a backslash, a line feed, a carriage return or trailing
+/// whitespace.
 fn shared_file(package: &Path, file: &str) -> Result<(), String> {
     if !spelled(file)
         || CHAOS_DIRECTORIES
@@ -386,35 +398,25 @@ fn shared_file(package: &Path, file: &str) -> Result<(), String> {
             .any(|directory| Path::new(file).starts_with(directory))
     {
         return Err(format!(
-            "{file}: CHAOS_FILES names a path of ordinary components outside CHAOS_DIRECTORIES, with no \
-             backslash, line feed, carriage return or trailing whitespace"
+            "{file}: CHAOS_FILES names a path of names joined by single slashes outside \
+             CHAOS_DIRECTORIES, with no backslash, line feed, carriage return or trailing whitespace"
         ));
     }
     regular_below(package, file, "CHAOS_FILES")
 }
 
-/// `input_file` passes a path of `CHAOS_INPUTS`: `ABOVE`, then a path that stands as a regular file
-/// under directories of the repository's top. The top is the directory two levels above the package,
-/// and the script requires the package to stand at `PLACE` below it with a directory at each of the two
-/// components, so `ABOVE` leads from the package's directory to the top through no link. It rejects a
-/// path whose rest holds a component other than a name, a backslash, a line feed, a carriage return or
-/// trailing whitespace, and a rest at or below `PLACE`.
-fn input_file(package: &Path, input: &str) -> Result<(), String> {
-    let Some(below) = input.strip_prefix(ABOVE).filter(|below| {
-        !below.is_empty() && spelled(below) && !Path::new(below).starts_with(PLACE)
-    }) else {
-        return Err(format!(
-            "{input}: CHAOS_INPUTS names {ABOVE} and a path of ordinary components outside {PLACE}, with \
-             no backslash, line feed, carriage return or trailing whitespace"
-        ));
-    };
+/// `checked_top` gives the repository's top, the directory two levels above the package. It requires
+/// the package to stand at `PLACE` below the top with a directory at each of the two components, so
+/// `ABOVE` leads from the package's directory to the top through no link.
+fn checked_top(package: &Path) -> Result<PathBuf, String> {
     let top = package
         .parent()
         .and_then(Path::parent)
         .filter(|top| top.join(PLACE) == package);
     let Some(top) = top else {
         return Err(format!(
-            "{}: the package stands at {PLACE} below the repository's top, where {input} is hashed",
+            "{}: the package stands at {PLACE} below the repository's top, where the files of \
+             CHAOS_INPUTS are hashed",
             package.display()
         ));
     };
@@ -425,18 +427,53 @@ fn input_file(package: &Path, input: &str) -> Result<(), String> {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => {
                 return Err(format!(
-                    "{}: a directory above the package is a link or another entry, so {input} names \
-                     no file of the repository's top",
+                    "{}: a directory above the package is a link or another entry, so {ABOVE} names \
+                     no repository's top",
                     at.display()
                 ));
             }
             Err(error) => return Err(format!("{}: {error}", at.display())),
         }
     }
-    regular_below(top, below, "CHAOS_INPUTS")
+    Ok(top.to_owned())
 }
 
-/// `regular_below` passes where `relative`, a path of ordinary components, names a regular file of
+fn outside<'a>(path: &'a str, list: &str) -> Result<&'a str, String> {
+    path.strip_prefix(ABOVE)
+        .filter(|below| spelled(below) && !Path::new(below).starts_with(PLACE))
+        .ok_or_else(|| {
+            format!(
+                "{path}: {list} names {ABOVE} and a path of names joined by single slashes outside \
+                 {PLACE}, with no backslash, line feed, carriage return or trailing whitespace"
+            )
+        })
+}
+
+/// `input_file` accepts a `CHAOS_INPUTS` path when `outside` accepts the full path and the suffix it
+/// returns stands as a regular file under directories of `top`, the repository's top.
+fn input_file(top: &Path, input: &str) -> Result<(), String> {
+    regular_below(top, outside(input, "CHAOS_INPUTS")?, "CHAOS_INPUTS")
+}
+
+/// `absent_entry` accepts a `CHAOS_ABSENT` path when `outside` accepts the full path and returns a
+/// suffix at which `top` holds no entry, a link included. It watches the directory above that path, so
+/// a build after an entry appears there runs the script again.
+fn absent_entry(top: &Path, path: &str) -> Result<(), String> {
+    let at = top.join(outside(path, "CHAOS_ABSENT")?);
+    if let Some(above) = at.parent() {
+        println!("cargo::rerun-if-changed={}", above.display());
+    }
+    match fs::symlink_metadata(&at) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", at.display())),
+        Ok(_) => Err(format!(
+            "{}: Cargo reads this entry in place of a file the chaos judges hash; remove it",
+            at.display()
+        )),
+    }
+}
+
+/// `regular_below` passes where `relative`, a path that `spelled` passes, names a regular file of
 /// `base` with a directory at each component above it. `list` names the list in a refusal.
 fn regular_below(base: &Path, relative: &str, list: &str) -> Result<(), String> {
     let mut at = base.to_owned();

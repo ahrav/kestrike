@@ -115,7 +115,9 @@ checkout, a merge or a rebase, so a clone that held an untracked lock reads the 
 that changes a manifest writes the lock's change with one resolving command without the flag, run by its
 author, and commits it with the manifest. Where a branch brings manifests from another tree, or meets another
 open change in the lock, its author starts from `main`'s `Cargo.lock`, applies the manifest changes and runs
-one resolving command without the flag.
+one resolving command without the flag. The lock and the manifests are files of the chaos judges'
+digests and of `frozen_paths`, as [What a port keeps](#what-a-port-keeps) states, so a change to one
+changes both chaos digests and, after the freeze, waits for the owner.
 
 The build reads Cargo configuration from the checkout, from each directory above it and from `CARGO_HOME`,
 as a script was read from the checkout, so a checkout that another user can write, or one below a
@@ -181,7 +183,10 @@ A port adds files. The package's `build.rs` lists `crates/kestrike-tools/src/too
 and each unit test file is declared by its owner, so no tool, case or
 unit test file has a registration line. A port still adds one sorted `pub mod` line to
 `crates/kestrike-tools/src/lib.rs` for a new library module and a line under `[dependencies]` of
-`crates/kestrike-tools/Cargo.toml` for a dependency it needs. A port that brings rules from a file that
+`crates/kestrike-tools/Cargo.toml` for a dependency it needs. Both files, the workspace's `Cargo.toml`
+and `Cargo.lock` are hashed by the two chaos judges and listed under `frozen_paths`, so such an edit
+changes both chaos digests and, after the freeze, waits for the owner:
+[What a port keeps](#what-a-port-keeps) states the set and what a change to it does. A port that brings rules from a file that
 stays in the tree, a Python file, a lane script or the launcher, a file its script loads included, adds a
 row to [Rules held twice](#rules-held-twice).
 
@@ -421,6 +426,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 
 | Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
+| `crates/kestrike-tools/build.rs` | `scripts/tool.sh` | The files above the package that the launcher's build reads, which both chaos judges hash: `CHAOS_INPUTS` in the build script lists `.cargo/config.toml`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, the root `Cargo.lock`, the root `Cargo.toml` and `scripts/tool.sh`, and `CHAOS_ABSENT` lists `.cargo/config`, which Cargo reads in place of `.cargo/config.toml`. `INPUTS` of `crates/kestrike-tools/tests/judge_digests.rs` and `frozen_paths` of `chaos/project.yaml` name the same files, the last with the directory `.cargo/`. The cases of `judge_digests` hold the three lists to one another and the workflow to one `STABLE` line with a pin; no case reads the launcher for the files its build reads. |
 | `crates/kestrike-tools/src/acceptance/lane.rs` | `scripts/verify-receipts.py` | The command the lane adapter starts and what it reads of that command's output: the words `credit --job <job> --evidence <evidence> --revision <revision> --receipt <receipt> --read-only`, followed by `--module <module>` for a module that is not empty, behind the verifier's path, started by the adapter's interpreter in the checkout's top with the caller's variables less `GITHUB_STEP_SUMMARY`; the report on the first line of standard output, decoded with replacement, read as the verifier's report where it is an object that holds `obligations`, whatever else it holds, and otherwise refused as `verify-receipts credited nothing (exit <status>): <crash>; <last line of standard error>`, where `<crash>` is an object's `crash` member (`None` where it holds none), the line itself where it is no object, or `no report` for an empty line; ahead of both, a first line nested deeper than `json::MAX_DEPTH` levels is the fault `the report of verify-receipts credit nests deeper than <limit> levels`, which names the depth alone. With `crates/kestrike-tools/src/acceptance/verdict.rs`, whose `lane_verdict` reads the report's shape: `blocked` as an object from a record id to that record's withheld values; `obligations` as the records the credit judged; and `refusals`, each an object with `code`, `reason` and `record`: a refusal applies to a record where its `record` is absent, is `null` or equals the record's id, and the verifier also writes other values there, such as the label of a lane that no record names or the name of a census surface. `missing` is the acceptance judge's own entry for a lane it refused, which `lane_verdict` reads ahead of the report's members; the verifier writes none. |
 | `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
 | `crates/kestrike-tools/src/classify_atomics/files.rs` | `scripts/classify-atomics.py` | Only entries containing `*` expand; others keep their spelling. Each glob lists matches in component order, excluding `_tests.rs`, `_bench.rs` and `_model.rs`, also before a final line feed. Recursive descent checks linked directories but does not enter them. A failed directory status of `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF` reads as absent. Permission denial on the initial status check of the top ends expansion with an error. A denied status on a literal component skips that branch. A denial while opening a listing or probing a wildcard sibling ends that listing; matches from other listings survive. Names use UTF-8 with surrogate escapes; Python uses its filesystem encoding. Where a selector needs the type of an entry whose joined path reaches `PATH_MAX` bytes, the library probes the full path and returns its error. Python can use a type supplied by the listing and skip that probe. Other I/O errors carry the path and cause. Non-text entries and invalid or absolute glob patterns end the reading. The library stops at 128 selector components or 128 directories below the top; the script's recursion limit depends on its call frames. Private and `pub(super)` declarations reach the module and parent trees respectively; other public forms, including `pub(in crate::inner)`, reach the crate. The word boundary after `pub` follows the regex library's Unicode release. |
@@ -694,9 +700,9 @@ the toolchain nor the built image. The judges are `acceptance`, `chaos_harness`,
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
 prints it again, followed by two spaces and `-`. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`.
 
-The digests of the two chaos judges, `chaos_harness` and `chaos_judges`, cover every file of the
-package that a chaos tool's verdict runs through and the build inputs that decide what the tool's
-image holds, so each of the two names the same set. The set has three parts. The first is the
+The digests of the two chaos judges, `chaos_harness` and `chaos_judges`, cover the files of the
+package that a chaos tool's verdict runs through and selected build inputs of the tool's
+image, so each of the two names the same set. The set has three parts. The first is the
 production files of `src/chaos_contract/`, `src/chaos_harness/`, `src/chaos_judges/` and
 `src/chaos_replay/`, taken by the name rule and the two lists below. The second is the files of the
 build script's list `CHAOS_FILES`: the package's manifest `Cargo.toml`, which holds the version a
@@ -715,15 +721,22 @@ directory:
 - `../../.cargo/config.toml`, Cargo's configuration file, which sets the compiler's flags;
 - `../../.github/workflows/agent-checks.yml`, the workflow whose `STABLE` line is the toolchain pin
   that `scripts/tool.sh` reads and builds with;
-- `../../Cargo.lock`, which names each resolved dependency's version and checksum, those of `sha2` and
-  `libc` among them;
+- `../../Cargo.lock`, which names each resolved package's version and, for a package from the
+  registry, its archive's checksum, those of `sha2` and `libc` among them;
 - `../../Cargo.toml`, the workspace's manifest, which holds the profile settings;
 - `../../scripts/tool.sh`, the launcher, which sets the build's command line and environment.
 
 `judges::inputs` gives the five, and `judges::below_top` gives a hashed path below the repository's
-top, where `frozen_paths` names it. The case
+top, where `frozen_paths` names it. Cargo reads `.cargo/config` in place of `.cargo/config.toml`
+where both stand, so the build script's list `CHAOS_ABSENT` names that path: the build and
+`judges::tree_digest` stop at an entry of any kind there, and `frozen_paths` names the directory
+`.cargo/`, so a freeze check reports a file added to it. The case
 `cargo test -p kestrike-tools --test tools -- judge_digests::the_chaos_judges_hash_what_the_chaos_tools_reach`
-derives the set from the sources and names each path that `CHAOS_FILES` lacks or holds beyond it, and
+derives the package's module files from the sources, adds the package's manifest, the build script,
+the crate's root, the tools' table and its own list of the five build inputs, and compares the whole
+with each chaos digest's paths: it names each path that `CHAOS_FILES` lacks or holds beyond the
+derived files and each build input that its list and `CHAOS_INPUTS` do not share. No case finds a file
+that the launcher or Cargo starts to read; such a file joins both lists by hand. The case
 `judge_digests::the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges` holds `frozen_paths` of
 `chaos/project.yaml` to the same set, beside the contract's own two files. The case
 `judge_digests::the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_digest`,
@@ -733,16 +746,31 @@ then the two digests. `judges::tree_digest` computes a judge's digest
 from the files of a tree it is given, by the build script's rule, so a reader of a receipt compares
 the digest it names with the tree it judges.
 
-Four inputs of a chaos tool's image stay outside the set, since no path of the repository names
-them. The digest binds the toolchain's pinned name, and the launcher builds only with a toolchain
+A digest holds each file as the build script read it. Cargo reads the lock file, the two manifests
+and its configuration ahead of the build script, and the launcher reads the pin ahead of Cargo, so a
+file changed between two of those reads gives a digest of other bytes than the build used; the
+judge's check of its tree against the compiled digest at its start and its end reports a tree that
+differs at either moment.
+
+Other inputs of a chaos tool's image stay outside the set, and the digest attests none of them. The
+digest binds the toolchain's pinned name, and the launcher builds only with a toolchain
 installed under that name; the installed files of that toolchain, under `RUSTUP_HOME`, stay outside.
-The lock file binds each dependency's version and checksum; the unpacked sources Cargo compiles,
-under `CARGO_HOME`, stay outside. Cargo also reads a configuration file of `CARGO_HOME` and of each
-directory above the checkout, and the build's environment beyond the variables the launcher clears
-or sets; both stay outside. The built image stays outside: a digest names the sources and inputs a
+The lock file binds each registry package's version and its archive's checksum; the unpacked sources
+Cargo compiles, under `CARGO_HOME`, stay outside. Cargo also reads a configuration file of
+`CARGO_HOME` and of each directory above the checkout, and the build's environment beyond the
+variables the launcher clears or sets; both stay outside. The linker and the C runtime that the
+toolchain takes from the host stay outside. The package's sources that no chaos tool reaches are
+compiled into the same image and stay outside, as the tool roots of the other tools do. The built
+image stays outside: a digest names the sources and inputs a
 build read, and two builds of one set can differ. A build the launcher did not start, such as a test
 executable or a `cargo run`, compiles in the same digest under whatever profile, flags and toolchain
 built it.
+
+The files of the set that a port's routine steps edit are `crates/kestrike-tools/src/lib.rs`,
+`crates/kestrike-tools/Cargo.toml`, the workspace's `Cargo.toml` and `Cargo.lock`. A change to any
+file of the set changes both chaos digests, so each receipt that names a chaos tool's digest reads
+stale until its run is judged again, and after the freeze the change is an edit under `frozen_paths`,
+which waits for the owner as `chaos/approval-policy.md` says.
 
 A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
@@ -756,7 +784,7 @@ another entry of a judge's directory that is neither a regular file nor a direct
 list that names no regular file of a judge's directory, on an
 entry of `TEST_ONLY` that the name rule leaves out or of `PRODUCTION` that it hashes, on a judge with no
 hashed file, on a file of `CHAOS_FILES` or `CHAOS_INPUTS` that is absent, a link or another entry, or
-stands under a link, on a package that stands elsewhere than `crates/kestrike-tools` below the
+stands under a link, on an entry at a path of `CHAOS_ABSENT`, on a package that stands elsewhere than `crates/kestrike-tools` below the
 repository's top, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
 escapes, a carriage return, which splits the line a reader compares, or trailing whitespace, which Cargo
 trims from a watched path, so the watch line would name another file: the message quotes the path and
