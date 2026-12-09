@@ -160,6 +160,8 @@ fn native(
     if fault == "missing-path" {
         crate::environ::remove(&mut environ, "PATH");
     }
+    let planted = super::live::dispatch_fixture::fault_source(&case, fault, top, &scratch.0);
+    let source = planted.as_deref().unwrap_or(source);
     let seconds = match row.get("start").unwrap() {
         Value::Object(start) if case.fields().deadline.is_none() => {
             text_count(start.get("seconds").unwrap())
@@ -250,20 +252,7 @@ const STATED: &[&str] = &[
     "unreadable-log",
 ];
 
-const DISPATCH_REFUSALS: &[&str] = &[
-    "core-replay-actions",
-    "core-replay-exit",
-    "core-replay-report",
-    "core-replay-test",
-    "core-replay-traces",
-    "creation-replay",
-    "drifted-trace",
-    "malformed-trace",
-    "missing-trace",
-    "short-trace",
-    "standbys-replay",
-    "unreadable-trace",
-];
+const DISPATCH_REFUSALS: &[&str] = &["standbys-replay"];
 
 #[test]
 fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_difference() {

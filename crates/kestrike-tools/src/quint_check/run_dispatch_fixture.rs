@@ -127,7 +127,7 @@ pub(super) fn dispatch_for(case: &Case, active: &Dispatch) -> Option<&'static Di
     (unregistered || replay_without_traces).then(|| &*DECLARATIONS)
 }
 
-pub(super) fn fault_source(
+pub(in super::super) fn fault_source(
     case: &Case,
     fault: &str,
     top: &Path,

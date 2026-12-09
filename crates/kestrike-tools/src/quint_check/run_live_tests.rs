@@ -10,7 +10,7 @@ use crate::fixtures::tests::script;
 use crate::process::Interrupt;
 
 #[path = "run_dispatch_fixture.rs"]
-mod dispatch_fixture;
+pub(super) mod dispatch_fixture;
 
 fn fixture(row: &Object, document: &Object, root: &Path) -> Environ {
     let fault = text(row.get("fault").unwrap());
