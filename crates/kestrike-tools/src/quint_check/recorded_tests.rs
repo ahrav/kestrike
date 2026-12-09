@@ -99,6 +99,106 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
+    let found = blob_id::<sha1::Sha1>(&fs::read(file).unwrap());
+    (found != id).then_some(found)
+}
+
+pub(super) fn script_blobs_hold(document: &str, scripts: &[(&str, &[u8])]) -> Result<(), String> {
+    let recorded = blobs(document)?;
+    for &(path, bytes) in scripts {
+        let found = blob_id::<sha1::Sha1>(bytes);
+        match recorded.iter().find(|(named, _)| named == path) {
+            Some((_, id)) if *id == found => {}
+            Some((_, id)) => return Err(format!("{path} is blob {found}, recorded {id}")),
+            None => return Err(format!("recorded.blobs names no {path}")),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_recording_s_script_blobs_are_held_to_the_bytes_given_for_their_paths() {
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    let script = b"import sys\n";
+    let doc = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"a.py":"{}"}}}}}}"#,
+        blob_id::<sha1::Sha1>(script)
+    );
+    assert_eq!(script_blobs_hold(&doc, &[("a.py", script)]), Ok(()));
+    let changed = script_blobs_hold(&doc, &[("a.py", b"import os\n")]).unwrap_err();
+    assert!(
+        changed.starts_with("a.py is blob ") && changed.contains(", recorded "),
+        "{changed}"
+    );
+    assert_eq!(
+        script_blobs_hold(&doc, &[("b.py", script)]),
+        Err("recorded.blobs names no b.py".into())
+    );
+    let second = b"import json\n";
+    let (first_id, second_id) = (blob_id::<sha1::Sha1>(script), blob_id::<sha1::Sha1>(second));
+    let two = format!(
+        r#"{{"recorded":{{"commit":"{ID}","blob":"{ID}","python":"3.9.25","command":"record","blobs":{{"a.py":"{first_id}","b.py":"{second_id}"}}}}}}"#
+    );
+    let both: [(&str, &[u8]); 2] = [("a.py", script), ("b.py", second)];
+    assert_eq!(script_blobs_hold(&two, &both), Ok(()));
+    let moved: [(&str, &[u8]); 2] = [("a.py", script), ("b.py", script)];
+    assert_eq!(
+        script_blobs_hold(&two, &moved),
+        Err(format!("b.py is blob {first_id}, recorded {second_id}"))
+    );
+}
+
+pub(super) fn unmutated(case: &Case) -> Result<Case, Refusal> {
+    let mut fields = case.fields().clone();
+    fields.mutations.clear();
+    Case::try_from(fields)
+}
+
+pub(super) fn texts_hold(
+    case: &Case,
+    recorded: &[(String, String)],
+    source: &Path,
+    model: &str,
+    same: bool,
+) -> Result<(), String> {
+    let name = &case.fields().name;
+    let got = DISPATCH.inputs(case, source).map_err(|e| e.to_string())?;
+    let files = |texts: &[(String, String)]| -> Vec<String> {
+        texts.iter().map(|(file, _)| file.clone()).collect()
+    };
+    if files(&got) != files(recorded) {
+        return Err(format!("{name}: the input texts differ in name"));
+    }
+    for ((file, body), (_, digest)) in got.iter().zip(recorded) {
+        if (same || file != model) && hexdigest(body.as_bytes()) != *digest {
+            return Err(format!("{name}: {file} differs from its recorded digest"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_row_with_another_file_name_or_another_count_of_files_does_not_hold() {
+    let case = forms::safety("burst").unwrap();
+    let texts = DISPATCH.inputs(&case, &tree()).unwrap();
+    let row: Vec<(String, String)> = texts
+        .iter()
+        .map(|(file, body)| (file.clone(), hexdigest(body.as_bytes())))
+        .collect();
+    assert_eq!(row.len(), 2);
+    let held = |row: &[(String, String)]| texts_hold(&case, row, &tree(), "burst.qnt", true);
+    assert_eq!(held(&row), Ok(()));
+    let differs = Err("burst-safety: the input texts differ in name".to_owned());
+    let mut renamed = row.clone();
+    renamed[1].0 = "other.qnt".into();
+    assert_eq!(held(&renamed), differs);
+    let mut longer = row.clone();
+    longer.push(row[1].clone());
+    assert_eq!(held(&longer), differs);
+    assert_eq!(held(&row[..1]), differs);
+}
+
 #[test]
 fn recorded_blobs_pair_distinct_paths_with_full_lowercase_object_ids() {
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1097,7 +1197,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     for &(name, family) in DISPATCH.0 {
         assert_eq!(
             matches!(family.binds_traces, Traces::None),
-            !matches!(name, "creation" | "loss"),
+            !matches!(name, "creation" | "loss" | "standbys" | "tenure"),
             "{name}"
         );
     }
