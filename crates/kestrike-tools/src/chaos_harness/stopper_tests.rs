@@ -428,7 +428,8 @@ fn a_signal_behind_the_deadline_sends_a_second_sigterm_and_keeps_the_first_grace
 /// Started with SIGUSR1 blocked, SIGUSR2, SIGPIPE and SIGXFSZ ignored and an inheritable
 /// descriptor 3 open, the frozen script's `Stopper.run` and its judge start gave a child the
 /// caller's blocked set, the caller's ignored set less SIGPIPE and SIGXFSZ, and the descriptors
-/// 0, 1 and 2 beside the listing's own, 3.
+/// 0, 1 and 2 beside the listing's own, 3. A child of the standard library's start holds each
+/// inheritable descriptor of the caller as well.
 #[test]
 fn a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_and_three_streams() {
     let name = "a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_and_three_streams";
@@ -440,6 +441,11 @@ fn a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_a
          exec /usr/bin/grep -E '^Sig(Ign|Blk)' /proc/self/status",
     );
     let extra = File::open("/dev/null").expect("a descriptor");
+    let inherited = std::os::fd::AsRawFd::as_raw_fd(&extra).to_string();
+    let held = |listing: &str| {
+        let numbers: Vec<&str> = listing.lines().collect();
+        numbers.starts_with(&["0", "1", "2"]) && numbers.contains(&inherited.as_str())
+    };
     // SAFETY: this process runs the case alone. The calls set dispositions and the calling
     // thread's mask, clear one descriptor's close-on-exec flag and read no other memory.
     unsafe {
@@ -481,7 +487,7 @@ fn a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_a
     assert_eq!(bench.run(&mut stopper, "signals"), Ok(Some(0)));
     assert_eq!(sets(&bench.file("signals.out")), recorded);
     assert_eq!(bench.run(&mut stopper, "fds"), Ok(Some(0)));
-    assert_eq!(bench.file("fds.out"), "0\n1\n2\n3\n");
+    assert!(held(&bench.file("fds.out")), "{}", bench.file("fds.out"));
     for word in ["signals", "fds"] {
         let mut command = Command::new(bench.path("campaign"));
         command
@@ -492,7 +498,7 @@ fn a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_a
         let output = judge.wait_with_output().expect("the child ends");
         let output = String::from_utf8_lossy(&output.stdout).into_owned();
         match word {
-            "fds" => assert_eq!(output, "0\n1\n2\n3\n"),
+            "fds" => assert!(held(&output), "{output}"),
             _ => assert_eq!(sets(&output), recorded),
         }
     }
@@ -512,5 +518,24 @@ fn a_deadline_past_the_clocks_range_names_its_seconds_and_sets_no_timer() {
     assert!(
         stopper.deadline_fired(),
         "a deadline under zero has passed at the first command"
+    );
+}
+
+/// For a command stopped by SIGSTOP under its parent's trace, the frozen script's `Stopper.run`
+/// returned -19 under `python3 -I -B` with `stopped` false. The stopper kills the command's
+/// process group and reaps the command.
+#[test]
+fn a_command_stopped_under_a_tracer_is_the_scripts_negative_exit_and_is_killed_and_reaped() {
+    let bench = Bench::new("echo $$ > \"$PWD/pid\"\nexec /usr/bin/sleep 30");
+    let tracer = crate::chaos_harness::tests::Tracer::attach(bench.path("pid"));
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::new(&interrupt, &seconds(3600));
+    let exit = bench.run(&mut stopper, "sweep");
+    let pid = tracer.release();
+    assert_eq!(exit, Ok(Some(-19)));
+    assert!(!stopper.stopped());
+    assert!(
+        crate::chaos_harness::tests::absent(&pid),
+        "the stopper reaped the command"
     );
 }
