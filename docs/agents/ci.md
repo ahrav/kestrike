@@ -4314,7 +4314,9 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
-  holds a `..` step, is the checkout's top or holds a file Git tracks; a
+  holds a `..` step, is the checkout's top, holds a file that Git tracks in
+  the repository the directory stands in, or holds a Git work tree (a `.git`
+  entry at any depth); a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
   the directory's physical path for its judge, `scripts/judge-quint.py`.
   `rust-lane.sh quint join` keeps the value the fold left and ends at an
