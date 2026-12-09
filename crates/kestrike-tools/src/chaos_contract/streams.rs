@@ -61,7 +61,8 @@ pub struct Streams<'a> {
 pub(super) struct Standard<'a> {
     streams: Streams<'a>,
     /// The handler of `sys.stdout`: [`Handler::Escape`] where the interpreter runs in the C
-    /// locale, and [`Handler::Strict`] under each other locale.
+    /// locale or under a locale named `C.UTF-8`, `C.utf8` or `UTF-8`, and [`Handler::Strict`]
+    /// under each other locale.
     handler: Handler,
     pending: Vec<u8>,
     buffer: Vec<u8>,
@@ -243,19 +244,24 @@ impl<'a> Standard<'a> {
         }
     }
 
-    /// `refuse` prints the line of `refusal` as [`Standard::print`] does. On standard output, a
-    /// failed [`Standard::write`] of a refusal the script raises inside `main` is an exception its
-    /// handler takes: `refuse` prints the `decided nothing` line of that failure and gives 2. A
-    /// failed `write` of a `decided nothing` line, the handler's own print, gives 1.
+    /// `refuse` prints the line of `refusal` as [`Standard::print`] does. On standard output the
+    /// script's `print` makes two writes, the line and then its line feed, and stops at the
+    /// first that fails. A failed write of a refusal the script raises inside `main` is an
+    /// exception its handler takes: `refuse` prints the `decided nothing` line of that failure
+    /// the same way and gives 2. A failed write of a `decided nothing` line, the handler's own
+    /// print, gives 1.
     pub(super) fn refuse(&mut self, refusal: &Refusal) -> u8 {
-        let line = text!(refusal.line(), "\n");
         if self.streams.err.is_some() || self.streams.out.is_none() {
-            return self.print(&line, 2);
+            return self.print(&text!(refusal.line(), "\n"), 2);
         }
-        match self.write(&line) {
+        let end = Text::from("\n");
+        match self.write(refusal.line()).and_then(|()| self.write(&end)) {
             Ok(()) => 2,
             Err(_) if refusal.raised().is_some() => 1,
-            Err(failed) => self.print(&text!(failed.line(), "\n"), 2),
+            Err(failed) => {
+                let printed = self.write(failed.line()).and_then(|()| self.write(&end));
+                printed.map_or(1, |()| 2)
+            }
         }
     }
 

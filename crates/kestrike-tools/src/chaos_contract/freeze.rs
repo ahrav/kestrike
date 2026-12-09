@@ -56,7 +56,7 @@ const WALK_DEPTH: usize = 992;
 
 fn walked(
     directory: &Path,
-    relative: &[u8],
+    relative: &Text,
     level: usize,
     found: &mut BTreeSet<Text>,
 ) -> Result<(), Refusal> {
@@ -66,15 +66,15 @@ fn walked(
     let Ok(entries) = listing.collect::<Result<Vec<_>, _>>() else {
         return Ok(());
     };
-    let prefix = if relative == b"." {
-        Vec::new()
-    } else {
-        [relative, b"/"].concat()
-    };
     let mut folders = Vec::new();
     for entry in entries {
         let path = entry.path();
-        let inner = [prefix.as_slice(), entry.file_name().as_bytes()].concat();
+        let name = locale::decode(&entry.file_name());
+        let inner = if *relative == "." {
+            name
+        } else {
+            text!(relative, "/", name)
+        };
         let folder = entry.file_type().is_ok_and(|kind| {
             kind.is_dir()
                 || (kind.is_symlink()
@@ -88,7 +88,7 @@ fn walked(
         if folder && !ownership::is_link(&path).map_err(system)? {
             folders.push((path, inner));
         } else {
-            found.insert(locale::decode(OsStr::from_bytes(&inner)));
+            found.insert(inner);
         }
     }
     for (path, inner) in folders {
@@ -356,11 +356,18 @@ impl Checker {
             } else {
                 pure.split(|&byte| byte == b'/').collect()
             };
+            // `names` and `parts` use the same component indices. Findings use `entry`'s
+            // spelling for displayed paths. Both `git ls-tree` and filesystem lookups use the
+            // encoded paths.
+            let spelled = entry.to_os().unwrap_or_default();
+            let named = pure_os(spelled.as_bytes());
+            let names: Vec<&[u8]> = named.split(|&byte| byte == b'/').collect();
             let mut through = None;
             for at in 1..parts.len() {
                 let above = parts[..at].join(&b'/');
                 if ownership::is_link(&root.join(OsStr::from_bytes(&above))).map_err(system)? {
-                    through = Some(locale::decode(OsStr::from_bytes(&above)));
+                    let shown = names[..at.min(names.len())].join(&b'/');
+                    through = Some(Text::from_os(OsStr::from_bytes(&shown)));
                     break;
                 }
             }
@@ -378,12 +385,12 @@ impl Checker {
             } else {
                 root.join(OsStr::from_bytes(&pure))
             };
-            let bytes = encoded.as_bytes();
+            let bytes = spelled.as_bytes();
             let kept = &bytes[..bytes
                 .iter()
                 .rposition(|&byte| byte != b'/')
                 .map_or(0, |at| at + 1)];
-            let stripped = locale::decode(OsStr::from_bytes(kept));
+            let stripped = Text::from_os(OsStr::from_bytes(kept));
             let link = ownership::is_link(&target).map_err(system)?;
             if link && !blobs.contains_key(&stripped) {
                 let detail = text!(
@@ -398,7 +405,12 @@ impl Checker {
                 every.insert(stripped);
                 continue;
             }
-            walked(&target, &pure, 0, &mut every)?;
+            walked(
+                &target,
+                &Text::from_os(OsStr::from_bytes(&named)),
+                0,
+                &mut every,
+            )?;
         }
         for path in every {
             if path == *ledger || under(&path, &unread) {

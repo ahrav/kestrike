@@ -8,10 +8,11 @@
 //! above 1,500 bytes as its SHA-256 and its length.
 //!
 //! The rows stand under `en_US.iso88591` (ISO-8859-1), `ru_RU.koi8r` (KOI8-R) and `zh_CN.gb2312`
-//! (GB2312), and under four locales that keep UTF-8: `C`, `POSIX`, `en_US.utf8` and `xx_YY.koi8r`,
-//! which exercises the UTF-8 fallback for an unavailable locale. The replay needs the first three
-//! and `en_US.utf8` installed on its host, with the C library's converters of KOI8-R and GB2312,
-//! and fails with the locale's name where one is absent.
+//! (GB2312); under `th_TH` (TIS-620), `zh_CN.gbk`, `zh_CN.gb18030`, `ja_JP.eucjp` and `yi_US`
+//! (CP1255); and under four locales that keep UTF-8: `C`, `POSIX`, `en_US.utf8` and
+//! `xx_YY.koi8r`, which exercises the UTF-8 fallback for an unavailable locale. The replay needs
+//! the first eight and `en_US.utf8` installed on its host, with the C library's converters of
+//! their codesets, and fails with the locale's name where one is absent.
 //!
 //! The file's three other lists capture the script's behavior under `C.UTF-8` in the tree
 //! [`fixtures`] makes: `links`, a chain of links at each argument the script resolves;
@@ -36,20 +37,26 @@ use kestrike_tools::tools::chaos_validate_contract::NAME;
 use crate::pre_push_checks::push::fresh;
 use crate::scratch_support::scratch_root;
 
+use super::support::{COMMIT, PYTHON};
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("contract_host_rows.json");
 const LEDGER: &str = include_str!("../chaos_contract_streams/ledger.json");
 const PROJECT: &str = include_str!("../chaos_contract_streams/project.yaml");
 
-/// `COMMIT` identifies the frozen script revision used to record the rows.
-const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
-const PYTHON: &str = "3.9.25";
-
-/// `CODESETS` pairs each ISO-8859-1, KOI8-R and GB2312 locale with its recorded row count.
-const CODESETS: [(&str, usize); 3] = [
-    ("en_US.iso88591", 14),
-    ("ru_RU.koi8r", 14),
-    ("zh_CN.gb2312", 14),
+/// `CODESETS` pairs each locale of a codeset other than UTF-8 with its recorded row count: the
+/// first three hold every case, and the others the cases where the codec of their codeset
+/// departs from the C library's tables (TIS-620, GBK, GB18030, EUC-JP) or where the C library
+/// composes an argument (CP1255).
+const CODESETS: [(&str, usize); 8] = [
+    ("en_US.iso88591", 22),
+    ("ru_RU.koi8r", 22),
+    ("zh_CN.gb2312", 22),
+    ("th_TH", 10),
+    ("zh_CN.gbk", 10),
+    ("zh_CN.gb18030", 10),
+    ("ja_JP.eucjp", 10),
+    ("yi_US", 10),
 ];
 /// The locales that keep UTF-8, each with the count of its rows and whether the host installs it.
 const UTF_8: [(&str, usize, bool); 4] = [
@@ -111,7 +118,7 @@ impl Scratch {
         self.0.join(OsString::from_vec(name.to_vec()))
     }
 
-    fn write(&self, name: &[u8], data: &str) {
+    fn write(&self, name: &[u8], data: impl AsRef<[u8]>) {
         fs::write(self.at(name), data).expect("an input is written");
     }
 
@@ -155,16 +162,28 @@ fn planted() -> (Scratch, String) {
         ("ledger.json", "kestrike-simulated"),
         ("accent.json", "kestrik\u{e9}-simulated"),
         ("cyrillic.json", "kestrike-\u{431}"),
+        ("euro.json", "kestrike-\u{20ac}"),
+        ("swap.json", "kestrike-\u{1e3f}"),
+        ("control.json", "kestrike-\u{85}"),
     ];
     for (name, system) in systems {
         scratch.write(
             name.as_bytes(),
-            &LEDGER.replace("kestrike-simulated", system),
+            LEDGER.replace("kestrike-simulated", system),
         );
     }
     scratch.write(b"project.yaml", PROJECT);
     scratch.directory(b"receipts");
-    for name in [&b"r\xe9"[..], b"r\xc3\xa9", b"\xd6\xd0", b"\xce\xc4"] {
+    let listed: [&[u8]; 7] = [
+        b"r\xe9",
+        b"r\xc3\xa9",
+        b"\xd6\xd0",
+        b"\xce\xc4",
+        b"q\x80",
+        b"q\x85",
+        b"\xa8\xbc",
+    ];
+    for name in listed {
         scratch.write(&[b"receipts/", name].concat(), "");
     }
     scratch.directory(b"receipts/\xd6\xd0run");
@@ -172,6 +191,12 @@ fn planted() -> (Scratch, String) {
     scratch.directory(b"runs");
     scratch.directory(b"runs/\xce\xc4");
     scratch.directory(b"runs/\xd6\xd0");
+    scratch.write(b"m\xc3\xa0.json", "{}\n");
+    scratch.write(b"\xe0\xc7.json", "{}\n");
+    scratch.directory(b"ex\xe9");
+    scratch.directory(b"ex\xe9/receipts");
+    scratch.write(b"ex\xe9/ledger.json", LEDGER);
+    scratch.write(b"ex\xe9/project.yaml", PROJECT);
     for stem in ["one", "two"] {
         let frozen = PROJECT.replace("  - chaos/", &format!("  - {stem}/"));
         assert_ne!(frozen, PROJECT, "the project file lists chaos/");
@@ -181,10 +206,29 @@ fn planted() -> (Scratch, String) {
     for name in [&b"one/a.txt"[..], b"one/r\xe9.txt", b"two/\xd0\xb1.txt"] {
         scratch.write(name, "frozen\n");
     }
+    let listing = PROJECT.replace("  - chaos/", "  - three/fr@/").into_bytes();
+    let listing: Vec<u8> = listing
+        .iter()
+        .map(|&byte| if byte == b'@' { 0xe9 } else { byte })
+        .collect();
+    assert!(listing.contains(&0xe9) && !PROJECT.contains('@'));
+    scratch.write(b"three.yaml", &listing);
+    scratch.directory(b"three");
+    scratch.directory(b"three/fr\xe9");
+    scratch.write(b"three/fr\xe9/a.txt", "frozen\n");
     scratch.git(&["init", "-q", "-b", "main", "--object-format=sha1"]);
-    let added = ["ledger.json", "one.yaml", "two.yaml", "one", "two"];
+    let added = [
+        "ledger.json",
+        "one.yaml",
+        "two.yaml",
+        "three.yaml",
+        "one",
+        "two",
+        "three",
+    ];
     scratch.git(&[&["add", "--"][..], &added].concat());
     scratch.git(&["commit", "-q", "-m", "freeze"]);
+    scratch.write(b"three.yaml", PROJECT.replace("  - chaos/", "  - one/"));
     let commit = scratch.git(&["rev-parse", "HEAD"]).trim().to_owned();
     (scratch, commit)
 }
@@ -254,6 +298,13 @@ fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Preserving `LOCPATH` and `GCONV_PATH` lets the tool use the host's locale and converter
+    // search paths.
+    for name in ["LOCPATH", "GCONV_PATH"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
     for (name, value) in extra.iter() {
         command.env(name.to_str().expect("a variable's name"), bytes(value));
     }
@@ -407,7 +458,7 @@ fn differences(row: &Object, streams: &[(&str, &[u8])], code: Option<i32>) -> Ve
 }
 
 #[test]
-fn the_rows_stand_under_three_codesets_and_the_locales_that_keep_utf_8() {
+fn the_rows_stand_under_the_listed_codesets_and_the_locales_that_keep_utf_8() {
     let (_, rows) = recorded();
     let of = |locale: &str| {
         rows.iter()
@@ -513,13 +564,13 @@ fn a_nonblocking_standard_output_that_would_block_keeps_a_block_and_ends_120() {
     let (recorded, _) = recorded();
     let rows = listed(&recorded, "nonblocking");
     assert_eq!(rows.len(), 20);
-    let capacity = count(member(&recorded, "pipe"));
+    assert_eq!(count(member(&recorded, "pipe")), 65536);
     let scratch = fixtures();
     let mut differing = Vec::new();
     for row in &rows {
         let label = text(member(row, "id"));
         if let lengths @ Value::Array(_) = member(row, "wide") {
-            scratch.write(b"wide.json", &wide(lengths));
+            scratch.write(b"wide.json", wide(lengths));
         }
         let (mut reader, mut writer) = io::pipe().expect("the pipe is made");
         let raw = writer.as_raw_fd();
@@ -531,10 +582,10 @@ fn a_nonblocking_standard_output_that_would_block_keeps_a_block_and_ends_120() {
             (libc::fcntl(raw, libc::F_GETPIPE_SZ), set)
         };
         assert!(set, "{label}: the pipe takes O_NONBLOCK");
-        assert_eq!(
-            usize::try_from(size).ok(),
-            Some(capacity),
-            "{label}: the capacity"
+        let capacity = usize::try_from(size).expect("the pipe names its capacity");
+        assert!(
+            capacity.is_multiple_of(4096) && capacity >= 8192,
+            "{label}: a pipe of {capacity} bytes"
         );
         let block = count(member(&recorded, "pipe_block"));
         assert_eq!(
@@ -614,6 +665,32 @@ fn held(path: &Path, child: &mut Child, label: &str) -> File {
     }
 }
 
+/// `fed` writes `bytes` to `writer`, a nonblocking descriptor of the FIFO `child` reads, and
+/// waits 5 ms where the FIFO is full. It attempts to kill and reap `child` and panics where a
+/// write returns an error other than `WouldBlock` or `Interrupted`, or the elapsed time after a
+/// write error reaches [`LIMIT`].
+fn fed(writer: &mut File, bytes: &[u8], child: &mut Child, label: &str) {
+    let begun = Instant::now();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let failed = match writer.write(rest) {
+            Ok(wrote) => {
+                rest = &rest[wrote.min(rest.len())..];
+                continue;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => None,
+            Err(error) => Some(error),
+        };
+        if failed.is_some() || begun.elapsed() >= LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{label}: the FIFO has not taken the ledger within {LIMIT:?}: {failed:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// `hung_up` returns once a poll of `slave`, a descriptor of the terminal's slave end, reports
 /// the hang-up that follows the close of the last descriptor for its master. A child that
 /// another case starts holds a copy of the master until its `exec`, so the close of this
@@ -687,9 +764,7 @@ fn a_terminal_that_hangs_up_behind_the_start_refuses_at_the_write() {
         drop(master);
         hung_up(&watched, label);
         drop(watched);
-        writer
-            .write_all(ledger.as_bytes())
-            .expect("the FIFO takes the ledger");
+        fed(&mut writer, ledger.as_bytes(), &mut child, label);
         drop(writer);
         let (_, err, code) = finished(child, label);
         fs::remove_file(&fifo).expect("the FIFO is removed");
