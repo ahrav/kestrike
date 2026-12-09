@@ -1718,7 +1718,8 @@ pub fn message_literals(text: &str) -> Result<Messages, rust_tokens::Refusal> {
 ///
 /// # Errors
 ///
-/// The refusal of [`module_file`].
+/// The refusal of [`module_file`]. A model source the token reader refuses gives [`Unread::NoRust`]
+/// with the source's path, the refusal's line and its reason.
 pub fn loom_site(
     test: &str,
     failure: &str,

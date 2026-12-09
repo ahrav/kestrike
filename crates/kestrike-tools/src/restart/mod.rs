@@ -5,7 +5,7 @@
 mod bounded;
 #[cfg(target_os = "linux")]
 mod guard;
-#[path = "../../tests/restart/own.rs"]
+#[path = "../../../kestrike/src/restart/own.rs"]
 mod own;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/ran.rs"]
@@ -13,7 +13,7 @@ mod ran;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/sigchld.rs"]
 mod sigchld;
-#[path = "../../tests/restart/token.rs"]
+#[path = "../../../kestrike/src/restart/token.rs"]
 mod token;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/traced.rs"]
@@ -30,7 +30,7 @@ use own::Own;
 use token::expect_child;
 pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
-pub(crate) use traced::trace_me;
+pub(crate) use traced::{trace_me, try_trace_me};
 
 use crate::paths::tests::Scratch;
 

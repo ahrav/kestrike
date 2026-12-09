@@ -34,6 +34,31 @@ pub(crate) fn peer(role: &str) -> &'static str {
     address(if role == "owner" { "client" } else { "owner" })
 }
 
+fn rekeyed(roles: &mut Value, name: &str) {
+    let found = as_object(roles);
+    assert!(found.get("client").is_some(), "{roles:?} hold a client");
+    assert!(found.get(name).is_none(), "{roles:?} hold no {name}");
+    let mut renamed = Object::new();
+    for (key, value) in found.iter() {
+        if *key == "client" {
+            renamed.insert(name, value.clone());
+        } else {
+            renamed.insert(key.clone(), value.clone());
+        }
+    }
+    *roles = Value::Object(renamed);
+}
+
+/// `client_named` writes the key `client` as `name` in the roles of the qualification's profile and
+/// in `qualification.interface.roles`. It panics where either object lacks `client` or holds `name`.
+pub(crate) fn client_named(document: &mut Value, name: &str) {
+    let profile = as_text(at(at(document, "qualification"), "profile")).to_owned();
+    let profile = at_mut(at_mut(document, "profiles"), &profile);
+    rekeyed(at_mut(profile, "roles"), name);
+    let interface = at_mut(at_mut(document, "qualification"), "interface");
+    rekeyed(at_mut(interface, "roles"), name);
+}
+
 pub(crate) fn text(value: &str) -> Value {
     Value::String(Text::from(value))
 }
@@ -291,7 +316,8 @@ impl Arranged {
                     Value::Null
                 },
             );
-            mappings.insert("address", text(address(role)));
+            let placed = if role == "owner" { "owner" } else { "client" };
+            mappings.insert("address", text(address(placed)));
             let digest = python::hexdigest(role.as_bytes());
             mappings.insert("sha256", text(&digest));
             let mut inputs = Object::new();

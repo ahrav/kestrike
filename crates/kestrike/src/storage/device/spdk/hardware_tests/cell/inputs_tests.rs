@@ -394,6 +394,12 @@ with exit 1 behind all five phases, unless the samples file of all phases would 
 cut at the line that would pass it, with exit 1 and no judge.
 ";
     assert_eq!(super::inputs::USAGE.matches(sentence).count(), 1);
+    let words = super::inputs::USAGE
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let unnamed = "outside /run, on a file system that gives an unnamed file (O_TMPFILE) with /proc mounted, since the identity record is linked from such a file";
+    assert_eq!(words.matches(unnamed).count(), 1, "{unnamed}");
     let above = refused(
         "\"population_objects\":8",
         "\"population_objects\":33554433",

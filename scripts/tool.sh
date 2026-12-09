@@ -18,7 +18,7 @@ prepare() {
   local +x source directory top workflow line value at pin='' pins=0 rustup entry rest shown host='' hosts=0
   local +x installed toolchain found cargo rustc wrapper log extra cache built
   local +x chunks=() fields=() lines=()
-  local +x output=${1-}
+  local +x output=${1-} guarded=${2-}
   source=${BASH_SOURCE[0]}
   [[ $source == */* ]] || source=./$source
   while [[ -L $source ]]; do
@@ -82,8 +82,10 @@ prepare() {
   # permission and a glob setting the subshell cannot make can each hide an entry.
   if [[ -n $output ]]; then
     [[ -d $output && ! -L $output ]] || fail "$output is not a directory"
-    ([[ -r $output ]] && GLOBIGNORE= && set +f && shopt -u failglob && shopt -s nullglob dotglob &&
-      set -- "$output"/* && (($# == 0))) 2>/dev/null || fail "$output is not an empty directory"
+    if [[ -z $guarded ]]; then
+      ([[ -r $output ]] && GLOBIGNORE= && set +f && shopt -u failglob && shopt -s nullglob dotglob &&
+        set -- "$output"/* && (($# == 0))) 2>/dev/null || fail "$output is not an empty directory"
+    fi
   fi
 
   # rustup and Cargo run in the top level. Before changing to it, the preparation resolves a relative
@@ -229,9 +231,11 @@ prepare() {
 }
 
 # `--fresh-build` isolates Cargo's intermediate artifacts and final binaries in the supplied directory.
-if [[ ${1-} == --fresh-build ]]; then
-  [[ ${2-} == /* ]] || fail "--fresh-build names no absolute path"
-  set -- "$(prepare "$2" < /dev/null)" "${@:2}"
+if [[ ${1-} == --fresh-build || ${1-} == --guarded-build ]]; then
+  [[ ${2-} == /* ]] || fail "$1 names no absolute path"
+  guarded=
+  [[ $1 != --guarded-build ]] || guarded=1
+  set -- "$(prepare "$2" "$guarded" < /dev/null)" "${@:2}"
   [[ -n $1 ]] || exit 127
   exec "$2/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:3}"
 fi

@@ -1368,7 +1368,9 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 /// UTF-8, the check reads the file directly under `tree`, because `read` requires a text path. The
 /// kernel texts and the include
 /// defects are read on disk under `root`. A strength
-/// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
+/// constant with no `S::NAME` mention in its file reads the op of a pin in `pins` that names the
+/// constant, provided every pin of that file that names the constant or may name it has that op.
+/// Otherwise the constant's op is `unread`.
 ///
 /// `read` returns each file with its original line endings. The check reads `\r\n` and a lone `\r`
 /// of the catalog and the declarations as `\n`. It reports a `scope file` refusal with the line number for a

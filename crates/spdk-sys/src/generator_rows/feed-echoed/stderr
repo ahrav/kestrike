@@ -1,0 +1,12 @@
+macro_closure.py: the preprocessor failed: #define DROP 3
+#define WANT_B DROP
+#undef WANT_B
+#define WANT_B 2
+#define WANT_A 1
+#line 1 "probe"
+"DROP" DROP
+#line 1 "probe"
+"WANT_A" WANT_A
+#line 1 "probe"
+"WANT_B" WANT_B
+

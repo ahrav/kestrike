@@ -110,14 +110,16 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             .ok_or_else(|| refused("the tree's top has a path no file can have"))
     }
 
-    /// Prints the failed write of `file` on stderr. `Ok(true)` means the write linked the mark
-    /// before it failed, so the mark is removed with the removal synced, removed with the removal
-    /// unsynced, or standing whole, as the printed sentence says; `Ok(false)` means it failed
-    /// through the link and left the name as it found it.
+    /// Prints the failed write of `file` on stderr. `Ok(true)` means the write linked the mark or
+    /// may have linked it. For `Fault::Unwritten`, the write confirmed its link, by the link's
+    /// return or by the look after its error, and then removed the mark with the removal synced or
+    /// unsynced, or left it standing whole. For `Fault::MayStand`, the
+    /// link's outcome is unknown. The printed sentence says which. `Ok(false)` means the write
+    /// failed through the link and left the name as it found it.
     pub(super) fn failed_write(&mut self, file: &str, failed: Halt) -> Result<bool, Halt> {
         let mut line = Text::from(TOOL);
         let linked = match failed {
-            Halt::Fault(Fault::Unwritten(sentence)) => {
+            Halt::Fault(Fault::Unwritten(sentence) | Fault::MayStand(sentence)) => {
                 line.push_text(&sentence);
                 true
             }

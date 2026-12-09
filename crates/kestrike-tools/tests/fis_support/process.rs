@@ -232,14 +232,17 @@ impl Running {
 
     /// `end` sends SIGKILL to the group and the child, then polls for exit with [`REAP`] as the
     /// foreground timeout. If `reaped_within` returns `Ok(None)`, `end` moves the child to a
-    /// thread that waits for it. `end` returns both signal results and the poll result, or `None`
+    /// thread that waits for it. If the thread fails to start, `end` leaves the child unreaped.
+    /// `end` returns both signal results and the poll result, or `None`
     /// if `self.child` is `None` on entry. If the pre-signal child status check fails, `end` returns
     /// `None` before sending either signal or polling for exit.
     fn end(&mut self) -> Option<(Killed, std::io::Result<Option<ExitStatus>>)> {
         let killed = self.kill()?;
         let reaped = self.reaped_within(REAP);
         if let Some(mut child) = self.child.take() {
-            thread::spawn(move || child.wait());
+            // `Drop for Running` calls `end` during an unwind, where a second panic aborts the
+            // test executable, so `end` ignores the thread creation error.
+            let _ = thread::Builder::new().spawn(move || child.wait());
         }
         Some((killed, reaped))
     }
@@ -312,7 +315,22 @@ impl Drop for Running {
     }
 }
 
-pub(crate) fn spawn(mut command: Command) -> Running {
+pub(crate) fn spawn(command: Command) -> Running {
+    spawn_with(command, drain)
+}
+
+fn drain(mut stream: Box<dyn Read + Send>) -> JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).expect("the stream reads");
+        bytes
+    })
+}
+
+fn spawn_with(
+    mut command: Command,
+    mut start: impl FnMut(Box<dyn Read + Send>) -> JoinHandle<Vec<u8>>,
+) -> Running {
     let shown = format!("{:?}", command.get_program());
     crate::restart::waitable().unwrap_or_else(|reason| panic!("{shown} is not started: {reason}"));
     // SAFETY: Between fork and exec, the child calls async-signal-safe `signal` and uses
@@ -332,22 +350,17 @@ pub(crate) fn spawn(mut command: Command) -> Running {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap_or_else(|error| panic!("{shown} starts: {error}"));
-    let drain = |mut stream: Box<dyn Read + Send>| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.read_to_end(&mut bytes).expect("the stream reads");
-            bytes
-        })
-    };
-    let stdout = drain(Box::new(child.stdout.take().expect("piped")));
-    let stderr = drain(Box::new(child.stderr.take().expect("piped")));
-    Running {
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let mut running = Running {
         id: child.id(),
         child: Some(child),
-        stdout: Some(stdout),
-        stderr: Some(stderr),
+        stdout: None,
+        stderr: None,
         shown,
-    }
+    };
+    running.stdout = Some(start(Box::new(stdout.expect("piped"))));
+    running.stderr = Some(start(Box::new(stderr.expect("piped"))));
+    running
 }
 
 pub(crate) struct Fixture {
@@ -975,4 +988,47 @@ fn a_running_child_dropped_ahead_of_its_wait_is_killed_and_reaped() {
         .expect("the sleeper of 120 s ends within 60 s of the drop")
         .expect("the pipe reads its end");
     assert!(rest.is_empty());
+}
+
+#[test]
+fn a_reader_start_that_panics_leaves_its_child_reaped() {
+    for panics_at in [Some(0), Some(1), None] {
+        let id = std::cell::Cell::new(0_u32);
+        let calls = std::cell::Cell::new(0);
+        let start = |mut stream: Box<dyn Read + Send>| {
+            let call = calls.replace(calls.get() + 1);
+            if call == 0 {
+                let mut line = Vec::new();
+                let mut byte = [0_u8];
+                while stream.read_exact(&mut byte).is_ok() && byte[0] != b'\n' {
+                    line.push(byte[0]);
+                }
+                let line = String::from_utf8(line).expect("the id is UTF-8");
+                id.set(line.parse().expect("the child prints its id"));
+            }
+            assert_ne!(Some(call), panics_at, "the start of reader {call} fails");
+            drain(stream)
+        };
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo $$; exec /usr/bin/sleep 120"]);
+        let started =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn_with(command, start)));
+        let gone = |id: u32| {
+            let error = report(id, libc::WEXITED).expect_err("the child is reaped");
+            assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+        };
+        match (panics_at, started) {
+            (Some(_), Err(_)) => gone(id.get()),
+            (None, Ok(running)) => {
+                let seen = report(running.pid(), libc::WEXITED | libc::WNOWAIT);
+                assert!(
+                    matches!(seen, Ok(None)),
+                    "the control is waitable: {seen:?}"
+                );
+                drop(running);
+                gone(id.get());
+            }
+            (call, started) => panic!("panic at {call:?}, start {:?}", started.is_ok()),
+        }
+    }
 }

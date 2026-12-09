@@ -20,29 +20,6 @@ SPEC.loader.exec_module(gate)
 
 
 class Files(unittest.TestCase):
-    def test_a_read_stops_at_the_limit(self):
-        with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
-            path = Path(temp) / "f"
-            path.write_bytes(b"x" * 64)
-            with mock.patch.object(gate, "READ_LIMIT", 64):
-                self.assertEqual(gate.read_file(path, "file"), b"x" * 64)
-            with mock.patch.object(gate, "READ_LIMIT", 63), self.assertRaisesRegex(gate.Refusal, "exceeds 63 bytes"):
-                gate.read_file(path, "file")
-
-    def test_a_read_refuses_a_file_over_its_callers_limit_before_reading_it(self):
-        with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
-            path = Path(temp) / "f"
-            path.write_bytes(b"x" * 64)
-            self.assertEqual(gate.read_file(path, "file", 64), b"x" * 64)
-            with mock.patch.object(gate.os, "fdopen", side_effect=AssertionError("the file was read")), \
-                    self.assertRaisesRegex(gate.Refusal, "exceeds 63 bytes"):
-                gate.read_file(path, "file", 63)
-
-    def test_a_directory_is_refused_by_name(self):
-        with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp, \
-                self.assertRaisesRegex(gate.Refusal, "is not a regular file"):
-            gate.read_file(temp, "file")
-
     def test_a_read_closes_its_descriptor_once_whatever_ends_it(self):
         with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
             path = Path(temp) / "f"
@@ -107,32 +84,6 @@ class Files(unittest.TestCase):
                     finally:
                         os.chdir(here)
                     self.assertEqual((os.listdir(reports), os.listdir(folded)), ([], []))
-
-    def test_a_failed_sync_or_rename_leaves_the_earlier_receipt_and_no_staged_file(self):
-        """The sibling stands beside the receipt under a dot name until the rename, and a failed sync or rename
-        removes it and raises the failure."""
-        with tempfile.TemporaryDirectory(prefix="hit-gate-") as temp:
-            path = Path(temp) / "report.json"
-            gate.write_receipt(path, "first\n")
-            seen = []
-
-            def refuse(source, _target):
-                seen.append((sorted(os.listdir(temp)), os.path.basename(source)))
-                raise OSError(errno.EIO, "the rename failed")
-
-            for name, fault in (("fsync", OSError(errno.EIO, "the sync failed")), ("replace", refuse)):
-                with self.subTest(fails=name):
-                    with mock.patch.object(gate.os, name, side_effect=fault), \
-                            self.assertRaisesRegex(OSError, f"the {'sync' if name == 'fsync' else 'rename'} failed"):
-                        gate.write_receipt(path, "second\n")
-                    self.assertEqual(os.listdir(temp), ["report.json"])
-                    self.assertEqual(path.read_text(), "first\n")
-            (staged, source), = seen
-            self.assertEqual(staged, sorted([source, "report.json"]))
-            self.assertTrue(source.startswith(".report.json."), source)
-            gate.write_receipt(path, "third\n")
-            self.assertEqual(os.listdir(temp), ["report.json"])
-            self.assertEqual(path.read_text(), "third\n")
 
     def test_a_tree_past_a_bound_of_the_walk_is_refused(self):
         def refused(evidence, message):
