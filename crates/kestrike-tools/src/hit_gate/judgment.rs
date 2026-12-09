@@ -828,6 +828,7 @@ fn judge_runs(
             result.insert("identity", admitted.identity);
             result
         }
+        Err(refusal) if refusal.is_oversized_number() => return Err(refusal),
         Err(refusal) => unjudged(vec![reason(&refusal)]),
     };
     result.insert(

@@ -33,6 +33,7 @@ pub struct Refusal {
 enum Disposition {
     Ordinary,
     Unfit,
+    OversizedNumber,
 }
 
 impl Refusal {
@@ -43,6 +44,17 @@ impl Refusal {
             kind: Kind::Refused,
             disposition: Disposition::Ordinary,
         }
+    }
+
+    pub(super) fn oversized_number(sentence: Text) -> Self {
+        Self {
+            disposition: Disposition::OversizedNumber,
+            ..Self::refused(sentence)
+        }
+    }
+
+    pub(super) fn is_oversized_number(&self) -> bool {
+        self.disposition == Disposition::OversizedNumber
     }
 
     /// A refusal of kind [`Kind::Fault`] holding `sentence`.

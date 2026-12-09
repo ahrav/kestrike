@@ -7,6 +7,7 @@ use crate::text::{Text, text};
 
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 const COMMAND_DEPTH: usize = 900;
+const COMMAND_NUMBER_BYTES: usize = 64;
 
 pub(super) type Decode = fn(&[u8], &Text) -> Result<Value, Refusal>;
 
@@ -31,24 +32,18 @@ pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     parse_text(skipped, decoded, what)
 }
 
-/// Decode a command input with at most `COMMAND_DEPTH` open containers. The reader's syntax error
-/// takes precedence if it stops at or before the bracket that would exceed the limit.
+/// Decode a command input with at most `COMMAND_DEPTH` open containers and
+/// `COMMAND_NUMBER_BYTES` bytes per number token. A syntax error takes precedence if the reader
+/// stops at or before the value whose limit would be exceeded.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`parse`]. Attempting to enter a container past `COMMAND_DEPTH` returns
-/// a depth refusal.
+/// a depth refusal. An overlength number token returns [`Refusal::oversized_number`].
 pub(super) fn parse_command(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     let (skipped, decoded) = decoded(data, what)?;
-    if let Some(at) = excess_opening(decoded.as_bytes())
-        && reaches_value(decoded, at, at)?
-    {
-        return Err(Refusal::refused(text!(
-            what,
-            " is not JSON: nesting deeper than ",
-            COMMAND_DEPTH,
-            " levels"
-        )));
+    if decoded.len() > COMMAND_NUMBER_BYTES.min(COMMAND_DEPTH) {
+        command_limits(decoded, what)?;
     }
     parse_text(skipped, decoded, what)
 }
@@ -73,38 +68,92 @@ fn reaches_value(decoded: &str, start: usize, through: usize) -> Result<bool, js
     })
 }
 
-// Count containers outside quoted strings, including those in values of repeated members.
-fn excess_opening(bytes: &[u8]) -> Option<usize> {
-    if bytes.len() <= COMMAND_DEPTH {
-        return None;
-    }
+// Scan token candidates outside strings, including values of repeated members. Confirm an
+// over-limit candidate with the reader. An earlier syntax error leaves the full parse to report it.
+#[inline(never)]
+fn command_limits(decoded: &str, what: &Text) -> Result<(), Refusal> {
+    let bytes = decoded.as_bytes();
     let mut depth = 0_usize;
     let mut string = false;
-    let mut bytes = bytes.iter().copied().enumerate();
-    while let Some((at, byte)) = bytes.next() {
+    let mut scan = bytes.iter().copied().enumerate();
+    while let Some((at, byte)) = scan.next() {
         if string {
             match byte {
                 b'\\' => {
-                    bytes.next();
+                    scan.next();
                 }
                 b'"' => string = false,
                 _ => (),
             }
-        } else {
-            match byte {
-                b'"' => string = true,
-                b'}' | b']' => depth = depth.saturating_sub(1),
-                b'{' | b'[' => {
-                    depth += 1;
-                    if depth > COMMAND_DEPTH {
-                        return Some(at);
+            continue;
+        }
+        match byte {
+            b'"' => string = true,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > COMMAND_DEPTH {
+                    if reaches_value(decoded, at, at)? {
+                        return Err(Refusal::refused(text!(
+                            what,
+                            " is not JSON: nesting deeper than ",
+                            COMMAND_DEPTH,
+                            " levels"
+                        )));
                     }
+                    break;
                 }
-                _ => (),
             }
+            b'-' | b'0'..=b'9' if bytes.len() - at > COMMAND_NUMBER_BYTES => {
+                let length = number_prefix_len(&bytes[at..]);
+                if length > COMMAND_NUMBER_BYTES {
+                    let digit = at + usize::from(byte == b'-');
+                    if reaches_value(decoded, at, digit)? {
+                        return Err(Refusal::oversized_number(text!(
+                            what,
+                            " is not JSON: a number token longer than ",
+                            COMMAND_NUMBER_BYTES,
+                            " bytes"
+                        )));
+                    }
+                    break;
+                }
+                if length > 1 {
+                    scan.nth(length - 2);
+                }
+            }
+            _ => (),
         }
     }
-    None
+    Ok(())
+}
+
+// Include room for an exponent marker at the first byte past the bound, its optional sign and
+// its first digit. Count a fraction or exponent only when it contains digits.
+fn number_prefix_len(bytes: &[u8]) -> usize {
+    let bytes = &bytes[..bytes.len().min(COMMAND_NUMBER_BYTES + 3)];
+    let digits = |rest: &[u8]| rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let start = usize::from(bytes.first() == Some(&b'-'));
+    let mut end = match bytes.get(start) {
+        Some(b'0') => start + 1,
+        Some(b'1'..=b'9') => start + digits(&bytes[start..]),
+        _ => return 0,
+    };
+    if bytes.get(end) == Some(&b'.') {
+        let count = digits(&bytes[end + 1..]);
+        if count > 0 {
+            end += 1 + count;
+        }
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let signed = matches!(bytes.get(end + 1), Some(b'+' | b'-'));
+        let start = end + 1 + usize::from(signed);
+        let count = digits(&bytes[start..]);
+        if count > 0 {
+            end = start + count;
+        }
+    }
+    end
 }
 
 /// `decoded` drops one UTF-8 byte order mark from `data` and returns the count of bytes dropped, 3 or 0,

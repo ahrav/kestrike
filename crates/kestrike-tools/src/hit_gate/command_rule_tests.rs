@@ -2,8 +2,8 @@
 
 use super::{REQUESTS, arranged_cells};
 use crate::hit_gate::command::tests::{
-    Value, as_object_mut, at_mut, integer, json, judge_sha256, members, nested_arrays, python,
-    ran_at_tool_entry, text, utf8,
+    Ran, Value, as_object_mut, at_mut, integer, json, judge_sha256, members, nested_arrays,
+    number_refusal, python, ran_at_tool_entry, text, utf8, with_earlier_output,
 };
 use crate::hit_gate::run_support::at as node;
 use crate::hit_gate::test_support::replay_support::used;
@@ -67,6 +67,7 @@ pub(super) fn receipt_change(variant: &str, role: &str, source: String) -> Strin
         }
         match variant {
             "receipt-json" => return "!".to_owned(),
+            "receipt-number" => return "1".repeat(65),
             "receipt-depth-syntax" => return format!("!{}", nested_arrays(901)),
             _ => (),
         }
@@ -170,6 +171,7 @@ pub(super) fn header_change(variant: &str, header: String) -> String {
     }
     match variant {
         "header-json" => "!\n".into(),
+        "header-number" => format!("{}\n", "1".repeat(65)),
         "header-keys" => header.replace("\"started_unix_ms\":0", "\"extra\":0"),
         "header-field" => header.replace("\"slots\":2", "\"slots\":false"),
         "header-workload" => header.replace(
@@ -208,11 +210,10 @@ fn arrangements(
     arranged_cells(manifest, digest, &cells, variant)
 }
 
-fn judge_to_file(mut case: super::Arranged) -> (super::super::Ran, String) {
-    case.args.push("--output=receipt.json".into());
-    let output = case.scratch.0.join("receipt.json");
+fn judge_to_file(case: super::Arranged) -> (Ran, String) {
     let before = case.after();
-    super::file(&output, b"earlier receipt");
+    let case = with_earlier_output(case);
+    let output = case.scratch.0.join("receipt.json");
     let found = ran_at_tool_entry(&case);
     let receipt = std::fs::read_to_string(&output).expect("the output reads");
     std::fs::remove_file(output).expect("the output was removed");
@@ -346,6 +347,29 @@ fn an_over_nested_run_refuses_only_its_cell() {
             "{name}"
         );
         used("evidence depth through command", &name);
+    }
+}
+
+#[test]
+fn oversized_numbers_in_run_evidence_refuse_the_command() {
+    let fixture =
+        json::parse_unique(include_str!("command_credit_recorded.json")).expect("credit corpus");
+    let idle = utf8(node(&fixture, "schedule"));
+    let manifest = super::manifest();
+    let digest = python::hexdigest(json::text(&manifest).as_bytes());
+    for (name, what) in [
+        ("receipt-number", "receipt 0.owner.json"),
+        ("header-number", "the samples header"),
+        ("sample-number", "a sample"),
+    ] {
+        let case = with_earlier_output(super::arranged(&manifest, &digest, &idle, name));
+        let before = case.after();
+        assert_eq!(ran_at_tool_entry(&case), number_refusal(what), "{name}");
+        assert_eq!(
+            case.after(),
+            before,
+            "{name}: input tree and earlier output"
+        );
     }
 }
 

@@ -840,20 +840,36 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     assert!(
         items(at(open, "open")).contains(&text("the workload manifest declares no offered_rate"))
     );
-    let judged = held("judge over the committed manifest in place");
-    assert_eq!(judged.exit, 1);
-    let receipt = json::parse_unique(&judged.out).expect("the receipt is JSON");
-    let receipt = members(&receipt);
-    assert_eq!(*at(receipt, "verdict"), text("handoff"));
-    let campaign = &items(at(
-        row("judge over the committed manifest in place"),
-        "steps",
-    ))[0];
+    let judged = row("judge over the committed manifest in place");
+    let over = Arranged::of(judged);
     assert_eq!(
-        *at(receipt, "campaign_sha256"),
-        text(&python::hexdigest(utf8(&items(campaign)[2]).as_bytes()))
+        ran_at_tool_entry(&over),
+        number_refusal("campaign {dir}/campaign.json")
     );
-    assert_eq!(*at(receipt, "judge_sha256"), text(judge_sha256()));
+    assert_eq!(over.after(), recorded_after(judged));
+    let campaign = utf8(&items(&items(at(judged, "steps"))[0])[2]);
+    let long_budget = format!(r#""budget_usd": 1{},"#, "0".repeat(400));
+    let bounded_budget = format!(r#""budget_usd": 1{},"#, "0".repeat(63));
+    assert_eq!(campaign.matches(&long_budget).count(), 1);
+    let control = campaign.replacen(&long_budget, &bounded_budget, 1);
+    let arranged = replaced_inputs(judged, &[("campaign.json", &control)]);
+    let before = arranged.after();
+    let found = ran_at_tool_entry(&arranged);
+    assert_eq!(arranged.after(), before);
+    let mut reference = recorded_ran(judged);
+    assert_eq!(reference.exit, 1);
+    let long_hash = python::hexdigest(campaign.as_bytes());
+    let bounded_hash = python::hexdigest(control.as_bytes());
+    let field = format!(r#""campaign_sha256": "{long_hash}""#);
+    assert_eq!(reference.out.matches(&field).count(), 1);
+    reference.out = reference.out.replacen(
+        &field,
+        &format!(r#""campaign_sha256": "{bounded_hash}""#),
+        1,
+    );
+    assert_eq!(found, reference);
+    let receipt = json::parse_unique(&found.out).expect("the receipt is JSON");
+    assert_eq!(*at(members(&receipt), "verdict"), text("handoff"));
     for name in [
         "a campaign of an empty list over the committed manifest in place",
         "a campaign of a run whose block is true over the committed manifest in place",
@@ -1819,6 +1835,16 @@ fn depth_refusal(input: &str) -> Ran {
     }
 }
 
+fn number_refusal(input: &str) -> Ran {
+    Ran {
+        exit: 2,
+        out: String::new(),
+        err: format!(
+            "hit-gate: refused: {input} is not JSON: a number token longer than 64 bytes\n"
+        ),
+    }
+}
+
 fn replaced_inputs(template: &Object, replacements: &[(&str, &str)]) -> Arranged {
     let mut setup = template.clone();
     let mut steps = items(at(template, "steps")).to_vec();
@@ -1833,6 +1859,18 @@ fn replaced_inputs(template: &Object, replacements: &[(&str, &str)]) -> Arranged
     Arranged::of(&setup)
 }
 
+fn with_earlier_output(mut command: Arranged) -> Arranged {
+    let path = command.scratch.0.join("receipt.json");
+    let name = if command.cwd {
+        OsString::from("receipt.json")
+    } else {
+        path.clone().into_os_string()
+    };
+    command.args.extend(["--output".into(), name]);
+    file(&path, b"earlier receipt");
+    command
+}
+
 #[test]
 fn over_nested_documents_refuse_without_replacing_the_output() {
     let template = row("a campaign nested 995 levels");
@@ -1841,17 +1879,103 @@ fn over_nested_documents_refuse_without_replacing_the_output() {
         ("catalog.json", "catalog"),
         ("campaign.json", "campaign"),
     ] {
-        let mut command = replaced_inputs(template, &[(filename, &nested_arrays(901))]);
-        let path = command.scratch.0.join("receipt.json");
-        command.args.push("--output".into());
-        command.args.push(path.clone().into_os_string());
-        file(&path, b"earlier receipt");
+        let command = with_earlier_output(replaced_inputs(
+            template,
+            &[(filename, &nested_arrays(901))],
+        ));
         let before = command.after();
         assert_eq!(
             ran_at_tool_entry(&command),
             depth_refusal(&format!("{subject} {{dir}}/{filename}"))
         );
         assert_eq!(before, command.after());
+    }
+}
+
+#[test]
+fn oversized_numbers_in_the_manifest_or_catalog_refuse_the_command() {
+    let template = row("a campaign nested 995 levels");
+    let token = "1".repeat(65);
+    for (filename, subject) in [("manifest.json", "manifest"), ("catalog.json", "catalog")] {
+        let command = with_earlier_output(replaced_inputs(template, &[(filename, &token)]));
+        let before = command.after();
+        assert_eq!(
+            ran_at_tool_entry(&command),
+            number_refusal(&format!("{subject} {{dir}}/{filename}"))
+        );
+        assert_eq!(command.after(), before);
+    }
+}
+
+#[test]
+fn the_number_bound_refuses_campaigns_the_reference_judges() {
+    let fixture =
+        json::parse_unique(include_str!("command_number_recorded.json")).expect("number corpus");
+    let rows = members(at(members(&fixture), "rows"));
+    assert_eq!(rows.len(), 2);
+    let template = row("a campaign nested 995 levels");
+    let manifest = input("manifest");
+    let campaign = |token: &str| format!(r#"{{"campaign": "c1", "runs": [], "note": {token}}}"#);
+    let arrange = |body: &str| {
+        replaced_inputs(
+            template,
+            &[("manifest.json", &manifest), ("campaign.json", body)],
+        )
+    };
+    for (name, short) in [
+        ("long-integer", "1".repeat(64)),
+        ("long-fraction-exponent", "1e1000000001".into()),
+    ] {
+        let reference = members(at(rows, name));
+        let token = utf8(at(reference, "token"));
+        let body = campaign(&token);
+        let reference_campaign = utf8(at(reference, "input_sha256"));
+        assert_eq!(
+            python::hexdigest(body.as_bytes()),
+            reference_campaign,
+            "{name}"
+        );
+        let command = with_earlier_output(arrange(&body));
+        let before = command.after();
+        assert_eq!(
+            ran_at_tool_entry(&command),
+            number_refusal("campaign {dir}/campaign.json"),
+            "{name}"
+        );
+        assert_eq!(command.after(), before, "{name}");
+
+        assert_eq!(*at(reference, "exit"), integer(1), "{name}");
+        assert_eq!(utf8(at(reference, "stdout")), "", "{name}");
+        assert_eq!(utf8(at(reference, "stderr")), "", "{name}");
+        let short_body = campaign(&short);
+        let control = arrange(&short_body);
+        let control_before = control.after();
+        let found = ran_at_tool_entry(&control);
+        assert_eq!((found.exit, found.err.as_str()), (1, ""), "{name}");
+        assert_eq!(control.after(), control_before, "{name}");
+        let receipt = json::parse_unique(&found.out).expect("the control publishes a receipt");
+        let receipt = members(&receipt);
+        let digest = python::hexdigest(short_body.as_bytes());
+        assert_eq!(*at(receipt, "campaign_sha256"), text(&digest), "{name}");
+        assert_eq!(*at(receipt, "judge_sha256"), text(judge_sha256()), "{name}");
+        let identity = format!(r#""judge_sha256": "{}""#, judge_sha256());
+        let campaign_hash = format!(r#""campaign_sha256": "{digest}""#);
+        assert_eq!(found.out.matches(&identity).count(), 1, "{name}");
+        assert_eq!(found.out.matches(&campaign_hash).count(), 1, "{name}");
+        let normalized = found
+            .out
+            .replacen(&identity, r#""judge_sha256": "{judge_sha256}""#, 1)
+            .replacen(
+                &campaign_hash,
+                &format!(r#""campaign_sha256": "{reference_campaign}""#),
+                1,
+            );
+        assert_eq!(
+            python::hexdigest(normalized.as_bytes()),
+            utf8(at(reference, "receipt_sha256")),
+            "{name}"
+        );
+        crate::hit_gate::test_support::replay_support::used("number through command", name);
     }
 }
 

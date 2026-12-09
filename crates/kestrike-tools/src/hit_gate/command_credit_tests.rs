@@ -132,6 +132,10 @@ fn samples(
                     samples.push_str("!\n");
                     continue;
                 }
+                "sample-number" => {
+                    writeln!(samples, "{}", "1".repeat(65)).expect("write sample");
+                    continue;
+                }
                 "sample-shape" => {
                     samples.push_str("[0]\n");
                     continue;

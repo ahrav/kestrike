@@ -89,6 +89,11 @@ fn every_recorded_seam_row_is_used() {
             "09dd2deddbc5be7e2453990ad0540f234f8b2060932fb9ad3e0a3a62fb5027a4",
         ),
         expected(
+            "number through command",
+            include_str!("command_number_recorded.json"),
+            "ed3bb1b65df660aba0d8ed6c8992bcb6b88457e3d5cb945f313ffd6f9b37cff1",
+        ),
+        expected(
             "evidence depth through command",
             include_str!("command_evidence_depth_recorded.json"),
             "85f829860daaf46e0f95f85aa43f7846e9be85b36920c87ebbb0dd4867283b22",
