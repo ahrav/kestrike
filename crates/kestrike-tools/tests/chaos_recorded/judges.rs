@@ -45,7 +45,7 @@ fn family_of(row: &Object) -> Box<dyn Family> {
     }
 }
 
-fn now() -> String {
+pub(super) fn now() -> String {
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
     stamp_at(elapsed.expect("the clock stands past the epoch").as_secs())
 }
@@ -77,15 +77,21 @@ fn start_lines(row: &Object, recorded: &str) -> String {
     recorded.replace(&format!("python3 -I -B {script}"), tool)
 }
 
-/// `receipt` gives the receipt the Rust judge owes for the script's receipt `recorded`, with the
-/// time of `gave`.
+/// `receipt` gives the receipt the Rust judge started as `tool` owes for the script's receipt
+/// `recorded`, with the time of `gave`.
 ///
 /// # Errors
 ///
 /// `receipt` returns `Err` if it cannot extract `run.judged` from `gave`, if the value is not 20
 /// bytes long, or if it falls lexicographically outside `since..=now()`.
-fn receipt(row: &Object, recorded: &str, gave: &[u8], since: &str) -> Result<String, String> {
-    let (script, tool) = (text_of(row, "tool"), tool_of(row));
+pub(super) fn receipt(
+    row: &Object,
+    tool: &str,
+    recorded: &str,
+    gave: &[u8],
+    since: &str,
+) -> Result<String, String> {
+    let script = text_of(row, "tool");
     let gave = String::from_utf8_lossy(gave);
     let lead = "    \"judged\": \"";
     let judged = gave
@@ -128,7 +134,9 @@ fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<S
         let rules = rules(row, &["receipt", "start"]);
         match part {
             Part::Stderr if rules.contains(&"start") => Ok(start_lines(row, &recorded)),
-            Part::File(_) if rules.contains(&"receipt") => receipt(row, &recorded, gave, since),
+            Part::File(_) if rules.contains(&"receipt") => {
+                receipt(row, tool_of(row), &recorded, gave, since)
+            }
             _ => Ok(recorded),
         }
     }
