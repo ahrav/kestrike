@@ -965,6 +965,54 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
 }
 
 #[test]
+fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_their_modules() {
+    let documents = [
+        ("report", include_str!("report_recorded.json"), 56),
+        ("saturation", include_str!("saturation_recorded.json"), 26),
+        ("watermark", include_str!("watermark_recorded.json"), 56),
+        ("window", include_str!("window_recorded.json"), 63),
+    ];
+    let dir = Scratch::new("retired-report-module");
+    let quint = dir.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    let witnessed = DISPATCH
+        .0
+        .iter()
+        .filter_map(|(_, f)| f.module.witness_model);
+    let own = documents.map(|(name, ..)| format!("{name}.qnt"));
+    let mut models: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
+    models.sort_unstable();
+    models.dedup();
+    for file in models {
+        fs::copy(tree().join(file), quint.join(file)).unwrap();
+    }
+    for (name, document, rows) in documents {
+        assert!(RUN_TABLE.contains(&name), "{name}");
+        let module = format!("quint/{name}_check.py");
+        let listed: Vec<_> = fs::read_dir(&quint)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|file| Path::new(file).extension() != Some(OsStr::new("qnt")))
+            .collect();
+        assert_eq!(listed, Vec::<OsString>::new(), "{name}");
+        let passed = compare(document, name, &dir.0).unwrap();
+        assert_eq!((passed.rows, passed.same), (rows, true), "{name}");
+        let frozen = super::sweep_tests::frozen_blob(&module);
+        let pairs = blobs(document).unwrap();
+        let (_, recorded) = pairs.iter().find(|(path, _)| *path == module).unwrap();
+        assert_eq!(recorded, frozen, "{name}");
+        let other = flipped(document, &format!("\"{module}\": \""));
+        let pairs = blobs(&other).unwrap();
+        let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
+        assert_ne!(id, frozen, "{name}");
+        assert_eq!(
+            compare(&other, name, &dir.0).unwrap_err(),
+            format!("{module} is blob {frozen}, recorded {id}")
+        );
+    }
+}
+
+#[test]
 fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
     let dir = Scratch::new("drifted-model");
     let quint = dir.0.join("quint");
