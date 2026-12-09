@@ -37,7 +37,8 @@ mod harness {
     }
 
     /// `run` ignores SIGXFSZ, as the script's interpreter does, so a write past the soft file size
-    /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
+    /// limit fails with `EFBIG`, and sets the codec of the locale the environment names, in which
+    /// the harness reads names and words a failed flush. The harness starts each campaign command and each judge with the
     /// signal at its default action, and each judge as `/proc/self/exe` with the resolved `top` and
     /// the judge tool's name. The usage and the help wrap for the terminal on standard output
     /// when `COLUMNS` is unset or fails to specify a positive integer. `run` passes the harness
@@ -73,6 +74,16 @@ mod harness {
             program: &program,
         };
         let environ: crate::environ::Environ = std::env::vars_os().collect();
+        match crate::chaos_contract::locale::of_environment() {
+            Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
+            Ok(None) => {}
+            Err(unknown) => {
+                return refused(format!(
+                    "{NAME}: the harness holds no codec for the locale's codeset {}\n",
+                    unknown.0
+                ));
+            }
+        }
         let streams = Streams {
             terminal: terminal(),
             output_closed: closed_at_start(1),

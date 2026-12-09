@@ -30,8 +30,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::chaos_contract::locale::{self, Handler};
 use crate::environ::{self, Environ};
 use crate::host_stop_controller::os_error_class;
+use crate::json::Text;
 use crate::process;
 use crate::python::{self, is_word};
 use crate::text::{is_space, strip_str};
@@ -474,7 +476,10 @@ fn unlisted() -> String {
 }
 
 /// `probe` runs the probe `args` name, as `tool` started with the variables of `environ`, and returns
-/// its exit. The answer line goes to `out` and a cause line to `err`. A cause line that `err`
+/// its exit. The answer line goes to `out` in the codec of the process's locale, and an answer
+/// that codec holds no bytes for is exit 2 with the cause `stopped by UnicodeEncodeError`, as
+/// the script's `print` raises it. A cause line goes to `err` in the same codec, each code point
+/// it lacks as a backslash escape. A cause line that `err`
 /// fails to take is exit 120, the script's exit for a failed flush of standard error.
 ///
 /// The caller must be the sole waiter of the probe's commands. A write to `out` or `err` past
@@ -515,12 +520,17 @@ fn probe_within(
             .chars()
             .take(400)
             .collect();
-        let written = err.write_all(format!("{line}\n").as_bytes());
+        let line = locale::backslashed(&Text::from(format!("{line}\n")));
+        let written = err.write_all(&line);
         written.and_then(|()| err.flush()).map_or(120, |()| 2)
     };
     match answered {
         Ok((code, answer)) => {
-            let written = out.write_all(format!("{answer}\n").as_bytes());
+            let line = Text::from(format!("{answer}\n"));
+            let Ok(line) = locale::process().encode(&line, Handler::Strict) else {
+                return failed(err, "stopped by UnicodeEncodeError");
+            };
+            let written = out.write_all(&line);
             match written.and_then(|()| out.flush()) {
                 Ok(()) => code,
                 Err(error) => {

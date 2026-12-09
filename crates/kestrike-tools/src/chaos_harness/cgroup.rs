@@ -18,6 +18,7 @@ use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::chaos_contract::locale;
 use crate::json::{Text, Value};
 use crate::paths::realpath;
 use crate::python;
@@ -98,7 +99,7 @@ fn children(directory: &File) -> io::Result<Vec<(Text, u64)>> {
     for entry in fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
-            found.push((Text::from_os(&entry.file_name()), entry.ino()));
+            found.push((locale::decode(&entry.file_name()), entry.ino()));
         }
     }
     Ok(found)
@@ -109,7 +110,7 @@ fn unlisted(directory: &File, error: &io::Error) -> Text {
 }
 
 fn named(name: &Text) -> PathBuf {
-    PathBuf::from(name.to_os().unwrap_or_default())
+    PathBuf::from(locale::encode(name).unwrap_or_default())
 }
 
 fn repr(name: &Text) -> String {

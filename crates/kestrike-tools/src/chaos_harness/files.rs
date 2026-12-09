@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use sha2::{Digest as _, Sha256};
 
+use crate::chaos_contract::locale;
 use crate::chaos_judges::core::{LEVELS, ParseError, WALL_CLOCK_KEYS, parse, parse_within};
 use crate::chaos_replay::opened_at;
 use crate::fixtures::close;
@@ -57,16 +58,18 @@ pub fn closed_at_start(descriptor: u8) -> bool {
 }
 
 /// `unflushed` gives the two lines the script's interpreter writes on standard error when the
-/// flush of its UTF-8 standard output at shutdown fails with `error`: a fixed first line, then
-/// the error's class and words.
+/// flush of its standard output at shutdown fails with `error`: a first line that names the
+/// codec of the process's locale as `sys.stdout.encoding` holds it, then the error's class and
+/// words.
 pub(super) fn unflushed(error: &io::Error) -> String {
     let class = error.raw_os_error().map_or("OSError", os_error_class);
     let words = match error.raw_os_error() {
         Some(code) => os_error_text(code, None),
         None => error.to_string(),
     };
+    let codec = locale::process().stream();
     format!(
-        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n\
+        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='{codec}'>\n\
          {class}: {words}\n"
     )
 }
@@ -106,7 +109,7 @@ pub(super) fn os_words(error: &io::Error, named: Option<&str>) -> Text {
 }
 
 pub(super) fn quoted(path: &Path) -> String {
-    python::repr_3_9(&Value::String(Text::from_os(path.as_os_str())))
+    python::repr_3_9(&Value::String(locale::decode(path.as_os_str())))
 }
 
 pub(super) fn at<T>(result: io::Result<T>, path: &Path) -> Result<T, Fault> {
