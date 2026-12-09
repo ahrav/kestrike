@@ -38,7 +38,9 @@ pub(super) const SCRIPT: &str = "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64";
 pub(super) const PYTHON: &str = "3.9.25";
 /// The search path of every recorded run of the script.
 const SEARCH: &str = "/usr/bin:/bin";
-/// The identity of the one commit a row's `base` files make, so its id is the recorded one.
+/// The whole environment of each Git command that makes a row's `base` commit, beside the
+/// caller's `PATH`: the commit's identity and dates and two empty configuration files, so the
+/// commit's id is the recorded one.
 const AUTHOR: [(&str, &str); 8] = [
     ("GIT_AUTHOR_NAME", "replay"),
     ("GIT_AUTHOR_EMAIL", "replay@example.invalid"),
@@ -289,25 +291,27 @@ fn snapshot(root: &Path) -> Tree {
 }
 
 /// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
-/// branch `replay` and under the name `origin/main`.
+/// branch `replay` and under the name `origin/main`. The repository names its objects by SHA-1
+/// and starts from an empty template. Each Git command runs under [`AUTHOR`] and the caller's
+/// `PATH` alone, so the commit's id is a function of the files.
 fn committed(top: &Path) -> Result<(), String> {
+    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
     for words in [
-        &["init", "-q", "-b", "replay"][..],
+        &[
+            "init",
+            "-q",
+            "-b",
+            "replay",
+            "--object-format=sha1",
+            "--template=",
+        ][..],
         &["add", "-A"],
         &["commit", "-q", "-m", "the base"],
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
     ] {
         let mut git = Command::new("git");
-        git.arg("-C").arg(top).args(words).envs(AUTHOR);
-        for place in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-        ] {
-            git.env_remove(place);
-        }
+        git.arg("-C").arg(top).args(words);
+        git.env_clear().env("PATH", &search).envs(AUTHOR);
         let run = git
             .stdin(Stdio::null())
             .output()
