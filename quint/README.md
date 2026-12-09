@@ -3323,8 +3323,8 @@ from its recipe's, and an altered result, slot, ledger, fill table or cutoff
 fails at the action it changes. The same traces become history rows, which
 the history oracle must pass with its History obligation activated; four
 altered traces fail it by the key model's rule. The `keyops-replay` case
-regenerates the traces, requires their states to equal the fixtures' and
-replays them. The replay shows agreement on these eight schedules; it is no
+regenerates the traces with `keyops_fixtures`, compares their states with
+the committed fixtures and replays them. The replay shows agreement on these eight schedules; it is no
 refinement proof.
 
 The model holds one key, one shard and one write per fill, and its slots
