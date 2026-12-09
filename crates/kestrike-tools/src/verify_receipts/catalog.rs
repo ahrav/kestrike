@@ -378,7 +378,8 @@ impl<'a> Catalog<'a> {
     /// `control_text` returns the text a control's violation is judged against: a TLC or Quint
     /// runner case's declared outcome, or the attributes, signature and body of the one `fn` the
     /// test's module path reaches in `krate`, `*` for any crate. An unmatched name yields an
-    /// empty string. A tag comparison control is judged against its site's [`Self::flags`].
+    /// empty string, and so does a `test` or a `krate` that holds a lone surrogate, with no read.
+    /// A tag comparison control is judged against its site's [`Self::flags`].
     ///
     /// # Errors
     ///
@@ -390,17 +391,17 @@ impl<'a> Catalog<'a> {
         job: &str,
         krate: &Text,
     ) -> Result<Text, Fault> {
-        let name = test.to_str().unwrap_or_default();
+        // A test id or a crate name that holds a lone surrogate names no case and no item.
+        let (Some(name), Some(krate)) = (test.to_str(), krate.to_str()) else {
+            return Ok(Text::default());
+        };
         if let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) {
             let text = self.runner_cases(runner)?.get(name);
             return Ok(text
                 .map(|text| Text::from(text.clone()))
                 .unwrap_or_default());
         }
-        let key = (
-            name.to_owned(),
-            krate.to_str().unwrap_or_default().to_owned(),
-        );
+        let key = (name.to_owned(), krate.to_owned());
         if let Some(text) = self.texts.get(&key) {
             return Ok(Text::from(text.clone()));
         }
@@ -424,10 +425,10 @@ impl<'a> Catalog<'a> {
     }
 
     fn declares_test(&mut self, test: &Text, krate: &Text) -> Result<bool, Fault> {
-        let key = (
-            test.to_str().unwrap_or_default().to_owned(),
-            krate.to_str().unwrap_or_default().to_owned(),
-        );
+        let (Some(test), Some(krate)) = (test.to_str(), krate.to_str()) else {
+            return Ok(false);
+        };
+        let key = (test.to_owned(), krate.to_owned());
         if let Some(&declared) = self.tests.get(&key) {
             return Ok(declared);
         }

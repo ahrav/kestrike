@@ -83,16 +83,23 @@ const SOURCE: &str =
     "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n\n    fn u() {}\n}\n";
 
 fn judged(catalog: &str) -> Vec<(String, String, String)> {
+    judged_under(INVENTORY, SOURCE, catalog)
+}
+
+/// `judged_under` is the refusals of `catalog` under `inventory` in a checkout whose crate `k`
+/// holds `library` as its root: each one's code, its record and its reason, a reason outside
+/// UTF-8 as its `repr`.
+fn judged_under(inventory: &str, library: &str, catalog: &str) -> Vec<(String, String, String)> {
     let top = Scratch::new("catalog-refusals");
     let source = top.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();
-    fs::write(source.join("lib.rs"), SOURCE).unwrap();
+    fs::write(source.join("lib.rs"), library).unwrap();
     fs::write(
         top.0.join("crates/k/Cargo.toml"),
         "[package]\nname = \"k\"\n",
     )
     .unwrap();
-    let inventory = json::parse(INVENTORY).unwrap();
+    let inventory = json::parse(inventory).unwrap();
     let jobs = workflow_jobs(WORKFLOW).unwrap();
     let quint = listing(&top, "[]");
     let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
@@ -106,11 +113,11 @@ fn judged(catalog: &str) -> Vec<(String, String, String)> {
                 Value::String(text) => text.to_str().unwrap().to_owned(),
                 other => json::line(&other),
             };
-            (
-                refusal.code.to_owned(),
-                record,
-                refusal.reason.to_str().unwrap().to_owned(),
-            )
+            let reason = match refusal.reason.to_str() {
+                Some(reason) => reason.to_owned(),
+                None => refusal.reason.repr(),
+            };
+            (refusal.code.to_owned(), record, reason)
         })
         .collect()
 }
@@ -265,6 +272,46 @@ fn a_violation_that_holds_a_lone_surrogate_is_absent_from_every_control() {
             "'\\ud800x' is absent from the attributes and body of m::t"
         )]
     );
+}
+
+/// A control's test id that holds a lone surrogate names no item, whatever its other parts name:
+/// its violation is absent, where the text of the crate's one item `t` holds it. The control arm
+/// names `t` itself and is refused nothing.
+#[test]
+fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
+    let inventory = INVENTORY.replace(r#""m::u"]"#, r#""m::u", "t", "\ud800", "m::\ud800"]"#);
+    let missing = |tests: &str| {
+        let controls: Vec<String> = tests
+            .split(' ')
+            .map(|test| format!(r#"{{"test": "{test}", "violation": "assert"}}"#))
+            .collect();
+        let catalog = format!(
+            r#"{{"baseline": "b1", "records": [{}]}}"#,
+            record(
+                "a",
+                "workspace",
+                r#"["m::t"]"#,
+                &format!("[{}]", controls.join(", ")),
+                "r"
+            )
+        );
+        judged_under(
+            &inventory,
+            "#[test]\nfn t() {\n    assert!(true)\n}\n",
+            &catalog,
+        )
+        .into_iter()
+        .filter(|(code, ..)| code == "missing-violation")
+        .map(|(_, _, reason)| reason)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(missing("t"), Vec::<String>::new());
+    let refused = missing(r"\ud800 m::\ud800");
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    for (reason, test) in refused.iter().zip([r"\ud800", r"m::\ud800"]) {
+        let head = "'assert' is absent from the attributes and body of ";
+        assert!(reason.contains(head) && reason.contains(test), "{reason}");
+    }
 }
 
 #[test]
