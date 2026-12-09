@@ -162,21 +162,6 @@ fn usage(tool: &str, width: usize) -> String {
     format!("{prefix}{}\n", wrapped.join(&pad))
 }
 
-/// `terminal` asks the terminal on descriptor 1 for its window size and gives its columns, or
-/// `None` where the descriptor is no terminal.
-fn terminal() -> Option<u16> {
-    let mut size = libc::winsize {
-        ws_row: 0,
-        ws_col: 0,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: `TIOCGWINSZ` writes one `winsize` through the pointer, which names `size` for the
-    // length of the call.
-    let answered = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut size) };
-    (answered == 0).then_some(size.ws_col)
-}
-
 /// `columns` gives the width `argparse` wraps its usage at, minus two with a floor of zero. For
 /// a `set` that [`integer`] reads as a positive number, the width is that number, capped at
 /// `usize::MAX`. For any other `set`, the width is the columns of `terminal`, or 80 for `None`.
@@ -458,12 +443,27 @@ pub struct Unhashed {
 ///
 /// The caller sets the disposition of `SIGXFSZ` as the module states, so that a write past the soft
 /// file size limit fails with `EFBIG` and reaches this removal.
+///
+/// `judge` wraps the usage block for the `COLUMNS` of the environment, or for 80 columns.
 pub fn judge(
     start: &Start<'_>,
     args: &[OsString],
     family: &mut dyn Family,
     out: &mut dyn Write,
     err: &mut dyn Write,
+) -> u8 {
+    judge_on(start, args, family, out, err, None)
+}
+
+/// `judge_on` is [`judge`] with `terminal`, the columns of the terminal on standard output, for
+/// which it wraps the usage block where `COLUMNS` supplies no positive integer.
+pub fn judge_on(
+    start: &Start<'_>,
+    args: &[OsString],
+    family: &mut dyn Family,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    terminal: Option<u16>,
 ) -> u8 {
     let hashed = || {
         judges::tree_digest(LIBRARY, start.top).map_err(|error| match error {
@@ -477,7 +477,8 @@ pub fn judge(
             },
         })
     };
-    judge_hashed(start, args, family, out, err, &hashed)
+    let width = columns(std::env::var_os("COLUMNS").as_deref(), terminal);
+    judge_within(start, args, family, out, err, &hashed, width)
 }
 
 /// `judge_hashed` is [`judge`] with `hashed`, which gives the digest of the judges' sources in the
@@ -496,7 +497,7 @@ pub fn judge_hashed(
     err: &mut dyn Write,
     hashed: &dyn Fn() -> Result<String, Unhashed>,
 ) -> u8 {
-    let width = columns(std::env::var_os("COLUMNS").as_deref(), terminal());
+    let width = columns(std::env::var_os("COLUMNS").as_deref(), None);
     judge_within(start, args, family, out, err, hashed, width)
 }
 

@@ -1,14 +1,31 @@
 //! The judge tool catches SIGXFSZ before judging one row with the supplied family on the process's
-//! own standard output and standard error.
+//! own standard output and standard error. It wraps the usage for the terminal on standard output
+//! where `COLUMNS` names no width, as the script's argument reader does.
 
 use std::ffi::OsString;
 use std::io;
-use std::os::fd::AsFd as _;
+use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd};
 use std::path::Path;
 
 use crate::stream::{catch_file_size_signal, emit};
 
-use super::core::{Family, INVALID, Start, judge};
+use super::core::judge::judge_on;
+use super::core::{Family, INVALID, Start};
+
+/// `columns_on` asks the terminal on `descriptor` for its window size and gives its columns, or
+/// `None` where the descriptor is no terminal.
+fn columns_on(descriptor: BorrowedFd<'_>) -> Option<u16> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: `descriptor` is open, and `TIOCGWINSZ` writes one `winsize` through the pointer,
+    // which names `size` for the length of the call.
+    let answered = unsafe { libc::ioctl(descriptor.as_raw_fd(), libc::TIOCGWINSZ, &raw mut size) };
+    (answered == 0).then_some(size.ws_col)
+}
 
 /// `run` judges the row `args` name with `family`, under the receipt command word `tool`, and returns
 /// the judgement's exit. Where SIGXFSZ cannot be caught, `run` writes one line on standard error and
@@ -19,11 +36,17 @@ pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| INVALID.exit());
     }
     let start = Start { top, tool };
-    judge(
+    let terminal = columns_on(io::stdout().as_fd());
+    judge_on(
         &start,
         args,
         family,
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
+        terminal,
     )
 }
+
+#[cfg(test)]
+#[path = "tool_tests.rs"]
+mod tests;
