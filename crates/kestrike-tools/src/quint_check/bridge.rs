@@ -8,6 +8,10 @@ use std::time::Duration;
 use crate::json::{self, Value};
 use crate::process::{Environment, Interrupt, captured_within, exec_last, exit_code};
 
+#[path = "bridge_case.rs"]
+mod bridge_case;
+pub(super) use bridge_case::{LegacyCase, roster};
+
 /// The script, as a path below the checkout's top.
 const SCRIPT: &str = "quint/check.py";
 
@@ -18,13 +22,17 @@ const SCRIPT: &str = "quint/check.py";
 /// or `projection` raised. `@dataclass` reads the module from `sys.modules` to resolve the
 /// annotations of `Case`, so the program registers `check` in `sys.modules` before executing
 /// `check`.
-const CASES: &str = "\
+const IMPORT: &str = "\
 import dataclasses, importlib.util, json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 spec = importlib.util.spec_from_file_location('check', path)
 check = sys.modules['check'] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 source = path.resolve().parent
+";
+
+const CASES: &str = "\
+registered = frozenset(sys.argv[2:])
 names = [field.name for field in dataclasses.fields(check.Case)]
 def listed(case):
     projected = case.family == 'join' and case.command != 'typecheck'
@@ -32,7 +40,7 @@ def listed(case):
     fields = {name: getattr(case, name) for name in names}
     return {**fields, 'inputs': check.inputs(case, source), 'module': module}
 try:
-    made = [listed(case) for case in check.cases()]
+    made = [listed(case) for case in check.cases() if case.family not in registered]
 except ValueError as error:
     json.dump({'refused': str(error)}, sys.stdout)
 else:
@@ -45,8 +53,6 @@ const LISTING: Duration = Duration::from_secs(120);
 /// What the script's `cases()` gave.
 #[derive(Debug)]
 pub enum Made {
-    /// Every case in the script's order, an object of the fields of the script's `Case`, `inputs`
-    /// and `module`.
     Cases(Vec<Value>),
     /// `str(error)` of the `ValueError` that `cases()` raised.
     Refused(String),
@@ -60,11 +66,27 @@ pub enum Made {
 /// `made` returns a one-line error if starting, reading or waiting for the child fails, if the child
 /// exceeds [`LISTING`] or exits unsuccessfully, or if its output is not a JSON object whose one member
 /// is `cases` with an array or `refused` with a text.
-pub fn made(top: &Path) -> Result<Made, String> {
+pub fn made(top: &Path, registered: &[&str]) -> Result<Made, String> {
+    match response(top, CASES, registered)? {
+        (name, Value::Array(cases)) if name == "cases" => Ok(Made::Cases(cases)),
+        (name, Value::String(sentence)) if name == "refused" => sentence
+            .to_str()
+            .map(|sentence| Made::Refused(sentence.to_owned()))
+            .ok_or_else(unlisted),
+        _ => Err(unlisted()),
+    }
+}
+
+fn unlisted() -> String {
+    "the script's cases are no listing".into()
+}
+
+fn response(top: &Path, program: &str, extra: &[&str]) -> Result<(String, Value), String> {
     let mut command = Command::new("python3");
     command
-        .args(["-I", "-B", "-c", CASES])
+        .args(["-I", "-B", "-c", &format!("{IMPORT}{program}")])
         .arg(top.join(SCRIPT))
+        .args(extra)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -91,29 +113,16 @@ pub fn made(top: &Path) -> Result<Made, String> {
             exit_code(output.status)
         ));
     }
-    let unlisted = || "the script's cases are no listing".to_owned();
     let text = std::str::from_utf8(&output.stdout).map_err(|_| unlisted())?;
     let Ok(Value::Object(listing)) = json::parse_unique(text) else {
         return Err(unlisted());
     };
     let mut members = listing.into_members();
     match (members.next(), members.next()) {
-        (Some((key, Value::Array(cases))), None) if key.to_str() == Some("cases") => {
-            Ok(Made::Cases(cases))
-        }
-        (Some((key, Value::String(sentence))), None) if key.to_str() == Some("refused") => sentence
-            .to_str()
-            .map(|sentence| Made::Refused(sentence.to_owned()))
-            .ok_or_else(unlisted),
+        (Some((key, value)), None) => Ok((key.to_str().ok_or_else(unlisted)?.to_owned(), value)),
         _ => Err(unlisted()),
     }
 }
-
-// `run` starts the script for every case, so it requires an empty `RUN_TABLE`.
-const _: () = assert!(
-    super::RUN_TABLE.is_empty(),
-    "a family of the run table runs through run_case, which the bridge does not call"
-);
 
 /// `run` replaces this process with `python3 <top>/quint/check.py` and `args`, so the script keeps
 /// this process's ID, working directory, environment and streams; `run` prefixes a relative `top`
@@ -133,4 +142,46 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         "quint-check: error: python3 cannot be started: {error}"
     );
     2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::tests::Scratch;
+
+    #[test]
+    fn the_listing_bridge_builds_inputs_only_for_legacy_families() {
+        let scratch = Scratch::new("quint-listing-legacy");
+        let source = scratch.0.join("quint");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(
+            source.join("check.py"),
+            r#"
+from dataclasses import dataclass
+@dataclass
+class Case:
+    family: str
+
+def cases():
+    return [Case("coverage"), Case("legacy")]
+
+def inputs(case, source):
+    if case.family == "coverage":
+        raise ValueError("coverage input refused")
+    return {"case.qnt": "legacy input"}
+"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(made(&scratch.0, &[]).unwrap(), Made::Refused(text) if text == "coverage input refused")
+        );
+        let Made::Cases(cases) = made(&scratch.0, &["coverage"]).unwrap() else {
+            panic!("legacy cases listed")
+        };
+        let expected = json::parse_unique(
+            r#"[{"family":"legacy","inputs":{"case.qnt":"legacy input"},"module":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(Value::Array(cases), expected);
+    }
 }
