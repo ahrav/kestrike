@@ -64,9 +64,17 @@ pub(crate) struct Tracer {
 
 impl Tracer {
     /// `attach` starts a thread that reads the process id a stand-in writes as one line into
-    /// `file`, attaches to that process with `PTRACE_ATTACH`, which stops it by SIGSTOP, and
-    /// traces it until [`Tracer::release`]. A wait of any thread of this process on that id
-    /// then reports the stop.
+    /// `file`, polls `/proc/<id>/stat` until it names the program `sleep` in the state `S`, then
+    /// attaches to the process with `PTRACE_ATTACH`, which stops it by SIGSTOP, and traces it
+    /// until [`Tracer::release`]. A wait of any thread of this process on that id then reports
+    /// the stop. `sleep` is the program the stand-in ends in, and it sleeps once its `execve` is
+    /// done: an attach ahead of that would queue the SIGTRAP of an `execve` under a tracer
+    /// beside the SIGSTOP.
+    ///
+    /// # Panics
+    ///
+    /// The thread panics where the id or the sleeping program has not come within 30 seconds and
+    /// where the attach fails.
     pub(crate) fn attach(file: std::path::PathBuf) -> Self {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -78,6 +86,12 @@ impl Tracer {
                     _ => std::thread::sleep(Duration::from_millis(5)),
                 }
             };
+            let record = Path::new("/proc").join(&id).join("stat");
+            let sleeps = |stat: String| stat.contains(" (sleep) S ");
+            while !fs::read_to_string(&record).is_ok_and(sleeps) {
+                assert!(Instant::now() < cutoff, "the stand-in started no sleep");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let pid: libc::pid_t = id.parse().expect("a process id");
             // SAFETY: `PTRACE_ATTACH` takes the process id and reads no memory of the caller.
             let attached = unsafe { libc::ptrace(libc::PTRACE_ATTACH, pid, 0, 0) };
