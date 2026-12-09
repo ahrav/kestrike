@@ -1484,7 +1484,7 @@ class LaneCancellation(unittest.TestCase):
         (toolchain / "bin/cargo").chmod(0o755)
         (bundle / "toolchain").symlink_to(toolchain)
         (root / "home/complete").write_text("")
-        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr")
+        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr", RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"), CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
 
     def test_the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run(self):
         """The ASan step's `timeout` holds every deadline the lane may spend in sequence, the three build steps, the

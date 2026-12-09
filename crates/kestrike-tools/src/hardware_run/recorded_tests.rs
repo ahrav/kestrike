@@ -8,38 +8,8 @@
 //! the rows governed by that rule, identify each removed row and the reason for removal, and lower
 //! the family's pin.
 
-use std::path::Path;
-use std::process::Command;
-
+pub(crate) use crate::hardware_lane::recorded::{COMMIT, INTERPRETER, MANIFEST, SCRIPTS};
 use crate::json::{self, Object, Value};
-
-/// The commit of `main` the rows were recorded at.
-pub(crate) const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
-
-/// The interpreter the rows were recorded under.
-pub(crate) const INTERPRETER: &str = "3.9.25";
-
-/// The three script files every recorder loads, each with its blob at [`COMMIT`].
-pub(crate) const SCRIPTS: [(&str, &str); 3] = [
-    (
-        "scripts/hardware-lane.py",
-        "1e353d5d2597a7036225570dbe0c15c9662eb969",
-    ),
-    (
-        "scripts/reproduce-test.py",
-        "628a70ce01803ebde8059e9edd6e02b53981e88a",
-    ),
-    (
-        "scripts/select-tests.py",
-        "84629a5c5fe63e1706d18a49f043febe83d628e3",
-    ),
-];
-
-/// The manifest file the sweep's recorder reads beside the scripts, with its blob at [`COMMIT`].
-pub(crate) const MANIFEST: (&str, &str) = (
-    "scripts/hardware-profiles.json",
-    "939154371143db0b9a543d999f5b7e5fae65ef62",
-);
 
 /// One family of a document: its name, the pinned count of its rows, and the recorded outputs each
 /// row holds. A row that is an object holds a member for each output, and a row that is an array
@@ -167,36 +137,6 @@ pub(crate) fn rows_of(document: &Object, family: &str) -> Vec<Object> {
 pub(crate) fn output<'a>(row: &'a Object, name: &str) -> &'a Value {
     row.get(name)
         .unwrap_or_else(|| panic!("the row lacks its recorded {name}"))
-}
-
-/// `stored` returns the bytes of the blob `path` names at [`COMMIT`], read by
-/// `git --no-replace-objects cat-file blob` in the checkout that holds this crate.
-fn stored(path: &str) -> Vec<u8> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut git = Command::new("git");
-    git.args(["--no-replace-objects", "cat-file", "blob"])
-        .arg(format!("{COMMIT}:{path}"))
-        .current_dir(top);
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            git.env_remove(name);
-        }
-    }
-    let read = git.output().expect("git starts");
-    assert!(
-        read.status.success(),
-        "{path} at {COMMIT}: {}",
-        String::from_utf8_lossy(&read.stderr)
-    );
-    read.stdout
-}
-
-#[test]
-fn each_pinned_blob_is_the_file_s_blob_at_the_pinned_commit() {
-    for (path, blob) in SCRIPTS.iter().chain([&MANIFEST]) {
-        let id = crate::red_green::tree::blob_id::<sha1::Sha1>(&stored(path));
-        assert_eq!(id, *blob, "{path}");
-    }
 }
 
 const FAMILIES: [Family; 2] = [
