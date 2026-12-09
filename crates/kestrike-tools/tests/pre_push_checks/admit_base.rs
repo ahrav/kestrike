@@ -3,6 +3,7 @@ use std::process::Command;
 use kestrike_tools::hook::{Failure, Plan};
 use kestrike_tools::text::Text;
 
+use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST, contract};
 use super::lines::{fixture, line};
 use super::push::{
     Fixture, Run, STUB, VERUS_PACKAGE, ZERO, executable, fresh, reconcile_line, top, which,
@@ -466,12 +467,11 @@ fn the_admission_alone_gets_the_hook_s_running_image() {
 
     fx.clear();
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
-    let selecting = fx.commit(&[
-        (SCRIPT, STUB),
-        ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
-    ]);
-    let run = fx.push(&[(&selecting, &fx.base)]);
+    contract(&fx);
+    let judged = fx.commit(&[(JUDGES_TEST, &format!("# env\n{STUB}"))]);
+    let calibrated = fx.commit(&[(CONTROLS, "depth, n and k\n")]);
+    let run = fx.push(&[(&calibrated, &judged)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), SELECTION);
+    assert_eq!(fx.ran(), [JUDGES_RAN]);
     assert_eq!(image(&fx), Vec::<String>::new());
 }
