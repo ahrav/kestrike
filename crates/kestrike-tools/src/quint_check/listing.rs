@@ -7,8 +7,11 @@
 //! whichever side made them.
 
 use std::io;
+use std::num::NonZero;
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use super::dispatch::ORDER;
 use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE, bridge};
@@ -90,11 +93,53 @@ pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
     gathered(top, |_, _| Ok(InputTexts::new()))
 }
 
+/// `each_inputs` returns `inputs` of each case of `cases`, in their order. The caller's thread and
+/// helper threads take the cases one at a time, with at most one thread for each processor and for
+/// each case; a helper that cannot start leaves its cases to the others. A panic of `inputs` on a
+/// helper resumes on the caller's thread.
+fn each_inputs(
+    cases: &[&Case],
+    source: &Path,
+    inputs: &(impl Fn(&Case, &Path) -> Result<InputTexts, super::Refusal> + Sync),
+) -> Vec<Result<InputTexts, super::Refusal>> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(case) = cases.get(at) else {
+                return done;
+            };
+            done.push((at, inputs(case, source)));
+        }
+    };
+    let threads = thread::available_parallelism()
+        .map_or(1, NonZero::get)
+        .min(cases.len());
+    let mut done = thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads)
+            .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut done = work();
+        for helper in helpers {
+            done.extend(
+                helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        done
+    });
+    done.sort_by_key(|&(at, _)| at);
+    done.into_iter().map(|(_, texts)| texts).collect()
+}
+
 /// `gathered` merges the bridge's cases with the library's, taking each library case's `inputs`
-/// from `inputs`.
+/// from `inputs`. It returns the refusal or the failure of the first library case, in the cases'
+/// order, that has one.
 fn gathered(
     top: &Path,
-    inputs: impl Fn(&Case, &Path) -> Result<InputTexts, super::Refusal>,
+    inputs: impl Fn(&Case, &Path) -> Result<InputTexts, super::Refusal> + Sync,
 ) -> Result<Vec<Value>, Unlisted> {
     let script = if super::run_table::all_native(RUN_TABLE) {
         Vec::new()
@@ -113,11 +158,12 @@ fn gathered(
         let source = top.join("quint");
         let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
         let cases = DISPATCH.cases(&source).map_err(refused)?;
-        for case in cases
+        let cases: Vec<&Case> = cases
             .iter()
             .filter(|case| RUN_TABLE.contains(&case.fields().family.as_str()))
-        {
-            let inputs = inputs(case, &source).map_err(refused)?;
+            .collect();
+        for (case, inputs) in cases.iter().zip(each_inputs(&cases, &source, &inputs)) {
+            let inputs = inputs.map_err(refused)?;
             library.push(case_value(case, &inputs).map_err(Unlisted::Failed)?);
         }
     }
