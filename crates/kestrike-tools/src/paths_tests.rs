@@ -21,11 +21,18 @@ use crate::text::Text;
 
 const MAIN_THREAD_STACK: usize = 8 << 20;
 
-/// `on_main_thread_stack` runs `body` on a thread of [`MAIN_THREAD_STACK`] bytes that carries the calling
-/// thread's name, and resumes a panic of `body` on the caller. In an unoptimized build the walk of
-/// [`DEPTH`] nested links overflows a thread's default 2 MiB stack.
+/// The walk of nested links runs its cases on a thread of this many bytes, an eighth of a
+/// thread's default 2 MiB stack.
+pub(crate) const SMALL_STACK: usize = 256 << 10;
+
 pub(crate) fn on_main_thread_stack(body: impl FnOnce() + Send + 'static) {
-    let mut builder = std::thread::Builder::new().stack_size(MAIN_THREAD_STACK);
+    on_stack(MAIN_THREAD_STACK, body);
+}
+
+/// `on_stack` runs `body` on a thread of `bytes` bytes of stack that carries the calling thread's
+/// name, and resumes a panic of `body` on the caller.
+pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
+    let mut builder = std::thread::Builder::new().stack_size(bytes);
     if let Some(name) = std::thread::current().name() {
         builder = builder.name(name.to_owned());
     }
@@ -263,7 +270,7 @@ fn a_walk_reads_on_behind_a_component_whose_lookup_fails() {
 #[test]
 fn links_nested_past_the_depth_are_refused() {
     assert_eq!(DEPTH, 993);
-    on_main_thread_stack(|| {
+    on_stack(SMALL_STACK, || {
         let scratch = Scratch::new("paths-depth");
         let base = &scratch.0;
         for at in 0..=DEPTH {
@@ -910,7 +917,7 @@ fn a_relative_text_starts_at_the_working_directory_as_its_bytes_decode() {
 /// U+FFFD. The byte entry stops at the ring's end for the bytes of both spellings.
 #[test]
 fn a_ring_of_the_depth_ends_at_its_first_key_or_one_link_deeper_by_the_spelling_of_its_start() {
-    on_main_thread_stack(|| {
+    on_stack(SMALL_STACK, || {
         let scratch = Scratch::new("paths-ring");
         let ring = scratch.0.join(OsStr::from_bytes(b"r\xff"));
         DirBuilder::new()

@@ -547,6 +547,44 @@ fn walk(
     )
 }
 
+/// One text the walk of [`walk_naming`] reads component by component: the path it was given, or
+/// the target of `link`, the key of the link under resolution.
+struct Level {
+    text: Vec<u8>,
+    at: usize,
+    link: Option<Vec<u8>>,
+}
+
+impl Level {
+    /// `entered` resets `path` to `/` so an absolute link target resolves from the filesystem
+    /// root.
+    fn entered(text: Vec<u8>, link: Option<Vec<u8>>, path: &mut Vec<u8>) -> Self {
+        let at = usize::from(text.starts_with(b"/"));
+        if at == 1 {
+            *path = b"/".to_vec();
+        }
+        Self { text, at, link }
+    }
+
+    fn rest(&self) -> &[u8] {
+        &self.text[self.at..]
+    }
+
+    /// `name` gives the bounds of the next component and moves past it and the `/` behind it, or
+    /// gives `None` at the text's end.
+    fn name(&mut self) -> Option<(usize, usize)> {
+        let rest = self.rest();
+        if rest.is_empty() {
+            return None;
+        }
+        let start = self.at;
+        let length = rest.iter().position(|&byte| byte == b'/');
+        let end = start + length.unwrap_or(rest.len());
+        self.at = (end + usize::from(length.is_some())).min(self.text.len());
+        Some((start, end))
+    }
+}
+
 /// `walk_naming` resolves `rest` from `path` and returns the result with `true`, or, after meeting a link that is
 /// still being resolved, the path with that link and the unread components appended and `false`. `seen`
 /// maps each link met so far to its resolved path, or to `None` while that link is being resolved.
@@ -555,25 +593,32 @@ fn walk(
 /// nesting error, a [`Nested`], names the bytes of the `lstat` call that met a link with
 /// `naming.links` links entered. Where a `readlink` call fails, `naming.unread` takes the bytes the
 /// call was given.
+///
+/// The walk keeps the active [`Level`] in `level` and suspended levels in `outer`, so link nesting
+/// does not increase call-stack depth.
 fn walk_naming(
     mut path: Vec<u8>,
-    mut rest: &[u8],
+    rest: &[u8],
     seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
     depth: usize,
     mode: Mode,
     spelling: Spelling,
     naming: &mut Naming,
 ) -> io::Result<(Vec<u8>, bool)> {
-    if let Some(stripped) = rest.strip_prefix(b"/") {
-        rest = stripped;
-        path = b"/".to_vec();
-    }
-    while !rest.is_empty() {
-        let (name, tail) = match rest.iter().position(|&byte| byte == b'/') {
-            Some(at) => (&rest[..at], &rest[at + 1..]),
-            None => (rest, &rest[rest.len()..]),
+    let mut outer: Vec<Level> = Vec::new();
+    let mut level = Level::entered(rest.to_vec(), None, &mut path);
+    loop {
+        let Some((start, end)) = level.name() else {
+            if let Some(link) = level.link.take() {
+                seen.insert(link, Some(path.clone()));
+            }
+            match outer.pop() {
+                Some(above) => level = above,
+                None => return Ok((path, true)),
+            }
+            continue;
         };
-        rest = tail;
+        let name = &level.text[start..end];
         if name.is_empty() || name == b"." {
             continue;
         }
@@ -606,10 +651,16 @@ fn walk_naming(
                 path = target.clone();
                 continue;
             }
-            Some(None) => return Ok((join(&next, rest), false)),
+            Some(None) => {
+                let mut unread = join(&next, level.rest());
+                while let Some(above) = outer.pop() {
+                    unread = join(&unread, above.rest());
+                }
+                return Ok((unread, false));
+            }
             None => {}
         }
-        if depth >= naming.links {
+        if depth.saturating_add(outer.len()) >= naming.links {
             return Err(io::Error::other(Nested(format!(
                 "links nest more than {} deep at {}",
                 naming.links,
@@ -625,15 +676,9 @@ fn walk_naming(
         };
         let target = (spelling.spelled)(target.into_os_string());
         seen.insert(next.clone(), None);
-        let (resolved, complete) =
-            walk_naming(path, &target, seen, depth + 1, mode, spelling, naming)?;
-        if !complete {
-            return Ok((join(&resolved, rest), false));
-        }
-        path = resolved;
-        seen.insert(next, Some(path.clone()));
+        let entered = Level::entered(target, Some(next), &mut path);
+        outer.push(std::mem::replace(&mut level, entered));
     }
-    Ok((path, true))
 }
 
 /// Whether the walk of [`resolve`] and [`realpath`] reads every component of `path`. It is `false`
