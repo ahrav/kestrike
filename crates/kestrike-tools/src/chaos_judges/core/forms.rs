@@ -368,3 +368,7 @@ pub fn warn(text: &Text) {
 #[cfg(test)]
 #[path = "forms_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "parse_rows_tests.rs"]
+mod rows_tests;
