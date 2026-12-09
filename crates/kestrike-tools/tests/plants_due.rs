@@ -1794,3 +1794,72 @@ fn a_target_s_row_that_is_no_relative_root_with_a_boolean_ends_the_run() {
         "the target's own row"
     );
 }
+
+/// Each refused arm's path differs from a name the store holds in bytes outside UTF-8 alone, and
+/// the name is the path's text with U+FFFD in the place of each such byte. A path added under
+/// `docs/` then reaches no file a plant lists, and a path removed under the store reaches no
+/// plant's directory, so each run prints `not due`. Each control arm changes the name itself and
+/// makes its plant due.
+#[test]
+fn a_changed_path_reaches_a_name_of_the_store_by_its_bytes_alone() {
+    use std::os::unix::ffi::OsStrExt;
+    let listed = "docs/\u{fffd}.md";
+    let patch = "verification/plants/\u{fffd}/plant.patch";
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        let record = stored("p-library", &[listed], "a::serve_tests::one");
+        write(&checkout.path(STORE).join("p-library/plant.json"), record);
+        let record = stored("\u{fffd}", &["docs/held.md"], "a::serve_tests::one");
+        write(&checkout.path(STORE).join("\u{fffd}/plant.json"), record);
+        write(&checkout.path(patch), "changed\n");
+        let beside = std::ffi::OsStr::from_bytes(b"verification/plants/\xff/held/note");
+        write(&checkout.root.join(beside), "x\n");
+    });
+    let named = |relative: &[u8]| checkout.root.join(std::ffi::OsStr::from_bytes(relative));
+    let (code, out, err) = checkout.ran(|_| write(&named(b"docs/\xff.md"), "x\n"));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "a file: {err}");
+    let (code, out, err) = checkout.ran(|_| {
+        fs::remove_dir_all(named(b"verification/plants/\xff")).expect("the directory goes");
+    });
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "a plant: {err}");
+    let file = checkout.due(|checkout| write(&checkout.path(listed), "x\n"));
+    assert_eq!(file, due_plant("p-library", listed), "the listed file");
+    let plant = checkout.due(|checkout| checkout.append(patch, "more\n"));
+    let expected = [
+        format!("due, plant \u{fffd}: {patch}"),
+        String::from("run: bash scripts/rust-lane.sh plants '\u{fffd}'"),
+    ];
+    assert_eq!(plant, expected, "the plant's own file");
+}
+
+/// The library's proof is a link to a file whose name is one byte outside UTF-8, and the change
+/// points the link at a second such file. Both names have one replaced text, so a comparison of
+/// that text reads the proof as standing where it stood. The run compares the names' bytes and
+/// ends with exit 1, since the line that names both files cannot be printed. The control arm
+/// changes a file outside the crate.
+#[test]
+fn a_proof_that_moves_between_two_names_outside_utf_8_ends_the_run() {
+    use std::os::unix::ffi::OsStrExt;
+    let linked = |checkout: &Checkout, target: &[u8]| {
+        let proof = checkout.path(LIBRARY_PROOF);
+        fs::remove_file(&proof).expect("the proof's name is free");
+        std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), proof)
+            .expect("the link is made");
+    };
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        for name in [&b"a/\xfe.rs"[..], b"a/\xff.rs"] {
+            let source = checkout.path("crates/kestrike/src");
+            let file = source.join(std::ffi::OsStr::from_bytes(name));
+            write(&file, "#[test]\nfn one() {}\n");
+        }
+        linked(checkout, b"\xfe.rs");
+    });
+    assert_eq!(checkout.due(note), not_due(), "a file outside the crate");
+    let (code, out, err) = checkout.ran(|checkout| linked(checkout, b"\xff.rs"));
+    assert_eq!(code, Some(1), "{out}{err}");
+    let refusal = "plants-due: the reason \"the proof's file was crates/kestrike/src/a/\\udcfe.rs \
+                   and is crates/kestrike/src/a/\\udcff.rs\" names a path that is no UTF-8 and \
+                   stands in a line to print\n";
+    assert!(err.contains(refusal), "{err}");
+}

@@ -5,7 +5,7 @@
 //! [`crate::verify_receipts::ModuleWalk`] reaches for the proof's module path, from its record's
 //! test target's root or else from the library's and the binary's roots.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 use crate::json::{self, Value};
 use crate::temp_dir::make_temp_dir;
-use crate::text::Text;
+use crate::text::{Text, text};
 use crate::verify_receipts::{Fault, ModuleWalk};
 
 mod base_tree;
@@ -32,7 +32,8 @@ struct Plant {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Place {
-    file: Option<String>,
+    /// The proof's file as a path relative to the tree, decoded by [`Text::from_os`].
+    file: Option<Text>,
     root: Value,
     sound: Value,
 }
@@ -230,7 +231,7 @@ fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, Str
                         tree.display()
                     )
                 })?;
-                file = Some(relative.to_string_lossy().into_owned());
+                file = Some(Text::from_os(relative.as_os_str()));
                 break;
             }
             Ok(None) => {}
@@ -245,23 +246,26 @@ fn walked_fault(fault: &Fault) -> String {
     format!("the module walk ended: {fault}")
 }
 
-fn moved(plant: &Plant, was: &Place, now: &Place) -> Option<String> {
+fn moved(plant: &Plant, was: &Place, now: &Place) -> Option<Text> {
     let target = plant.target.as_ref()?;
     if !(crate::python::truthy(&was.sound) && crate::python::truthy(&now.sound)) {
-        return Some(format!(
-            "Cargo names no root file for the test target {}",
+        return Some(text!(
+            "Cargo names no root file for the test target ",
             json::line(target)
         ));
     }
     moved_file(Some(target), was, now)
 }
 
-fn moved_file(target: Option<&Value>, was: &Place, now: &Place) -> Option<String> {
+/// `moved_file` returns a reason naming the proof's file in the merge base and in the checkout when
+/// the two `file` values differ, or when `target` is `Some` and the checkout's `file` is `None`.
+fn moved_file(target: Option<&Value>, was: &Place, now: &Place) -> Option<Text> {
     if was.file != now.file || (target.is_some() && now.file.is_none()) {
-        let shown = |file: &Option<String>| file.clone().unwrap_or_else(|| "none".into());
-        return Some(format!(
-            "the proof's file was {} and is {}",
+        let shown = |file: &Option<Text>| file.clone().unwrap_or_else(|| "none".into());
+        return Some(text!(
+            "the proof's file was ",
             shown(&was.file),
+            " and is ",
             shown(&now.file)
         ));
     }
@@ -270,12 +274,17 @@ fn moved_file(target: Option<&Value>, was: &Place, now: &Place) -> Option<String
 
 /// `due` returns the lines [`run`] prints for the change from the merge base of `base` and `HEAD`
 /// to `HEAD` in the checkout at `top`. A changed path matching a `store_wide` entry (prefix match
-/// for entries ending in `/`, exact match otherwise) makes the whole store due.
+/// for entries ending in `/`, exact match otherwise) makes the whole store due. `due` compares the
+/// bytes of each changed path with listed files, proof files and target roots. When a path under
+/// `verification/plants/` has at least four components and matches no `store_wide` entry, `due`
+/// matches the third component's bytes against plant names in store order, stopping at the first
+/// match.
 ///
 /// # Errors
 ///
 /// `due` returns the error of a Git command it needs, of the base tree's extraction and of a
-/// proof's walk.
+/// proof's walk. It returns an error for a changed path outside UTF-8 that makes the store or a
+/// plant due, and for a printed reason that names a proof's file outside UTF-8.
 fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec<String>, String> {
     let resolved = top
         .canonicalize()
@@ -283,25 +292,19 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let top = resolved.as_path();
     let range = format!("{base}...HEAD");
     let listed = git(top, &["diff", "--name-only", "--no-renames", "-z", &range])?;
-    let mut pieces: Vec<&[u8]> = listed.split(|&byte| byte == 0).collect();
-    pieces.pop();
-    let changed: Vec<(String, bool)> = pieces
-        .iter()
-        .map(|piece| match std::str::from_utf8(piece) {
-            Ok(path) => (path.to_owned(), true),
-            Err(_) => (String::from_utf8_lossy(piece).into_owned(), false),
-        })
-        .collect();
+    let mut changed: Vec<&[u8]> = listed.split(|&byte| byte == 0).collect();
+    changed.pop();
     let store = store(top)?;
     let roots = named(top, top, cargo)?;
     let mut proofs: Vec<Vec<Place>> = Vec::new();
     for plant in &store {
         proofs.push(vec![place(plant, top, roots.as_ref())?]);
     }
-    let mut shifted: Vec<(usize, String)> = Vec::new();
+    let mut shifted: Vec<(usize, Text)> = Vec::new();
+    let library = format!("{LIBRARY}/");
     if changed
         .iter()
-        .any(|(path, _)| path.starts_with(&format!("{LIBRARY}/")))
+        .any(|path| path.starts_with(library.as_bytes()))
     {
         let held = git(top, &["merge-base", base, "HEAD"])?;
         let held = String::from_utf8_lossy(&held).trim().to_owned();
@@ -333,54 +336,72 @@ fn due(top: &Path, base: &str, cargo: &str, store_wide: &[String]) -> Result<Vec
     let mut whole: Vec<&str> = Vec::new();
     let mut due: Vec<Vec<String>> = vec![Vec::new(); store.len()];
     let mut named = vec![false; store.len()];
-    let index = |name: &str| store.iter().position(|plant| plant.name == name);
-    for (at_path, (path, utf8)) in changed.iter().enumerate() {
-        let path = path.as_str();
-        let pushed = (whole.len(), due.iter().map(Vec::len).sum::<usize>());
-        let real = std::ffi::OsStr::from_bytes(pieces[at_path]);
-        let (root, split) = crate::paths::parts(path);
-        let in_store = root.is_empty() && split.starts_with(&["verification", "plants"]);
+    let index = |name: &[u8]| store.iter().position(|plant| plant.name.as_bytes() == name);
+    let manifest = format!("{LIBRARY}/Cargo.toml");
+    for &bytes in &changed {
+        let real = OsStr::from_bytes(bytes);
+        let path = Text::from_os(real);
+        let (root, split) = crate::paths::parts_os(bytes);
+        let in_store = root.is_empty() && split.starts_with(&[&b"verification"[..], b"plants"]);
         let wide = store_wide.iter().any(|name| {
             if name.ends_with('/') {
-                path.starts_with(name.as_str())
+                bytes.starts_with(name.as_bytes())
             } else {
-                path == name
+                bytes == name.as_bytes()
             }
         });
+        // `entire` marks a store-wide change. `reached` stores plant indices; the directory match
+        // and the per-plant check can each add the same index.
+        let (mut entire, mut reached) = (false, Vec::new());
         if wide || (in_store && split.len() < 4) {
-            whole.push(path);
+            entire = true;
         } else if let Some(at) = in_store.then(|| index(split[2])).flatten() {
-            due[at].push(path.to_owned());
-            named[at] = true;
-        } else if in_store && (top.join(real).exists() || top.join(STORE).join(split[2]).is_dir()) {
-            whole.push(path);
+            reached.push(at);
+        } else if in_store {
+            let plant = top.join(STORE).join(OsStr::from_bytes(split[2]));
+            entire = top.join(real).exists() || plant.is_dir();
         }
         for (at, plant) in store.iter().enumerate() {
             let named_file = plant
                 .files
                 .iter()
-                .any(|file| matches!(file, Value::String(file) if file.to_str() == Some(path)));
+                .any(|file| matches!(file, Value::String(file) if *file == path));
             let proof = proofs[at].iter().any(|found| {
-                found.file.as_deref() == Some(path)
-                    || matches!(&found.root, Value::String(root) if root.to_str() == Some(path))
+                found.file.as_ref() == Some(&path)
+                    || matches!(&found.root, Value::String(root) if *root == path)
             });
             let targeted = plant.target.is_some()
-                && (path == format!("{LIBRARY}/Cargo.toml") || proofs[at][0].sound == Value::Null);
+                && (bytes == manifest.as_bytes() || proofs[at][0].sound == Value::Null);
             if named_file || proof || targeted {
-                due[at].push(path.to_owned());
-                named[at] = true;
+                reached.push(at);
             }
         }
-        if !utf8 && pushed != (whole.len(), due.iter().map(Vec::len).sum::<usize>()) {
+        if !entire && reached.is_empty() {
+            continue;
+        }
+        let Ok(shown) = std::str::from_utf8(bytes) else {
             return Err(format!(
                 "the changed path {} is no UTF-8 and stands in a line to print",
-                Text::from_os(real).repr()
+                path.repr()
             ));
+        };
+        if entire {
+            whole.push(shown);
+        }
+        for at in reached {
+            due[at].push(shown.to_owned());
+            named[at] = true;
         }
     }
     for (at, reason) in shifted {
         if !named[at] {
-            due[at].push(reason);
+            let Some(shown) = reason.to_str() else {
+                return Err(format!(
+                    "the reason {} names a path that is no UTF-8 and stands in a line to print",
+                    reason.repr()
+                ));
+            };
+            due[at].push(shown.to_owned());
             named[at] = true;
         }
     }
