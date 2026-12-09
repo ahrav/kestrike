@@ -768,7 +768,7 @@ fn judged(
         }
     };
     let directory = values.get("--evidence").expect("--evidence is required");
-    let asked = values.get("--receipt").map(|word| locale::argument(word));
+    let asked = values.get("--receipt").map(locale::argument);
     // The script's parser reads `--receipt=--` as an empty list, which asks for no receipt.
     let folder = match asked.filter(|path| !path.is_empty() && *path != "--") {
         None => None,
