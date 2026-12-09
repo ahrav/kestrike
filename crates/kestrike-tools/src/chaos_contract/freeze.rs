@@ -32,6 +32,32 @@ fn os(text: &Text) -> Result<OsString, Refusal> {
     locale::encode(text).map_err(|raised| Refusal::raised_by(&raised))
 }
 
+/// `below` joins the locale-encoded `path` to the pure-form `root`. An absolute `path` replaces
+/// `root`.
+///
+/// # Errors
+///
+/// If locale encoding fails, `below` returns a `Refusal` reporting the `UnicodeEncodeError` for
+/// the text the script encodes. For `root` equal to `.`, the script encodes `path` alone.
+/// Otherwise it prefixes `path` with the decoded root, adding `/` only if the root lacks a
+/// trailing `/`. The error's position counts the code points of that text.
+fn below(root: &Path, path: &Text) -> Result<PathBuf, Refusal> {
+    let raised = match locale::encode(path) {
+        Ok(name) => return Ok(root.join(name)),
+        Err(raised) => raised,
+    };
+    let above = root.as_os_str();
+    let joined = if above == "." {
+        path.clone()
+    } else if above.as_bytes().ends_with(b"/") {
+        text!(locale::decode(above), path)
+    } else {
+        text!(locale::decode(above), "/", path)
+    };
+    let raised = locale::encode(&joined).err().unwrap_or(raised);
+    Err(Refusal::raised_by(&raised))
+}
+
 /// `listed` reads one record of `ls-tree -z` as the path behind its first tab, its first word as the
 /// mode and its third word as the object id, words cut at Python's white space over the whole record.
 ///
@@ -416,7 +442,7 @@ impl Checker {
             if path == *ledger || under(&path, &unread) {
                 continue;
             }
-            let file = root.join(os(&path)?);
+            let file = below(root, &path)?;
             let frozen = blobs.get(&path);
             let like = frozen.map_or_else(Text::new, |frozen| frozen.id.clone());
             let wanted = frozen.map_or_else(
