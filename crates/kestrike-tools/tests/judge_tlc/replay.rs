@@ -27,6 +27,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
@@ -55,7 +56,7 @@ const BUILD_WITHIN: Duration = Duration::from_secs(1800);
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
     Dir(u32),
-    File(u32, Vec<u8>),
+    File(u32, Arc<[u8]>),
     Link(Vec<u8>),
 }
 
@@ -203,7 +204,7 @@ fn entry_of(value: &Value, chunks: &Chunks) -> Entry {
         b"dir" => Entry::Dir(int(member(object, "mode"))),
         b"file" => Entry::File(
             int(member(object, "mode")),
-            chunks.get_file(member(object, "file")),
+            chunks.get_file(member(object, "file")).into(),
         ),
         b"link" => Entry::Link(bytes_of(member(object, "target"))),
         other => panic!("an entry kind, not {other:?}"),
@@ -265,7 +266,7 @@ fn walked(root: &Path) -> BTreeMap<String, Entry> {
                 pending.push(path.clone());
                 Entry::Dir(mode)
             } else {
-                Entry::File(mode, fs::read(&path).expect("the file reads"))
+                Entry::File(mode, fs::read(&path).expect("the file reads").into())
             };
             found.insert(name, entry);
         }
@@ -416,7 +417,7 @@ fn run(program: Program, top: &Path, case: &Case) -> Outcome {
     for (name, entry) in &after {
         if before.get(name) != Some(entry) {
             let entry = match entry {
-                Entry::File(mode, bytes) => Entry::File(*mode, normal(bytes)),
+                Entry::File(mode, bytes) => Entry::File(*mode, normal(bytes).into()),
                 Entry::Link(target) => Entry::Link(normal(target)),
                 Entry::Dir(mode) => Entry::Dir(*mode),
             };
@@ -761,9 +762,10 @@ fn corpus(path: &Path) -> Vec<Case> {
                     let path = String::from_utf8(bytes_of(member(entry, "path"))).expect("a path");
                     let made = match bytes_of(member(entry, "kind")).as_slice() {
                         b"dir" => Entry::Dir(int(member(entry, "mode"))),
-                        b"file" => {
-                            Entry::File(int(member(entry, "mode")), blob(member(entry, "blob")))
-                        }
+                        b"file" => Entry::File(
+                            int(member(entry, "mode")),
+                            blob(member(entry, "blob")).into(),
+                        ),
                         b"link" => Entry::Link(bytes_of(member(entry, "target"))),
                         _ => return None,
                     };
