@@ -117,6 +117,16 @@ fn the_workspace_suite_runs_unheld_where_the_process_that_tries_the_hold_does_no
     let Some(suite) = Suite::new() else { return };
     let runner = fs::read_to_string(top().join("crates/kestrike-tools/src/peak_rss/hold.rs"))
         .expect("read the hold probe");
+    let adapter = first(
+        r"(?m)^pub\(super\) fn holds\(directory: &OsStr\) -> u8 \{\n([\s\S]*?)^\}",
+        &runner,
+    );
+    assert!(
+        adapter[1]
+            .lines()
+            .any(|line| line.trim() == "unsafe { probe(directory, PROBE_SECONDS, try_create) }"),
+        "holds passes the production bound to the probe"
+    );
     let bound: u64 = first(
         r"(?m)^pub\(super\) const PROBE_SECONDS: u64 = (\d+);$",
         &runner,
