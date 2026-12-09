@@ -20,8 +20,9 @@ Pull requests and pushes to `main` run, in dependency order:
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the build
    of the test binaries in four steps, their two listings, the ordinary
-   test suite, the atomic-site census self-test
-   `scripts/test-classify-atomics.py`, which runs
+   test suite, the atomic-site census check
+   `bash scripts/tool.sh classify-atomics check`, built ahead of `clippy`
+   by a first call of the tool's help, which runs
    here because the `mc-atomic-classification` record's credit needs the
    census the lane's witness tests validate, the bound on the library test
    process's peak resident memory, and the simulation worker's
@@ -259,7 +260,8 @@ Pull requests and pushes to `main` run, in dependency order:
    deadline it ran under, as `build took 618 s of its 28m deadline`. A
    step's own output stays in its evidence file, so these lines are what
    a job's log holds of a step's time on the runner that ran it. In
-   this lane only `step` writes the line. The suite runs from `judge`
+   this lane `step` writes the line, and the build of the census tool
+   ahead of `clippy` writes its own. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
    job's log holds no line for those 60.5 of the lane's 204.5 minutes
@@ -303,7 +305,7 @@ not run yet is named as one, with the commands it takes.
 
 | Job | Judgment | Cover |
 | --- | --- | --- |
-| `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
+| `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
@@ -716,6 +718,64 @@ when the step's test selection or the nightly pin changes.
   comparison: the change records the new release or size in `COMPARED` and
   the declaration, runs both arms, and keeps the record only when `compare`
   accepts every compared harness.
+- The `genmc` lane's judge is the tool `judge-genmc`, which the lane starts
+  as `bash scripts/tool.sh judge-genmc <command>`. The tool takes the
+  options `--profile`, `--toolchain`, `--evidence` and `--revision`, each with
+  one value; the lane passes the first three and no `--revision`. `options`
+  prints the `options` of `verification/genmc/expected.json`
+  and `cases --profile PROFILE` the cases of the `pr` profile with those of
+  `PROFILE`, each once and sorted, one to a line; both exit 0.
+  `identity --toolchain PREFIX --evidence DIR` reads `PREFIX/identity.json`,
+  which `verification/genmc/provision.sh` writes, checks it against the
+  declaration and the installed files on the lane's host, makes `DIR` with
+  its parents, writes `identity.json` and `pins.txt` there, prints
+  `{"identity": "DIR/identity.json"}` and exits 0. `config --evidence DIR`
+  reads `DIR/cargo-config.json` and refuses a `build` key, an `env` name or a
+  table that shapes the build; a `target` table that equals the repository's
+  aarch64 table of `-C target-feature=+lse` flags is admitted. It exits 0
+  with both streams empty where it admits the file.
+  `derive --profile PROFILE --evidence DIR --revision SHA` judges the case
+  runs in `DIR` away from the lane's host, writes no file, prints one JSON
+  object whose members are the receipt as `receipt` and the report as
+  `report`, and exits 0 whatever the report credits; each of the three
+  options is required, and an empty value or `--` is a usage fault.
+  `declared-sources` prints one JSON array of the absolute paths of the
+  sources the declaration binds (the kernel package's files, the production
+  sources its `#[path]` attributes include and the production sources the
+  declaration lists as transcribed) and exits 0.
+  `judge --profile PROFILE --toolchain PREFIX --evidence DIR [--revision SHA]`
+  judges the profile's case runs in `DIR`, writes `report.json` and then
+  `receipt.json` there, prints the report as one line, writes
+  `judge-genmc: <reason>` on standard error where the report holds a reason,
+  and exits with the report's code: 0 credited, 1 outcome mismatch, 2 tool
+  failure, 3 incomplete. Where `--revision` is absent, empty or `--`, the
+  receipt names the revision Git gives for `HEAD`; another value stands in
+  the receipt as given. A usage fault exits 2 behind the usage
+  text. An error a command returns in the place of its result exits 2 with
+  one line `judge-genmc: <words>` where it is a refusal, an operating-system
+  error or a missing key, and 1 with one such line otherwise. For `judge`
+  that line stands in the place of the printed report: an error ahead of the
+  write of `report.json` (a failed revision lookup, a failed listing of
+  `DIR`, a refusal of the receipt's inputs, a refused write of `report.json`)
+  leaves `DIR` as it stood, and one behind it (a refused write of
+  `receipt.json`, a sum of executions past 4,300 digits) leaves the new
+  `report.json` beside the `receipt.json` that stood before it, where one
+  stood. On Linux the tool catches
+  SIGXFSZ ahead of every command; where installing that handler fails, it
+  writes one line and exits 2, or 120 where that write returns an error, and
+  that line's write past the soft file size limit can end the process by the
+  signal. A write of a standard stream that returns an error exits 120; off
+  Linux SIGXFSZ keeps the action the process started with, so a write past
+  the soft file size limit ends the process by the signal where that action
+  is the default one.
+  The launcher's own failures exit 127. `identity`, `judge`, `derive` and
+  `declared-sources` are served on Linux alone.
+  `scripts/judge-kani.py` starts `config`, and `scripts/verify-receipts.py`
+  starts `cases`, `derive` and `declared-sources`, each through the tool
+  `bounded-start` with each value attached to its option by `=`. That tool
+  passes on one line of standard error of at most 4,096 bytes, so a refusal
+  whose line holds a line feed or runs longer reaches either caller as
+  `bounded-start`'s exit 125 with its own line, and so does a usage fault.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
   sanitized install at `/opt/spdk-v25.05.1-asan` leaves the gate to the other
@@ -844,13 +904,14 @@ when the step's test selection or the nightly pin changes.
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
   `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
-  the runner as `bash scripts/tool.sh quint-check`. With a nonempty run table,
-  the Rust tool owns the output directory, `results.json` and the exit. It runs
-  registered families through the native executor and legacy cases through
-  interpreter children. The deadline signals the tool, which stops the
-  running case's session. With an empty table the tool replaces itself with
-  the script. The judge credits this command alone; its deadline includes
-  the first launcher build. See [the tools guide](tools.md). Schedule and dispatch split every declared case
+  the runner as `bash scripts/tool.sh quint-check`, which runs each case of a
+  family in its run table in its own process and each other case in a
+  `python3` child that loads `quint/check.py`. The lane's deadline signals
+  the tool: where a case is running, the tool stops that case's processes
+  and writes `results.json`, and a deadline that ends the launcher's build
+  or the tool's start leaves no record. The judge credits a run
+  recorded under that command alone; the first start of the launcher builds
+  the tool inside that deadline. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. Each job has a 360-minute deadline. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
@@ -1710,7 +1771,9 @@ times, and the receipt's `judge_sha256` and the judge digests of its
 `owning_judges_sha256` are the build's: `judge` holds the checkout's commit and
 tracked files to the inputs' revision and compares no source of the tool with
 those digests. A fresh build compiles the sources that stand in the checkout, so
-the code that judges is the revision's. The plain form below serves a look at
+the code that judges is the revision's. The receipt verifier's GenMC judgment and
+the Kani judge's configuration check start `judge-genmc` from the shared binary
+under `target/tools`, which no fresh build binds. The plain form below serves a look at
 the record.
 
 `bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
@@ -2550,6 +2613,20 @@ command judges job results and its `aggregate` command judges receipts. Run
 the event matrix, fail-closed cases, and catalog admission before publishing a
 change. A skipped proof lane is not proof credit.
 
+### The census tool behind admit and credit
+
+Each start of `scripts/verify-receipts.py` that judges the atomic-site census, `admit` and every `credit`,
+starts `bash scripts/tool.sh classify-atomics check` of its own checkout through the tool `bounded-start`, under
+60 seconds and 1 MiB of standard output, with the catalog cut to its
+shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
+path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` job installs it ahead of
+its oracle step and the `quint` job ahead of its credit step, each under `always()`; without it the launcher exits 127 and the verifier reports a crash with the
+launcher's last line. The first start in a checkout builds the tools binary into `target/tools`: from an
+empty `target/tools` on an aarch64 worker of 32 processors that build took 53.1 s, 54.7 s and 55.1 s at two
+Cargo jobs and 37.0 s, 36.7 s and 36.7 s at four; a hosted runner's own time is read once the workflow is
+enabled. A built tool's `check` over the committed census takes about 5 s. A pre-push run that selects the
+admission pays that one cold build in the pushed tip's worktree.
+
 ## Pre-push checks
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
@@ -3016,7 +3093,12 @@ require:
   or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
-  `verification/intake/`, the atomic census and its classifier, the TLC and
+  `verification/intake/`, the atomic census, the census tool's sources (at or
+  under `crates/kestrike-tools/src/classify_atomics/` and
+  `crates/kestrike-tools/src/control_text/`, and the files
+  `crates/kestrike-tools/src/tools/classify_atomics.rs`,
+  `crates/kestrike-tools/src/production_text.rs` and
+  `crates/kestrike-tools/src/rust_text.rs`), the TLC and
   Quint runners, a file at or under the Quint runner's library
   `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
@@ -3041,10 +3123,15 @@ require:
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or
   under `crates/kestrike-tools/src/`, the tools crate's library sources, which
-  hold the check's own code and the crate modules it calls. The row is the pushing
+  hold the check's own code and the crate modules it calls. The check reads
+  none of the three Python files; they select the row until the change that
+  deletes the last of them. The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
-  tip's worktree as the checkout, so the tool checks that worktree with the
-  tip's registry, models, cited code, `tla/check.py` and judges. At a tip cut
+  tip's worktree as the checkout. The registry, the models and the cited code
+  come from the tip; the TLC case catalog and parser and the readers of a cited
+  Rust file, `code_text` and `masked_literals` of
+  `crates/kestrike-tools/src/rust_text.rs`, come from the pushing
+  checkout's binary, which starts no other program for the check. At a tip cut
   before the tool, the row's command names a tool that tree lacks, and a person
   runs it again as that checkout's
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
@@ -3063,8 +3150,8 @@ require:
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
   cases read, at or under `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again, to
+  `crates/kestrike-tools/tests/restart/`, which the library's test executable
+  compiles, to
   `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
@@ -3588,9 +3675,9 @@ require:
   `cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::`,
   built into `target/tools` as the host stop controller's row above is, last
   in the run order. Each recorded document of the runner's module
-  (`archive_recorded.json`, `case_recorded.json`,
+  (`archive_recorded.json`, `case_recorded.json`, `command_recorded.json`,
   `configuration_recorded.json`, `definitions_recorded.json`,
-  `kill_recorded.json` and `log_recorded.json` under
+  `kill_recorded.json`, `log_recorded.json` and `run_recorded.json` under
   `crates/kestrike-tools/src/tla_check/`) names the
   blob of `tla/check.py` it was recorded from, and of each other file its
   rows read, and the cases refuse a tree that holds another blob, so an edit
@@ -3626,8 +3713,8 @@ require:
   bind it: the judge's recorder records rows whose reads a mode of 0 denies
   on a file, a listing and a search, so a process with `CAP_DAC_OVERRIDE` or
   `CAP_DAC_READ_SEARCH`, root among them, records other results. Every
-  recorder, the runner's six and the judge's one, refuses another interpreter
-  release; the recorder of the archive also refuses another `zipfile.py` than
+  recorder refuses another interpreter release; the archive recorder also
+  refuses another `zipfile.py` than
   the one its text names by digest and another zlib than 1.2.11. Once every
   recorder has run, the outputs take the documents' places; a recorder
   refuses a checkout that holds a change,
@@ -3637,14 +3724,14 @@ require:
   changes the assertion in the saved file ahead of the run, and the new
   document holds the changed recorder as its `command`. A change of a base
   configuration alone owes the same recording of
-  `configuration_recorded.json` and `kill_recorded.json`, the runner
-  documents whose `inputs` name the bases. The runner's documents hold no part
+  `configuration_recorded.json`, `kill_recorded.json` and `run_recorded.json`,
+  the runner documents whose `inputs` name the bases. The runner's documents hold no part
   of `verification/tlc/expected.json`, and their cases compare it with the
   declared cases; the judge's document holds the registry's and the bases'
   texts and blobs as the record of its recording commit, and its cases read
   neither file of the tree. A change confined to one of the eight models
-  requires a new recording of `definitions_recorded.json` and
-  `kill_recorded.json`; for a
+  requires a new recording of `definitions_recorded.json`,
+  `kill_recorded.json` and `run_recorded.json`; for a
   registered model, its `Safety` conjuncts must match the ordered list under
   `models` in `verification/tlc/expected.json`. The row
   prints the same sentence for a failure with another cause, as a case that
@@ -3689,8 +3776,9 @@ tool's binary and the stand-ins they write, so the lists end there, and they
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The row of the TLC runner's and the TLC judge's library modules runs with
 `--lib` and names both modules' directories and the files their cases read
-from the tree; their cases start no test executable again, so it names neither
-directory of that helper. A case of
+from the tree. The runner command's signal cases start the library test
+executable again and use `crates/kestrike-tools/tests/process_support/`.
+The workspace test job covers changes to that helper. A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the
 runner's script and the inputs each recorded document of the runner's module
 names, adds the judge's script, the registry and the base of each declared
@@ -3709,8 +3797,8 @@ the receipt replay, the links check and the Verus reconciliation start as the
 hook's own image, as `/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
-`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges and the
-check's child start as `python3 -I -B`. Each check starts with the
+`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges
+start as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 
@@ -4336,9 +4424,9 @@ pull request that cites a mutation report, follow
   checkout. It hands on every later component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The judges and the tag comparison write
-  through `scripts/hit-gate.py`'s `write_receipt` and the tool
-  `scan-barriers` through the `write_receipt` of
+  of an absolute value. The Python judges and the tag comparison write
+  through `scripts/hit-gate.py`'s `write_receipt`, and the tools `judge-genmc`,
+  `hit-gate` and `scan-barriers` through its twin `write_receipt` of
   `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell

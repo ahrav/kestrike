@@ -3,9 +3,9 @@
 //! that `run_case` runs.
 
 /// Each family of the run table, in name order.
-#[rustfmt::skip]
 pub const RUN_TABLE: &[&str] = &[
-    "suffix",
+    "burst", "episode", "gate", "grace", "identity", "lookup", "parked", "reclaim", "register",
+    "settle", "suffix", "watchdog",
 ];
 
 #[cfg(target_os = "linux")]

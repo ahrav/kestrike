@@ -1484,7 +1484,7 @@ class LaneCancellation(unittest.TestCase):
         (toolchain / "bin/cargo").chmod(0o755)
         (bundle / "toolchain").symlink_to(toolchain)
         (root / "home/complete").write_text("")
-        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr")
+        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr", RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"), CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
 
     def test_the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run(self):
         """The ASan step's `timeout` holds every deadline the lane may spend in sequence, the three build steps, the
@@ -1882,7 +1882,7 @@ class LaneCancellation(unittest.TestCase):
         python = ('  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;\n'
                   '  "scripts/judge-quint.py shard") echo one-case; exit 0 ;;\n'
                   '  "scripts/judge-quint.py identity") exit 0 ;;\n'
-                  '  *"/quint/check.py --quint") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
+                  '  "-I -B") printf "# resolved\\n" >> "$LOCK_FILE"; exit 0 ;;\n')
         step, root = self.checker_lane(["quint", "1"], python, HOME=str(home), RUSTUP_HOME=os.path.abspath(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"), CARGO_HOME=os.path.abspath(os.environ.get("CARGO_HOME") or Path.home() / ".cargo"))
         self.assertIn("# resolved\n", (root / "Cargo.lock").read_text(), "the stand-in runner wrote the lock")
         self.assertEqual(step.returncode, 1, step.stdout + step.stderr)
