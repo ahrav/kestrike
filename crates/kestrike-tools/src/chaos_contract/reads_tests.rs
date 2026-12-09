@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 
 use super::{
     BLOB_DEPTH, FROZEN_DEPTH, Files, Refusal, blob_document, git, load, load_under, read_text,
+    resolved,
 };
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
+use crate::heap::limited;
 use crate::json::{Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -541,4 +543,114 @@ fn git_refuses_where_no_git_starts() {
         "validate_contract: the check itself failed and decided nothing: FileNotFoundError: \
          [Errno 2] No such file or directory: 'git'"
     );
+}
+
+/// Python 3.9.25 produces the expected code points for the valid blobs and raises
+/// `JSONDecodeError` for the truncated `\u` escape when it evaluates
+/// `json.loads(blob.decode("utf-8", "surrogateescape"))`.
+#[test]
+fn a_blob_keeps_each_private_use_code_point_beside_a_byte_outside_utf_8() {
+    let read = |blob: &[u8]| {
+        let read = blob_document(blob, BLOB_DEPTH).expect("the reader has room");
+        let Ok(Value::Object(object)) = read else {
+            panic!("an object");
+        };
+        let members = object.into_members();
+        members
+            .map(|(name, member)| {
+                let Value::String(member) = member else {
+                    panic!("a text");
+                };
+                let name: Vec<u32> = name.code_points().collect();
+                (name, member.code_points().collect::<Vec<u32>>())
+            })
+            .collect::<Vec<_>>()
+    };
+    let every: String = ('\u{E000}'..='\u{F8FF}').collect();
+    let mut blob = format!("{{\"a\": \"{every}").into_bytes();
+    blob.extend_from_slice(b"\xff\"}");
+    let mut codes: Vec<u32> = (0xE000..=0xF8FF).collect();
+    codes.push(0xDCFF);
+    assert_eq!(read(&blob), [(vec![0x61], codes)]);
+
+    let mut blob = b"{\"a\": \"\\ue000\\uE000\\\\ue000".to_vec();
+    blob.extend_from_slice("\u{e000}zz".as_bytes());
+    blob.extend_from_slice(b"\xff\"}");
+    let spelled = [
+        0xE000, 0xE000, 0x5C, 0x75, 0x65, 0x30, 0x30, 0x30, 0xE000, 0x7A, 0x7A, 0xDCFF,
+    ];
+    assert_eq!(read(&blob), [(vec![0x61], spelled.to_vec())]);
+
+    let mut blob = b"{\"".to_vec();
+    blob.extend_from_slice("\u{e000}41\": \"1\", \"\\ue000".as_bytes());
+    blob.extend_from_slice(b"\xff\": \"2\", \"");
+    blob.extend_from_slice("\u{e000}41\": \"3\"}".as_bytes());
+    assert_eq!(
+        read(&blob),
+        [
+            (vec![0xE000, 0x34, 0x31], vec![0x33]),
+            (vec![0xE000, 0xDCFF], vec![0x32]),
+        ]
+    );
+
+    let mut cut = b"{\"a\": \"\\ue00".to_vec();
+    cut.extend_from_slice(b"\xfe\"}");
+    let refused = blob_document(&cut, BLOB_DEPTH).expect("the reader has room");
+    assert_eq!(refused.expect_err("no JSON").class, "JSONDecodeError");
+}
+
+/// Under a limit of 150,000 KiB of address space, the frozen script ends a ledger of 120 MiB with
+/// `validate_contract: the check itself failed and decided nothing: MemoryError: ` and exit
+/// status 2 (Python 3.9.25).
+#[test]
+fn a_read_that_cannot_reserve_its_bytes_ends_as_python_s_memory_error() {
+    let scratch = Scratch::new("chaos-contract-memory");
+    let path = written(&scratch, "wide.json", &vec![b' '; 1 << 20], 0o644);
+    let name = Text::from_os(path.as_os_str());
+    let limit = 1 << 16;
+    let loaded = limited(limit, || load(&name).map(|_| ()));
+    let text = limited(limit, || read_text(&name).map(|_| ()));
+    let object = limited(limit, || Files::new().read_object(&path).map(|_| ()));
+    let words = "validate_contract: the check itself failed and decided nothing: MemoryError: ";
+    for refused in [loaded, text, object] {
+        assert_eq!(line(&refused.expect_err("refused")), words);
+    }
+}
+
+/// The frozen script reports `RuntimeError: Symlink loop from '<path>'` when resolving `--root`,
+/// the ledger, or `--project` (Python 3.9.25), for a link to itself and for a name below it.
+#[test]
+fn resolved_words_a_link_loop_as_python_s_resolve_does() {
+    let scratch = Scratch::new("chaos-contract-loop");
+    symlink("loop", scratch.0.join("loop")).expect("a link to itself");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    for name in ["loop", "loop/x"] {
+        let refused = resolved(&scratch.0.join(name)).expect_err("a loop");
+        assert_eq!(
+            line(&refused),
+            format!(
+                "validate_contract: the check itself failed and decided nothing: RuntimeError: \
+                 Symlink loop from '{}/{name}'",
+                top.display()
+            )
+        );
+    }
+}
+
+/// The frozen script reports `PermissionError: [Errno 13] Permission denied: '/proc/1/cwd'` for
+/// `--root /proc/1/cwd` and for `--root /proc/1/cwd/x` (Python 3.9.25, a user who may not inspect
+/// process 1). When `read_link` succeeds, the test returns early.
+#[test]
+fn resolved_names_the_link_it_cannot_read_as_python_s_readlink_does() {
+    if fs::read_link("/proc/1/cwd").is_ok() {
+        return;
+    }
+    for path in ["/proc/1/cwd", "/proc/1/cwd/x"] {
+        let refused = resolved(Path::new(path)).expect_err("the link is unread");
+        assert_eq!(
+            line(&refused),
+            "validate_contract: the check itself failed and decided nothing: PermissionError: \
+             [Errno 13] Permission denied: '/proc/1/cwd'"
+        );
+    }
 }

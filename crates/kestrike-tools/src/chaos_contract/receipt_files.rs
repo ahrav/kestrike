@@ -11,7 +11,7 @@ use crate::chaos_contract::Checker;
 use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system_at, unencodable};
 use crate::chaos_contract::reads::{
     EVIDENCE_ROW_DEPTH, RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory, resolved,
-    row_digest_under, text_of,
+    row_digest_under, text_of, unread,
 };
 use crate::chaos_contract::run::Run;
 use crate::chaos_contract::values::{Rows, as_dict, get, is_string, text};
@@ -342,10 +342,12 @@ impl Checker {
 ///
 /// # Errors
 ///
-/// `history` returns a `Refusal` if the JSON reader fails to allocate memory.
+/// `history` returns a `Refusal` if the file's read or the JSON reader fails to allocate memory.
 fn history(path: &Path) -> Result<Option<Text>, Refusal> {
-    let Ok(decoded) = text_of(&Text::from_os(path.as_os_str())) else {
-        return Ok(None);
+    let decoded = match text_of(&Text::from_os(path.as_os_str())).map_err(unread) {
+        Ok(decoded) => decoded,
+        Err(Ok(refusal)) => return Err(refusal),
+        Err(Err(_)) => return Ok(None),
     };
     let decoded = Text::from(decoded);
     let whole = decoded.to_str().unwrap_or_default();

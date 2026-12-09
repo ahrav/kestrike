@@ -5,6 +5,8 @@
 //! descriptor that was closed at startup denotes an unavailable validator stream, as the
 //! script's interpreter holds `None` for it.
 
+use std::alloc::{GlobalAlloc, Layout};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const NAME: &str = "chaos-validate-contract";
@@ -42,6 +44,95 @@ pub fn closed_at_start(fd: usize) -> bool {
         .is_some_and(|closed| closed.load(Ordering::Relaxed))
 }
 
+/// The script prints `EXHAUSTED` for an uncaught `MemoryError`.
+pub const EXHAUSTED: &str =
+    "validate_contract: the check itself failed and decided nothing: MemoryError: \n";
+
+/// `ARMED` holds the line from the first call to [`arm`].
+static ARMED: OnceLock<&'static str> = OnceLock::new();
+
+/// `arm` makes each [`Refusing`] allocator of the process end the process at a failed allocation,
+/// after attempting to write `line` to the selected descriptor, if one exists. The first call
+/// sets the line for the process.
+pub fn arm(line: &'static str) {
+    let _ = ARMED.set(line);
+}
+
+/// `refused` returns while no tool has armed the allocator. Armed, it writes the line of [`arm`]
+/// where the script's `print(file=sys.stderr)` writes: on descriptor 2, on descriptor 1 where the
+/// process started without descriptor 2, and nowhere where it started without both. It then ends
+/// the process with status 2 after completing or skipping output. It retries `EINTR` and exits
+/// with status 120 if `write` returns zero or reports another error.
+fn refused() {
+    let Some(line) = ARMED.get() else {
+        return;
+    };
+    let stream = [libc::STDERR_FILENO, libc::STDOUT_FILENO]
+        .into_iter()
+        .find(|fd| !closed_at_start(usize::try_from(*fd).unwrap_or(usize::MAX)));
+    let mut code = 2;
+    let mut rest = line.as_bytes();
+    while let Some(fd) = stream
+        && !rest.is_empty()
+    {
+        // SAFETY: `rest` is an initialized slice that outlives the call, and the count is its
+        // length.
+        let wrote = unsafe { libc::write(fd, rest.as_ptr().cast(), rest.len()) };
+        match usize::try_from(wrote) {
+            Ok(wrote) if wrote > 0 => rest = &rest[wrote.min(rest.len())..],
+            Err(_) if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) => {}
+            _ => {
+                code = 120;
+                break;
+            }
+        }
+    }
+    // SAFETY: `_exit` takes an integer and does not return.
+    unsafe { libc::_exit(code) }
+}
+
+/// `Refusing` passes each call to the allocator it holds and returns that allocator's result. A
+/// null result of `alloc`, `alloc_zeroed` or `realloc` goes to [`refused`] first, which ends the
+/// process once a tool has called [`arm`], as the script ends at a `MemoryError`. The binary
+/// registers a `Refusing` over the system allocator.
+pub struct Refusing<A>(pub A);
+
+// SAFETY: every method passes its arguments to the inner allocator unchanged and returns the inner
+// allocator's result, so the contract a caller must keep and the blocks a caller gets are the
+// inner allocator's. `refused` allocates nothing and does not unwind. `refused` returns
+// immediately if `ARMED` is unset. Otherwise, it checks descriptor 2 and checks descriptor 1 only
+// if descriptor 2 was closed at startup. `refused` calls `write` before `_exit` only if the line
+// is nonempty and a descriptor is available.
+unsafe impl<A: GlobalAlloc> GlobalAlloc for Refusing<A> {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let block = unsafe { self.0.alloc(layout) };
+        if block.is_null() {
+            refused();
+        }
+        block
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let block = unsafe { self.0.alloc_zeroed(layout) };
+        if block.is_null() {
+            refused();
+        }
+        block
+    }
+
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let grown = unsafe { self.0.realloc(block, layout, size) };
+        if grown.is_null() {
+            refused();
+        }
+        grown
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        unsafe { self.0.dealloc(block, layout) }
+    }
+}
+
 /// `terminal` asks the terminal on descriptor 1 for its window size and gives its columns, or
 /// `None` where the descriptor is no terminal.
 fn terminal() -> Option<u16> {
@@ -67,6 +158,7 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use crate::chaos_contract::streams::{CHUNK, Streams};
     use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 
+    arm(EXHAUSTED);
     if let Err(error) = catch_file_size_signal() {
         let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
@@ -88,3 +180,7 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     };
     crate::chaos_contract::entry::run_with(NAME, args, &environ, terminal(), streams)
 }
+
+#[cfg(test)]
+#[path = "../chaos_contract/tool_root_tests.rs"]
+mod tests;

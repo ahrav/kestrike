@@ -31,6 +31,8 @@ use crate::model_links::runs::{UNREAD_WITHIN, unread};
 use crate::pre_push_checks::push::{executable, fresh};
 use crate::scratch_support::scratch_root;
 
+mod documents;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("recorded.json");
 const LEDGER: &str = include_str!("ledger.json");
