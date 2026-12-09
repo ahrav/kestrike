@@ -974,6 +974,7 @@ fn the_table_names_each_judge_with_ordered_paths() {
             "hardware_lane",
             "hit_gate",
             "judge_quint",
+            "kani",
             "measurement_frame",
             "readiness",
             "recovery_packages",

@@ -463,6 +463,7 @@ pub(super) fn tla_check_input(path: &str) -> bool {
 /// `selection_input` holds for a path whose change selects the test selection and the receipt admission.
 pub(super) fn selection_input(path: &str) -> bool {
     SELECTION_INPUTS.contains(&path)
+        || path.starts_with("crates/kestrike-tools/src/kani/")
         || path.starts_with(TLA_RUNNER)
         || at_or_under(&CENSUS_DIRS, path)
         || CENSUS_READS.contains(&path)

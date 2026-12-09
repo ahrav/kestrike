@@ -165,8 +165,8 @@ as `selection-refused`); the fuzz lanes add `violation` for a crash input.
 checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
-lanes are checker lanes: `scripts/judge-rc11.py`, `scripts/judge-genmc.py`,
-`scripts/judge-verus.py`, `scripts/judge-kani.py` and the tools `judge-tlc` and
+lanes are checker lanes: `scripts/judge-rc11.py`, the tool `judge-genmc`,
+`scripts/judge-verus.py`, the tool `judge-kani`, the tool `judge-tlc` and the tool
 `judge-quint` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
@@ -206,8 +206,8 @@ judged, and a receipt whose provenance is empty or differs from `pins.txt` is
 `missing-provenance`. Under Actions, `credit` appends its verdict to
 `GITHUB_STEP_SUMMARY`. `credit --receipt R --read-only` judges the same way and
 prints the same report, but leaves the evidence directory and the step summary
-as they were: it creates no directory and writes neither `credit.json` nor a
-summary line. A bound receipt names a digest for the inventory, the
+as they were: it creates no directory there and writes neither `credit.json` nor a
+summary line; a start of `judge-genmc` builds under `target/tools` where that build is stale. A bound receipt names a digest for the inventory, the
 registry and the catalog, a checker lane's receipt also names one for its
 declaration and every input the declaration binds (each litmus test the RC11
 declaration lists; the recipe, patches and kernel package the GenMC
@@ -216,7 +216,7 @@ lane receipt also names one for the evidence its counts come from (`run.txt`,
 `report.json` and `pins.txt` for a cargo lane, `unheld.txt` as well for the workspace lane,
 and `controls.txt` and each control's `control-N.txt` as well
 for the Miri lane, `kani-run.json` and each declared batch's command, output and exit code for a Kani
-profile, as `scripts/judge-kani.py` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
+profile, as the tool `judge-kani` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
 `campaign-control.txt` for the fuzz lanes, a qualified test lane a cargo
 lane judged under the `qualified` cfg for its own lane, and `list.txt`, `ignored.txt` and `exit.txt` as well for every
 lane whose report `select-tests.py` writes, and `contract.txt`, the output of its protocol contract step, and
@@ -334,10 +334,11 @@ gaps of its declared callers' run from the tool scan-tag-compare's `callers-gaps
 refused, a saved positive report that differs from the judgment is `raw-scan-mismatch`, a missing or malformed
 `extents.json` is `unbound-input`, and so is a `receipt.json` other than the receipt derived from the evidence.
 `credit --job barriers` writes and judges that receipt the same way, and `credit --job barriers --receipt R` judges
-an imported one. A checker lane's credit is judged again in this process by its judge with host false, or by the tool
-`judge-tlc`'s `derive` from the fresh binary for TLC, as an imported checker receipt's is: the RC11, GenMC, Kani and TLC judges then check
-the toolchain identity from the record alone and take the lane's recorded command paths by their names. A tag
-comparison lane's judge is the tool
+an imported one. A checker lane's credit is judged again by its judge with host false, in this process or, for GenMC, by
+the started `judge-genmc derive` from the shared binary under `target/tools`, or by the tool `judge-tlc`'s `derive` from
+the fresh binary for TLC, as an imported checker receipt's is: the
+RC11, GenMC, Kani and TLC judges then check the toolchain identity from the
+record alone and take the lane's recorded command paths by their names. A tag comparison lane's judge is the tool
 scan-tag-compare, whose `derive` prints the report and receipt the evidence supports. The lane's `report.json` must
 be the report that judgment produces and its receipt the derived one, or it is `unbound-input`, and the credit is
 `credit`'s over the derived receipt. A fuzz lane's receipt and credit are derived again from its `fuzz.json` and raw
@@ -474,13 +475,13 @@ CHECKER_JOBS = {
     "tlc": ROOT / "verification/tlc/expected.json", "quint": ROOT / "verification/quint/expected.json",
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
-CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name not in ("tlc", "quint")}
+CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name not in ("genmc", "kani", "tlc", "quint")}
 QUINT_JUDGE = ("bash", str(ROOT / "scripts/tool.sh"))
 TLC_SHARED, TOOL_DEADLINE = True, None
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
-HOSTED = ("rc11", "genmc", "kani")
+HOSTED = ("rc11",)
 
 
 def lane_evidence(job, module):
@@ -488,7 +489,7 @@ def lane_evidence(job, module):
     profile also the run record and every batch's command, output and exit code, as its judge declares them, and for
     the Miri lane each inventory control's log `control-N.txt`."""
     if job == "kani" and module in checker_declaration("kani")["profiles"]:
-        return (*LANE_EVIDENCE[job], *judge_call("kani", lambda judge: judge.evidence_files(judge.declaration(), module)))
+        return (*LANE_EVIDENCE[job], *kani_tool("evidence-files", "--profile", module).splitlines())
     if job == "miri":
         controls = read_json(COMMITTED[0])["miri"]["controls"]
         return (*LANE_EVIDENCE[job], *(control_log(index) for index in range(1, len(controls) + 1)))
@@ -712,11 +713,7 @@ def tla_document(word, *args):
 
 
 def judge_call(job, call):
-    """Return `call(judge)` for the loaded judge of checker lane `job`.
-
-    Each judge's `Refusal` derives from `Exception` alone, so it is raised here as `Crash`, which `main` reports as
-    a JSON crash report; the refusal is caught against the class of the same load that raised it.
-    """
+    """Return `call(judge)` for the loaded judge of checker lane `job`; a judge's `Refusal`, caught against the class of the same load that raised it, is raised as `Crash`, which `main` reports as a JSON crash report."""
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     try:
         return call(judge)
@@ -738,6 +735,34 @@ def quint_tool(*words, run=None):
     read, write = os.pipe()
     try:
         child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environ)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
+
+
+# The words ahead of `bounded-start` in each start of the tool `judge-genmc`.
+GENMC = ["bash", str(ROOT / "scripts/tool.sh")]
+
+
+def genmc_tool(*words):
+    """Return the standard output of `judge-genmc <words>`, started through `bounded-start` under `REJUDGE_SECONDS`
+    and `RESULT_BYTES`, at its clean end: exit 0 with standard error empty. Every other end is a `Crash` that names
+    the command, its exit and its standard error. `bounded-start` ends its tool once its standard input closes, so
+    this process holds that pipe's write end until `communicate` has read both streams to their end."""
+    command = [*GENMC, "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--",
+               "judge-genmc", *words]
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         out, err = child.communicate()
     except OSError as error:
         raise Crash(f"{' '.join(command)} cannot start: {error}") from error
@@ -789,6 +814,83 @@ def quint_properties(file, text):
     return set(names)
 
 
+def genmc_json(*words):
+    """Return the one JSON value `judge-genmc <words>` prints, decoded by `strict_json`; any other output is a crash."""
+    try:
+        return strict_json(genmc_tool(*words))
+    except (ValueError, RecursionError) as error:
+        raise Crash(f"judge-genmc {' '.join(words)} printed no JSON value: {error}") from error
+
+
+def genmc_cases(profile, declared):
+    """Return the cases `judge-genmc cases` prints for `profile`: lines that each end in a line feed, each a case of
+    `declared`, the GenMC declaration its caller read before the start, none twice."""
+    out = genmc_tool("cases", f"--profile={profile}")
+    cases = out[:-1].split("\n") if out[:-1] else []
+    if not out.endswith("\n") or len(set(cases)) != len(cases) or not set(cases) <= set(declared["cases"]):
+        raise Crash(f"judge-genmc cases --profile {profile} printed {out!r}, which is no list of declared cases")
+    return cases
+
+
+def kani_prepare(seconds):
+    """Build the tools crate once into a new private directory ahead of the first contained judgment of a Kani lane,
+    so every start of `judge-kani` in a contained child execs that binary and no child builds; a caller that has set
+    `KANI_BUILD` starts no build. The build runs in a process group of its own, which receives SIGKILL once `seconds`
+    pass; a build that fails leaves `KANI_BUILD` empty and its reason in `KANI_UNBUILT`."""
+    if KANI_BUILD:
+        return
+    directory = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
+    atexit.register(shutil.rmtree, directory, True)
+    try:
+        built = subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(directory), "judge-kani", "-h"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as error:
+        KANI_UNBUILT[:] = [f"the private build of judge-kani cannot start: {error}"]
+        return
+    try:
+        err = built.communicate(timeout=max(seconds, 0))[1]
+    except subprocess.TimeoutExpired:
+        os.killpg(built.pid, signal.SIGKILL)
+        built.communicate()
+        KANI_UNBUILT[:] = [f"the private build of judge-kani ran past the aggregate's {int(seconds)} s left"]
+        return
+    binaries = sorted(directory.glob("*/debug/kestrike-tools"))
+    if built.returncode or len(binaries) != 1:
+        KANI_UNBUILT[:] = [f"the private build of judge-kani ended with exit {built.returncode}: {err.decode('utf-8', 'replace')[-2000:]}"]
+        return
+    KANI_BUILD[:] = [str(binaries[0]), str(ROOT)]
+
+
+def kani_run(*words):
+    """Return the standard output of `judge-kani WORDS`, started through `bounded-start` under `RESULT_BYTES` and
+    `REJUDGE_SECONDS`, or in a contained child under its deadline's seconds less `KANI_MARGIN`, at its clean end:
+    exit 0 with standard error empty. Every other end is a `Crash`, and a contained child with no private build or
+    under a second left starts nothing. `bounded-start` ends its tool once its standard input closes, so this
+    process holds that pipe's write end until `communicate` has read both streams to their end."""
+    seconds = REJUDGE_SECONDS if CHILD_DEADLINE is None else int(CHILD_DEADLINE - time.monotonic()) - KANI_MARGIN
+    if CHILD_DEADLINE is not None and (not KANI_BUILD or seconds < 1):
+        raise Crash(f"judge-kani {' '.join(words)} has {seconds} s and {len(KANI_BUILD) and 'a' or 'no'} private build in a contained child"
+                    + "".join(f": {reason}" for reason in KANI_UNBUILT))
+    command = [*(KANI_BUILD or ["bash", str(ROOT / "scripts/tool.sh")]), "bounded-start", "--seconds", str(seconds),
+               "--bytes", str(RESULT_BYTES), "--", "judge-kani", *words]
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')[-2000:]!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
+kani_tool = cache(kani_run)
+
+
 def judge_tlc(*words):
     """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
     return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
@@ -807,9 +909,9 @@ def load_select_tests():
 
 
 def checker_declaration(job):
-    """Return a checker lane's declaration; the Kani judge expands its band families into harnesses."""
+    """Return a checker lane's declaration; for Kani, the profiles the tool `judge-kani` expands from it."""
     if job == "kani":
-        return judge_call("kani", lambda judge: judge.declaration())
+        return {"profiles": json.loads(kani_tool("profiles"))}
     return read_json(CHECKER_JOBS[job])
 
 
@@ -818,11 +920,12 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     `report.json` is the report that judgment produces; the tool scan-tag-compare derives a tag comparison lane's.
 
     A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away from the
-    lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that the evidence's
-    identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's
-    recorded paths by their names under its checkout and evidence directory. The toolchain files are checked by the lane's
-    own judge step, on the host that ran them. The quint join judges the shard runs of `ci`, the run and attempt the caller
-    expects, and with no `ci` those of the run the environment names, a GitHub run and attempt or a host run.
+    lane's host on import and at aggregation alike: GenMC's is the started `judge-genmc derive`, Kani's the started `judge-kani derive`, and a `HOSTED` judge runs
+    no tool and reads no file that the evidence's identity names (Kani's judgment runs the judging checkout's Git to list
+    its tracked sources and starts `judge-genmc config`), and takes the lane's recorded paths by their names under its
+    checkout and evidence directory. The toolchain files are checked by the lane's own judge step, on the host that ran
+    them. The quint join judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of
+    the run the environment names, a GitHub run and attempt or a host run.
     """
     if job in TAG_COMPARE:
         return (document := scan_tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
@@ -832,6 +935,14 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
         if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
             raise Crash(f"judge-quint derive printed {pair!r}, which is no report and receipt")
         return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
+    if job == "genmc":
+        pair = genmc_json("derive", f"--profile={module}", f"--evidence={evidence}", f"--revision={revision or ''}")
+        if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
+            raise Crash(f"judge-genmc derive printed {pair!r}, which is no report and receipt")
+        return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
+    if job == "kani":
+        derived = json.loads(kani_run("derive", f"--evidence={evidence}", *(["--revision", revision] if revision else []), "--profile", module))
+        return derived["receipt"], same_json(derived["report"], read_json(Path(evidence) / "report.json"))
     if job == "tlc":
         pair = judge_tlc("derive", "--profile", module, f"--evidence={evidence}", f"--revision={revision}")
         if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
@@ -852,8 +963,7 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in tla_document("profiles")):
         return {module}
-    judged = (set(judge_tlc_names("profile-cases", "--profile", module)) if job == "tlc" else
-              set(judge_call(job, lambda judge: judge.profile_cases(expected, module))))
+    judged = set(genmc_cases(module, expected) if job == "genmc" else kani_tool("cases", "--profile", module).splitlines() if job == "kani" else judge_tlc_names("profile-cases", "--profile", module))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -897,18 +1007,16 @@ def checker_inputs(job):
 
     An RC11 declaration lists litmus tests beside it. A GenMC declaration's cases name RC11 litmus tests, so its inputs
     include `verification/rc11/expected.json`, and it names the kernel package it builds under the recipe and patches beside
-    it; the sources are the ones `judge-genmc.py` digests: the package's, the production sources its `#[path]` attributes
+    it; the sources are the ones `judge-genmc declared-sources` prints: the package's, the production sources its `#[path]` attributes
     include, and the production sources the declaration lists as transcribed. A Verus lane's judge names its inputs: the
-    declaration, the trust inventory, the package sources and the production sources the declaration lists. A Kani lane's
-    judge names its inputs: the declaration, the Verus declaration and trust inventory its gap closures are checked against,
-    the workspace and package manifests, which can configure Kani, and every tracked file of `kestrike` and its path
-    dependency `spdk-sys`, which the harness build compiles.
+    declaration, the trust inventory, the package sources and the production sources the declaration lists. A Kani lane binds the tool's committed list: the
+    declarations, the manifests, the tracked files of the compiled packages and the judge's own hashed sources.
     A TLC lane binds its declaration and every model, configuration and the runner's hashed Rust sources,
     and a Quint lane its declaration, the model and the runner under `quint/`,
     the manifests and tracked package files the Kani judge lists, which its replay cases compile, and the build inputs
     of the binder replay's writer. A tag comparison lane binds its declaration and `scripts/scan-barriers.py`."""
     if job in ("verus", "kani"):
-        return judge_call(job, lambda judge: judge.committed())
+        return [ROOT / path for path in json.loads(kani_tool("committed"))] if job == "kani" else judge_call(job, lambda judge: judge.committed())
     if job == "quint":
         out = quint_tool("model-files")
         paths = out[:-1].split("\n")
@@ -920,13 +1028,14 @@ def checker_inputs(job):
     if job in TAG_COMPARE:
         return [CHECKER_JOBS[job]]
     declaration = CHECKER_JOBS[job]
-    declared = read_json(declaration)
-    if "tests" in declared:
-        return [declaration, *(declaration.parent / "litmus" / f"{name}.litmus" for name in sorted(declared["tests"]))]
-    sources = judge_call(job, lambda judge: judge.declared_sources(declared))
+    if job == "rc11":
+        return [declaration, *(declaration.parent / "litmus" / f"{name}.litmus" for name in sorted(read_json(declaration)["tests"]))]
+    sources = genmc_json("declared-sources")
+    if not isinstance(sources, list) or not all(isinstance(source, str) for source in sources):
+        raise Crash(f"judge-genmc declared-sources printed {sources!r}, which is no list of paths")
     return [
         declaration, ROOT / "verification/rc11/expected.json", declaration.parent / "provision.sh",
-        *sorted((declaration.parent / "patches").glob("*.patch")), *sources,
+        *sorted((declaration.parent / "patches").glob("*.patch")), *map(Path, sources),
     ]
 
 
@@ -4063,7 +4172,7 @@ def lane_domains(event, inventory):
     for module, declared in inventory["loom"].items():
         domains[("loom", module)] = (set(declared["tests"]) - set(declared["ignored"]), None)
     profile = "scheduled" if event == "schedule" else "pr"
-    cases = judge_call("genmc", lambda judge: judge.profile_cases(checker_declaration("genmc"), profile))
+    cases = genmc_cases(profile, checker_declaration("genmc"))
     domains[("genmc", profile)] = (set(cases), None)
     for job in ("fuzz", "verus", "asan"):
         domains[(job, None)] = (None, None)
@@ -4209,7 +4318,7 @@ def saved_join_only(catalog):
 def recredit(select, catalog, inventory, receipt, evidence, expected):
     """Return the refusals credit gives a lane at aggregation, judged in this process from the lane's evidence at the
     expected revision against the committed catalog, inventory and registry, with no admission. A checker lane's
-    receipt is its judge's derive, run with host false and, for quint, over the shard runs of the expected run and
+    receipt is its judge's derive, run with host false (for GenMC the started `judge-genmc derive`) and, for quint, over the shard runs of the expected run and
     attempt; a fuzz lane's and a selection lane's is `build_receipt`'s. The derived receipt carries the saved receipt's
     `ci`, the run identity the lane recorded, and the lane's `report.json` must be the derived report and the saved
     receipt the derived one, or it is `unbound-input`; a refusing report.json therefore stays refused. Evidence that
@@ -4290,6 +4399,10 @@ RESULT_BYTES = 64 << 20
 # The wall time one aggregate spends reading and judging lanes: the rust-gate job's 15 minutes less five for the
 # checkout, the artifact download and the steps after it.
 AGGREGATE_SECONDS = 600
+# The seconds a contained child keeps behind its last start of `judge-kani`, so the tool's own limit ends ahead of
+# the parent's kill of the child; the private build every such start execs, the reason a private build failed, and
+# the contained child's deadline on the monotonic clock, None outside one.
+KANI_MARGIN, KANI_BUILD, KANI_UNBUILT, CHILD_DEADLINE = 15, [], [], None
 
 
 def contained(call, what, seconds=None):
@@ -4298,13 +4411,13 @@ def contained(call, what, seconds=None):
     `REJUDGE_BYTES` of address space beyond this process's, or raise `Crash` with the reason it returned none: an
     exception of any class, a child that ran past the deadline or wrote more than `RESULT_BYTES` and was killed, or
     one that ended without a result."""
-    global TOOL_DEADLINE
+    global CHILD_DEADLINE, TOOL_DEADLINE
     seconds = REJUDGE_SECONDS if seconds is None else seconds
     deadline = time.monotonic() + seconds
     reader, writer = os.pipe()
     pid = os.fork()
     if pid == 0:
-        TOOL_DEADLINE = deadline
+        CHILD_DEADLINE = TOOL_DEADLINE = deadline
         code = 1
         try:
             os.close(reader)
@@ -4472,6 +4585,8 @@ def aggregate(lanes, event, expected, inventory):
                         "reason": f"the artifact {evidence.name} is not of the run and attempt its receipt records"}]
         key = (receipt.get("job"), receipt.get("module"))
         found.setdefault(key, []).append((evidence, receipt, refusals))
+    if any(job == "kani" for job, _ in found):
+        kani_prepare(ends - time.monotonic())
     lanes_out, complete = [], True
     barred = [] if ("barriers", None) in domains else [name for name in refused if name in marked or name.startswith("evidence-barriers-")]
     for key in sorted(set(domains) | set(found) | {("barriers", None) for _ in barred[:1]}, key=lambda key: (key[0] in tools, key[0] or "", key[1] or "")):
