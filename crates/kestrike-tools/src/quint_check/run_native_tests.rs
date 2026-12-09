@@ -251,7 +251,6 @@ const STATED: &[&str] = &[
 ];
 
 const DISPATCH_REFUSALS: &[&str] = &[
-    "after-pass",
     "binder-replay",
     "binder-safety",
     "binder-typecheck",
@@ -261,25 +260,12 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "core-replay-test",
     "core-replay-traces",
     "creation-replay",
-    "detect-replay",
-    "detect-safety",
-    "detect-typecheck",
-    "detect-witness-replay",
     "drifted-trace",
     "malformed-trace",
     "missing-trace",
-    "mutant-recipe-pass",
-    "route-replay",
-    "route-safety",
-    "route-typecheck",
     "short-trace",
     "standbys-replay",
-    "suffix-safety",
-    "suffix-typecheck",
     "unreadable-trace",
-    "violation-after",
-    "violation-bound",
-    "violation-recipe",
 ];
 
 #[test]

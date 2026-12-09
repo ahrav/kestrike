@@ -288,15 +288,19 @@ fn run(
                 results.push(result);
                 continue;
             }
-            End::Stopped(code) => (
-                format!("{name}: the runner stopped on a signal (exit {code})"),
-                Ok(code),
-            ),
+            End::Stopped(code) => (signal_reason(name, code), Ok(code)),
             End::Incomplete(sentence) => (sentence, Ok(INCOMPLETE)),
             End::Failed(sentence) => (sentence.clone(), Err(sentence)),
         };
         ended = Some((name, reason, exit));
         break;
+    }
+    if ended.is_none() {
+        ended = before_publication(
+            selected.last().map(|plan| plan.key().0),
+            &mut results,
+            &process::INTERRUPT,
+        );
     }
     record.insert("results", Value::Array(results));
     record.insert("complete", Value::Bool(ended.is_none()));
@@ -335,6 +339,23 @@ fn run(
         }
         Some((_, _, exit)) => exit.map_err(|sentence| Stop::Failed(Text::from(sentence))),
     }
+}
+
+type CaseStop<'a> = (&'a str, String, Result<u8, String>);
+
+fn signal_reason(name: &str, code: u8) -> String {
+    format!("{name}: the runner stopped on a signal (exit {code})")
+}
+
+fn before_publication<'a>(
+    last: Option<&'a str>,
+    results: &mut Vec<Value>,
+    interrupt: &Interrupt,
+) -> Option<CaseStop<'a>> {
+    let name = last?;
+    let code = bridge::signal_exit(interrupt.recorded()?);
+    results.pop();
+    Some((name, signal_reason(name, code), Ok(code)))
 }
 
 enum Planned<'a> {

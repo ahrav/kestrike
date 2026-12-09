@@ -2,22 +2,21 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::super::dispatch::{ORDER, read_model};
 use super::super::run::{CASE_SECONDS, KILL_GRACE, Runner, WORKING_INPUT_LIMIT, WORKING_LOG_LIMIT};
-use super::super::{
-    Case, CaseFields, Command as CaseCommand, Depth, End, Expected, SessionModel, judge,
-};
+use super::super::{Case, CaseFields, Depth, End, Expected, SessionModel, judge};
 use super::{IMPORT, LISTING, LookupError, response, unlisted};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::judge_quint::read_bounded;
 use crate::process::{self, GroupStop, Leader, POLL, exit_code};
+use crate::quint_check as declaration;
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, newlines};
 
@@ -133,10 +132,10 @@ fn declared(row: Value) -> Result<LegacyCase, String> {
     let mut fields = CaseFields::new(name);
     fields.family = text(family)?.into();
     fields.command = match text(kind)? {
-        "typecheck" => CaseCommand::Typecheck,
-        "tlc" => CaseCommand::Tlc,
-        "replay" => CaseCommand::Replay,
-        "simulate" => CaseCommand::Simulate,
+        "typecheck" => declaration::Command::Typecheck,
+        "tlc" => declaration::Command::Tlc,
+        "replay" => declaration::Command::Replay,
+        "simulate" => declaration::Command::Simulate,
         _ => return Err(unlisted()),
     };
     fields.expected = match text(expected)? {
@@ -212,7 +211,7 @@ impl LegacyCase {
     pub(in crate::quint_check) fn planted(name: &str, family: &str) -> Self {
         let mut case = CaseFields::new(name);
         case.family = family.into();
-        case.command = CaseCommand::Typecheck;
+        case.command = declaration::Command::Typecheck;
         Self {
             case: Case::try_from(case).unwrap(),
             seconds: CASE_SECONDS,
@@ -342,12 +341,12 @@ impl LegacyCase {
         let fields = self.case.fields();
         let directory = Path::new(&fields.name);
         let port = match (fields.command, record.get("port")) {
-            (CaseCommand::Tlc, Some(Value::Integer(port))) => Some(
+            (declaration::Command::Tlc, Some(Value::Integer(port))) => Some(
                 port.to_string()
                     .parse::<std::num::NonZeroU16>()
                     .map_err(|_| "invalid TLC result port")?,
             ),
-            (kind, Some(Value::Null)) if kind != CaseCommand::Tlc => None,
+            (kind, Some(Value::Null)) if kind != declaration::Command::Tlc => None,
             _ => return Err("the result port differs from the declared command".into()),
         };
         let config = directory.join("tlc.json");
@@ -403,8 +402,10 @@ impl LegacyCase {
         let log = newlines(String::from_utf8(log.into_bytes()).map_err(|error| error.to_string())?);
         let session_family = fields.family == "session";
         let session = if session_family
-            && matches!(fields.command, CaseCommand::Replay | CaseCommand::Simulate)
-        {
+            && matches!(
+                fields.command,
+                declaration::Command::Replay | declaration::Command::Simulate
+            ) {
             let model =
                 read_model(&source.join("session.qnt")).map_err(|error| error.to_string())?;
             SessionModel::new(&model).map_err(|error| error.to_string())?
@@ -442,18 +443,15 @@ impl LegacyCase {
 
     fn read(&self, path: &Path) -> Result<End, String> {
         const MAX_REPLY: u64 = 1 << 20;
-        let failed = |e: io::Error| format!("{}: {e}", path.display());
-        let mut contents = String::new();
-        File::open(path)
-            .map_err(failed)?
-            .take(MAX_REPLY + 1)
-            .read_to_string(&mut contents)
-            .map_err(failed)?;
-        if contents.len() as u64 > MAX_REPLY {
-            return Err("response is too large".into());
-        }
         let bad = || "invalid reply from python3".to_owned();
-        let Value::Object(value) = json::parse_unique(&contents).map_err(|_| bad())? else {
+        let directory = path.parent().ok_or_else(bad)?;
+        let output = directory.parent().ok_or_else(bad)?;
+        let relative = Path::new(directory.file_name().ok_or_else(bad)?)
+            .join(path.file_name().ok_or_else(bad)?);
+        let read = read_bounded(output, &relative, MAX_REPLY, close)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let contents = std::str::from_utf8(read.bytes()).map_err(|_| bad())?;
+        let Value::Object(value) = json::parse_unique(contents).map_err(|_| bad())? else {
             return Err(bad());
         };
         let mut members = value.into_members();
@@ -514,6 +512,7 @@ pub(in crate::quint_check) fn signal_exit(signal: i32) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
@@ -558,6 +557,60 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_must_be_a_bounded_regular_file() {
+        use crate::restart::{Start, bounded, started_again};
+        const START: &str = "KESTRIKE_QUINT_REPLY_FILE";
+        if let Some(directory) = started_again(START) {
+            let case = LegacyCase::planted("probe", "session");
+            let valid = directory.join("valid");
+            let reply = directory.join("response");
+            fs::write(&valid, r#"{"stopped":143}"#).unwrap();
+            assert_eq!(case.read(&valid), Ok(End::Stopped(143)));
+            std::os::unix::fs::symlink(&valid, &reply).unwrap();
+            assert!(
+                case.read(&reply)
+                    .unwrap_err()
+                    .contains("is a symbolic link")
+            );
+            fs::remove_file(&reply).unwrap();
+            let cpath = std::ffi::CString::new(reply.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: cpath is a NUL-terminated path under this test's owned directory.
+            assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+            assert!(
+                case.read(&reply)
+                    .unwrap_err()
+                    .contains("is no regular file")
+            );
+            fs::remove_file(&reply).unwrap();
+            File::create_new(&reply)
+                .unwrap()
+                .set_len(1_048_577)
+                .unwrap();
+            assert!(
+                case.read(&reply)
+                    .unwrap_err()
+                    .contains("larger than 1048576 bytes")
+            );
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--exact",
+            "--test-threads=1",
+            "quint_check::bridge::bridge_case::tests::a_reply_must_be_a_bounded_regular_file",
+        ]);
+        let start = Start::of(&mut child, START);
+        let outcome = bounded(child, Duration::from_secs(5));
+        assert!(
+            outcome.status.success(),
+            "{}",
+            String::from_utf8_lossy(&outcome.stdout)
+        );
+        assert!(String::from_utf8_lossy(&outcome.stdout).contains("1 passed"));
+        start.expect_taken();
+    }
+
+    #[test]
     fn a_stop_reply_refuses_zero_as_its_exit_status() {
         let scratch = Scratch::new("quint-bridge-stop-reply");
         let reply = scratch.0.join("reply.json");
@@ -576,7 +629,7 @@ mod tests {
         File::create_new(&reply).unwrap();
         let ok = LegacyCase::planted("probe", "session");
         let mut fields = ok.case.fields().clone();
-        fields.command = CaseCommand::Tlc;
+        fields.command = declaration::Command::Tlc;
         fields.invariant = Some("safety".into());
         fields.expected = Expected::Violation;
         let violation = LegacyCase {
