@@ -910,6 +910,12 @@ fn stands_for(key: &str, bound: &BTreeSet<&str>, whole: &mut HashMap<String, boo
         .filter(|path| whole.contains(&ending(path)))
         .count();
     if whole.contains(&ending(key)) && covered > 1 {
+        if directory == "quint"
+            && whole == [".qnt"]
+            && beside.iter().all(|path| ending(path) != ".py")
+        {
+            return "<every tracked *.py and *.qnt file of quint>".into();
+        }
         let endings: Vec<String> = whole.iter().map(|found| format!("*{found}")).collect();
         let directory = if directory.is_empty() { "." } else { directory };
         return format!(
@@ -976,6 +982,23 @@ fn collapsed(text: &str) -> String {
     }
     out.push_str(&text[at..]);
     out
+}
+
+#[test]
+fn the_receipt_model_group_requires_every_remaining_model() {
+    let mut models: BTreeSet<&str> = under("quint")
+        .map(String::as_str)
+        .filter(|path| ending(path) == ".qnt")
+        .collect();
+    let kept = "quint/session.qnt";
+    assert_eq!(models.len(), 47);
+    assert!(models.contains(kept));
+    assert_eq!(
+        stands_for(kept, &models, &mut HashMap::new()),
+        "<every tracked *.py and *.qnt file of quint>"
+    );
+    assert!(models.remove("quint/binder.qnt"));
+    assert_eq!(stands_for(kept, &models, &mut HashMap::new()), kept);
 }
 
 /// What one start gave, with each normalization of the document's head applied.

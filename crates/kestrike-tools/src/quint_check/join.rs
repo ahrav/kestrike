@@ -208,11 +208,11 @@ fn row_of<'a>(case: &Case, rows: &'a [Row]) -> Result<&'a Row, Refusal> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
+pub(crate) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
     row_of(case, PROJECTIONS).map(|row| row.module)
 }
 
-fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
+pub(crate) fn module_text(joins: &str, module: &str) -> Result<String, Refusal> {
     let pattern = classes::compiled(&format!(
         r"(?ms)^module {} \{{\n.*?^\}}\n",
         regex::escape(module)

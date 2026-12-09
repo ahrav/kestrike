@@ -1,85 +1,157 @@
+//! `view_recorded.json` defines the expected `NativeView` behavior for six cases and nine verdicts and the expected properties for 47 models.
+
 use std::path::{Path, PathBuf};
 
+use super::properties;
 use super::result::RunnerView;
-use super::view::ServedView;
-use crate::environ::Environ;
+use super::view::NativeView;
 use crate::genmc::refusal::Error;
-use crate::json::{self, Integer, Value};
-use crate::quint_check::{Case, CaseFields, Command};
+use crate::json::{self, Integer, Object, Value};
+use crate::python::hexdigest;
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn environ() -> Environ {
-    vec![("PATH".into(), "/usr/bin:/bin".into())]
+fn object(value: &Value) -> &Object {
+    let Value::Object(object) = value else {
+        panic!("expected object")
+    };
+    object
 }
 
-fn case(name: &str, command: Command, invariant: Option<&str>) -> Case {
-    let mut fields = CaseFields::new(name);
-    fields.command = command;
-    fields.invariant = invariant.map(str::to_owned);
-    Case::try_from(fields).expect("the case validates")
+fn array(value: &Value) -> &[Value] {
+    let Value::Array(items) = value else {
+        panic!("expected array")
+    };
+    items
+}
+
+fn string(value: &Value) -> &str {
+    let Value::String(text) = value else {
+        panic!("expected text")
+    };
+    text.to_str().unwrap()
+}
+
+fn doc() -> Value {
+    json::parse_unique(include_str!("view_recorded.json")).unwrap()
 }
 
 #[test]
-fn the_view_answers_for_a_case_of_the_checkout_as_the_runner_does() {
-    let view = ServedView::start(&top(), &environ()).expect("the view starts");
-    assert_eq!(view.replay_traces(), 60);
-    assert_eq!(view.samples(), "400");
-    assert_eq!(view.replay_actions().len(), 12);
-    assert_eq!(view.witnesses().len(), 29);
-    assert!(matches!(view.runner_constants(), Value::Object(_)));
-    let safety = case("safety", Command::Tlc, Some("safety"));
-    let argv = view
-        .command(
-            &safety,
-            Path::new("/q/quint"),
-            Path::new("/out/safety"),
-            Some(7001),
-        )
-        .expect("the command of safety");
-    let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
+fn the_native_view_matches_recorded_commands_inputs_constants_and_verdicts() {
+    let doc = doc();
+    let doc = object(&doc);
+    let view = NativeView::load(&top()).unwrap();
+    let constants = object(doc.get("constants").unwrap());
     assert_eq!(
-        argv,
-        [
-            "/q/quint",
-            "verify",
-            "case.qnt",
-            "--main",
-            "q1case",
-            "--backend",
-            "tlc",
-            "--server-endpoint",
-            "127.0.0.1:7001",
-            "--tlc-config",
-            "/out/safety/tlc.json",
-            "--invariant",
-            "safety"
-        ]
+        json::line_sorted(view.runner_constants()),
+        json::line_sorted(constants.get("CONSTANTS").unwrap())
     );
-    let inputs = view.inputs(&safety).expect("the inputs of safety");
-    let names: Vec<&str> = inputs.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["session.qnt", "case.qnt"]);
-    let constants = view.constants(&safety).expect("the constants of safety");
     assert_eq!(
-        json::line(constants.get("FAULTS").expect("the constant FAULTS")),
-        "\"3\""
+        constants.get("REPLAY_TRACES"),
+        Some(&Value::Integer(Integer::from(view.replay_traces())))
     );
-    assert!(!view.replays(&safety).expect("whether safety replays"));
-    let replay = case("detect-replay", Command::Replay, None);
-    assert!(
-        view.replays(&replay)
-            .expect("whether detect-replay replays")
-    );
-    assert!(!view.replays(&safety).expect("whether safety replays"));
-    match view.judge(&safety, "no outcome\n", &Integer::from(0u64)) {
-        Err(Error::Runtime(sentence)) => assert_eq!(
-            sentence,
-            "safety: expected a completed check without violation (exit 0)"
-        ),
-        other => panic!("{other:?}"),
+    assert_eq!(string(constants.get("SAMPLES").unwrap()), view.samples());
+    for (name, returned) in [
+        ("REPLAY_ACTIONS", view.replay_actions()),
+        ("WITNESSES", view.witnesses()),
+    ] {
+        let expected: Vec<_> = array(constants.get(name).unwrap())
+            .iter()
+            .map(string)
+            .collect();
+        assert_eq!(returned, expected, "{name}");
     }
-    let absent = case("absent", Command::Typecheck, None);
-    assert!(matches!(view.constants(&absent), Err(Error::Key(_))));
+    let rows = array(doc.get("cases").unwrap());
+    assert_eq!(rows.len(), 6);
+    let mut verdicts = 0;
+    for row in rows {
+        let row = object(row);
+        let name = string(row.get("name").unwrap());
+        let case = view
+            .cases()
+            .expect("the frozen roster loads")
+            .iter()
+            .find(|case| case.fields().name == name)
+            .unwrap();
+        let port = match row.get("port").unwrap() {
+            Value::Null => None,
+            Value::Integer(port) => Some(port.to_string().parse().unwrap()),
+            other => panic!("unexpected port: {other:?}"),
+        };
+        let args = view
+            .command(
+                case,
+                Path::new("/q/quint"),
+                Path::new(&format!("/out/{name}")),
+                port,
+            )
+            .unwrap();
+        assert_eq!(
+            Value::Array(args.into_iter().map(Value::String).collect()),
+            *row.get("argv").unwrap(),
+            "{name}"
+        );
+        let inputs = view
+            .inputs(case)
+            .unwrap()
+            .into_iter()
+            .map(|(name, text)| {
+                Value::Array(vec![
+                    Value::String(name.into()),
+                    Value::String(hexdigest(text.as_bytes()).into()),
+                ])
+            })
+            .collect();
+        assert_eq!(Value::Array(inputs), *row.get("inputs").unwrap(), "{name}");
+        assert_eq!(
+            json::line_sorted(&Value::Object(view.constants(case).unwrap())),
+            json::line_sorted(row.get("constants").unwrap()),
+            "{name}"
+        );
+        assert_eq!(
+            Value::Bool(view.replays(case).unwrap()),
+            *row.get("replays").unwrap(),
+            "{name}"
+        );
+        for verdict in array(row.get("verdicts").unwrap()) {
+            verdicts += 1;
+            let verdict = object(verdict);
+            let Value::Integer(code) = verdict.get("exit").unwrap() else {
+                panic!("expected integer")
+            };
+            let got = view.judge(case, string(verdict.get("log").unwrap()), code);
+            if let Some(expected) = verdict.get("returned") {
+                assert_eq!(
+                    json::line_sorted(&Value::Object(got.unwrap())),
+                    json::line_sorted(expected),
+                    "{name}"
+                );
+            } else {
+                let raised = object(verdict.get("raised").unwrap());
+                assert_eq!(string(raised.get("kind").unwrap()), "RuntimeError");
+                assert!(
+                    matches!(got, Err(Error::Runtime(ref sentence)) if sentence == string(raised.get("sentence").unwrap())),
+                    "{name}: {got:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(verdicts, 9);
+}
+
+#[test]
+fn the_native_properties_match_all_recorded_models() {
+    let doc = doc();
+    let rows = object(object(&doc).get("properties").unwrap());
+    assert_eq!(rows.len(), 47);
+    for (model, expected) in rows.iter() {
+        let model = model.to_str().unwrap();
+        assert_eq!(
+            json::line_sorted(&properties::read(&top(), model).unwrap()),
+            json::line_sorted(expected),
+            "{model}"
+        );
+    }
 }

@@ -43,6 +43,14 @@ pub struct SessionModel {
 }
 
 impl SessionModel {
+    pub(crate) fn actions(&self) -> &[String] {
+        &self.actions
+    }
+
+    pub(crate) fn witnesses(&self) -> &[String] {
+        &self.witnesses
+    }
+
     pub(super) fn no_session() -> Self {
         Self {
             actions: Vec::new(),
