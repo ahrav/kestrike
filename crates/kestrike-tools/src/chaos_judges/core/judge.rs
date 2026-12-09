@@ -203,7 +203,9 @@ fn unreadable(class: &str, words: &Text) -> Verdict {
 /// `rows_of` returns `INVALID` for a ledger that is unreadable or of another form, an id that two rows
 /// share, and a `row_id` that `section` lacks. `rows_of` reads the sections in order: `fences`,
 /// `invariants`, `scenarios`. In a section the first row at fault decides the error class: `TypeError`
-/// for a non-object row, `KeyError` for a missing `id`.
+/// for a non-object row, `KeyError` for a missing `id`. Where [`interpreter::refused`] holds for
+/// [`Point::Ledger`], `rows_of` returns the `INVALID` verdict of a judge fault,
+/// `judge fault: MemoryError: `, ahead of the ledger's read.
 pub fn rows_of(
     top: &Path,
     section: Section,
@@ -541,6 +543,11 @@ const UNCAUGHT: &str = "MemoryError\n";
 /// and closes it before writing the verdict. `judge` writes the whole verdict line to `out` and flushes
 /// `out`. If any step fails after receipt creation, `judge` tries once to remove the receipt's name
 /// from the opened receipt directory and returns 2 whether or not the removal succeeds.
+///
+/// In a process where a footprint is installed ([`interpreter::install`]), `judge` returns 1
+/// with `MemoryError` on `err` ahead of the sources' hash where [`interpreter::refused`] holds
+/// for [`Point::Sources`], and the ledger's read and each evidence read end as a refused
+/// reservation where it holds for their stage.
 ///
 /// The caller sets the disposition of `SIGXFSZ` as the module states, so that a write past the soft
 /// file size limit fails with `EFBIG` and reaches this removal.

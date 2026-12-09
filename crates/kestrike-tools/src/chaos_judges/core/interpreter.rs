@@ -11,6 +11,13 @@
 //! script under `ulimit -v` in steps of 50 or 100 KiB. A limit within one step of a footprint's
 //! value can give the neighbouring stage's result.
 //!
+//! The figures are those of the recorder's interpreter and C library, with the stored runs'
+//! evidence. Those measurements set each stage's threshold on every host; the tool computes
+//! the available room using the size of the host's own locale archive ([`room`]). Below a
+//! script's load stage the interpreter's result changes with the limit, between a traceback,
+//! an `ImportError` and a fatal error of its own; the tool gives `MemoryError` and exit 1 for
+//! that whole stage.
+//!
 //! [`refused`] gives `false` in a process where [`install`] did not run.
 
 use std::sync::OnceLock;
