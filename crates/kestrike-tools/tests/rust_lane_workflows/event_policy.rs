@@ -287,6 +287,33 @@ fn a_line_that_starts_with_a_hash_inside_a_folded_command_is_read_as_the_command
 }
 
 #[test]
+fn a_folded_command_broken_by_an_empty_or_a_deeper_line_is_read_with_its_line_feed() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let gate = jobs.get("rust-gate");
+    for broken in [
+        "          exit\n\n          1\n",
+        "          exit\n            1\n",
+    ] {
+        let folded = planted(
+            gate,
+            "        run: exit 1\n",
+            &format!("        run: >-\n{broken}"),
+        );
+        assert_eq!(
+            fork_refusal(&folded),
+            Err("the refusal does not run exit 1".into()),
+            "{broken:?}"
+        );
+    }
+    let whole = planted(
+        gate,
+        "        run: exit 1\n",
+        "        run: >-\n          exit\n          1\n\n",
+    );
+    assert_eq!(fork_refusal(&whole), Ok(()));
+}
+
+#[test]
 fn a_step_behind_the_refusal_that_runs_on_a_fork_is_refused() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");

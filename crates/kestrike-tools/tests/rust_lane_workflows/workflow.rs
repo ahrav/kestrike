@@ -300,14 +300,6 @@ fn indentation(line: &str) -> usize {
     line.chars().take_while(|&c| is_space(u32::from(c))).count()
 }
 
-/// `mapping` reads the keys at `indent` spaces in `lines`, in line order, each with its value. A key is a
-/// word of ASCII letters, digits, `_` and `-`, bare or inside one pair of single or double quotes, and
-/// `mapping` uses the word itself as the key's name in all three forms. For `>-`, `mapping` trims each
-/// nested line and joins the nonempty results with a single space.
-///
-/// # Errors
-///
-/// `mapping` returns an error message identifying the offending line and the reason for rejection.
 fn mapping(lines: &[String], indent: usize) -> Result<Keyed, String> {
     static KEY: LazyLock<Regex> = LazyLock::new(|| {
         compiled(r#"^(?:([A-Za-z0-9_-]+)|'([A-Za-z0-9_-]+)'|"([A-Za-z0-9_-]+)")(?::$|: +(.*)$)"#)
@@ -317,6 +309,9 @@ fn mapping(lines: &[String], indent: usize) -> Result<Keyed, String> {
         let depth = line.len() - line.trim_start_matches(' ').len();
         let rest = &line[depth..];
         if rest.is_empty() {
+            if let Some(open) = entries.last_mut() {
+                open.2.push("");
+            }
             continue;
         }
         if rest.starts_with(is_python_space) {
@@ -351,11 +346,12 @@ fn mapping(lines: &[String], indent: usize) -> Result<Keyed, String> {
         }
     }
     let mut keyed = Keyed::default();
-    for (name, value, nested) in entries {
+    for (name, value, mut nested) in entries {
+        while nested.last().is_some_and(|line| line.is_empty()) {
+            nested.pop();
+        }
         let value = if value == ">-" {
-            let mut folded: Vec<&str> = nested.iter().map(|line| strip_str(line)).collect();
-            folded.retain(|part| !part.is_empty());
-            folded.join(" ")
+            folded(&nested)?
         } else if nested.is_empty() {
             value
         } else {
@@ -364,6 +360,43 @@ fn mapping(lines: &[String], indent: usize) -> Result<Keyed, String> {
         keyed.insert(name, value);
     }
     Ok(keyed)
+}
+
+fn folded(nested: &[&str]) -> Result<String, String> {
+    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let Some(depth) = nested
+        .iter()
+        .find(|line| !line.is_empty())
+        .map(|line| indent(line))
+    else {
+        return Ok(String::new());
+    };
+    let mut value = String::new();
+    let mut empty = 0;
+    let mut before: Option<bool> = None;
+    for line in nested {
+        if line.is_empty() {
+            empty += 1;
+            continue;
+        }
+        if indent(line) < depth {
+            return Err(format!(
+                "{line:?} is indented by fewer spaces than its folded value"
+            ));
+        }
+        let text = &line[depth..];
+        let deeper = text.starts_with(' ');
+        match before {
+            Some(false) if !deeper && empty == 0 => value.push(' '),
+            Some(false) if !deeper => value.push_str(&"\n".repeat(empty)),
+            Some(_) => value.push_str(&"\n".repeat(empty + 1)),
+            None => value.push_str(&"\n".repeat(empty)),
+        }
+        value.push_str(text);
+        empty = 0;
+        before = Some(deeper);
+    }
+    Ok(value)
 }
 
 fn is_python_space(c: char) -> bool {
