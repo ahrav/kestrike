@@ -54,6 +54,15 @@ const CONTROL_LABELS: &[&str] = &[
     "violation-short-recipe",
     "child-incomplete-exit",
 ];
+/// The runner refuses these rows before it starts a child and reports a null child status; the
+/// recording holds status 0 for each.
+const UNSTARTED: &[&str] = &[
+    "typecheck-setting",
+    "replay-setting",
+    "unknown-setting",
+    "mutation-target-missing",
+    "mutation-target-repeated",
+];
 const MODEL: (&str, &str) = ("quint/loss.qnt", "e053180de18c8f7d23685331719eb6c6ba670652");
 const BASE: &str = "adfcc54988a85e8ee29c842a6f4edcae1a692f75";
 const PINS: &[(&str, &str)] = &[
@@ -200,7 +209,17 @@ fn replay_at(
             End::Passed(_) => accepted += 1,
             _ => refused += 1,
         }
-        compare_end(row, end)
+        let status = if UNSTARTED.contains(&label) {
+            if evidence.status != Value::Null {
+                return Err(format!(
+                    "{label}: a child started ahead of the recorded refusal"
+                ));
+            }
+            Value::Integer(0u64.into())
+        } else {
+            evidence.status.clone()
+        };
+        compare_end(row, end, &status)
             .and_then(|()| compare_evidence(row, evidence))
             .map_err(|error| format!("{label}: {error}"))?;
     }
@@ -362,6 +381,7 @@ fn loss_replay_counts_a_row_by_its_one_start() {
     assert_eq!(twice, Err("loss-typecheck: started 2 times".into()));
     let unstarted = replay(DOCUMENT, |_, _| {
         let evidence = Evidence {
+            status: Value::Null,
             stdout: String::new(),
             stderr: String::new(),
             made: false,
@@ -380,6 +400,41 @@ fn loss_replay_counts_a_row_by_its_one_start() {
     assert_eq!(
         dropped,
         Err("loss-typecheck: started and returned no evidence".into())
+    );
+}
+
+#[test]
+fn loss_replay_compares_the_child_status_of_a_started_row_and_of_an_unstarted_row() {
+    if !isolated("loss_replay_compares_the_child_status_of_a_started_row_and_of_an_unstarted_row") {
+        return;
+    }
+    let dropped = replay(DOCUMENT, |_, start| {
+        let (end, mut found) = start();
+        found.status = Value::Null;
+        Some((end, found))
+    });
+    assert_eq!(
+        dropped,
+        Err("loss-typecheck: child status differs: recorded 0, observed null".into())
+    );
+    let rows = read_rows_with_count(DOCUMENT, ROWS).unwrap();
+    let unstarted = rows
+        .iter()
+        .position(|row| UNSTARTED.contains(&text(object(row).get("label").unwrap())))
+        .unwrap();
+    let mut index = 0;
+    let started = replay(DOCUMENT, |_, start| {
+        let (end, mut found) = start();
+        if index == unstarted {
+            assert_eq!(found.status, Value::Null);
+            found.status = Value::Integer(0u64.into());
+        }
+        index += 1;
+        Some((end, found))
+    });
+    assert_eq!(
+        started,
+        Err("typecheck-setting: a child started ahead of the recorded refusal".into())
     );
 }
 

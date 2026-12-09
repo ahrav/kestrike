@@ -6,7 +6,7 @@
 pub const RUN_TABLE: &[&str] = &[
     "burst", "coverage", "episode", "extent", "fill", "gate", "grace", "identity", "join",
     "keyops", "lookup", "loss", "mint", "overlap", "parked", "pool", "prefix", "preserve", "put",
-    "read", "reclaim", "register", "settle", "tenure", "visit", "watchdog",
+    "read", "reclaim", "register", "settle", "standbys", "suffix", "tenure", "visit", "watchdog",
 ];
 
 #[cfg(target_os = "linux")]

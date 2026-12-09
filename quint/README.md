@@ -202,9 +202,10 @@ python3 scripts/judge-quint.py pins --evidence evidence
 ```
 
 `pins` applies every check of `judge` except the comparisons with the `cases`
-map, the reads of the receipt's inputs included, and prints each entry, with
-each count read from the case's log, only for a run those checks credit. It
-writes no report or receipt. For any other run it prints nothing on stdout,
+map, including the receipt's inputs and the build inputs of the replay writers
+`binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures`. It prints
+each entry and its count from the case's log only for a run those checks credit.
+It writes no report or receipt. For any other run it prints nothing on stdout,
 writes the refusal to stderr and exits with the refusal's code. That is the
 code `judge` gives the same evidence when the `cases` map is current and each
 pinned count equals its log. A `cases` map that names other cases or outcomes
@@ -251,7 +252,10 @@ minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
-modified tracked file. The lane script reads the pinned toolchain's name from
+modified tracked file, and with no untracked or ignored file under the trace
+writer's sources (`crates/kestrike-tools`, `crates/kept-threads`,
+`crates/unit-test-attribute` and `scripts/tool.sh`): the lane ends at any
+such entry. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
 the script exports it first, and each host installs that toolchain. The replay
 cases build `kestrike`'s library tests, which link the pinned SPDK install, so
@@ -468,8 +472,9 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [detect_route_check.py](detect_route_check.py) declares legal reachability and
-control recipes and generates the four committed ITF fixtures. For each family,
-run `python3 quint/detect_route_check.py --quint /path/to/quint --family detect --output /path/to/new-directory`
+control recipes, and the tool `detect_route_fixtures` writes the four committed
+ITF fixtures. For each family, run
+`bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
 with `detect` or `route`. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with
@@ -7728,7 +7733,9 @@ operation runs on its own thread over a proxy store that parks every request
 until the trace's step answers it. The evidence is sampled: it covers the
 schedules of the committed traces alone.
 
-[standbys_fixtures.py](standbys_fixtures.py) declares the 97 traces
+The Rust standbys writer, `bash scripts/tool.sh standbys_fixtures --quint QUINT --output DIR`,
+uses the [Rust declaration](../crates/kestrike-tools/src/quint_check/standbys/fixtures.rs).
+[standbys_fixtures.py](standbys_fixtures.py) declares the same 97 traces for the bridge. They are
 committed under `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [standbys_check.py](standbys_check.py)
 in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
@@ -7756,9 +7763,9 @@ trace's. Three seeds are passed over for that reason: `5b03`, `5b33` and
 `5b34` draw the traces of `5b00`, `5b30` and `5b31`, so S2 and S3 take the
 next seeds past their ranges. A model change moves every seeded run; a
 regenerated seeded trace that fails the replay at one of the differences
-listed below is left out with that difference named beside its seed in
-[standbys_fixtures.py](standbys_fixtures.py), as `LEFT_OUT` names a run, and
-the next seed takes its place. The `standbys-replay` case regenerates every trace with Quint,
+listed below is left out with that difference named beside its seed. A seed
+change updates both declarations while the bridge stands, the committed
+fixtures, the replay’s embedded fixture list and the writer recording. The `standbys-replay` case regenerates every trace with Quint,
 up to eight runs at a time, requires it equal to the committed fixture, states and
 metadata, and replays it. `renewedEntryKeptWhileRecording` is left out: its
 release keeps an entry under the loop's stuck bound, which

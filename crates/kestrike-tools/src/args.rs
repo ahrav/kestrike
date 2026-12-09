@@ -77,11 +77,44 @@ pub enum Kind {
     /// takes the first leftover argument that reads as a value, and one `--` directly before or behind
     /// that argument leaves the leftovers.
     Positional,
+    /// Each occurrence takes one value from `choices`. At a value outside them the parser reports
+    /// `invalid choice: <repr> (choose from <repr>, ...)`. `required` and a repeated occurrence behave as
+    /// under [`Kind::Value`].
+    Choice {
+        required: bool,
+        choices: &'static [&'static str],
+    },
 }
 
 impl Opt {
     fn name(&self) -> String {
         self.names.join("/")
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Judge {
+    Check(Check),
+    Choices(&'static [&'static str]),
+}
+
+impl Judge {
+    fn judge(self, text: &Text) -> Result<(), String> {
+        match self {
+            Self::Check(check) => check(text),
+            Self::Choices(choices) if choices.iter().any(|choice| *text == *choice) => Ok(()),
+            Self::Choices(choices) => {
+                let shown: Vec<String> = choices
+                    .iter()
+                    .map(|choice| Text::from(*choice).repr())
+                    .collect();
+                Err(format!(
+                    "invalid choice: {} (choose from {})",
+                    text.repr(),
+                    shown.join(", ")
+                ))
+            }
+        }
     }
 }
 
@@ -387,7 +420,8 @@ impl<'t> Reader<'t> {
                     }
                     continue;
                 }
-                Kind::Value { check, .. } | Kind::Repeated { check } => check,
+                Kind::Value { check, .. } | Kind::Repeated { check } => Judge::Check(check),
+                Kind::Choice { choices, .. } => Judge::Choices(choices),
                 Kind::Positional => unreachable!("a positional row selects by no option name"),
             };
             let value = match (found.explicit, kinds.get(at + 1)) {
@@ -403,7 +437,7 @@ impl<'t> Reader<'t> {
             };
             at += 1;
             let value = OsStr::from_bytes(value);
-            if let Err(message) = check(&Text::from_os(value)) {
+            if let Err(message) = check.judge(&Text::from_os(value)) {
                 return self.refuse(format!("argument {}: {message}", option.name()));
             }
             let kept = &mut values[found.option];
@@ -434,6 +468,7 @@ impl<'t> Reader<'t> {
                     option.kind,
                     Kind::Value { required: true, .. }
                         | Kind::Many { required: true, .. }
+                        | Kind::Choice { required: true, .. }
                         | Kind::Positional
                 ) && value.is_empty()
             })

@@ -21,7 +21,7 @@ pub(crate) const MODEL: Model = Model {
             instance, the base one or, with --deep, the deep one.",
     name: "read",
     style: Style::Record,
-    limit: Duration::from_secs(60),
+    limit: Some(Duration::from_secs(60)),
 };
 
 const DEEP_FLAG: Flag = Flag {
