@@ -5,9 +5,11 @@ client peers: HELLO, CHALLENGE, CONFIRM, READY, data frames under the active
 session, client reboots with fresh boot nonces, a client reopening beside its
 active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
-environment sets `stable`. [check.py](check.py) runs every case and refuses
-any outcome other than the one the case declares; the scheduled and manual
-`quint` lane runs it, and `scripts/judge-quint.py` credits the run.
+environment sets `stable`. The tool `quint-check` runs every case and refuses
+any outcome other than the one the case declares: the cases of the allowance,
+board, burst, capture, claims, gate, grace and lookup families in its own
+process and every other case through [check.py](check.py). The scheduled and manual `quint` lane starts
+the tool, and `scripts/judge-quint.py` credits the run.
 
 ## Handlers and the client rule
 
@@ -2114,7 +2116,9 @@ capture.
 | `SideBounded` | The side list holds at most `CAP` entries. |
 | `LoadRetains` | In the state a load produces, the bound entries it installed are exactly the completed checkpoint; a load that installs any other set, an empty one or one with another incarnation included, fails even when it raises no alarm. `loadTurn` marks that state, since later binds, publishes and removals change `bound`. |
 
-[capture_check.py](capture_check.py) checks `safety` with the free scheduler
+The capture cases, which [capture_check.py](capture_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/capture.rs`, check
+`safety` with the free scheduler
 at `BOUND = 10`, where it reaches a nonempty load and an abandonment, each
 checked as the inverted invariant `not(witness)`. Three directed runs
 (`cxT1`, `capture-bind-start-publish-scan` and `capture-overflow`) are
@@ -3875,7 +3879,9 @@ Abstractions:
 |---|---|
 | `OrphanConservation` | The board's orphans equal the leases of closed requests the application still holds. |
 
-[board_check.py](board_check.py) checks `safety`, which is
+The board cases, which [board_check.py](board_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/board.rs`, check
+`safety`, which is
 `OrphanConservation`, with the free scheduler at `BOUND = 12` steps. Twelve
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: an admission and its
@@ -4051,7 +4057,9 @@ Abstractions:
 | `UncertainPoisons` | No send is admitted while a chain is quarantined. |
 | `UnprovenStopKeepsHeld` | A stop that is not proven leaves the held buffers, the device's chains and the quarantine as they were, and a recovery's unproven first stop loses the link. |
 
-[burst_check.py](burst_check.py) checks `safety`, the conjunction of the
+The burst cases, which [burst_check.py](burst_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/burst.rs`, check
+`safety`, the conjunction of the
 three, with the free scheduler at `BOUND = 6` steps. Twenty-four
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: a send that the device
@@ -4631,7 +4639,9 @@ Abstractions:
 | `ClaimsReturnOnce` | `p` equals the places records hold and `c` the credits fills and leases hold: each claim is spent or refunded once. |
 | `RefusalKeepsIncumbent` | A refused reservation or publication leaves every key's visible object as it was. |
 
-[claims_check.py](claims_check.py) checks `safety`, the conjunction of the
+The claims cases, which [claims_check.py](claims_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/claims.rs`, check
+`safety`, the conjunction of the
 four, with the free scheduler at `BOUND = 8` steps. Twenty-one reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 outcome the unmutated model can produce: a reservation and its three refusals, with
@@ -4794,7 +4804,9 @@ Abstractions:
 | `RefusalEndsWithNoMedium` | A refused gate has no medium command and no admission, and fill admission is withdrawn. |
 | `LoadingOnlyAfterTheGate` | The readiness word loads only when the gate passed. |
 
-[gate_check.py](gate_check.py) checks `safety`, the conjunction of the five,
+The gate cases, which [gate_check.py](gate_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/gate.rs`, check
+`safety`, the conjunction of the five,
 with the free scheduler at `BOUND = 8` steps. Twenty-four reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 submitted command, a busy submit, a lost device, an idle poll before and
@@ -4878,7 +4890,9 @@ Abstractions:
 |---|---|
 | `Protected` | No reader holds a copy it observed under its current pin once the anchor is released or the slot reused. |
 
-[grace_check.py](grace_check.py) checks `safety`, which is `Protected`,
+The grace cases, which [grace_check.py](grace_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/grace.rs`, check
+`safety`, which is `Protected`,
 with the free scheduler at `BOUND = 10` steps. Twenty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every action and every outcome: a pin that succeeds, one after a bump, one
@@ -6282,7 +6296,9 @@ Abstractions:
 | `HitOnVisible` | "a hit is ... witnessed on a visible mapping" | Every lease a lookup returned named the object visible under its key at that step, with admission open and the clock before the deadline. |
 | `HitRetained` | "a hit is retained under protection" | An object with a lease out has not returned. |
 
-[lookup_check.py](lookup_check.py) checks `safety`, the conjunction of the
+The lookup cases, which [lookup_check.py](lookup_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/lookup.rs`, check
+`safety`, the conjunction of the
 two, with the free scheduler at `BOUND = 8` steps. Twenty-one reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every action and every outcome: a publication, a replacement, a removal and
@@ -6488,7 +6504,9 @@ Abstractions:
 | `RefusalChangesNothing` | A refused claim leaves the visible objects, the retired objects and the charge as they were. |
 | `ChargeCountsRetired` | The charge equals the retired objects' units, from retirement to return, anchored or not. |
 
-[allowance_check.py](allowance_check.py) checks `safety`, the conjunction of
+The allowance cases, which [allowance_check.py](allowance_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/allowance.rs`, check
+`safety`, the conjunction of
 the three, with the free scheduler at `BOUND = 8` steps. Thirteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome the unmutated model can produce: a
