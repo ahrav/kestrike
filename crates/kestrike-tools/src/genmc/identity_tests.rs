@@ -856,7 +856,8 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
 }
 
 /// Each of the three scripts must hash to the SHA-1 blob ID that `recorded.scripts` names for it; with
-/// `scripts/judge-genmc.py` absent the case returns before it compares an ID.
+/// `scripts/judge-genmc.py` absent the case returns before it compares an ID, and with
+/// `scripts/hit-gate.py` absent it compares the IDs of the other two.
 #[test]
 fn the_document_names_the_blob_of_each_script_the_tree_holds() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -873,6 +874,11 @@ fn the_document_names_the_blob_of_each_script_the_tree_holds() {
                     && script == "scripts/judge-genmc.py" =>
             {
                 return;
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && script == "scripts/hit-gate.py" =>
+            {
+                continue;
             }
             Err(error) => panic!("{script}: {error}"),
         };

@@ -4315,10 +4315,9 @@ pull request that cites a mutation report, follow
   other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The judges and the tag comparison write
-  through `scripts/hit-gate.py`'s `write_receipt` and the tool
-  `scan-barriers` through the `write_receipt` of
-  `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
+  of an absolute value. The judges, the tag comparison and the tool
+  `scan-barriers` write through the `write_receipt` of
+  `crates/kestrike-tools/src/hit_gate/write.rs`, which refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
