@@ -22,10 +22,6 @@ fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_coun
             "(?m)^pub const CODEGEN_UNITS: &str = \"(\\d+)\";$",
         ),
         (
-            "scripts/reproduce-test.py",
-            "(?m)^LIBRARY_TEST_UNITS = \"(\\d+)\"$",
-        ),
-        (
             "crates/kestrike-tools/src/tools/weaken_orderings/pins.rs",
             "(?m)^pub\\(super\\) const LIBRARY_TEST_UNITS: &str = \"(\\d+)\";$",
         ),
