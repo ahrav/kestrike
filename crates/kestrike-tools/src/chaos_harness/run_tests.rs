@@ -342,6 +342,34 @@ fn a_start_is_refused_with_exit_2_for_each_argument_run_id_and_ledger_it_cannot_
     );
 }
 
+/// The harness reports a missing run id with Python 3.9.25's `TypeError` words for a pattern
+/// matched on `None`, once the ledger holds the scenario.
+#[test]
+fn two_separators_leave_no_run_id_and_the_harness_fails_with_the_scripts_type_error() {
+    let bench = Bench::new();
+    assert_eq!(
+        refusal(&bench, &["ks-upload", "--", "--"]),
+        "run_scenario: the harness failed: TypeError: expected string or bytes-like object\n"
+    );
+    assert_eq!(
+        refusal(&bench, &["ks-other", "--", "--"]),
+        "run_scenario: no scenario 'ks-other' in chaos/ledger.json\n"
+    );
+    let rule = "is no id: lowercase letters and digits joined by single hyphens";
+    let given: [&[&str]; 2] = [
+        &["ks-upload", "--dry-run", "--", "--"],
+        &["ks-upload", "--control", "K9", "--", "--"],
+    ];
+    for args in given {
+        assert_eq!(
+            refusal(&bench, args),
+            format!("run_scenario: run id '--' {rule}\n"),
+            "{args:?}"
+        );
+    }
+    assert!(!bench.at("top/chaos/runs").exists() && !bench.at("top/chaos/receipts").exists());
+}
+
 #[test]
 fn a_run_id_whose_directory_or_staging_directory_stands_names_an_earlier_run() {
     for (taken, shown) in [

@@ -428,12 +428,18 @@ fn harness(
     };
     let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
     let scenario = Text::from_os(values.get("scenario").unwrap_or_default());
-    let run_id = values.get("run-id").unwrap_or_default().to_owned();
+    let run_id = values.get("run-id").map(OsStr::to_owned);
     let settings = Settings::read(start.top, &scenario, start.judges).map_err(Refused)?;
     let id = |text: &OsStr| {
         text.to_str()
             .filter(|text| is_name(text))
             .map(str::to_owned)
+    };
+    // `values` holds no run id where every word behind the positionals' `--` was a second `--`; the
+    // script's id match then raises on its `None`.
+    let Some(run_id) = run_id else {
+        let raised = "TypeError: expected string or bytes-like object";
+        return Err(Refused(text!("the harness failed: ", raised)));
     };
     let Some(run_id) = id(&run_id) else {
         let rule = " is no id: lowercase letters and digits joined by single hyphens";
