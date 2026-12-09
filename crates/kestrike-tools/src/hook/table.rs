@@ -257,10 +257,9 @@ pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`CENSUS_DIRS`], [`CENSUS_READS`],
 /// [`QUINT_CHECK_PREFIX`], [`VERIFIER_PREFIXES`] and [`ADMISSION_MODULES`].
-const SELECTION_INPUTS: [&str; 9] = [
+const SELECTION_INPUTS: [&str; 8] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
-    "scripts/select-tests.py",
     "verification/obligations.json",
     "verification/control-less.json",
     ".github/workflows/agent-checks.yml",

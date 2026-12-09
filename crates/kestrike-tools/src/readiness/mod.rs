@@ -420,8 +420,8 @@
 //!
 //! - `revision`, the 40-hex release revision that acceptance, lane, hit-gate, fault-injection and
 //!   game-day evidence must name, and `date`, the judging day (YYYY-MM-DD), which aging and
-//!   exception expiry read. `judge` reads the record, the pinned files, the committed evidence, the
-//!   files of [`OWNING`] under `scripts/` and the sources the rerun builds from the tree it runs
+//!   exception expiry read. `judge` reads the record, the pinned files, the committed evidence
+//!   and the sources the rerun builds from the tree it runs
 //!   in, so it runs in a git checkout of `revision`. It refuses, with exit 2, a checkout at another
 //!   commit ([`checkout_commit`]), one holding a tracked file that differs from that commit in the
 //!   working tree or the index or that an index flag (assume-unchanged, skip-worktree) hides from
@@ -637,7 +637,7 @@
 //!
 //! `judge` writes the receipt to standard output, or to `--output` where that path is neither empty
 //! nor `--`. [`guard_output`] refuses an `--output` that does not resolve, that names the record,
-//! the inputs file, a pinned file, a file of [`OWNING`] under `scripts/`, a file `judge` read for
+//! the inputs file, a pinned file, a file `judge` read for
 //! an inputs entry or a package, comparison or sizing file the acceptance inputs file names, or
 //! that lies inside a lane tree either file names. `judge` also refuses any other `--output` at
 //! which an entry exists when its check runs ahead of the write.
@@ -656,8 +656,7 @@
 //! `test_run`, the source of the tool `reproduce-test`, each under
 //! the digest [`crate::judges::digest`] gives its sources at build time, among them
 //! `verify_receipts` and `control_text`, which the lane runner starts as the tool
-//! `verify-receipts` of this process's image, and the file of
-//! `OWNING.scripts` under `scripts/`, under the SHA-256 of its bytes. `judge` reads that map
+//! `verify-receipts` of this process's image. `judge` reads that map
 //! at its first step and again at its end, and
 //! refuses the run where a digest changed between the two reads.
 //!

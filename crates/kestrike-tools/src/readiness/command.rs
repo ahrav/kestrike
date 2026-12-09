@@ -59,8 +59,6 @@ pub struct OwningKeys {
     /// Each pair holds a receipt key and the name of the module of [`crate::judges::NAMES`] that the
     /// key stands for, in that order.
     pub judges: [(&'static str, &'static str); 10],
-    /// Each key names the file `scripts/<key>`.
-    pub scripts: [&'static str; 1],
     /// The game-day judge's key.
     pub tool: &'static str,
 }
@@ -79,7 +77,6 @@ pub const OWNING: OwningKeys = OwningKeys {
         ("sizing-worksheet", "sizing_worksheet"),
         ("verify-receipts", "verify_receipts"),
     ],
-    scripts: ["select-tests.py"],
     tool: gameday_judge::NAME,
 };
 
@@ -342,30 +339,18 @@ fn committed(root: &Path, sources: &mut Sources) -> Result<Committed, Refusal> {
     )
 }
 
-const SCRIPTS: &str = "scripts";
-
-/// `owning_map` reads each file key of [`OWNING`] as `scripts/<key>` under `root` and returns the map
-/// of the receipt's owning judges: each judge key with the build's digest of its module, then each
-/// file key with the SHA-256 of the bytes read.
-fn owning_map(root: &Path) -> Result<Object, Refusal> {
+/// `owning_map` returns the map of the receipt's owning judges: each judge key of [`OWNING`] with the
+/// build's digest of its module.
+fn owning_map() -> Object {
     let mut map = Object::new();
     for (key, module) in OWNING.judges {
         map.insert(key, Value::String(own_digest(module)));
     }
-    for key in OWNING.scripts {
-        let path = script(root, key);
-        let data = hit_gate::read_file(&path, Form::Path, &Text::from(key), None)?;
-        map.insert(key, Value::String(Text::from(hexdigest(&data))));
-    }
-    Ok(map)
+    map
 }
 
 fn own_digest(judge: &str) -> Text {
     Text::from(judges::digest(judge).expect("the judge is a judge of the build"))
-}
-
-fn script(root: &Path, key: &str) -> PathBuf {
-    root.join(SCRIPTS).join(key)
 }
 
 /// `digests` gives the acceptance judges the digests `owning` holds under the keys of the packages',
@@ -392,7 +377,7 @@ fn judged(
     root: &Path,
     sources: &mut Sources,
 ) -> Result<(String, u8), Refusal> {
-    let owning = owning_map(root)?;
+    let owning = owning_map();
     let (parsed, record_sha256) = document(record, SUBJECT, Some(RECORD_LIMIT))?;
     let committed = committed(root, sources)?;
     let inputs_path = PathBuf::from(
@@ -456,7 +441,7 @@ fn judged(
     );
     revised(&inputs, root, &environ)?;
     let judge_sha256 = own_digest(TOOL);
-    let mut again = || owning_map(root);
+    let mut again = || Ok(owning_map());
     let mut caller = Caller {
         judge_sha256: &judge_sha256,
         owning: &owning,
@@ -483,8 +468,7 @@ fn judged(
     else {
         return Ok((text, exit));
     };
-    let mut named = vec![record.to_path_buf(), inputs_path];
-    named.extend(OWNING.scripts.map(|key| script(root, key)));
+    let named = [record.to_path_buf(), inputs_path];
     published(output, judges.adapters(), &named, &text)?;
     Ok((String::new(), exit))
 }
