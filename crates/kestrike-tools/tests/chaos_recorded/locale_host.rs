@@ -147,7 +147,8 @@ fn zeroed(written: &mut [u8]) -> usize {
 /// overrides of its `environment`, and returns
 /// what the tool wrote on its two streams and its exit status. The tool's top is `scratch`, or
 /// this checkout for a row whose `top` says `checkout`. The recorded `checkout` rows exit with
-/// code 2 before the harness writes to the checkout. Under the mode `closed-err` the
+/// code 2 before the harness writes to the checkout, and `ran` panics where such a run left an
+/// entry of its run id under `chaos/runs` or `chaos/receipts`. Under the mode `closed-err` the
 /// tool starts without descriptor 2, and under the mode `startup` `ran` reads the thread's digits
 /// of standard error as zeros.
 fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
@@ -156,14 +157,15 @@ fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
         panic!("{label}: args is no array");
     };
     let bytes = |value: &Value| OsString::from_vec(unhex(text(value)));
-    let top = match row.get("top").map(text) {
+    let within = row.get("top").map(text);
+    let top = match within {
         None => scratch.to_owned(),
         Some("checkout") => top(),
         Some(other) => panic!("{label}: {other} is no top"),
     };
     let mut command = Command::new(BINARY);
     command
-        .arg(top)
+        .arg(&top)
         .arg(text(member(row, "tool")))
         .args(args.iter().map(bytes))
         .current_dir(scratch)
@@ -205,6 +207,18 @@ fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
         .spawn()
         .unwrap_or_else(|error| panic!("{label}: the tool starts: {error}"));
     let (out, mut err, code) = finished(child, label);
+    if within.is_some() {
+        let run = args.get(1).map(bytes).expect("a run id");
+        let run = run.to_str().expect("a run id is ASCII");
+        for entry in [
+            format!("chaos/runs/{run}"),
+            format!("chaos/receipts/{run}"),
+            format!("chaos/receipts/.{run}.staging"),
+        ] {
+            let left = std::fs::symlink_metadata(top.join(&entry));
+            assert!(left.is_err(), "{label}: the run left {entry}");
+        }
+    }
     if mode == "startup" {
         let _ = zeroed(&mut err);
     }
