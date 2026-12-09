@@ -682,7 +682,7 @@ fn committed_creation_traces_replay_and_reach_every_step_choice() {
 #[test]
 #[ignore = "generated creation traces; the quint lane runs it with Quint on PATH"]
 fn generated_creation_traces_replay() {
-    let traces = ReplayScratch::run("creation", "creation_fixtures.py", &[]);
+    let traces = ReplayScratch::tool("creation", "creation_fixtures", &[]);
     let states = |text: &str| serde_json::from_str::<Value>(text).unwrap()["states"].take();
     let mut actions = 0;
     for (name, committed) in FIXTURES {

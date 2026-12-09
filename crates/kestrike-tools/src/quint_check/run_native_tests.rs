@@ -138,6 +138,8 @@ fn native(
     mode(&out);
     mode(&scratch.0.join("tools"));
     let fault = text(row.get("fault").unwrap());
+    let broken = super::live::fault_source(case, fault, top, &scratch.0);
+    let source = broken.as_deref().unwrap_or(source);
     let quint = scratch.0.join("quint 'stub");
     if fault != "missing-quint" {
         script(&quint, text(document.get("quint").unwrap()));
@@ -252,23 +254,11 @@ fn text_count(value: &Value) -> u64 {
 
 const STATED: &[&str] = &[
     "lasso-missing-state",
+    "malformed-trace",
     "missing-input",
     "missing-quint",
     "occupied",
     "unreadable-log",
-];
-
-const DISPATCH_REFUSALS: &[&str] = &[
-    "core-replay-actions",
-    "core-replay-exit",
-    "core-replay-report",
-    "core-replay-test",
-    "core-replay-traces",
-    "creation-replay",
-    "drifted-trace",
-    "malformed-trace",
-    "missing-trace",
-    "short-trace",
     "unreadable-trace",
 ];
 
@@ -282,7 +272,7 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
     check_provenance(DOCUMENT, &top).unwrap();
     let source = top.join("quint");
     let loaded = DISPATCH.load_cases(&source).unwrap();
-    let (mut whole, mut refused, mut stated) = (0, Vec::new(), Vec::new());
+    let (mut whole, mut stated) = (0, Vec::new());
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
     for value in read_rows(DOCUMENT).unwrap() {
@@ -290,31 +280,18 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
         let label = text(row.get("label").unwrap()).to_owned();
         let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
         let (end, evidence) = native(document, row, &case, &loaded, &source, || ());
-        if DISPATCH_REFUSALS.contains(&label.as_str()) {
-            let refusal = DISPATCH.inputs(&case, &source).expect_err(&label);
-            assert_eq!(end, End::Failed(refusal.to_string()), "{label}");
-            assert!(evidence.made && evidence.files.is_empty(), "{label}");
-            assert!(
-                evidence.stdout.is_empty() && evidence.stderr.is_empty(),
-                "{label}"
-            );
-            refused.push(label);
+        compare(row, &end, &evidence.status)
+            .unwrap_or_else(|error| panic!("{label}: {error}: {end:?}"));
+        compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
+        if STATED.contains(&label.as_str()) {
+            stated.push(label);
         } else {
-            compare(row, &end, &evidence.status)
-                .unwrap_or_else(|error| panic!("{label}: {error}: {end:?}"));
-            compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
-            if STATED.contains(&label.as_str()) {
-                stated.push(label);
-            } else {
-                whole += 1;
-            }
+            whole += 1;
         }
     }
-    refused.sort_unstable();
-    assert_eq!(refused, DISPATCH_REFUSALS);
     stated.sort_unstable();
     assert_eq!(stated, STATED);
-    assert_eq!(whole + refused.len() + stated.len(), 170);
+    assert_eq!(whole + stated.len(), 170);
 }
 
 #[test]

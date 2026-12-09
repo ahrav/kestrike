@@ -11,6 +11,7 @@ use crate::process::Interrupt;
 
 #[path = "run_dispatch_fixture.rs"]
 mod dispatch_fixture;
+pub(super) use dispatch_fixture::fault_source;
 
 fn fixture(row: &Object, document: &Object, root: &Path) -> Environ {
     let fault = text(row.get("fault").unwrap());
