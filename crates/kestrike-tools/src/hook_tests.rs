@@ -417,7 +417,6 @@ fn each_admission_input_runs_its_checks() {
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
         "scripts/verify-receipts.py",
-        "scripts/classify-atomics.py",
         "verification/atomics/census.json",
         "quint/check.py",
         "verification/intake/dsw-4.json",
@@ -465,6 +464,28 @@ fn each_admission_input_runs_its_checks() {
     );
     assert!(!beside.contains(&Check::SelectTests), "{beside:?}");
     assert!(!beside.contains(&Check::Suite), "{beside:?}");
+    for path in [
+        "crates/kestrike-tools/src/classify_atomics",
+        "crates/kestrike-tools/src/classify_atomics/judge.rs",
+        "crates/kestrike-tools/src/control_text/reader.rs",
+        "crates/kestrike-tools/src/tools/classify_atomics.rs",
+        "crates/kestrike-tools/src/production_text.rs",
+        "crates/kestrike-tools/src/rust_text.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(
+            checks,
+            [Check::SelectTests, Check::Admit, Check::Links],
+            "{path:?}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/src/classify_atomics_x.rs",
+        "crates/kestrike-tools/src/classes.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(checks, [Check::Links], "{path:?}");
+    }
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),
