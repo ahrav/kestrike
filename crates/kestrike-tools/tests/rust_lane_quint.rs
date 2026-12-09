@@ -341,6 +341,7 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         ("other", &["quint"]),
         ("nested", &["quint", "1"]),
         ("inner", &["quint"]),
+        ("between", &["quint", "1"]),
     ] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
@@ -351,6 +352,7 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
             "named" => root.join("verification"),
             "other" => lane.path("other/held"),
             "inner" => root.join("inner/held"),
+            "between" => root.join("mid/inner/held"),
             _ => lane.path("held"),
         };
         earlier(&held);
@@ -405,6 +407,18 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
             "inner" => {
                 git(&lane, &root, &["add", "inner/held/quint.argv"]);
                 let inner = root.join("inner");
+                git(&lane, &inner, &["init", "--quiet", "--template="]);
+                let reason = format!(
+                    "{lead} Git tracks inner/held/quint.argv under {}\n",
+                    held.display()
+                );
+                (held.clone(), reason)
+            }
+            "between" => {
+                let mid = root.join("mid");
+                git(&lane, &mid, &["init", "--quiet", "--template="]);
+                git(&lane, &mid, &["add", "inner/held/quint.argv"]);
+                let inner = mid.join("inner");
                 git(&lane, &inner, &["init", "--quiet", "--template="]);
                 let reason = format!(
                     "{lead} Git tracks inner/held/quint.argv under {}\n",
@@ -622,6 +636,23 @@ fn a_run_clears_the_records_of_an_evidence_directory_whose_name_holds_an_ampersa
     assert_eq!(calls(&lane), "curl\n");
     cleared(&evidence, "an ampersand in the name");
     assert_eq!(read(&sibling.join("results.json")), "sibling\n");
+}
+
+#[test]
+fn a_run_reads_an_evidence_name_with_a_star_as_that_name_alone() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let evidence = root.join("held*");
+    earlier(&evidence);
+    written(&root.join("heldx/quint.argv"), "tracked\n");
+    git(&lane, &root, &["add", "heldx/quint.argv"]);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &evidence);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "curl\n");
+    cleared(&evidence, "a star in the name");
+    assert_eq!(read(&root.join("heldx/quint.argv")), "tracked\n");
 }
 
 #[test]

@@ -2003,7 +2003,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS= refusal= held summary start made
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS= refusal= held summary made
   local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   if [ "$shard" = join ]; then
@@ -2027,24 +2027,18 @@ quint() {
     refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
   else
     resolved=${resolved%$'\nx'}
-    start=$(pwd -P && printf x)
-    start=${start%$'\nx'}
-    if [[ $resolved/ == "${start%/}"/* ]]; then
-      if ! tracked=$("${own[@]}" git ls-files --full-name -- "$resolved"); then
-        refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
-      elif [ -n "$tracked" ]; then
-        refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
-      fi
-    fi
     above=$resolved
-    while [ -n "$above" ] && [ ! -e "$above/.git" ] && [ ! -L "$above/.git" ]; do above=${above%/*}; done
-    if [ -z "$refusal" ] && { [ -e "$above/.git" ] || [ -L "$above/.git" ]; }; then
-      if ! tracked=$("${own[@]}" git -C "$resolved" ls-files --full-name -- .); then
-        refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
-      elif [ -n "$tracked" ]; then
-        refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+    while [ -z "$refusal" ]; do
+      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
+        if ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "$resolved"); then
+          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+        elif [ -n "$tracked" ]; then
+          refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+        fi
       fi
-    fi
+      [ -n "$above" ] || break
+      above=${above%/*}
+    done
     if [ -z "$refusal" ]; then
       if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
         [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
