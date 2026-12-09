@@ -1851,6 +1851,41 @@ fn a_changed_path_reaches_a_name_of_the_store_by_its_bytes_alone() {
     assert_eq!(plant, expected, "the plant's own file");
 }
 
+/// A file removed from a directory of the store whose name is one byte outside UTF-8 leaves the
+/// directory standing, so the change reaches the store by the directory's bytes and the run ends
+/// with exit 1, since the path's line cannot be printed. The control arm removes the whole
+/// directory, which reaches no directory of the store and prints `not due`.
+#[test]
+fn a_file_removed_from_a_store_directory_outside_utf_8_ends_the_run() {
+    use std::os::unix::ffi::OsStrExt;
+    let named = |root: &Path, relative: &[u8]| root.join(std::ffi::OsStr::from_bytes(relative));
+    let checkout = Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+        for file in [
+            &b"verification/plants/\xff/held/note"[..],
+            b"verification/plants/\xff/held/kept",
+        ] {
+            write(&named(&checkout.root, file), "x\n");
+        }
+    });
+    let (code, out, err) = checkout.ran(|checkout| {
+        fs::remove_file(named(&checkout.root, b"verification/plants/\xff/held/note"))
+            .expect("the file goes");
+    });
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains(
+            "plants-due: the changed path 'verification/plants/\\udcff/held/note' is no UTF-8"
+        ),
+        "{err}"
+    );
+    let (code, out, err) = checkout.ran(|checkout| {
+        fs::remove_dir_all(named(&checkout.root, b"verification/plants/\xff"))
+            .expect("the directory goes");
+    });
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!((code, lines), (Some(0), vec![NOT_DUE]), "{err}");
+}
+
 /// The library's proof is a link to a file whose name is one byte outside UTF-8, and the change
 /// points the link at a second such file. Both names have one replaced text, so a comparison of
 /// that text reads the proof as standing where it stood. The run compares the names' bytes and
