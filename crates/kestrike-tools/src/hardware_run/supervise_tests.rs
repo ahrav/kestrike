@@ -3,6 +3,11 @@
 //! writes `ran` there. The lane reads the live `/proc`; the custody directory, the boot identity
 //! and the observer directory stand in the case's scratch directory. [`Reaped`] kills the group of
 //! a child still held unreaped and reaps it within [`LIMIT`], on return and on unwinding.
+//!
+//! The hardware lane script produced the `supervise` rows in `supervise_recorded.json` at the
+//! commit and the blobs named in the fixture's head. When replay behavior intentionally differs
+//! from a recorded script rule, maintainers remove the rows governed by that rule, identify each
+//! removed row and the reason for removal, and set `Family.rows` to the remaining row count.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -24,6 +29,7 @@ use crate::hardware_run::lane::failure;
 use crate::hardware_run::lane::tests::{
     Hooked, Place, case, entry, lane_in, recorded, role, text_of,
 };
+use crate::hardware_run::recorded::output;
 use crate::hardware_run::{Error, Host, Lane, Role};
 use crate::json::{self, Object, Value};
 use crate::process::Interrupt;
@@ -1032,8 +1038,10 @@ fn row_named(name: &str) -> Object {
 }
 
 fn files_of(row: &Object) -> Option<Vec<(String, String)>> {
-    let Some(Value::Object(files)) = row.get("files") else {
-        return None;
+    let files = match output(row, "files") {
+        Value::Null => return None,
+        Value::Object(files) => files,
+        other => panic!("the recorded files are an object or null, not {other:?}"),
     };
     let mut files: Vec<(String, String)> = files
         .iter()
@@ -1047,7 +1055,7 @@ fn files_of(row: &Object) -> Option<Vec<(String, String)>> {
 }
 
 fn reason_of(row: &Object) -> String {
-    let Some(Value::Object(result)) = row.get("result") else {
+    let Value::Object(result) = output(row, "result") else {
         panic!("the row holds a refusal");
     };
     text_of(result, "reason")
@@ -1057,44 +1065,112 @@ fn custody_of(entry: &Object) -> String {
     text_of(entry, "custody")
 }
 
-/// `basics` compares a start with its recorded row: whether the command ran, a first failure where
-/// the row records none, and a refusal's code.
-fn basics(run: &Left, row: &Object) {
-    let name = text_of(row, "name");
-    assert_eq!(Some(&Value::Bool(run.ran)), row.get("ran"), "{name}: ran");
-    if row.get("first_failure") == Some(&Value::Null) {
-        assert_eq!(run.failure, None, "{name}: the first failure");
-    }
-    if let Some(Value::Object(result)) = row.get("result") {
-        let Err(Error::Refused { code, .. }) = &run.outcome else {
-            panic!("{name}: the start is refused, not {:?}", run.outcome);
-        };
-        let code = Value::Integer(
-            u64::try_from(*code)
-                .expect("a refusal code is positive")
-                .into(),
-        );
-        assert_eq!(Some(&code), result.get("code"), "{name}: the code");
+fn words_of(row: &Object, member: &str) -> Option<Vec<String>> {
+    match output(row, member) {
+        Value::Null => None,
+        Value::Array(words) => Some(
+            words
+                .iter()
+                .map(|word| match word {
+                    Value::String(word) => word.to_string(),
+                    other => panic!("a recorded word of {member} is a text, not {other:?}"),
+                })
+                .collect(),
+        ),
+        other => panic!("the recorded {member} is a list or null, not {other:?}"),
     }
 }
 
-/// The sentences of the recorded rows end in the error's own text, which Python and the Rust
-/// module phrase differently. `ahead_of` returns the prefix through the first `error_from` match.
-fn ahead_of(sentence: &str, error_from: &str) -> String {
-    let at = sentence
-        .find(error_from)
-        .unwrap_or_else(|| panic!("{sentence:?} holds {error_from:?}"));
-    sentence[..at + error_from.len()].to_owned()
+/// `started_row` starts the row's recorded command with `left` and compares what the start left with
+/// the row through `basics`.
+fn started_row(row: &Object, entry: Object, arrange: &dyn Fn(&Place, &Interrupt)) -> Left {
+    let argv = words_of(row, "argv").expect("the row holds its command");
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let run = left(&argv, entry, arrange);
+    basics(&run, row);
+    run
 }
+
+/// `basics` compares a start with its recorded row: whether the command ran, whether the role holds
+/// a first failure, a refusal's code, the names of the custody files against the recorded listing,
+/// and each recorded file and each recorded sentinel against the marker texts the row records as
+/// written.
+fn basics(run: &Left, row: &Object) {
+    let name = text_of(row, "name");
+    assert_eq!(&Value::Bool(run.ran), output(row, "ran"), "{name}: ran");
+    match output(row, "first_failure") {
+        Value::Null => assert_eq!(run.failure, None, "{name}: the first failure"),
+        Value::String(_) => assert!(run.failure.is_some(), "{name}: the first failure"),
+        other => panic!("{name}: the recorded first failure is {other:?}"),
+    }
+    match (output(row, "result"), output(row, "raises")) {
+        (Value::Object(result), Value::Null) => {
+            let Err(Error::Refused { code, .. }) = &run.outcome else {
+                panic!("{name}: the start is refused, not {:?}", run.outcome);
+            };
+            let code = Value::Integer(
+                u64::try_from(*code)
+                    .expect("a refusal code is positive")
+                    .into(),
+            );
+            assert_eq!(&code, output(result, "code"), "{name}: the code");
+        }
+        (Value::Integer(status), Value::Null) => {
+            let Ok(Ended::Exited { status: exited, .. }) = &run.outcome else {
+                panic!("{name}: the case exits, not {:?}", run.outcome);
+            };
+            assert_eq!(exited.to_string(), status.to_string(), "{name}: the exit");
+        }
+        (Value::Null, Value::String(_)) => {
+            assert!(run.outcome.is_err(), "{name}: the start fails");
+        }
+        other => panic!("{name}: the row records {other:?}"),
+    }
+    let names = |files: &Vec<(String, String)>| -> Vec<String> {
+        files.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(
+        run.files.as_ref().map(names),
+        words_of(row, "listing"),
+        "{name}: the custody directory's listing"
+    );
+    let Value::Object(written) = output(row, "written") else {
+        panic!("{name}: the row records its written markers");
+    };
+    let text = |stem: &str| match written.get(stem) {
+        Some(Value::String(text)) => Some(text.to_string()),
+        _ => None,
+    };
+    for (file, body) in files_of(row).unwrap_or_default() {
+        let stem = file.strip_suffix(".json").expect("a marker's name");
+        assert_eq!(text(stem), Some(body), "{name}: {file} is a written marker");
+    }
+    let kept = files_of(&row_named("a group marker that fails")).expect("the sentinel stays");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let sentinel = text("starting-<pid>");
+    assert_eq!(
+        sentinel.is_some(),
+        output(row, "files") != &Value::Null,
+        "{name}: the sentinel is written where the custody directory stands"
+    );
+    if let Some(sentinel) = sentinel {
+        assert_eq!(sentinel, kept[0].1, "{name}: the sentinel's text");
+    }
+}
+
+/// The fault the recorder's stand-in raises from the write of a group's marker.
+const SCRIPT_FAULT: &str = "[Errno 28] no space for the group's marker";
+/// The fault of a marker whose case id nests past the depth a marker holds, and the name the
+/// sentence gives that id.
+const NESTS: &str = "'case' nests 1000 levels or more, so no custody marker is written";
+const DEEP_ID: &str = "the case whose id nests 1000 levels or more";
 
 #[test]
 fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
-    let sh = ["/bin/sh", "-c", "echo > ran"];
     let row = row_named("a signal recorded by the sentinel's write");
-    let run = left(&sh, entry(), &|_, interrupt| {
+    let run = started_row(&row, entry(), &|_, interrupt| {
         interrupt.record(libc::SIGTERM)
     });
-    basics(&run, &row);
     match &run.outcome {
         Err(Error::Refused { code, reason }) => {
             assert_eq!(*code, INTERRUPTED);
@@ -1105,30 +1181,26 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     assert_eq!((run.files, run.ran), (files_of(&row), false));
 
     let row = row_named("a sentinel that cannot be written");
-    let run = left(&sh, entry(), &|place, _| {
+    let run = started_row(&row, entry(), &|place, _| {
         fs::write(&place.custody, "").expect("a file takes the directory's name");
     });
-    basics(&run, &row);
-    let under = "could not be written under <custody>: ";
     match &run.outcome {
         Err(Error::Refused { code, reason }) => {
             assert_eq!(*code, REJECTED);
-            let reason = reason.to_string();
-            assert_eq!(ahead_of(&reason, under), ahead_of(&reason_of(&row), under));
+            assert_eq!(reason.to_string(), reason_of(&row));
         }
         other => panic!("the start is refused, not {other:?}"),
     }
     assert_eq!((run.files, run.ran), (files_of(&row), false));
 
     let row = row_named("a case that exits");
-    let run = left(&sh, entry(), &|_, _| {});
-    basics(&run, &row);
+    let run = started_row(&row, entry(), &|_, _| {});
     let exited = Ended::Exited {
         status: 0,
         descendants: false,
     };
     assert_eq!(run.outcome.ok(), Some(exited));
-    assert_eq!(Some(&Value::Object(run.entry)), row.get("entry"));
+    assert_eq!(&Value::Object(run.entry), output(&row, "entry"));
     let marker = |files: Option<Vec<(String, String)>>| {
         let files = files.expect("the custody directory stands");
         assert_eq!(files.len(), 1, "{files:?}");
@@ -1149,20 +1221,15 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let mut held = Object::new();
     held.insert("id", deep());
     held.insert("custody", string("held: earlier"));
-    let run = left(&["/bin/true"], held, &|_, _| {});
-    basics(&run, &row);
+    let run = started_row(&row, held, &|_, _| {});
     assert!(matches!(run.outcome, Ok(Ended::Exited { status: 0, .. })));
-    let Some(Value::Object(recorded_entry)) = row.get("entry") else {
+    let Value::Object(recorded_entry) = output(&row, "entry") else {
         panic!("the row holds its entry");
     };
-    let (custody, recorded_custody) = (custody_of(&run.entry), custody_of(recorded_entry));
-    let noted = "could not be written under <custody> (";
     assert_eq!(
-        ahead_of(&custody, noted),
-        ahead_of(&recorded_custody, noted)
+        custody_of(&run.entry),
+        custody_of(recorded_entry).replace(SCRIPT_FAULT, NESTS)
     );
-    let offline = "), so take this host offline";
-    assert!(custody.ends_with(offline) && recorded_custody.ends_with(offline));
     assert_eq!(
         (run.failure, run.files),
         (None, files_of(&row)),
@@ -1172,21 +1239,29 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let row = row_named("a group marker that fails");
     let mut failed = Object::new();
     failed.insert("id", deep());
-    let run = left(&["/bin/true"], failed, &|_, _| {});
-    basics(&run, &row);
+    let run = started_row(&row, failed, &|_, _| {});
     assert!(matches!(run.outcome, Ok(Ended::Exited { status: 0, .. })));
-    let failure = run.failure.expect("a first failure");
     let recorded_failure = text_of(&row, "first_failure");
-    let marker = "'s custody marker could not be written under <custody>: ";
-    assert!(
-        failure.contains(marker) && recorded_failure.contains(marker),
-        "{failure}"
+    assert_eq!(
+        run.failure.expect("a first failure"),
+        recorded_failure
+            .replace(SCRIPT_FAULT, NESTS)
+            .replacen("the::case", DEEP_ID, 1)
     );
     assert_eq!(run.files, files_of(&row), "the sentinel stays");
 
     let row = row_named("a spawn that fails");
     let place = Place::new("run-unrunnable");
-    let program = place.scratch.0.join("case");
+    let recorded_program = words_of(&row, "argv").expect("the row holds its command");
+    let [recorded_program] = recorded_program.as_slice() else {
+        panic!("the row's command is one word");
+    };
+    let under = recorded_program
+        .strip_prefix("<scratch>/")
+        .expect("the program stands under the scratch directory");
+    let program = place.scratch.0.join(under);
+    fs::create_dir(program.parent().expect("a directory holds the program"))
+        .expect("the program's directory is made");
     fs::write(&program, "#!/bin/sh\n").expect("the program is written");
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o644);
     fs::set_permissions(&program, mode).expect("the program takes its mode");
@@ -1194,6 +1269,11 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let run = left(&[path.as_str()], entry(), &|_, _| {});
     basics(&run, &row);
     assert_eq!(text_of(&row, "raises"), "PermissionError");
+    let denied = format!(
+        "[Errno {}] Permission denied: '{recorded_program}'",
+        libc::EACCES
+    );
+    assert_eq!(text_of(&row, "text"), denied);
     match &run.outcome {
         Err(Error::Unstarted(error)) => {
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
@@ -1201,6 +1281,11 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
         other => panic!("the spawn fails, not {other:?}"),
     }
     assert_eq!(run.files, files_of(&row), "the sentinel went");
+    assert_eq!(
+        recorded("supervise").len(),
+        6,
+        "each recorded start row ran"
+    );
 }
 
 #[test]

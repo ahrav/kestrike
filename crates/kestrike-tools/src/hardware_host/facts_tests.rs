@@ -1,5 +1,11 @@
 //! Each case builds its `/proc` and `/sys` trees in a scratch directory and its [`Kernel`] from fixed
-//! values. The recorded rows hold the values the Python lane gave for the same trees and values.
+//! values. The recorded rows hold the values the Python lane gave for the same trees and values at
+//! the commit the document's `recorded` member names, beside the blob of each file the recorder
+//! loaded and the recorder's program.
+//!
+//! A change that departs by intent from a rule the recorded script held removes the rows that rule
+//! decides in the same change and names them there with its reason; the repository's history keeps
+//! the rows.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -12,6 +18,7 @@ use std::sync::LazyLock;
 
 use super::{FactsError, Kernel, device_identities, host_facts, read, word};
 use crate::cpuinfo::cpu_model;
+use crate::hardware_host::registry::tests::recording;
 use crate::hardware_host::within::{fifo, partner, released};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -298,6 +305,35 @@ fn failures(rows: &[Value], mut judge: impl FnMut(&Value) -> Result<(), String>)
         .collect()
 }
 
+/// The families of the document behind its head, each with the count of its rows.
+const FAMILIES: [(&str, usize); 6] = [
+    ("cpuinfo", 330),
+    ("cpu_model_read", 24),
+    ("read", 17),
+    ("device_identities", 29),
+    ("host_facts", 130),
+    ("device_identities_tree", 25),
+];
+
+#[test]
+fn the_document_names_its_recording_and_holds_each_family_s_rows() {
+    let Value::Object(document) = &*RECORDED else {
+        panic!("the recorded document is an object");
+    };
+    let head = document.get("recorded").expect("the document's head");
+    recording(head, &["SENTENCES", "kinds"]).expect("the head holds");
+    let families: Vec<(String, usize)> = document
+        .iter()
+        .skip(1)
+        .map(|(name, rows)| (name.to_string(), items(rows).len()))
+        .collect();
+    let expected: Vec<(String, usize)> = FAMILIES
+        .iter()
+        .map(|(name, count)| ((*name).to_owned(), *count))
+        .collect();
+    assert_eq!(families, expected);
+}
+
 #[test]
 fn each_recorded_read_gives_the_recorded_text() {
     let rows = recorded("read");
@@ -368,8 +404,10 @@ fn each_recorded_host_gives_the_recorded_facts() {
 #[test]
 fn each_recorded_cpuinfo_file_gives_the_recorded_model() {
     let rows = recorded("cpu_model_read");
+    let mut undecodable = 0;
     let failed = failures(rows, |row| {
-        let tree = Tree::new(items(field(row, "tree")));
+        let entries = items(field(row, "tree"));
+        let tree = Tree::new(entries);
         let found = cpu_model(
             None,
             &tree.root().join("proc"),
@@ -381,12 +419,26 @@ fn each_recorded_cpuinfo_file_gives_the_recorded_model() {
         };
         match (members.get("value"), found) {
             (Some(value), Ok(model)) if *value == Value::String(model.clone()) => Ok(()),
-            (None, Err(_)) if text(field(row, "fault")) == "UnicodeDecodeError" => Ok(()),
+            (None, Err(error))
+                if text(field(row, "fault")) == "UnicodeDecodeError"
+                    && *field(row, "handled") == Value::Bool(true) =>
+            {
+                undecodable += 1;
+                let [entry] = entries else {
+                    panic!("an undecodable row holds the one file");
+                };
+                let file = bytes(&text(&items(entry)[2]));
+                let cut = std::str::from_utf8(&file).expect_err("the file is no UTF-8");
+                (error.as_bytes() == file && error.utf8_error() == cut)
+                    .then_some(())
+                    .ok_or_else(|| format!("{error:?} names other bytes than the file's"))
+            }
             (value, found) => Err(format!("{found:?}, recorded {value:?}")),
         }
     });
     assert!(failed.is_empty(), "{failed:#?}");
     assert_eq!(rows.len(), 24);
+    assert_eq!(undecodable, 3);
 }
 
 fn host_with_cpuinfo(cpuinfo: &str, machine: &str, processor: &str) -> Object {

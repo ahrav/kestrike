@@ -46,7 +46,6 @@ pub mod judge_tlc;
 pub mod judges;
 #[cfg(target_os = "linux")]
 pub mod kani;
-#[cfg(target_os = "linux")]
 pub mod links;
 pub mod measure;
 #[cfg(target_os = "linux")]

@@ -2457,7 +2457,7 @@ PY
 
 # Runs the hardware roles this host is provisioned for, each case once by exact
 # ID; every other role is listed unrun. The lane stays outside the Rust gate:
-# a profile credits only through `hardware-lane.py judge` over every role's
+# a profile credits only through `hardware-lane judge` over every role's
 # receipt.
 hardware() {
   local code=0
@@ -2468,7 +2468,7 @@ hardware() {
   # An interruption still summarizes the roles the sweep reported.
   trap 'summary "### Hardware: interrupted" "$(cat "$EVIDENCE/hardware.txt")"; on_signal' TERM INT
   # The step allows 240 minutes; the budget leaves ten for the build and the summary.
-  python3 scripts/hardware-lane.py sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
+  bash scripts/tool.sh hardware-lane sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
     > "$EVIDENCE/hardware.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### Hardware: provisioned roles by exact ID" "$(cat "$EVIDENCE/hardware.txt")"
@@ -2483,13 +2483,14 @@ hardware() {
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
 # effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
-# the seconds of the build timer, which runs from the start of the kestrike library's test build
-# to the end of the `fis-controller` tool's build through `scripts/tool.sh`. That set fits the
-# budget while the timer counts at most 480 s. The checks ahead of the library's build and the
+# the seconds of the build timer, which runs from the start of the platform check, whose launcher
+# builds the tools binary, to the end of the `fis-controller` tool's build through
+# `scripts/tool.sh`. That set fits the
+# budget while the timer counts at most 480 s. The operator check ahead of the platform check and the
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
-# 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
-# of that deadline. The
+# 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
+# build and the tool's build each get what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
 # processors; each run started with an empty build directory. These timings apply only to the
 # tool build on that host.
@@ -2510,32 +2511,29 @@ fis() {
     summary "### FIS: unrun"
     fail "this kestrike-fis host carries no operator contract; set KESTRIKE_FIS_OPERATOR"
   fi
-  local refusal
-  if ! refusal=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("lane", "scripts/hardware-lane.py")
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-try:
-    platforms = lane.read_manifest(lane.MANIFEST)[0]
-except (lane.Stop, OSError) as error:
-    sys.exit(str(error))
-row = os.environ.get("KESTRIKE_HARDWARE_PLATFORM")
-if row not in platforms:
-    sys.exit(lane.platform_refusal(row, "KESTRIKE_HARDWARE_PLATFORM"))
-' 2>&1); then
+  local refusal begun=$SECONDS budget left
+  local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
+  # The check's launcher builds the tools binary, so a hung compile fails when the builds' allowance expires.
+  deadline "${allowance}s" bash scripts/tool.sh hardware-lane platform > "$EVIDENCE/fis-platform.txt" 2>&1 \
+    || code=$?
+  refusal=$(cat "$EVIDENCE/fis-platform.txt")
+  rm -f "$EVIDENCE/fis-platform.txt"
+  if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
+    [ "$code" -ne 124 ] \
+      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir fis
-  local begun=$SECONDS budget
-  # The build is bounded by the allowance the step leaves it, so a hung compile fails here rather than run the
-  # step to its timeout.
-  deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
+  # The allowance reserves FIS_LEAST_BUDGET_SECONDS for the campaign and 120 s for the summary.
+  left=$((allowance - (SECONDS - begun)))
+  [ "$left" -gt 0 ] \
+    || fail "the platform check took the builds' allowance; the kestrike library tests did not build"
+  deadline "${left}s" \
     "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run > "$EVIDENCE/fis-build.txt" 2>&1 \
     || fail "the kestrike library tests did not build before the campaign; see fis-build.txt"
-  local left=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS - (SECONDS - begun)))
+  left=$((allowance - (SECONDS - begun)))
   [ "$left" -gt 0 ] \
     || fail "the kestrike library tests took the build's allowance; the fis-controller tool did not build"
   deadline "${left}s" bash scripts/tool.sh fis-controller --help >> "$EVIDENCE/fis-build.txt" 2>&1 \

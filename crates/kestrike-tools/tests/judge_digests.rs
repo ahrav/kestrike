@@ -981,6 +981,7 @@ fn the_table_names_each_judge_with_ordered_paths() {
             "scan_tag_compare",
             "selector",
             "sizing_worksheet",
+            "test_run",
             "tla_check",
         ]
     );
