@@ -1,7 +1,8 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::exercise::{
@@ -33,6 +34,7 @@ struct Fake {
     absent: bool,
     refused: Option<String>,
     published: Option<(PathBuf, Vec<(&'static str, String)>)>,
+    recorded: Rc<RefCell<Vec<&'static str>>>,
     unnamed: Vec<String>,
     listings: u32,
 }
@@ -42,9 +44,12 @@ impl Units for Fake {
         assert_eq!(prefix, "made-run-1-4-");
         self.listings += 1;
         if let Some((dir, records)) = self.published.take() {
+            let mut kinds = Vec::new();
             for (kind, line) in records {
                 publish(&dir, kind, 1, &line);
+                kinds.push(kind);
             }
+            self.recorded.borrow_mut().extend(kinds);
             self.live.clear();
         }
         let live = |unit: &String| Live {
@@ -1049,19 +1054,21 @@ fn awaited_checks_the_clock_after_an_ended_unit_confirms_start_s_digest() {
             publish(dir, "ready", 1, &pending_ready_record(&base, 1, SNAPSHOT));
             let line = open_record(&base, 1, &record(open));
             let confirmed = ready_record(&base, 1, SNAPSHOT);
-            let records = vec![("open", line.clone()), ("ready", confirmed.clone())];
+            let records = vec![("open", line.clone()), ("ready", confirmed)];
+            let recorded = Rc::new(RefCell::new(Vec::new()));
             let mut units = ListedOnce(Fake {
                 live: vec![unit_name(&base, 1)],
                 published: Some((dir.to_owned(), records)),
+                recorded: Rc::clone(&recorded),
                 ..Fake::default()
             });
             let mut reads = 0;
             let mut clock = || {
                 reads += 1;
                 assert_eq!(
-                    std::fs::read_to_string(dir.join(record_name("ready", 1))).unwrap(),
-                    confirmed,
-                    "{open:?}: the census confirms the record before the clock read"
+                    *recorded.borrow(),
+                    ["open", "ready"],
+                    "{open:?}: the census publishes both records before the clock read"
                 );
                 publish(dir, "ready", 1, "{\n");
                 reading
