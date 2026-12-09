@@ -1212,23 +1212,36 @@ fn the_usage_wraps_at_the_columns_the_script_s_reader_takes() {
     }
 }
 
-/// Under Python 3.9.25 with an address space limit, `chaos/judges/core/validity.py` ended a
-/// refused reservation in the read of an evidence file for the receipt's digest with its
-/// interpreter's traceback, whose last line is `MemoryError`, exit 1, no verdict line and no
-/// receipt.
+/// Under Python 3.9.25 with an address space limit below the 2^28 + 1 bytes that `read_regular`
+/// asks for, `chaos/judges/core/validity.py` printed `judge fault: MemoryError: ` behind the row,
+/// wrote the receipt and exited 2. With a limit that refused the read of an evidence file for the
+/// receipt's digest alone, it ended with its interpreter's traceback, whose last line is
+/// `MemoryError`, exit 1, no verdict line and no receipt.
 #[test]
-fn a_refused_reservation_in_the_digest_pass_ends_the_judge_as_the_script_s_interpreter_ends() {
-    let tree = Tree::sound();
-    tree.run.write("extra.bin", &vec![b'x'; 1 << 20]);
-    let mut family = Fixed::new(Section::Invariants, HELD, "d");
-    let judged = crate::heap::limited(1 << 16, || {
-        tree.judge(&mut family, "i-one", Some("new.json"))
-    });
-    assert_eq!(judged, (1, String::new(), "MemoryError\n".to_owned()));
-    assert!(!tree.receipt("new.json").exists());
-    let judged = tree.judge(&mut family, "i-one", Some("new.json"));
-    assert_eq!(judged, (0, "i-one: held: d\n".to_owned(), String::new()));
-    assert!(tree.receipt("new.json").is_file());
+fn a_refused_reservation_for_a_read_ends_the_judge_as_the_script_ends() {
+    let fault = (
+        2,
+        "i-one: invalid: judge fault: MemoryError: \n".to_owned(),
+        String::new(),
+    );
+    for (limit, receipt) in [(1 << 16, "ledger.json"), (1 << 25, "record.json")] {
+        let tree = Tree::sound();
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let judged =
+            crate::heap::limited(limit, || tree.judge(&mut family, "i-one", Some(receipt)));
+        assert_eq!(judged, fault, "{limit}");
+        assert!(tree.receipt(receipt).is_file(), "{limit}");
+        assert_eq!(family.decided, 0, "{limit}");
+    }
+
+    let mut lines = Vec::new();
+    let mut warn = |line: Text| lines.push(line.to_string());
+    let large = super::ReadError::Large(Text::from("extra.bin"), 1);
+    assert_eq!(super::traced(None, &mut warn), None);
+    assert_eq!(super::traced(Some(&large), &mut warn), None);
+    let memory = super::ReadError::Memory;
+    assert_eq!(super::traced(Some(&memory), &mut warn), Some(1));
+    assert_eq!(lines, ["MemoryError"]);
 }
 
 /// `nested` returns an empty array for `levels` 0 or 1; each additional level wraps it in a

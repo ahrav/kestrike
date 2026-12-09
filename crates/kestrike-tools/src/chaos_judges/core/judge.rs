@@ -501,6 +501,16 @@ pub fn judge_hashed(
     judge_within(start, args, family, out, err, hashed, width)
 }
 
+/// The script's `main` catches `OSError` alone around the digests, so its interpreter ends a
+/// refused reservation there with a traceback, whose last line is `MemoryError`, and exit 1. For
+/// an `unread` of [`ReadError::Memory`], `traced` passes that line to `warn` and gives the exit.
+fn traced(unread: Option<&ReadError>, warn: &mut dyn FnMut(Text)) -> Option<u8> {
+    matches!(unread, Some(ReadError::Memory)).then(|| {
+        warn(Text::from("MemoryError"));
+        1
+    })
+}
+
 /// `judge_within` is [`judge_hashed`] with the usage block wrapped at `width` columns.
 fn judge_within(
     start: &Start<'_>,
@@ -586,11 +596,8 @@ fn judge_within(
         .evidence
         .as_mut()
         .and_then(|evidence| evidence.digests().err());
-    // The script's `main` catches `OSError` alone around the digests, so its interpreter ends a
-    // refused reservation there with a traceback, whose last line is `MemoryError`, and exit 1.
-    if matches!(unread, Some(ReadError::Memory)) {
-        warn(Text::from("MemoryError"));
-        return 1;
+    if let Some(exit) = traced(unread.as_ref(), &mut warn) {
+        return exit;
     }
     if let Some(error) = &unread {
         let head = "an evidence file could not be read for the receipt's digest: ";
