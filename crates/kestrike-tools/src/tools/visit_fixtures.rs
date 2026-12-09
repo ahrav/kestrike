@@ -12,7 +12,7 @@ pub(crate) const MODEL: Model = Model {
     about: "Visit model traces for the replay through the storage facade: the directed recipes and seeded runs of `step`.",
     name: "visit",
     style: Style::Record,
-    limit: Duration::from_secs(120),
+    limit: Some(Duration::from_secs(120)),
 };
 
 pub const STEPS: usize = 16;
