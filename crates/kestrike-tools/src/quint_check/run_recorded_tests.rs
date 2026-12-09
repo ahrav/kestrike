@@ -22,7 +22,7 @@ mod native;
 const DOCUMENT: &str = include_str!("run_recorded.json");
 const ROWS: usize = 170;
 const BLOBS: usize = 403;
-const BASE: &str = "adfcc54988a85e8ee29c842a6f4edcae1a692f75";
+const BASE: &str = "6fc6858b1b03e3c5c25a80d961eb9adbf3566b1c";
 const FIELDS: &[&str] = &[
     "label", "case", "probe", "fault", "report", "start", "status", "code", "stdout", "stderr",
     "result", "refusal", "made", "files",
@@ -56,14 +56,8 @@ fn check_provenance(document: &str, top: &Path) -> Result<(), String> {
         }
         let bytes = fs::read(top.join(relative)).map_err(|error| format!("{path}: {error}"))?;
         let actual = blob_id::<sha1::Sha1>(&bytes);
-        let wanted = super::super::sweep_tests::live_blob(&path, &expected)?;
-        if actual != wanted {
-            let source = if wanted == expected {
-                "recorded"
-            } else {
-                "expected live blob"
-            };
-            return Err(format!("{path} is blob {actual}, {source} {wanted}"));
+        if actual != expected {
+            return Err(format!("{path} is blob {actual}, recorded {expected}"));
         }
     }
     Ok(())
