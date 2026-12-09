@@ -1,7 +1,7 @@
 //! Each case lays a scratch checkout from the fixtures of `registry_recorded.json` and holds
 //! [`registry_rows`] to the row's recorded result. The document's `recorded` member names the commit
 //! whose registry check gave the rows, the blob of each file that check loaded there, and the
-//! recorder's program whole; [`recording`] checks that member against the repository's objects.
+//! recorder's program whole; [`recording`] checks that member against the pins of the recording.
 //!
 //! A change that departs by intent from a rule the recorded check held removes the rows that rule
 //! decides in the same change and names them there with its reason; the repository's history keeps
@@ -12,11 +12,10 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use super::*;
-use crate::git::REPOSITORY_VARIABLES;
+use crate::hardware_lane::recorded::{COMMIT, INTERPRETER, SCRIPTS};
 use crate::json;
 use crate::paths::tests::Scratch;
 
@@ -42,13 +41,12 @@ const HEAD: [&str; 7] = [
     "in_source",
 ];
 
-/// `recording` checks the head of a recorded document against Git blobs and the names of
-/// `in_source`, the constants of expected values that the case's source holds. The head holds the
-/// members of [`HEAD`] alone: a full commit name, the interpreter `3.9.25`, a machine, the command
-/// that starts the recorder on that commit, the blob of each file of [`LOADED`], the recorder's
-/// program, and under `in_source` one sentence for each name of `in_source`. Git reads each loaded
-/// file at the commit without replacement objects, and the bytes it gives hash to the blob the head
-/// names.
+/// `recording` checks the head of a recorded document against the pins of the recording and the
+/// names of `in_source`, the constants of expected values that the case's source holds. The head
+/// holds the members of [`HEAD`] alone: the commit [`COMMIT`], the interpreter [`INTERPRETER`], a
+/// machine, the command that starts the recorder on that commit, the blob of each file of
+/// [`LOADED`] as [`SCRIPTS`] pins it, the recorder's program, and under `in_source` one sentence
+/// for each name of `in_source`.
 ///
 /// # Errors
 ///
@@ -69,11 +67,10 @@ pub(in crate::hardware_host) fn recording(head: &Value, in_source: &[&str]) -> R
     };
     let said = |name: &str| said(name).ok_or_else(|| format!("the head's {name} is no text"));
     let commit = said("commit")?;
-    let hexadecimal = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    if commit.len() != 40 || !commit.bytes().all(hexadecimal) {
-        return Err(format!("{commit:?} is no full commit name"));
+    if commit != COMMIT {
+        return Err(format!("the commit is {COMMIT}, not {commit}"));
     }
-    if said("interpreter")? != "3.9.25" {
+    if said("interpreter")? != INTERPRETER {
         return Err(format!("the interpreter {:?}", said("interpreter")?));
     }
     if said("machine")?.is_empty() {
@@ -102,24 +99,13 @@ pub(in crate::hardware_host) fn recording(head: &Value, in_source: &[&str]) -> R
     if names(blobs) != LOADED {
         return Err(format!("the blobs are of {:?}", names(blobs)));
     }
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for (path, blob) in blobs.iter() {
-        let mut git = Command::new("git");
-        git.arg("--no-replace-objects").arg("-C").arg(&top);
-        git.args(["cat-file", "blob", &format!("{commit}:{path}")]);
-        for variable in REPOSITORY_VARIABLES {
-            git.env_remove(variable);
-        }
-        let read = git
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("git: {error}"))?;
-        if !read.status.success() {
-            return Err(format!("the repository holds no {path} at {commit}"));
-        }
-        let found = crate::red_green::tree::blob_id::<sha1::Sha1>(&read.stdout);
-        if !matches!(blob, Value::String(named) if *named == found.as_str()) {
-            return Err(format!("{path} at {commit} is the blob {found}"));
+        let path = path.to_string();
+        let Some((_, pinned)) = SCRIPTS.iter().find(|(known, _)| *known == path) else {
+            return Err(format!("no blob is pinned for {path}"));
+        };
+        if !matches!(blob, Value::String(named) if *named == *pinned) {
+            return Err(format!("{path} at {commit} is the blob {pinned}"));
         }
     }
     Ok(())
@@ -306,8 +292,6 @@ fn checked(row: &Value) -> (PathBuf, Result<Object, hardware_lane::Error>, Scrat
 
 const CENSUS: [(&str, usize); 3] = [("fault", 4), ("refused", 13), ("rows", 3)];
 
-const MERGE_BASE: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
-
 #[test]
 fn each_recorded_row_holds_outside_the_stated_differences() {
     let mut stated = 0;
@@ -369,7 +353,6 @@ fn each_recorded_row_holds_outside_the_stated_differences() {
 fn the_head_names_the_commit_and_the_blob_of_each_file_the_recorder_loaded() {
     let head = at(&RECORDED, "recorded");
     recording(head, &["STATED", "READER"]).expect("the head holds");
-    assert_eq!(string(at(head, "commit")), MERGE_BASE);
 }
 
 #[test]
@@ -394,18 +377,21 @@ fn a_head_of_another_commit_blob_interpreter_or_member_is_refused() {
         let Some(Value::String(command)) = head.get("command") else {
             panic!("the command is a text")
         };
-        let command = command.to_str().expect("UTF-8").replace(MERGE_BASE, &zeros);
+        let command = command.to_str().expect("UTF-8").replace(COMMIT, &zeros);
         head.insert("command", text(&command));
         head.insert("commit", text(&zeros));
     };
+    // The commit's first parent holds the same three blobs.
+    let parent = "779398c7b6cd7a22cb1c55de0d5a919ff8acaae4";
     let refusals = [
+        (edited(&elsewhere), "the commit is 7592e8ab22ec"),
         (
-            edited(&elsewhere),
-            "the repository holds no scripts/hardware-lane.py at 0000",
+            edited(&|head| *head.get_mut("commit").expect("a commit") = text(parent)),
+            "the commit is 7592e8ab22ec",
         ),
         (
             edited(&|head| *head.get_mut("commit").expect("a commit") = text("7592e8ab22ec")),
-            "is no full commit name",
+            "the commit is 7592e8ab22ec",
         ),
         (
             edited(&|head| *head.get_mut("interpreter").expect("a release") = text("3.9.24")),

@@ -133,7 +133,7 @@ pub use bounds::{
     check_grace, check_profiles, cleanup_bound, episode_bound, phase_bound, run_bound,
 };
 pub use close_out::episode;
-pub use command::{Command, HELP, TOOL, Word, read};
+pub use command::{Command, HELP, TOOL, Word, read, read_with_lane};
 pub use constants::{
     ATTACHMENT_MODES, CLEANUP_CALLS, CLEANUP_PATH_WINDOWS, CLEANUP_WINDOWS, CLOSE_OUT_SECONDS,
     DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS, NAME_MAX, OBSERVER_OPERATIONS, OPERATOR_KEYS,
@@ -142,7 +142,7 @@ pub use constants::{
 pub use deadline::{Deadlines, call, duration, now, seconds, start};
 pub use deletion::Experiments;
 pub(crate) use entry::writable_and_searchable;
-pub use entry::{entry, run};
+pub use entry::{entry, entry_with_lane, run};
 pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};
