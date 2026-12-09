@@ -334,3 +334,24 @@ fn a_verdict_line_that_cannot_be_written_is_reported_on_descriptor_2_and_ends_2(
     assert_eq!(read(verdict), VERDICT);
     assert_eq!(read(report), "");
 }
+
+/// Under Python 3.9.25 and `LC_ALL=zh_TW.EUC-TW`, the interpreter of each frozen script writes
+/// its path configuration and `LookupError: unknown encoding: EUC-TW` on standard error and
+/// exits 1 (rows `codec.contract.euc-tw`, `codec.harness.euc-tw` and `codec.probe.euc-tw`).
+#[test]
+fn a_root_names_a_codeset_in_its_own_line_unless_the_interpreter_ends_at_it() {
+    use crate::chaos_contract::locale::Unknown;
+
+    let named = |codeset: &str| {
+        super::unstarted("chaos-reach-probe", "probe", &Unknown(codeset.to_owned()))
+    };
+    let (line, fixed) = named("X-NONE");
+    let owed = "chaos-reach-probe: the probe holds no codec for the locale's codeset X-NONE\n";
+    assert_eq!((line.as_str(), fixed), (owed, None));
+    let (text, fixed) = named("EUC-TW");
+    assert!(text.starts_with("Python path configuration:\n"), "{text}");
+    let named = "\nLookupError: unknown encoding: EUC-TW\n\nCurrent thread 0x";
+    assert!(text.contains(named), "{text}");
+    assert!(text.ends_with(" (most recent call first):\n<no Python frame>\n"));
+    assert_eq!(fixed, Some(1));
+}
