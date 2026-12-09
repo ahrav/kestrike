@@ -3,7 +3,10 @@
 //! that `run_case` runs.
 
 /// Each family of the run table, in name order.
-pub const RUN_TABLE: &[&str] = &["suffix"];
+#[rustfmt::skip]
+pub const RUN_TABLE: &[&str] = &[
+    "suffix",
+];
 
 #[cfg(target_os = "linux")]
 pub(super) fn all_native(table: &[&str]) -> bool {

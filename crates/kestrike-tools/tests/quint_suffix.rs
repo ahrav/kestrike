@@ -3,16 +3,18 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use kestrike_tools::host_stop::{read_bytes, read_json};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::quint_check::DISPATCH;
+use kestrike_tools::quint_check::{DISPATCH, RUN_TABLE};
+use kestrike_tools::red_green::tree::blob_id;
 use kestrike_tools::temp_dir::make_temp_dir;
 use regex::Regex;
 
@@ -32,8 +34,11 @@ const PROVENANCE: &str = r#"{
     }
 }"#;
 const ROSTER_LEN: usize = 98;
+const MAX_FILE: u64 = 1 << 20;
+const REFUSAL_PROBES: &str = "584b7766a823b389e6c080ebe1d4c74c31e9c801d114003f1d33ef0af2f11e7e";
 const LABELS: &[&str] = &[
     "roster",
+    "inherited-short-reach",
     "typecheck-nonzero",
     "typecheck-error-word",
     "ok-nonzero",
@@ -44,6 +49,8 @@ const LABELS: &[&str] = &[
     "violation-marker-missing",
     "violation-wrong-property",
     "violation-extra-terminal",
+    "violation-census-missing",
+    "violation-census-zero-distinct",
     "state-summary-missing",
     "state-summary-zero-distinct",
     "nonempty-queue",
@@ -51,6 +58,7 @@ const LABELS: &[&str] = &[
     "declared-depth-missed",
     "violation-initial-state",
     "violation-nonconsecutive",
+    "violation-reordered",
     "violation-foreign-label",
     "violation-non-ascii-label",
     "violation-at-prefix",
@@ -61,10 +69,11 @@ const LABELS: &[&str] = &[
     "incomplete-130",
     "incomplete-137",
     "incomplete-143",
+    "incomplete-child-signal",
 ];
 const EXECUTIONS: usize = ROSTER_LEN + LABELS.len() - 1;
 static PASS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^(PASS suffix-\S+) \([0-9]+\.[0-9]+s\)$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?m)^(PASS suffix-\S+) \([0-9]+\.[0-9]{1,2}s\)$").unwrap());
 static UTC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?\+00:00$")
         .unwrap()
@@ -115,10 +124,29 @@ fn probe_names(row: &Object) -> impl Iterator<Item = &str> {
         .map(|p| text(field(object(p), "name")))
 }
 
-fn checked_rows(document: &Object) -> Result<&[Value], String> {
-    if document.get("recorded") != Some(&json::parse_unique(PROVENANCE).unwrap()) {
+fn check_provenance(document: &Object, root: &Path) -> Result<(), String> {
+    let header = json::parse_unique(PROVENANCE).unwrap();
+    if document.get("recorded") != Some(&header) {
         return Err("wrong suffix recording provenance".into());
     }
+    for (path, digest) in object(field(object(&header), "blobs")).iter() {
+        let path = path.to_str().unwrap();
+        let bytes = match fs::read(root.join(path)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && path.ends_with(".py") => {
+                continue;
+            }
+            Err(error) => return Err(format!("{path}: {error}")),
+        };
+        if blob_id::<sha1::Sha1>(&bytes) != text(digest) {
+            return Err(format!("{path}: suffix source blob differs"));
+        }
+    }
+    Ok(())
+}
+
+fn checked_rows(document: &Object) -> Result<&[Value], String> {
+    check_provenance(document, &top())?;
     let rows = array(field(document, "rows"));
     let labels: Vec<_> = rows
         .iter()
@@ -140,7 +168,11 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
     if names.len() != ROSTER_LEN || !probe_names(object(&rows[0])).eq(names.iter().copied()) {
         return Err("suffix lane case roster differs".into());
     }
-    for row in &rows[1..] {
+    if !probe_names(object(&rows[1])).eq(["suffix-run-tombLost-reached"]) {
+        return Err("short-reach compatibility case differs".into());
+    }
+    let mut primary = Vec::new();
+    for row in &rows[2..] {
         let row = object(row);
         let probes: Vec<_> = probe_names(row).collect();
         if probes.len() != 2
@@ -153,6 +185,10 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
                 text(field(row, "label"))
             ));
         }
+        primary.push(array(field(row, "probes"))[0].clone());
+    }
+    if hexdigest(json::text(&Value::Array(primary)).as_bytes()) != REFUSAL_PROBES {
+        return Err("suffix refusal stimuli differ from the recording".into());
     }
     Ok(rows)
 }
@@ -174,7 +210,7 @@ fn normalize_record(value: Value, out: &Path) -> Result<Value, String> {
         let Value::Object(result) = result else {
             return Err("result is not an object".into());
         };
-        if !matches!(result.remove("seconds"), Some(Value::Float(seconds)) if seconds.is_finite() && seconds >= 0.0)
+        if !matches!(result.remove("seconds"), Some(Value::Float(seconds)) if seconds.is_finite() && seconds >= 0.0 && (seconds * 100.0 - (seconds * 100.0).round()).abs() < 1e-8)
         {
             return Err("result has no finite nonnegative seconds".into());
         }
@@ -236,38 +272,36 @@ fn new_file(path: &Path, value: &str) {
         .unwrap();
 }
 
-fn regular(path: &Path) -> io::Result<Vec<u8>> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "not a regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+fn regular(path: &Path) -> Result<Vec<u8>, String> {
+    read_bytes(path, &path.display().to_string().into(), MAX_FILE).map_err(|e| e.to_string())
 }
 
-fn tree(out: &Path) -> Result<BTreeMap<String, Value>, String> {
+fn tree(out: &Path, expected: &Object) -> Result<BTreeMap<String, Value>, String> {
     let mut files = BTreeMap::new();
     let mut pending = vec![out.to_path_buf()];
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
-            let suffix = path.strip_prefix(out).unwrap().to_str().unwrap();
+            let relative = path.strip_prefix(out).unwrap();
+            let suffix = relative
+                .to_str()
+                .ok_or_else(|| format!("non-UTF-8 output name: {relative:?}"))?;
             if suffix == "results.json" {
                 continue;
             }
             if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-                files.insert(format!("{suffix}/"), Value::Null);
+                let key = format!("{suffix}/");
+                if expected.get(&key) != Some(&Value::Null) {
+                    return Err(format!("unexpected output directory {key}"));
+                }
+                files.insert(key, Value::Null);
                 pending.push(path);
             } else {
-                let bytes = regular(&path).map_err(|e| format!("{suffix}: {e}"))?;
+                if !matches!(expected.get(suffix), Some(Value::String(_))) {
+                    return Err(format!("unexpected output file {suffix}"));
+                }
+                let bytes = regular(&path)?;
                 files.insert(suffix.into(), Value::String(hexdigest(&bytes).into()));
             }
         }
@@ -281,7 +315,128 @@ struct Observation {
     stderr: String,
     record: Value,
     files: BTreeMap<String, Value>,
+    started: usize,
 }
+
+fn argv_words(path: &Path) -> Result<Vec<String>, String> {
+    let bytes = regular(path)?;
+    let body = bytes
+        .strip_suffix(&[0])
+        .ok_or("argument ledger has no terminal NUL")?;
+    body.split(|byte| *byte == 0)
+        .map(|arg| String::from_utf8(arg.to_vec()).map_err(|e| e.to_string()))
+        .collect()
+}
+
+fn check_git_args(words: &[String], source: &Path) -> Result<(), String> {
+    let source = source.to_str().unwrap();
+    if words
+        != [
+            "4",
+            "-C",
+            source,
+            "rev-parse",
+            "HEAD",
+            "5",
+            "-C",
+            source,
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+        ]
+    {
+        return Err(format!("Git probe argv differs: {words:?}"));
+    }
+    Ok(())
+}
+
+fn check_case_args(actual: &[String], expected: &[Value], directory: &Path) -> Result<(), String> {
+    let port = |word: &str| {
+        word.strip_prefix("127.0.0.1:")
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|n| n != 0)
+    };
+    if actual.len() != expected.len()
+        || !actual
+            .iter()
+            .zip(expected)
+            .all(|(word, expected)| match text(expected) {
+                "127.0.0.1:{port}" => port(word),
+                expected if expected.starts_with("{out}/") => {
+                    directory.join("tlc.json").to_str() == Some(word.as_str())
+                }
+                expected => word == expected,
+            })
+    {
+        return Err(format!(
+            "launched argv differs for {}: {actual:?}",
+            directory.display()
+        ));
+    }
+    Ok(())
+}
+
+fn check_starts(
+    document: &Object,
+    row: &Object,
+    record: &Value,
+    probes: &Path,
+    out: &Path,
+) -> Result<usize, String> {
+    let roster = object(&array(field(document, "rows"))[0]);
+    let commands = array(field(object(field(roster, "record")), "results"));
+    let results = array(field(object(record), "results"));
+    let called =
+        String::from_utf8(regular(&probes.join("quint-starts"))?).map_err(|e| e.to_string())?;
+    let chosen = probe_names(row);
+    let count = if number(field(row, "status")) == 0 {
+        probe_names(row).count()
+    } else {
+        1
+    };
+    if !called.lines().eq(chosen.take(count)) {
+        return Err(format!("Quint start count or order differs: {called:?}"));
+    }
+    let mut started = 0;
+    for (at, name) in probe_names(row).enumerate() {
+        let trace = probes.join(name).join("argv");
+        if at != 0 && number(field(row, "status")) != 0 {
+            require_absent(&trace, "a case started after refusal")?;
+            continue;
+        }
+        let launched = argv_words(&trace)?;
+        let result = |rows: &[Value]| {
+            rows.iter()
+                .position(|entry| text(field(object(entry), "case")) == name)
+        };
+        let expected = object(&commands[result(commands).expect("every probe is a roster case")]);
+        check_case_args(
+            &launched,
+            array(field(expected, "command")),
+            &out.join(name),
+        )?;
+        if let Some(at) = result(results) {
+            let reported = array(field(object(&results[at]), "command"));
+            if !launched
+                .iter()
+                .map(String::as_str)
+                .eq(reported.iter().map(text))
+            {
+                return Err(format!("{name}: reported argv differs from launched argv"));
+            }
+        }
+        started += 1;
+    }
+    Ok(started)
+}
+
+fn require_absent(path: &Path, message: &str) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(message.into()),
+    }
+}
+
 // A start of python3 leaves a marker even if its caller drops the child's output.
 fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
     let scratch =
@@ -289,9 +444,17 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
     let base = &scratch.0;
     let probes = base.join("probes");
     fs::create_dir(&probes).unwrap();
-    for name in ["quint", "java", "git"] {
-        executable(&base.join(name), text(field(document, name)));
-    }
+    executable(&base.join("java"), text(field(document, "java")));
+    executable(&base.join("quint-reply"), text(field(document, "quint")));
+    executable(
+        &base.join("quint"),
+        "#!/bin/sh\nset -eu\nif [ \"$1\" != --version ]; then printf '%s\\n' \"${PWD##*/}\" >> \"$SUFFIX_PROBES/quint-starts\"; fi\nexec \"${0%/*}/quint-reply\" \"$@\"\n",
+    );
+    executable(&base.join("git-reply"), text(field(document, "git")));
+    executable(
+        &base.join("git"),
+        "#!/bin/sh\nset -eu\nprintf '%s\\0' \"$#\" \"$@\" >> \"$SUFFIX_PROBES/git-argv\"\nexec \"${0%/*}/git-reply\" \"$@\"\n",
+    );
     executable(
         &base.join("python3"),
         "#!/bin/sh\n: > \"${SUFFIX_PROBES%/*}/python-started\"\nexit 73\n",
@@ -300,15 +463,20 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         let probe = object(value);
         let at = probes.join(text(field(probe, "name")));
         fs::create_dir(&at).unwrap();
-        new_file(&at.join("code"), &number(field(probe, "code")).to_string());
+        let code = json::text(field(probe, "code"));
+        if !matches!(code.parse::<i16>(), Ok(-9 | 0..=255)) {
+            return Err(format!("invalid child status {code}"));
+        }
+        new_file(&at.join("code"), &code);
         for stream in ["stdout", "stderr"] {
             new_file(&at.join(stream), text(field(probe, stream)));
         }
     }
     let out = base.join("out");
+    let top = top();
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"));
     command
-        .arg(top())
+        .arg(&top)
         .args(["quint-check", "--quint"])
         .arg(base.join("quint"))
         .args(["--workers", "2", "--output"])
@@ -318,12 +486,13 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         .env_clear()
         .env("PATH", base)
         .env("LC_ALL", "C.UTF-8")
-        .env("SUFFIX_PROBES", probes);
+        .env("SUFFIX_PROBES", &probes);
     let child = bounded(command, Duration::from_secs(45));
-    match fs::symlink_metadata(base.join("python-started")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-        _ => return Err("the native selection tried to start Python".into()),
-    }
+    require_absent(
+        &base.join("python-started"),
+        "the native selection tried to start Python",
+    )?;
+    check_git_args(&argv_words(&probes.join("git-argv"))?, &top.join("quint"))?;
     let stdout = String::from_utf8(child.stdout).map_err(|e| e.to_string())?;
     let banner = format!("Evidence: {}\n", out.display());
     let rest = stdout
@@ -334,15 +503,16 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         PASS.replace_all(rest, "${1} ({seconds}s)")
     );
     let stderr = String::from_utf8(child.stderr).map_err(|e| e.to_string())?;
-    let bytes = regular(&out.join("results.json")).map_err(|e| format!("results.json: {e}"))?;
-    let record = json::parse_unique(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("results.json: {e}"))?;
+    let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE)
+        .map_err(|e| e.to_string())?;
+    let started = check_starts(document, row, &record, &probes, &out)?;
     Ok(Observation {
         status: child.status.code(),
         stdout,
         stderr,
         record: normalize_record(record, &out)?,
-        files: tree(&out)?,
+        files: tree(&out, object(field(row, "files")))?,
+        started,
     })
 }
 
@@ -394,12 +564,12 @@ fn compare(expected: &Object, actual: &Observation) -> Result<usize, String> {
     if actual.files.len() != files.len() {
         return Err("unexpected output entries".into());
     }
-    Ok(actual
-        .stdout
-        .lines()
-        .filter(|line| line.starts_with("RUN  "))
-        .count())
+    Ok(actual.started)
 }
+fn compare_named(row: &Object, actual: &Observation) -> Result<usize, String> {
+    compare(row, actual).map_err(|error| format!("{}: {error}", text(field(row, "label"))))
+}
+
 fn replay(
     document: &Object,
     mut run: impl FnMut(&Object) -> Result<Option<Observation>, String>,
@@ -408,9 +578,8 @@ fn replay(
     for value in checked_rows(document)? {
         let row = object(value);
         let label = text(field(row, "label"));
-        let count = run(row)
-            .and_then(|seen| seen.map_or(Ok(0), |seen| compare(row, &seen)))
-            .map_err(|error| format!("{label}: {error}"))?;
+        let seen = run(row).map_err(|error| format!("{label}: {error}"))?;
+        let count = seen.map_or(Ok(0), |seen| compare_named(row, &seen))?;
         executed += count;
     }
     if executed != EXECUTIONS {
@@ -458,45 +627,337 @@ fn rejects_wrong_provenance_missing_row_and_zero_executions() {
     );
     assert_eq!(
         replay(original, |_| Ok(None)),
-        Err("executed 0 suffix cases, expected 125".into())
+        Err("executed 0 suffix cases, expected 130".into())
     );
+}
+
+fn error_word_row(document: &Object) -> &Object {
+    checked_rows(document)
+        .unwrap()
+        .iter()
+        .map(object)
+        .find(|row| text(field(row, "label")) == "typecheck-error-word")
+        .unwrap()
 }
 
 #[test]
 fn rejects_a_missing_observed_output() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
-    let row = object(&checked_rows(document).unwrap()[0]);
+    let row = error_word_row(document);
     let mut actual = observe(document, row).unwrap();
-    assert_eq!(compare(row, &actual), Ok(ROSTER_LEN));
+    assert_eq!(compare_named(row, &actual), Ok(1));
     assert!(actual.files.remove("suffix-typecheck/quint.log").is_some());
-    let mut actual = Some(actual);
     assert_eq!(
-        replay(document, |_| Ok(actual.take())),
-        Err("roster: output suffix-typecheck/quint.log missing".into())
+        compare_named(row, &actual),
+        Err("typecheck-error-word: output suffix-typecheck/quint.log missing".into())
     );
 }
 
 #[test]
 fn replay_rejects_a_removed_expected_refusal() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
-    let mut changed = object(&parsed).clone();
-    let Some(Value::Array(rows)) = changed.get_mut("rows") else {
-        panic!("recording rows")
-    };
-    let row = rows
-        .iter_mut()
-        .find_map(|row| match row {
-            Value::Object(row) if text(field(row, "label")) == "typecheck-error-word" => Some(row),
-            _ => None,
-        })
-        .unwrap();
-    let Some(Value::Object(record)) = row.get_mut("record") else {
+    let document = object(&parsed);
+    let mut changed = error_word_row(document).clone();
+    let actual = observe(document, &changed).unwrap();
+    assert_eq!(compare_named(&changed, &actual), Ok(1));
+    let Some(Value::Object(record)) = changed.get_mut("record") else {
         panic!("recording verdict")
     };
     record.insert("failure", Value::Null);
     assert_eq!(
-        replay(&changed, |row| observe(&changed, row).map(Some)),
+        compare_named(&changed, &actual),
         Err("typecheck-error-word: refusal identity differs".into())
     );
+}
+
+#[test]
+fn refuses_a_substituted_stimulus_before_starting_the_cli() {
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let mut changed = object(&parsed).clone();
+    let Some(Value::Array(rows)) = changed.get_mut("rows") else {
+        panic!("recording rows")
+    };
+    let earlier = field(object(&rows[2]), "probes").clone();
+    let Value::Object(row) = &mut rows[3] else {
+        panic!("recording row")
+    };
+    assert_eq!(text(field(row, "label")), "typecheck-error-word");
+    row.insert("probes", earlier);
+    assert_eq!(
+        replay(&changed, |_| panic!("substituted stimulus must not run")),
+        Err("suffix refusal stimuli differ from the recording".into())
+    );
+}
+
+#[test]
+fn refuses_a_changed_model_even_after_the_sweep_removes_the_scripts() {
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let scratch = Scratch(
+        make_temp_dir(
+            "suffix-provenance-",
+            &scratch_root().canonicalize().unwrap(),
+        )
+        .unwrap(),
+    );
+    fs::create_dir(scratch.0.join("quint")).unwrap();
+    new_file(&scratch.0.join("quint/suffix.qnt"), "module suffix {}\n");
+    assert_eq!(
+        check_provenance(object(&parsed), &scratch.0),
+        Err("quint/suffix.qnt: suffix source blob differs".into())
+    );
+}
+
+#[test]
+fn refuses_a_git_status_that_omits_the_untracked_files_flag() {
+    let words = [
+        "4",
+        "-C",
+        "quint",
+        "rev-parse",
+        "HEAD",
+        "4",
+        "-C",
+        "quint",
+        "status",
+        "--porcelain",
+    ];
+    let words = words.map(str::to_owned);
+    assert!(
+        check_git_args(&words, Path::new("quint"))
+            .unwrap_err()
+            .starts_with("Git probe argv differs")
+    );
+}
+
+#[test]
+fn run_table_names_are_sorted_unique_and_registered() {
+    let cases = DISPATCH.cases(&top().join("quint")).unwrap();
+    assert!(RUN_TABLE.windows(2).all(|pair| pair[0] < pair[1]));
+    for family in RUN_TABLE {
+        assert!(
+            cases.iter().any(|case| case.fields().family == *family),
+            "unregistered family: {family}"
+        );
+    }
+}
+#[test]
+fn a_mixed_selection_records_legacy_then_native_suffix_in_one_run() {
+    let scratch =
+        Scratch(make_temp_dir("suffix-mixed-", &scratch_root().canonicalize().unwrap()).unwrap());
+    let base = &scratch.0;
+    let out = base.join("out");
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let document = object(&parsed);
+    for name in ["git", "java"] {
+        executable(&base.join(name), text(field(document, name)));
+    }
+    executable(
+        &base.join("quint"),
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then printf '0.33.0\n'; exit 0; fi
+printf '%s\0' "$@" > "$REPLAY_HOME/native-argv"
+"#,
+    );
+    executable(
+        &base.join("python3"),
+        r#"#!/bin/sh
+set -eu
+case $# in
+  5) printf 'roster\n' >> "$REPLAY_HOME/python-starts"
+     printf '%s\n' '{"cases":[["coverage-typecheck","coverage",null],["suffix-typecheck","suffix",null]]}' ;;
+  10) printf 'run:%s\n' "$9" >> "$REPLAY_HOME/python-starts"
+      [ "$9" = coverage-typecheck ] || exit 73
+      printf '%s\n' '{"passed":{"case":"coverage-typecheck","expected":"ok","returncode":0,"seconds":0.0,"port":null,"command":["typecheck","coverage.qnt"],"constants":{},"inputs":{"coverage.qnt":"stand-in"}}}' > "${10}" ;;
+  *) exit 73 ;;
+esac
+"#,
+    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+    command
+        .arg(top())
+        .args(["quint-check", "--quint"])
+        .arg(base.join("quint"))
+        .args(["--workers", "2", "--output"])
+        .arg(&out)
+        .args(["--case", "suffix-typecheck", "--case", "coverage-typecheck"])
+        .current_dir(base)
+        .env_clear()
+        .env("PATH", base)
+        .env("LC_ALL", "C.UTF-8")
+        .env("REPLAY_HOME", base);
+    let child = bounded(command, Duration::from_secs(45));
+    assert_eq!(
+        child.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(child.stderr.is_empty());
+    let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE).unwrap();
+    let record = object(&record);
+    assert_eq!(field(record, "complete"), &Value::Bool(true));
+    assert_eq!(field(record, "failure"), &Value::Null);
+    let names: Vec<_> = array(field(record, "results"))
+        .iter()
+        .map(|case| text(field(object(case), "case")))
+        .collect();
+    assert_eq!(names, ["coverage-typecheck", "suffix-typecheck"]);
+    assert_eq!(
+        regular(&base.join("python-starts")).unwrap(),
+        b"roster\nrun:coverage-typecheck\n"
+    );
+    assert_eq!(
+        argv_words(&base.join("native-argv")).unwrap(),
+        ["typecheck", "suffix.qnt"]
+    );
+}
+#[test]
+fn a_signal_to_the_cli_stops_the_running_native_suffix_case() {
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    let scratch =
+        Scratch(make_temp_dir("suffix-signal-", &scratch_root().canonicalize().unwrap()).unwrap());
+    let base = &scratch.0;
+    let out = base.join("out");
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let document = object(&parsed);
+    for name in ["git", "java"] {
+        executable(&base.join(name), text(field(document, name)));
+    }
+    executable(
+        &base.join("python3"),
+        "#!/bin/sh\n: > \"$REPLAY_HOME/python-started\"\nexit 73\n",
+    );
+    executable(
+        &base.join("quint"),
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then printf '0.33.0\n'; exit 0; fi
+[ "${PWD##*/}" = suffix-safety ]
+: > "$REPLAY_HOME/started"
+exec /bin/sleep 20
+"#,
+    );
+    crate::restart::waitable().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+    child
+        .arg(top())
+        .args(["quint-check", "--quint"])
+        .arg(base.join("quint"))
+        .args(["--workers", "2", "--output"])
+        .arg(&out)
+        .args(["--case", "suffix-safety"])
+        .env_clear()
+        .env("PATH", base)
+        .env("LC_ALL", "C.UTF-8")
+        .env("REPLAY_HOME", base)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = child.spawn().unwrap();
+    let ready = Instant::now() + Duration::from_secs(8);
+    while !base.join("started").is_file() {
+        assert_eq!(
+            child.try_wait().unwrap(),
+            None,
+            "runner ended before suffix-safety started"
+        );
+        if Instant::now() >= ready {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("suffix-safety did not start");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    // SAFETY: This test is the only waiter and holds the unreaped direct child.
+    let signalled = unsafe { libc::kill(pid, libc::SIGTERM) };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("runner did not exit after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(signalled, 0);
+    assert_eq!(status.code(), Some(143));
+    require_absent(&base.join("python-started"), "native case started Python").unwrap();
+    let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE).unwrap();
+    let record = object(&record);
+    assert_eq!(field(record, "complete"), &Value::Bool(false));
+    assert!(array(field(record, "results")).is_empty());
+    let failure = object(field(record, "failure"));
+    assert_eq!(text(field(failure, "case")), "suffix-safety");
+    assert_eq!(
+        text(field(failure, "reason")),
+        "suffix-safety: the runner stopped on a signal (exit 143)"
+    );
+}
+
+#[test]
+fn bounds_artifact_reads_and_rejects_underflow_before_normalization() {
+    let scratch = Scratch(
+        make_temp_dir("suffix-evidence-", &scratch_root().canonicalize().unwrap()).unwrap(),
+    );
+    let record = scratch.0.join("results.json");
+    new_file(&record, r#"{"results":[{"seconds":-1e-999}]}"#);
+    assert!(read_json(&record, &"results.json".into(), MAX_FILE).is_err());
+    let artifact = scratch.0.join("quint.log");
+    new_file(&artifact, "");
+    for path in [&record, &artifact] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(MAX_FILE + 1)
+            .unwrap();
+        assert!(
+            regular(path)
+                .unwrap_err()
+                .contains(path.file_name().unwrap().to_str().unwrap())
+        );
+    }
+    assert!(
+        read_json(&record, &"results.json".into(), MAX_FILE)
+            .unwrap_err()
+            .to_string()
+            .contains("results.json")
+    );
+}
+#[test]
+fn rejects_a_wrong_launched_step_and_a_bridge_marker() {
+    let expected = json::parse_unique(r#"["verify","case.qnt","--step","recipe"]"#).unwrap();
+    let launched = ["verify", "case.qnt", "--step", "prefixed"].map(str::to_owned);
+    assert!(
+        check_case_args(
+            &launched,
+            array(&expected),
+            Path::new("suffix-run-tombLost")
+        )
+        .is_err()
+    );
+    let scratch = Scratch(
+        make_temp_dir(
+            "suffix-bridge-marker-",
+            &scratch_root().canonicalize().unwrap(),
+        )
+        .unwrap(),
+    );
+    let marker = scratch.0.join("python-started");
+    require_absent(&marker, "the native selection tried to start Python").unwrap();
+    new_file(&marker, "");
+    assert_eq!(
+        require_absent(&marker, "the native selection tried to start Python"),
+        Err("the native selection tried to start Python".into())
+    );
+    assert!(PASS.is_match("PASS suffix-safety (1.23s)"));
+    assert!(!PASS.is_match("PASS suffix-safety (1.234s)"));
 }
