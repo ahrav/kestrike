@@ -10,8 +10,8 @@ use super::super::{BROKEN, Code, Evidence, HELD, INCOMPLETE, INVALID, Verdict, r
 use super::{Family, Section, Start, Unhashed, rows_of};
 use crate::json::{Object, Text, Value};
 
-/// `judge` is [`super::judge_hashed`] with the build's digest as the digest of the judged tree: the
-/// scratch trees supply the ledger and the receipts, and the build supplies the source digest.
+/// `judge` is [`super::judge_within`] with the build's digest as the digest of the judged tree and
+/// a usage block wrapped at 78 columns.
 fn judge(
     start: &Start<'_>,
     args: &[OsString],
@@ -21,7 +21,7 @@ fn judge(
 ) -> u8 {
     let compiled = crate::judges::digest("chaos_judges").expect("the build's digest");
     let hashed = || Ok(compiled.to_owned());
-    super::judge_hashed(start, args, family, out, err, &hashed)
+    super::judge_within(start, args, family, out, err, &hashed, 78)
 }
 
 /// A tree with a ledger and a receipt directory for the run `r-one`, beside the run's evidence.
@@ -348,14 +348,74 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
         &mut Closed,
     );
     assert_eq!((exit, family.decided), (2, 0));
-    let exit = judge(
-        &tree.start(),
-        &[],
-        &mut family,
-        &mut Vec::new(),
-        &mut Closed,
+}
+
+/// A standard stream the process started without: each write fails with `EBADF`.
+struct Absent;
+
+impl Write for Absent {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` started without arguments gave each exit
+/// and output pattern in `states`. The expected text substitutes `the-judge` for the script name
+/// and invocation. The stream cases cover standard output and standard error open, closed at the
+/// start, and a pipe whose reading end is closed.
+#[test]
+fn a_refused_command_line_writes_its_usage_through_the_streams_as_the_script_s_reader_does() {
+    #[derive(Clone, Copy, Debug)]
+    enum Stream {
+        Open,
+        Closed,
+        Broken,
+    }
+    use Stream::{Broken, Closed as Shut, Open};
+    let tree = Tree::sound();
+    let block = "usage: the-judge --evidence EVIDENCE [--receipt RECEIPT] row\n";
+    let whole = format!(
+        "{block}the-judge: error: the following arguments are required: row, --evidence\nstart \
+         the judge as the-judge <row-id> --evidence DIR [--receipt FILE]\n"
     );
-    assert_eq!((exit, family.decided), (2, 0));
+    let states: [(Stream, Stream, u8, &str, &str); 8] = [
+        (Open, Open, 2, "", &whole),
+        (Open, Shut, 2, block, ""),
+        (Shut, Open, 2, "", &whole),
+        (Shut, Shut, 2, "", ""),
+        (Open, Broken, 120, "", ""),
+        (Broken, Open, 2, "", &whole),
+        (Broken, Shut, 120, "", ""),
+        (Shut, Broken, 120, "", ""),
+    ];
+    for (out, err, exit, printed, warned) in states {
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let (mut taken, mut said) = (Vec::new(), Vec::new());
+        let (mut absent, mut broken) = (Absent, Closed);
+        let (mut other_absent, mut other_broken) = (Absent, Closed);
+        let out_stream: &mut dyn Write = match out {
+            Open => &mut taken,
+            Shut => &mut absent,
+            Broken => &mut broken,
+        };
+        let err_stream: &mut dyn Write = match err {
+            Open => &mut said,
+            Shut => &mut other_absent,
+            Broken => &mut other_broken,
+        };
+        let gave = judge(&tree.start(), &[], &mut family, out_stream, err_stream);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+        assert_eq!(
+            (gave, text(taken).as_str(), text(said).as_str()),
+            (exit, printed, warned),
+            "{out:?} {err:?}"
+        );
+        assert_eq!(family.decided, 0);
+    }
 }
 
 fn read_receipt(tree: &Tree, name: &str) -> Object {
@@ -1096,17 +1156,20 @@ fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_d
 /// writes `<row>: cannot read the judge: PermissionError: [Errno 13] Permission denied:
 /// 'extra.py'` on standard error, writes no verdict line and exits 2. The tool reads its sources
 /// below `crates/kestrike-tools` of the judged tree, so a tree without them gives the same line
-/// with the read error's class and message.
+/// with the read error's class and message. The script reads its sources ahead of the receipt
+/// path and the ledger, so the source-read error takes precedence over receipt-path and ledger
+/// errors.
 #[test]
 fn a_tree_without_the_judge_s_sources_is_refused_before_the_ledger_is_read() {
     let tree = Tree::sound();
+    fs::remove_file(tree.top.join("chaos/ledger.json")).expect("the ledger leaves");
     let mut family = Fixed::new(Section::Invariants, HELD, "d");
     let args: Vec<OsString> = vec![
         "i-one".into(),
         "--evidence".into(),
         tree.run.directory().into(),
         "--receipt".into(),
-        tree.receipt("new.json").into(),
+        tree.top.join("chaos/outside.json").into(),
     ];
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let exit = super::judge(&tree.start(), &args, &mut family, &mut out, &mut err);
@@ -1118,7 +1181,7 @@ fn a_tree_without_the_judge_s_sources_is_refused_before_the_ledger_is_read() {
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
     assert_eq!((exit, text(out), text(err)), (2, String::new(), line));
     assert_eq!(family.decided, 0);
-    assert!(!tree.receipt("new.json").exists());
+    assert!(!tree.top.join("chaos/outside.json").exists());
 
     fs::create_dir_all(tree.top.join("crates/kestrike-tools/src")).expect("the package");
     std::os::unix::fs::symlink("/", tree.top.join("crates/kestrike-tools/src/chaos_judges"))
@@ -1212,23 +1275,36 @@ fn the_usage_wraps_at_the_columns_the_script_s_reader_takes() {
     }
 }
 
-/// Under Python 3.9.25 with an address space limit, `chaos/judges/core/validity.py` ended a
-/// refused reservation in the read of an evidence file for the receipt's digest with its
-/// interpreter's traceback, whose last line is `MemoryError`, exit 1, no verdict line and no
-/// receipt.
+/// Under Python 3.9.25 with an address space limit below the 2^28 + 1 bytes that `read_regular`
+/// asks for, `chaos/judges/core/validity.py` printed `judge fault: MemoryError: ` behind the row,
+/// wrote the receipt and exited 2. With a limit that refused the read of an evidence file for the
+/// receipt's digest alone, it ended with its interpreter's traceback, whose last line is
+/// `MemoryError`, exit 1, no verdict line and no receipt.
 #[test]
-fn a_refused_reservation_in_the_digest_pass_ends_the_judge_as_the_script_s_interpreter_ends() {
-    let tree = Tree::sound();
-    tree.run.write("extra.bin", &vec![b'x'; 1 << 20]);
-    let mut family = Fixed::new(Section::Invariants, HELD, "d");
-    let judged = crate::heap::limited(1 << 16, || {
-        tree.judge(&mut family, "i-one", Some("new.json"))
-    });
-    assert_eq!(judged, (1, String::new(), "MemoryError\n".to_owned()));
-    assert!(!tree.receipt("new.json").exists());
-    let judged = tree.judge(&mut family, "i-one", Some("new.json"));
-    assert_eq!(judged, (0, "i-one: held: d\n".to_owned(), String::new()));
-    assert!(tree.receipt("new.json").is_file());
+fn a_refused_reservation_for_a_read_ends_the_judge_as_the_script_ends() {
+    let fault = (
+        2,
+        "i-one: invalid: judge fault: MemoryError: \n".to_owned(),
+        String::new(),
+    );
+    for (limit, receipt) in [(1 << 16, "ledger.json"), (1 << 25, "record.json")] {
+        let tree = Tree::sound();
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let judged =
+            crate::heap::limited(limit, || tree.judge(&mut family, "i-one", Some(receipt)));
+        assert_eq!(judged, fault, "{limit}");
+        assert!(tree.receipt(receipt).is_file(), "{limit}");
+        assert_eq!(family.decided, 0, "{limit}");
+    }
+
+    let mut lines = Vec::new();
+    let mut warn = |line: Text| lines.push(line.to_string());
+    let large = super::ReadError::Large(Text::from("extra.bin"), 1);
+    assert_eq!(super::traced(None, &mut warn), None);
+    assert_eq!(super::traced(Some(&large), &mut warn), None);
+    let memory = super::ReadError::Memory;
+    assert_eq!(super::traced(Some(&memory), &mut warn), Some(1));
+    assert_eq!(lines, ["MemoryError"]);
 }
 
 /// `nested` returns an empty array for `levels` 0 or 1; each additional level wraps it in a
@@ -1298,4 +1374,47 @@ fn the_deepest_values_the_reads_take_are_printed_filed_and_hashed_as_the_scripts
     );
     let filed = fs::read_to_string(tree.receipt("row.json")).expect("a receipt");
     assert!(filed.contains(&digest));
+}
+
+/// A family that reads the findings at the depths it names.
+struct Reading(super::Frames);
+
+impl Family for Reading {
+    fn section(&self) -> Section {
+        Section::Invariants
+    }
+
+    fn frames(&self) -> super::Frames {
+        self.0
+    }
+
+    fn decide(
+        &mut self,
+        _: &Object,
+        _: &Object,
+        evidence: &mut Evidence,
+    ) -> Result<(Code, Text), Verdict> {
+        evidence.findings().map(|_| (HELD, Text::from("read")))
+    }
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/invariant.py`, whose `recorded` runs at depth 5, read a
+/// findings document with 987 nested arrays under `zz`, and `chaos/judges/core/validity.py`, whose
+/// `recorded` runs at depth 6, gave the sentence of `deep` for it.
+#[test]
+fn the_judge_reads_at_the_depths_its_family_names() {
+    let findings = format!(
+        r#"{{"findings": [], "zz": {}{}}}"#,
+        "[".repeat(987),
+        "]".repeat(987)
+    );
+    let deep = "i-one: invalid: findings.json is unreadable: ValueError: the document nests deeper \
+                than the parser reads\n";
+    for (recorded, exit, line) in [(5, 0, "i-one: held: read\n"), (6, 2, deep)] {
+        let tree = Tree::sound();
+        tree.run.write("findings.json", findings.as_bytes());
+        let mut family = Reading(super::Frames::under(recorded));
+        let (gave, out, err) = tree.judge(&mut family, "i-one", None);
+        assert_eq!((gave, out.as_str(), err.as_str()), (exit, line, ""));
+    }
 }

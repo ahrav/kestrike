@@ -362,6 +362,24 @@ fn an_entry_that_left_before_its_kind_was_read_has_no_kind_and_another_failure_p
     }
 }
 
+/// The script's `_json` gives its missing-file verdict for a `FileNotFoundError` of the open and
+/// of a call behind the open alike.
+#[test]
+fn a_file_not_found_behind_the_open_reads_as_absent_too() {
+    use super::super::ReadError;
+    let error = |kind: io::ErrorKind| io::Error::from(kind);
+    assert!(super::absent(&ReadError::System(error(
+        io::ErrorKind::NotFound
+    ))));
+    assert!(super::absent(&ReadError::Opened(error(
+        io::ErrorKind::NotFound
+    ))));
+    assert!(!super::absent(&ReadError::Opened(error(
+        io::ErrorKind::PermissionDenied
+    ))));
+    assert!(!super::absent(&ReadError::Memory));
+}
+
 #[test]
 fn lines_are_framed_by_line_feeds_and_blank_frames_are_left_out() {
     let run = Run::new("r-one");
@@ -440,6 +458,27 @@ fn the_digest_pass_ends_at_the_first_failed_read_and_leaves_a_refused_name_out()
     assert_eq!(names(&evidence), ["a.json", "c.json", "run.json"]);
     let third = Value::String(Text::from(hexdigest(b"c.json")));
     assert_eq!(digests.get("c.json"), Some(&third));
+}
+
+/// The script's `_read` marks a name refused for an `OSError` alone, so its digest pass reads a
+/// file again whose first read raised `MemoryError`.
+#[test]
+fn a_read_whose_reservation_is_refused_is_read_again_by_the_digest_pass() {
+    use super::super::ReadError;
+    let run = Run::new("r-one");
+    run.write("wide.json", b"{}");
+    let mut evidence = run.opened(&object("{}"));
+    let reason = Text::from("absent");
+    let (first, passed) = crate::heap::limited(1 << 16, || {
+        let first = evidence.json("wide.json", INVALID, &reason).map(drop);
+        (first, evidence.digests().map(drop))
+    });
+    let fault = (INVALID, "judge fault: MemoryError: ".to_owned());
+    assert_eq!(first.map_err(|verdict| told(&verdict)), Err(fault));
+    assert!(matches!(passed, Err(ReadError::Memory)), "{passed:?}");
+    let digests = evidence.digests().expect("the name was not refused");
+    let read = Value::String(Text::from(hexdigest(b"{}")));
+    assert_eq!(digests.get("wide.json"), Some(&read));
 }
 
 #[test]

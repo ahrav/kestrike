@@ -48,6 +48,7 @@ fn decided(planted: &Planted<'_>) -> (Code, String) {
     );
     let mut evidence = run.opened(&merged(&run.record(), &object(planted.record)));
     let row = merged(&object(ROW), &object(planted.row));
+    evidence.read_as(Invariant.frames());
     match Invariant.decide(&row, &scenario(), &mut evidence) {
         Ok((code, detail)) => (code, detail.to_string()),
         Err(verdict) => told(&verdict),

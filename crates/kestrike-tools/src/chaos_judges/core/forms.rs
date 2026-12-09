@@ -183,6 +183,55 @@ pub fn same(left: &Value, right: &Value) -> bool {
     json::line_sorted(left) == json::line_sorted(right)
 }
 
+/// `unencoded` walks `value` as Python 3.9's sorted JSON encoder visits it: an array's items in
+/// order and an object's members in the order of their names. Entering an array or an object
+/// takes one of `levels`, and sorting an object of two or more members takes one more while the
+/// object is open. `unencoded` gives the words of the `RecursionError` at the first place that
+/// needs more than `levels`.
+fn unencoded(value: &Value, levels: usize) -> Option<&'static str> {
+    let mut open = vec![(value, 0usize)];
+    while let Some((value, above)) = open.pop() {
+        let depth = above + 1;
+        let sorted = match value {
+            Value::Array(_) => false,
+            Value::Object(object) => object.len() > 1,
+            _ => continue,
+        };
+        if depth > levels {
+            return Some("maximum recursion depth exceeded while encoding a JSON object");
+        }
+        if sorted && depth + 1 > levels {
+            return Some("maximum recursion depth exceeded in comparison");
+        }
+        let inner: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(object) => {
+                let mut members: Vec<(&Text, &Value)> =
+                    object.iter().map(|(n, m)| (n, m)).collect();
+                members.sort_by(|left, right| left.0.cmp(right.0));
+                members.into_iter().map(|(_, member)| member).collect()
+            }
+            _ => continue,
+        };
+        open.extend(inner.into_iter().rev().map(|inner| (inner, depth)));
+    }
+    None
+}
+
+/// `same_within` is [`same`] where the script's encoder has `levels` of the interpreter's call
+/// stack left for nested arrays and objects.
+///
+/// # Errors
+///
+/// `same_within` returns the words of the `RecursionError` that the encoder raises for `left`, or
+/// else for `right`.
+pub fn same_within(left: &Value, right: &Value, levels: usize) -> Result<bool, &'static str> {
+    match unencoded(left, levels).or_else(|| unencoded(right, levels)) {
+        Some(words) => Err(words),
+        None => Ok(same(left, right)),
+    }
+}
+
 /// A detail line writes [`ParseError::class`] before the words that `Display` gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
@@ -368,3 +417,7 @@ pub fn warn(text: &Text) {
 #[cfg(test)]
 #[path = "forms_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "parse_rows_tests.rs"]
+mod rows_tests;

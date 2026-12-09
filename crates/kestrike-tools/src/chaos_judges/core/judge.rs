@@ -51,7 +51,10 @@ impl Section {
 pub trait Family {
     fn section(&self) -> Section;
 
-    /// `judge` calls `decide` on evidence that has passed [`Evidence::check`] against `scenario`.
+    /// `judge` calls `decide` on evidence that has passed [`Evidence::check`] against `scenario`
+    /// and that reads at [`Family::frames`]. Another caller installs those depths first with
+    /// [`Evidence::read_as`]; evidence as [`Evidence::open`] gives it reads at the depths of
+    /// `chaos/judges/core/validity.py`.
     ///
     /// # Errors
     ///
@@ -162,22 +165,8 @@ fn usage(tool: &str, width: usize) -> String {
     format!("{prefix}{}\n", wrapped.join(&pad))
 }
 
-/// `terminal` asks the terminal on descriptor 1 for its window size and gives its columns, or
-/// `None` where the descriptor is no terminal.
-fn terminal() -> Option<u16> {
-    let mut size = libc::winsize {
-        ws_row: 0,
-        ws_col: 0,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: `TIOCGWINSZ` writes one `winsize` through the pointer, which names `size` for the
-    // length of the call.
-    let answered = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut size) };
-    (answered == 0).then_some(size.ws_col)
-}
-
-/// `columns` gives the width `argparse` wraps its usage at, minus two with a floor of zero. For
+/// `columns` gives the width at which `argparse` wraps its usage: the columns it takes, minus two
+/// with a floor of zero. For
 /// a `set` that [`integer`] reads as a positive number, the width is that number, capped at
 /// `usize::MAX`. For any other `set`, the width is the columns of `terminal`, or 80 for `None`.
 fn columns(set: Option<&OsStr>, terminal: Option<u16>) -> usize {
@@ -345,7 +334,7 @@ fn decided(
         return Err(fault(words));
     };
     let evidence = parts.evidence.insert(Evidence::open(directory)?);
-    evidence.frames = family.frames();
+    evidence.read_as(family.frames());
     evidence.file_descriptor = descriptors.1;
     let names = held(evidence.run(), "scenario").clone();
     let unhashable = match &names {
@@ -445,10 +434,10 @@ pub struct Unhashed {
     pub words: Text,
 }
 
-/// `judge` runs one judgement of the row that `args` name and returns the exit code: the verdict's, or
-/// 2 for a rejected start or a reporting failure. When the argument reader refuses the arguments,
-/// `judge` writes the reader's `<tool>: error: <words>` line and then the start line to `err`, each
-/// refusal line in one write. `judge` reads the digest of the judges' sources under `start.top`
+/// `judge` runs one judgement of the row that `args` name and returns the exit code: the verdict's,
+/// 2 for a rejected start or a reporting failure, the exit of [`refused_usage`] for a command
+/// line the argument reader refuses, or 1 where a reservation for an evidence file's read
+/// fails in the digest pass ([`traced`]). `judge` reads the digest of the judges' sources under `start.top`
 /// ahead of the ledger: a failed read, and a digest other than the build's, end the start with
 /// `<row>: cannot read the judge: <class>: <words>` on `err` and exit 2. When `args` request a
 /// receipt, `judge` creates it exclusively, writes it
@@ -458,12 +447,27 @@ pub struct Unhashed {
 ///
 /// The caller sets the disposition of `SIGXFSZ` as the module states, so that a write past the soft
 /// file size limit fails with `EFBIG` and reaches this removal.
+///
+/// `judge` wraps the usage block for the `COLUMNS` of the environment, or for 80 columns.
 pub fn judge(
     start: &Start<'_>,
     args: &[OsString],
     family: &mut dyn Family,
     out: &mut dyn Write,
     err: &mut dyn Write,
+) -> u8 {
+    judge_on(start, args, family, out, err, None)
+}
+
+/// `judge_on` is [`judge`] with `terminal`, the columns of the terminal on standard output, for
+/// which it wraps the usage block where `COLUMNS` supplies no positive integer.
+pub fn judge_on(
+    start: &Start<'_>,
+    args: &[OsString],
+    family: &mut dyn Family,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    terminal: Option<u16>,
 ) -> u8 {
     let hashed = || {
         judges::tree_digest(LIBRARY, start.top).map_err(|error| match error {
@@ -477,7 +481,8 @@ pub fn judge(
             },
         })
     };
-    judge_hashed(start, args, family, out, err, &hashed)
+    let width = columns(std::env::var_os("COLUMNS").as_deref(), terminal);
+    judge_within(start, args, family, out, err, &hashed, width)
 }
 
 /// `judge_hashed` is [`judge`] with `hashed`, which gives the digest of the judges' sources in the
@@ -496,12 +501,52 @@ pub fn judge_hashed(
     err: &mut dyn Write,
     hashed: &dyn Fn() -> Result<String, Unhashed>,
 ) -> u8 {
-    let width = columns(std::env::var_os("COLUMNS").as_deref(), terminal());
+    let width = columns(std::env::var_os("COLUMNS").as_deref(), None);
     judge_within(start, args, family, out, err, hashed, width)
 }
 
-/// `judge_within` is [`judge_hashed`] with the usage block wrapped at `width` columns.
-fn judge_within(
+/// The script's `main` catches `OSError` alone around the digests, so its interpreter ends a
+/// refused reservation there with a traceback, whose last line is `MemoryError`, and exit 1. For
+/// an `unread` of [`ReadError::Memory`], `traced` passes that line to `warn` and gives the exit.
+fn traced(unread: Option<&ReadError>, warn: &mut dyn FnMut(Text)) -> Option<u8> {
+    matches!(unread, Some(ReadError::Memory)).then(|| {
+        warn(Text::from("MemoryError"));
+        1
+    })
+}
+
+/// `refused_usage` writes the usage block `block` and the error line `error` as the script's
+/// argument reader writes them through `sys.stderr`, and returns `INVALID.exit()` when both
+/// writes and flushes succeed. `refused_usage` treats `EBADF` while writing or flushing `block`
+/// on `err` as a standard error closed at startup, which the interpreter holds as `None`: the
+/// reader then writes the block to standard output and no error line. If writing or flushing
+/// `block` on `out` also yields `EBADF`, `refused_usage` returns `INVALID.exit()`. Every
+/// remaining write or flush failure returns 120, the interpreter's exit with text it cannot flush.
+fn refused_usage(out: &mut dyn Write, err: &mut dyn Write, block: &str, error: &str) -> u8 {
+    let closed = |error: &io::Error| error.raw_os_error() == Some(libc::EBADF);
+    let put = |stream: &mut dyn Write, text: &str| {
+        stream
+            .write_all(text.as_bytes())
+            .and_then(|()| stream.flush())
+    };
+    let line = format!("{}\n", error.strip_suffix('\n').unwrap_or(error));
+    let written = match put(err, block) {
+        Err(error) if closed(&error) => match put(out, block) {
+            Err(error) if closed(&error) => Ok(()),
+            written => written,
+        },
+        written => written.and_then(|()| put(err, &line)),
+    };
+    match written {
+        Ok(()) => INVALID.exit(),
+        Err(_) => 120,
+    }
+}
+
+/// `judge_within` is [`judge_hashed`] with the usage block wrapped at `width` columns, whatever
+/// `COLUMNS` holds: 78 is the width of `argparse` for 80 columns. A caller that replays a
+/// recorded start passes the recorder's width.
+pub fn judge_within(
     start: &Start<'_>,
     args: &[OsString],
     family: &mut dyn Family,
@@ -510,7 +555,6 @@ fn judge_within(
     hashed: &dyn Fn() -> Result<String, Unhashed>,
     width: usize,
 ) -> u8 {
-    let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let tool = start.tool;
     let started = format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]");
     let block = usage(tool, width);
@@ -524,16 +568,17 @@ fn judge_within(
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
         refusal => {
+            let mut exit = INVALID.exit();
             if let Parsed::Refused { text, .. } = &refusal
                 && let Some(error) = text.strip_prefix(block.as_str())
             {
-                warn(Text::from(block.trim_end_matches('\n')));
-                warn(Text::from(error.strip_suffix('\n').unwrap_or(error)));
+                exit = refused_usage(out, err, &block, error);
             }
-            warn(Text::from(started.as_str()));
-            return INVALID.exit();
+            let _ = err.write(format!("{started}\n").as_bytes());
+            return exit;
         }
     };
+    let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let row_id = Text::from_os(values.get("row").expect("the row is required"));
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
     let loaded = match hashed() {
@@ -585,11 +630,8 @@ fn judge_within(
         .evidence
         .as_mut()
         .and_then(|evidence| evidence.digests().err());
-    // The script's `main` catches `OSError` alone around the digests, so its interpreter ends a
-    // refused reservation there with a traceback, whose last line is `MemoryError`, and exit 1.
-    if matches!(unread, Some(ReadError::Memory)) {
-        warn(Text::from("MemoryError"));
-        return 1;
+    if let Some(exit) = traced(unread.as_ref(), &mut warn) {
+        return exit;
     }
     if let Some(error) = &unread {
         let head = "an evidence file could not be read for the receipt's digest: ";

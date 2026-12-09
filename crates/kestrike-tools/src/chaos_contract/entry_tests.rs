@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 
-use super::{BUFFERED, encoded, escapes, installed, rendered, settled, validate, written};
+use super::{encoded, escapes, installed, rendered, settled, validate};
 use crate::chaos_contract::{Arguments, run};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -371,7 +371,7 @@ fn an_exclusive_pair_is_refused_at_its_place_in_the_command_line() {
 }
 
 #[test]
-fn a_failed_write_ends_as_the_script_does_by_its_length() {
+fn a_failed_write_of_the_help_or_of_a_refusal_ends_120() {
     let ignored = "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n\
                    OSError: [Errno 28] No space left on device\n";
     let mut err = Vec::new();
@@ -386,17 +386,6 @@ fn a_failed_write_ends_as_the_script_does_by_its_length() {
         (code, String::from_utf8(err).expect("UTF-8").as_str()),
         (120, ignored)
     );
-    let mut err = Vec::new();
-    let short = vec![b'a'; BUFFERED - 1];
-    assert_eq!(written(&mut Full, &mut err, &short, 1).ok(), Some(120));
-    assert_eq!(String::from_utf8(err).expect("UTF-8"), ignored);
-    let mut err = Vec::new();
-    let refusal = written(&mut Full, &mut err, &vec![b'a'; BUFFERED], 1).expect_err("refused");
-    assert_eq!(
-        refusal.line().to_string(),
-        "validate_contract: the check itself failed and decided nothing: OSError: [Errno 28] No space left on device"
-    );
-    assert!(err.is_empty());
     let code = run(
         "validate_contract.py",
         &[],

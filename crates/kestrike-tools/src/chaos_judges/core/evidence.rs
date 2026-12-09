@@ -46,7 +46,8 @@ const LINE_LEVELS: usize = 986;
 /// The depths of the interpreter's call stack at which a judge's script first makes each read,
 /// counting the script's module as 1. The interpreter ends a read past its 1,000 calls, so each
 /// depth limits array and object nesting: a JSON document read by a method at depth `d` takes
-/// 994 less `d` levels, and a JSON-lines record takes 993 less `d`.
+/// 994 less `d` nested arrays, and a JSON-lines record takes 993 less `d`. Nested objects read one
+/// level less, since the interpreter calls the script's `unique` as each object closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frames {
     /// The depth inside `Evidence.status` at the script's first call of it.
@@ -115,7 +116,8 @@ fn unreadable(name: &str, class: &str, words: &Text) -> Verdict {
 }
 
 fn absent(error: &ReadError) -> bool {
-    matches!(error, ReadError::System(error) if error.kind() == io::ErrorKind::NotFound)
+    matches!(error, ReadError::System(error) | ReadError::Opened(error)
+        if error.kind() == io::ErrorKind::NotFound)
 }
 
 fn refused(name: &str, error: &ReadError, descriptor: usize) -> Verdict {
@@ -137,11 +139,16 @@ fn unparsed(name: &str, error: &ParseError) -> Verdict {
 /// of the names. It lists the directory that `directory` holds open through the descriptor
 /// ([`listed_under`]).
 fn listed(directory: &File) -> io::Result<Vec<(Text, Option<Kind>)>> {
-    let mut entries: Vec<(Text, Option<Kind>)> = listed_under(directory.as_fd())?
-        .into_iter()
-        .map(|(name, kind)| (Text::from_os(&name), kind))
-        .collect();
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let read = listed_under(directory.as_fd())?;
+    let mut entries: Vec<(Text, Option<Kind>)> = Vec::new();
+    entries
+        .try_reserve_exact(read.len())
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    entries.extend(
+        read.into_iter()
+            .map(|(name, kind)| (Text::from_os(&name), kind)),
+    );
+    entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     Ok(entries)
 }
 
@@ -166,7 +173,11 @@ impl Evidence {
     /// `open` returns `INCOMPLETE` if the directory or its `run.json` is absent, and `INVALID` if the
     /// directory open fails for a reason other than `NotFound`, listing fails, or `run.json` is listed
     /// as nonregular, is unreadable, or fails to parse as a JSON object. A relative `directory` under a
-    /// working directory that fails to resolve gives the `INVALID` verdict of a judge fault.
+    /// working directory that fails to resolve, and a listing that ends with an error of kind
+    /// `OutOfMemory` and no system error number, give the `INVALID` verdict of a judge fault.
+    ///
+    /// The evidence reads each file as deep as `chaos/judges/core/validity.py` does ([`FRAMES`])
+    /// until [`Evidence::read_as`] installs the depths of another family.
     pub fn open(directory: &Path) -> Result<Self, Verdict> {
         let missing = || Verdict::new(INCOMPLETE, NO_RECORD);
         let pure = pure_os(directory.as_os_str().as_bytes());
@@ -183,9 +194,17 @@ impl Evidence {
                 Verdict::new(INVALID, text!(rule, class_of(&error)))
             }
         })?;
-        let entries = listed(&directory).map_err(|error| {
-            let rule = "the evidence directory is unreadable: ";
-            Verdict::new(INVALID, text!(rule, class_of(&error)))
+        // A refused reservation of the listing is an error of kind `OutOfMemory` without a number;
+        // a system call that fails with `ENOMEM` carries its number and is an `OSError` in the script.
+        let unreserved = |error: &io::Error| {
+            error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
+        };
+        let entries = listed(&directory).map_err(|error| match unreserved(&error) {
+            true => fault("MemoryError: "),
+            false => {
+                let rule = "the evidence directory is unreadable: ";
+                Verdict::new(INVALID, text!(rule, class_of(&error)))
+            }
         })?;
         let is = |entry: &(Text, Option<Kind>), kind: Kind| entry.1 == Some(kind);
         let nonregular = |entry: &&(Text, Option<Kind>)| !is(entry, Kind::Regular);
@@ -227,6 +246,14 @@ impl Evidence {
         Ok(evidence)
     }
 
+    /// `read_as` installs `frames`, the depths of a family's script, for the reads that follow.
+    /// [`judge`](super::judge::judge) installs [`Family::frames`](super::judge::Family::frames)
+    /// ahead of the family's decision; a caller of `Family::decide` on evidence it opened itself
+    /// does the same.
+    pub fn read_as(&mut self, frames: Frames) {
+        self.frames = frames;
+    }
+
     /// `name` returns the final component of the normalized absolute path as `Text`.
     pub fn name(&self) -> &Text {
         &self.name
@@ -247,7 +274,8 @@ impl Evidence {
         self.file_descriptor
     }
 
-    /// Only a `read_regular` error marks `name` as refused. The first successful read fixes its digest.
+    /// A `read_regular` error other than [`ReadError::Memory`] marks `name` as refused. The first
+    /// successful read fixes its digest.
     pub(super) fn read(&mut self, name: &Text) -> Result<Vec<u8>, Unread> {
         let listed = |_: &_| self.regular.binary_search(name).is_ok();
         let path = name.to_os().filter(listed);
@@ -265,7 +293,9 @@ impl Evidence {
                 Ok(data)
             }
             Err(error) => {
-                self.refused.insert(name.clone());
+                if !matches!(error, ReadError::Memory) {
+                    self.refused.insert(name.clone());
+                }
                 Err(Unread::Refused(error))
             }
         }

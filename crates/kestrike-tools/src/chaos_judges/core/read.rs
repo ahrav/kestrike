@@ -119,11 +119,12 @@ pub(super) fn kind(read: io::Result<libc::mode_t>) -> io::Result<Option<Kind>> {
     }
 }
 
-/// `clear_errno` sets the calling thread's `errno` to zero, so that a null answer of `readdir`
-/// with `errno` still zero is the end of the directory.
-fn clear_errno() {
+/// `clear_errno` sets the calling thread's `errno` to zero and returns `true`, so that a null
+/// answer of `readdir` with `errno` still zero is the end of the directory. On a target other than
+/// Linux, macOS, iOS and FreeBSD, `clear_errno` leaves `errno` as it is and returns `false`.
+fn clear_errno() -> bool {
     // SAFETY: `__errno_location` returns a writable pointer to the calling thread's `errno`.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     unsafe {
         *libc::__errno_location() = 0;
     }
@@ -132,6 +133,12 @@ fn clear_errno() {
     unsafe {
         *libc::__error() = 0;
     }
+    cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd"
+    ))
 }
 
 /// `listed_under` lists the directory that `directory` holds open through a copy of the
@@ -142,8 +149,13 @@ fn clear_errno() {
 /// # Errors
 ///
 /// `listed_under` returns the error of the copy, of `fdopendir`, of `readdir` or of a status call
-/// other than `ENOENT`.
+/// other than `ENOENT`. When [`clear_errno`] returns `false`, `listed_under` reads no entry and
+/// returns an error of kind `Unsupported`, since it could not tell a failed `readdir` from the
+/// end of the directory.
 pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsString, Option<Kind>)>> {
+    if !clear_errno() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     // SAFETY: `directory` is an open descriptor, and `F_DUPFD_CLOEXEC` takes an integer minimum
     // descriptor as its third argument.
     let copy = unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
@@ -166,8 +178,8 @@ pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsStrin
         if entry.is_null() {
             let error = io::Error::last_os_error();
             break match error.raw_os_error() {
-                Some(0) | None => Ok(()),
-                Some(_) => Err(error),
+                Some(code) if code != 0 => Err(error),
+                _ => Ok(()),
             };
         }
         // SAFETY: `readdir` returned a live entry whose `d_name` is NUL-terminated. The raw place
@@ -184,8 +196,17 @@ pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsStrin
             libc::DT_UNKNOWN => kind(mode_under(directory, name)),
             _ => Ok(Some(Kind::Other)),
         };
-        match named {
-            Ok(named) => entries.push((OsString::from_vec(name.to_bytes().to_vec()), named)),
+        let unreserved = |_| io::Error::from(io::ErrorKind::OutOfMemory);
+        let copied = named.and_then(|named| {
+            let bytes = name.to_bytes();
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(bytes.len()).map_err(unreserved)?;
+            copy.extend_from_slice(bytes);
+            entries.try_reserve(1).map_err(unreserved)?;
+            Ok((OsString::from_vec(copy), named))
+        });
+        match copied {
+            Ok(entry) => entries.push(entry),
             Err(error) => break Err(error),
         }
     };
@@ -295,7 +316,9 @@ fn open_at(
 
 /// `read_regular` opens `path` once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, tests the kind on the
 /// open descriptor and reads at most `bound + 1` bytes, so the returned data holds at most `bound`
-/// bytes regardless of the reported file size.
+/// bytes regardless of the reported file size. Before the first read, `read_regular` requests
+/// capacity for `bound.saturating_add(1)` bytes, as the script's `file.read(bound + 1)` does, and
+/// after the last read it requests a capacity reduction to the bytes read.
 ///
 /// With `directory` and a nonempty relative `path`, the open is an `openat` on the descriptor. A
 /// relative `path` can leave the directory through `..` or an intermediate
@@ -306,7 +329,8 @@ fn open_at(
 /// [`ReadError::Directory`] for an opened directory, [`ReadError::Irregular`] for another opened entry
 /// that is no regular file, [`ReadError::Large`] for more
 /// bytes than `bound`, [`ReadError::System`] for a failed open, [`ReadError::Opened`] for a failed
-/// status call or read, and [`ReadError::Memory`] for a failed reservation for the bytes read. With
+/// status call or read, and [`ReadError::Memory`] if `bound.saturating_add(1)` exceeds `usize::MAX`
+/// or the capacity reservation fails. With
 /// `directory`, an empty `path` yields `ENOENT`. A failed close of the opened descriptor is a
 /// [`ReadError::Opened`] that takes the place of the status call's, the kind's or the read's error.
 pub fn read_regular(
@@ -330,7 +354,11 @@ pub fn read_regular(
             return Err(ReadError::Irregular(named()));
         }
         let mut data = Vec::new();
-        let mut bounded = (&file).take(bound.saturating_add(1));
+        let most = bound.saturating_add(1);
+        let reserved = usize::try_from(most).map_err(|_| ReadError::Memory)?;
+        data.try_reserve_exact(reserved)
+            .map_err(|_| ReadError::Memory)?;
+        let mut bounded = (&file).take(most);
         let mut block = [0u8; 1 << 16];
         loop {
             let got = match bounded.read(&mut block) {
@@ -339,9 +367,9 @@ pub fn read_regular(
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(ReadError::Opened(error)),
             };
-            data.try_reserve(got).map_err(|_| ReadError::Memory)?;
             data.extend_from_slice(&block[..got]);
         }
+        data.shrink_to_fit();
         Ok(data)
     })();
     close(file).map_err(ReadError::Opened)?;

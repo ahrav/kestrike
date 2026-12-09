@@ -1,0 +1,15 @@
+system: kestrike-simulated
+scope:
+  - the library code the archived simulation worker runs
+differs_from_production:
+  - every result is evidence about the simulation
+tools:
+  - campaign, the supervisor binary
+telemetry:
+  - the sweep status document
+budgets:
+  - one sweep of 120 s for each run
+trusted_base:
+  - the harness and the judges
+frozen_paths:
+  - chaos/

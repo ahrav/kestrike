@@ -14,6 +14,7 @@ pub mod receipts;
 pub mod run;
 pub mod scenarios;
 pub mod status;
+pub mod streams;
 #[cfg(test)]
 mod support_tests;
 pub mod tools;
@@ -24,6 +25,7 @@ pub use entry::{run, validate};
 pub use project::{PROJECT_LISTS, cell, claim, yaml_list};
 pub use reads::{Files, Refusal, git, load, read_text};
 pub use run::{Clock, Run, system_clock};
+pub use streams::Streams;
 pub use values::{
     Parameters, Rows, SHA256, Table, as_dict, as_list, digests, get, inside, names, number,
     out_of_range, positive, row_id, rows_by_id, text, under,

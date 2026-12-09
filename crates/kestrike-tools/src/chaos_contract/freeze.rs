@@ -522,10 +522,11 @@ fn parsed(listing: &[u8]) -> Result<BTreeMap<Text, Listed>, Refusal> {
 /// `frozen_build` computes the build digest of `library` at the freeze `commit`. It lists the whole
 /// package at that commit, so the hashed files are those [`listed_files`] selects from the commit's
 /// own entries, a regular file being an entry whose mode starts with `100`. It reads each selected
-/// file's blob by the object id `blobs` holds for it, the listing under the frozen paths, and
-/// hashes it before it reads the next. It gives `None` where the commit holds no hashed file in
-/// the library's directory or `blobs` holds no entry of a selected file, and `null` where Git
-/// cannot list the package, the listing holds an entry the build script stops at or Git cannot
+/// file's blob by the object id `blobs` holds for it, the listing under the frozen paths, at the
+/// file's path below the repository's top, and hashes it before it reads the next. It gives `None`
+/// where the commit holds no hashed file in the library's directory or `blobs` holds no entry of a
+/// selected file, and `null` where Git cannot list the package, the listing holds an entry the
+/// build script stops at, the entry of a selected file in `blobs` is no regular file or Git cannot
 /// read a blob.
 ///
 /// [`listed_files`]: crate::judges::listed_files
@@ -555,10 +556,13 @@ fn frozen_build(
     };
     let mut lines = String::new();
     for path in &files {
-        let named = Text::from(format!("{PACKAGE}/{path}"));
+        let named = Text::from(crate::judges::below_top(path));
         let Some(frozen) = blobs.get(&named) else {
             return Ok(None);
         };
+        if !frozen.mode.as_bytes().starts_with(b"100") {
+            return Ok(Some(Value::Null));
+        }
         let id = os(&frozen.id)?;
         let words = [OsStr::new("cat-file"), OsStr::new("blob"), id.as_os_str()];
         match git(environ, root, &words)? {

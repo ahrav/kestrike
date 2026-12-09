@@ -1076,21 +1076,28 @@ fn the_findings_are_read_last() {
 /// Under Python 3.9.25, `chaos/judges/core/validity.py`, `chaos/judges/ordering/validity.py` and
 /// both reach judges gave `judge fault: RecursionError: maximum recursion depth exceeded while
 /// encoding a JSON object` for each plant of `deep`, and the field's sentence for the same plant
-/// one array shallower. `chaos/judges/core/invariant.py`, whose `recorded` runs one call
-/// shallower, gave the field's sentence for each plant of `deep`.
+/// one array shallower. For two arrays fewer around an object of two members they gave `judge
+/// fault: RecursionError: maximum recursion depth exceeded in comparison`, and the field's
+/// sentence one array shallower again. `chaos/judges/core/invariant.py`, whose `recorded` runs
+/// one call shallower, gave the field's sentence for each of these plants.
 #[test]
 fn a_compared_value_past_what_the_script_encodes_is_the_judge_fault_of_its_recursion() {
     use super::super::evidence::Frames;
     type Plant = fn(&str) -> (String, String);
     let arrays = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let pair = |levels: usize| {
+        let inner = r#"{"a":1,"b":2}"#;
+        format!("{}{inner}{}", "[".repeat(levels), "]".repeat(levels))
+    };
     let fault = "judge fault: RecursionError: maximum recursion depth exceeded while encoding a JSON \
                  object";
+    let compared = "judge fault: RecursionError: maximum recursion depth exceeded in comparison";
     let field = |name: &str| {
         format!(
             "run.json or the sweep's command line records a {name} the scenario row does not set"
         )
     };
-    let deep: [(&str, usize, Plant); 4] = [
+    let deep: [(&str, usize, Plant); 5] = [
         ("deadline_s", 989, |nest| {
             ("{}".to_owned(), format!(r#"{{"deadline_s": {nest}}}"#))
         }),
@@ -1106,10 +1113,16 @@ fn a_compared_value_past_what_the_script_encodes_is_the_judge_fault_of_its_recur
                 "{}".to_owned(),
             )
         }),
+        ("batch_s", 988, |nest| {
+            (
+                format!(r#"{{"load": {{"batch_s": {nest}}}}}"#),
+                "{}".to_owned(),
+            )
+        }),
     ];
     for (name, levels, plant) in deep {
-        let judged = |levels: usize, recorded: usize| {
-            let (scenario, record) = plant(&arrays(levels));
+        let judged = |nest: String, recorded: usize| {
+            let (scenario, record) = plant(&nest);
             let planted = Planted {
                 scenario: &scenario,
                 record: &record,
@@ -1119,12 +1132,31 @@ fn a_compared_value_past_what_the_script_encodes_is_the_judge_fault_of_its_recur
             evidence.frames = Frames::under(recorded);
             refusal(&swept_setup(&row, &evidence).expect_err("a refused setup"))
         };
-        assert_eq!(judged(levels, 6), fault, "{name} at {levels}");
-        assert_eq!(judged(levels - 1, 6), field(name), "{name} below {levels}");
+        assert_eq!(judged(arrays(levels), 6), fault, "{name} at {levels}");
         assert_eq!(
-            judged(levels, 5),
+            judged(arrays(levels - 1), 6),
+            field(name),
+            "{name} below {levels}"
+        );
+        assert_eq!(
+            judged(arrays(levels), 5),
             field(name),
             "{name} at {levels}, shallower"
+        );
+        assert_eq!(
+            judged(pair(levels - 2), 6),
+            compared,
+            "{name} around two members"
+        );
+        assert_eq!(
+            judged(pair(levels - 3), 6),
+            field(name),
+            "{name} around two members, below"
+        );
+        assert_eq!(
+            judged(pair(levels - 2), 5),
+            field(name),
+            "{name} around two members, shallower"
         );
     }
 }

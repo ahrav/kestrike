@@ -1,9 +1,46 @@
 //! `run` checks the chaos contract with the arguments and the environment the process is given. It
 //! catches SIGXFSZ first, so a write past the soft file size limit fails with `EFBIG` and reaches the
 //! validator's refusal of a failed write. It wraps the usage and the help for the terminal on
-//! standard output where `COLUMNS` names no width, as the script's argument reader does.
+//! standard output where `COLUMNS` names no width, as the script's argument reader does. A standard
+//! descriptor that was closed at startup denotes an unavailable validator stream, as the
+//! script's interpreter holds `None` for it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const NAME: &str = "chaos-validate-contract";
+
+/// `CLOSED[fd]` holds once [`record`] has found descriptor `fd` closed.
+static CLOSED: [AtomicBool; 3] = [
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+];
+
+/// `record` stores in [`CLOSED`] which of the descriptors 0, 1 and 2 the process started without.
+/// The Rust runtime opens the null device on each such descriptor before `main`, so `record`
+/// checks the descriptors during `.init_array` processing, before Rust initializes them.
+extern "C" fn record() {
+    for (fd, closed) in (0..).zip(&CLOSED) {
+        // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number and reads no memory of the
+        // caller.
+        let absent = unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
+        closed.store(absent, Ordering::Relaxed);
+    }
+}
+
+/// On Linux, `.init_array` schedules `record` before Rust initializes the standard descriptors.
+#[cfg(target_os = "linux")]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static RECORD: extern "C" fn() = record;
+
+/// `closed_at_start` holds where the process started without descriptor `fd`, one of 0, 1 and 2.
+pub fn closed_at_start(fd: usize) -> bool {
+    CLOSED
+        .get(fd)
+        .is_some_and(|closed| closed.load(Ordering::Relaxed))
+}
 
 /// `terminal` asks the terminal on descriptor 1 for its window size and gives its columns, or
 /// `None` where the descriptor is no terminal.
@@ -25,20 +62,29 @@ fn terminal() -> Option<u16> {
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
     use std::os::fd::AsFd as _;
+    use std::os::unix::fs::MetadataExt as _;
 
-    use crate::stream::{catch_file_size_signal, emit};
+    use crate::chaos_contract::streams::{CHUNK, Streams};
+    use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 
     if let Err(error) = catch_file_size_signal() {
         let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
     let environ: crate::environ::Environ = std::env::vars_os().collect();
-    crate::chaos_contract::entry::run_on(
-        NAME,
-        args,
-        &environ,
-        terminal(),
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
-    )
+    let stdout = io::stdout();
+    let status = stdout.as_fd().try_clone_to_owned();
+    let status = status.and_then(|copy| std::fs::File::from(copy).metadata());
+    let block = status.map_or(0, |status| status.blksize());
+    let mut out = Unbuffered(stdout.as_fd());
+    let mut err = io::stderr().lock();
+    let streams = Streams {
+        out: (!closed_at_start(1)).then_some(&mut out as &mut dyn io::Write),
+        err: (!closed_at_start(2)).then_some(&mut err as &mut dyn io::Write),
+        block: usize::try_from(block)
+            .ok()
+            .filter(|block| *block > 1)
+            .unwrap_or(CHUNK),
+    };
+    crate::chaos_contract::entry::run_with(NAME, args, &environ, terminal(), streams)
 }
