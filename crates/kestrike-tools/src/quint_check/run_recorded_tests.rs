@@ -302,7 +302,7 @@ fn changed(document: &str, change: impl FnOnce(&mut Object, &mut Vec<Value>)) ->
     };
     change(&mut doc, &mut rows);
     doc.insert("rows", Value::Array(rows));
-    json::indented_by_nonfinite(&Value::Object(doc), 1)
+    json::indented_in_order_by(&Value::Object(doc), 1)
 }
 
 #[test]
@@ -364,6 +364,8 @@ fn a_wrong_script_blob_is_refused_before_any_case_runs() {
 
 #[test]
 fn an_altered_expected_verdict_fails_after_the_case_runs() {
+    let unchanged = changed(DOCUMENT, |_, _| {});
+    assert_eq!(replay(&unchanged, recorded_stand_in(|_, _| {})), Ok(ROWS));
     let changed = changed(DOCUMENT, |_, rows| {
         let mut row = object(&rows[0]).clone();
         assert_eq!(row.get("label").map(text), Some("typecheck"));

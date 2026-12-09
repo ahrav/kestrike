@@ -1,19 +1,59 @@
 //! The loss replay checks native cases against the recording.
 
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::super::{Evidence, changed, compare_end, compare_evidence, read_rows_with_count, top};
-use super::native;
 use crate::json::{self, Object, Value};
-use crate::python::hexdigest;
+use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{fields, object, text};
 use crate::quint_check::{Case, DISPATCH, End, LoadedCases};
+use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("loss_run_recorded.json");
 const CASES: usize = 158;
-const ROWS: usize = 195;
-const CONTROL_LABELS_SHA256: &str =
-    "16a1b1d785693a53ccb79452efa236c51ff75ada35ef1f7690e722ab2b553368";
+const ROWS: usize = CASES + CONTROL_LABELS.len();
+const CONTROL_LABELS: &[&str] = &[
+    "self-test-76-loss-replay",
+    "self-test-77-loss-replay",
+    "self-test-78-loss-replay",
+    "self-test-79-loss-replay",
+    "self-test-80-loss-replay",
+    "self-test-116-loss-replay",
+    "self-test-117-loss-replay",
+    "self-test-118-loss-replay",
+    "self-test-119-loss-replay",
+    "self-test-120-loss-replay",
+    "self-test-121-loss-replay",
+    "self-test-236-loss-mutant-host-loss-flips",
+    "self-test-237-loss-mutant-token-omits-shard",
+    "typecheck-error-text",
+    "typecheck-exit-one",
+    "typecheck-setting",
+    "replay-setting",
+    "unknown-setting",
+    "mutation-target-missing",
+    "mutation-target-repeated",
+    "checked-exit-one",
+    "checked-no-ok-marker",
+    "checked-two-terminals",
+    "checked-no-states",
+    "checked-zero-distinct",
+    "checked-queued-states",
+    "checked-wrong-depth",
+    "recipe-wrong-depth",
+    "violation-zero-exit",
+    "violation-no-marker",
+    "violation-wrong-terminal",
+    "violation-initial-state",
+    "violation-misordered-states",
+    "violation-at-prefix-end",
+    "violation-beyond-bound",
+    "violation-short-recipe",
+    "child-incomplete-exit",
+];
+const MODEL: (&str, &str) = ("quint/loss.qnt", "e053180de18c8f7d23685331719eb6c6ba670652");
 const BASE: &str = "adfcc54988a85e8ee29c842a6f4edcae1a692f75";
 const PINS: &[(&str, &str)] = &[
     ("quint/check.py", "8747df080ea10438b2836b802fe1524cc37038d0"),
@@ -25,7 +65,7 @@ const PINS: &[(&str, &str)] = &[
         "quint/loss_fixtures.py",
         "6090775aae059e5aebc25f1fd39c11fddb252a50",
     ),
-    ("quint/loss.qnt", "e053180de18c8f7d23685331719eb6c6ba670652"),
+    MODEL,
     (
         "crates/kestrike/src/failover/loss_replay_fixtures",
         "2afd50f344762b4a3b8d90e72b23df1a4d8ce806",
@@ -65,9 +105,10 @@ fn check_provenance(document: &Object) -> Result<(), String> {
     Ok(())
 }
 
-fn replay(
+fn replay_at(
+    root: &Path,
     input: &str,
-    mut execute: impl FnMut(&Object, &Object, &Case, &LoadedCases<'_>, &Path) -> Option<(End, Evidence)>,
+    mut execute: impl FnMut(&Case, &mut dyn FnMut() -> (End, Evidence)) -> Option<(End, Evidence)>,
 ) -> Result<(usize, usize, usize), String> {
     let value = json::parse_unique(input).map_err(|error| error.to_string())?;
     let Value::Object(document) = value else {
@@ -75,15 +116,38 @@ fn replay(
     };
     check_provenance(&document)?;
     let rows = read_rows_with_count(input, ROWS)?;
-    let labels: String = rows[CASES..]
+    if !rows[CASES..]
         .iter()
         .map(|row| string(object(row), "label").unwrap())
-        .flat_map(|label| [label, "\n"])
-        .collect();
-    if hexdigest(labels.as_bytes()) != CONTROL_LABELS_SHA256 {
+        .eq(CONTROL_LABELS.iter().copied())
+    {
         return Err("loss control labels differ".into());
     }
-    let source = top().join("quint");
+    for value in &rows {
+        let row = object(value);
+        let case = object(row.get("case").unwrap());
+        if !string(case, "name").is_some_and(|name| {
+            !name.contains('/')
+                && matches!(
+                    Path::new(name).components().next(),
+                    Some(std::path::Component::Normal(_))
+                )
+        }) {
+            return Err(format!(
+                "{}: recorded case name is not a file name",
+                text(row.get("label").unwrap())
+            ));
+        }
+    }
+    let model = fs::read(root.join(MODEL.0)).map_err(|error| format!("{}: {error}", MODEL.0))?;
+    let actual = blob_id::<sha1::Sha1>(&model);
+    if actual != MODEL.1 {
+        return Err(format!(
+            "{} is blob {actual}, recorded {}: record the loss corpus again",
+            MODEL.0, MODEL.1
+        ));
+    }
+    let source = root.join("quint");
     let loaded = DISPATCH.load_cases(&source).map_err(|e| e.to_string())?;
     let lineup: Vec<_> = loaded
         .cases()
@@ -107,7 +171,8 @@ fn replay(
             None if recorded.fields().family == "loss" => &recorded,
             None => return Err(format!("{label}: refused a case outside the loss family")),
         };
-        let Some((end, evidence)) = execute(&document, row, case, &loaded, &source) else {
+        let mut start = || isolated_native(&document, row, case, &loaded, &source);
+        let Some((end, evidence)) = execute(case, &mut start) else {
             continue;
         };
         executed += 1;
@@ -125,14 +190,28 @@ fn replay(
     Ok((executed, accepted, refused))
 }
 
-fn run(
+fn isolated_native(
     document: &Object,
     row: &Object,
     case: &Case,
     loaded: &LoadedCases<'_>,
     source: &Path,
-) -> Option<(End, Evidence)> {
-    Some(native(document, row, case, loaded, source))
+) -> (End, Evidence) {
+    let root = Scratch::new("loss-replay-root");
+    let model_source = root.0.join("quint");
+    symlink(source, &model_source).unwrap();
+    symlink(source.with_file_name("crates"), root.0.join("crates")).unwrap();
+    if string(row, "label") == Some("self-test-119-loss-replay") {
+        fs::create_dir(root.0.join("_apalache-out")).unwrap();
+    }
+    super::native(document, row, case, loaded, &model_source)
+}
+
+fn replay(
+    input: &str,
+    execute: impl FnMut(&Case, &mut dyn FnMut() -> (End, Evidence)) -> Option<(End, Evidence)>,
+) -> Result<(usize, usize, usize), String> {
+    replay_at(&top(), input, execute)
 }
 
 #[test]
@@ -164,9 +243,18 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
         };
         blobs.insert("quint/loss_check.py", Value::String("0".repeat(40).into()));
     });
-    let unstarted = |_: &Object, _: &Object, _: &Case, _: &LoadedCases<'_>, _: &Path| {
+    let invalid_name = changed(DOCUMENT, |_, rows| {
+        let Value::Object(row) = &mut rows[CASES] else {
+            panic!("expected a control");
+        };
+        let Some(Value::Object(case)) = row.get_mut("case") else {
+            panic!("expected a case");
+        };
+        case.insert("name", Value::String("../not-a-case-leaf".into()));
+    });
+    fn unstarted(_: &Case, _: &mut dyn FnMut() -> (End, Evidence)) -> Option<(End, Evidence)> {
         panic!("invalid corpus started a case");
-    };
+    }
     assert_eq!(
         replay(&omitted, unstarted),
         Err("expected 195 rows, got 194".into())
@@ -184,15 +272,37 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
         Err("loss recording input differs: quint/loss_check.py".into())
     );
     assert_eq!(
-        replay(DOCUMENT, |_, _, _, _, _| None),
+        replay(&invalid_name, unstarted),
+        Err("self-test-76-loss-replay: recorded case name is not a file name".into())
+    );
+    assert_eq!(
+        replay(DOCUMENT, |_, _| None),
         Err("executed 0 of 195 loss rows".into())
     );
 }
 
 #[test]
+fn loss_replay_refuses_a_changed_live_model_before_starting_a_case() {
+    let root = Scratch::new("loss-replay-model");
+    let model = b"module loss {}\n";
+    fs::create_dir(root.0.join("quint")).unwrap();
+    fs::write(root.0.join(MODEL.0), model).unwrap();
+    let actual = blob_id::<sha1::Sha1>(model);
+    assert_eq!(
+        replay_at(&root.0, DOCUMENT, |_, _| panic!(
+            "model drift started a case"
+        )),
+        Err(format!(
+            "{} is blob {actual}, recorded {}: record the loss corpus again",
+            MODEL.0, MODEL.1
+        ))
+    );
+}
+
+#[test]
 fn loss_replay_detects_a_missing_native_output() {
-    let result = replay(DOCUMENT, |doc, row, case, loaded, source| {
-        let (end, mut found) = native(doc, row, case, loaded, source);
+    let result = replay(DOCUMENT, |case, start| {
+        let (end, mut found) = start();
         assert_eq!(case.fields().name, "loss-typecheck");
         found
             .files
@@ -208,6 +318,11 @@ fn loss_replay_detects_a_missing_native_output() {
 
 #[test]
 fn loss_replay_detects_a_changed_expected_verdict_after_native_execution() {
+    let unchanged = changed(DOCUMENT, |_, _| {});
+    assert_eq!(
+        replay(&unchanged, |_, start| Some(start())),
+        Ok((ROWS, 159, 36))
+    );
     let changed = changed(DOCUMENT, |_, rows| {
         let Value::Object(row) = &mut rows[0] else {
             panic!("expected a row")
@@ -218,12 +333,15 @@ fn loss_replay_detects_a_changed_expected_verdict_after_native_execution() {
         result.insert("returncode", Value::Integer(1u64.into()));
     });
     assert_eq!(
-        replay(&changed, run),
+        replay(&changed, |_, start| Some(start())),
         Err("loss-typecheck: result differs".into())
     );
 }
 
 #[test]
 fn loss_native_cases_match_frozen_python_verdicts_and_files() {
-    assert_eq!(replay(DOCUMENT, run), Ok((ROWS, 159, 36)));
+    assert_eq!(
+        replay(DOCUMENT, |_, start| Some(start())),
+        Ok((ROWS, 159, 36))
+    );
 }
