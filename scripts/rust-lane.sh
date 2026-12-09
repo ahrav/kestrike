@@ -1995,8 +1995,8 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS= refusal= held summary
-  local -a argv identity=() artifact=() built
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS= refusal= held summary start
+  local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
@@ -2016,10 +2016,19 @@ quint() {
     refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
   else
     resolved=${resolved%$'\nx'}
+    start=$(pwd -P && printf x)
+    start=${start%$'\nx'}
+    if [[ $resolved/ == "${start%/}"/* ]]; then
+      if ! tracked=$("${own[@]}" git ls-files --full-name -- "$resolved"); then
+        refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+      elif [ -n "$tracked" ]; then
+        refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+      fi
+    fi
     above=$resolved
     while [ -n "$above" ] && [ ! -e "$above/.git" ] && [ ! -L "$above/.git" ]; do above=${above%/*}; done
-    if [ -e "$above/.git" ] || [ -L "$above/.git" ]; then
-      if ! tracked=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$resolved" ls-files --full-name -- .); then
+    if [ -z "$refusal" ] && { [ -e "$above/.git" ] || [ -L "$above/.git" ]; }; then
+      if ! tracked=$("${own[@]}" git -C "$resolved" ls-files --full-name -- .); then
         refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
       elif [ -n "$tracked" ]; then
         refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"

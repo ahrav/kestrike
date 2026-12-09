@@ -340,6 +340,7 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         ("dot", &["quint", "1"]),
         ("other", &["quint"]),
         ("nested", &["quint", "1"]),
+        ("inner", &["quint"]),
     ] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
@@ -349,6 +350,7 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
             "alias" => root.join("real/held"),
             "named" => root.join("verification"),
             "other" => lane.path("other/held"),
+            "inner" => root.join("inner/held"),
             _ => lane.path("held"),
         };
         earlier(&held);
@@ -396,6 +398,16 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
                 git(&lane, &other, &["add", "held/quint.argv"]);
                 let reason = format!(
                     "{lead} Git tracks held/quint.argv under {}\n",
+                    held.display()
+                );
+                (held.clone(), reason)
+            }
+            "inner" => {
+                git(&lane, &root, &["add", "inner/held/quint.argv"]);
+                let inner = root.join("inner");
+                git(&lane, &inner, &["init", "--quiet", "--template="]);
+                let reason = format!(
+                    "{lead} Git tracks inner/held/quint.argv under {}\n",
                     held.display()
                 );
                 (held.clone(), reason)
