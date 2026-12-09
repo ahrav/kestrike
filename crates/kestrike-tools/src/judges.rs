@@ -204,6 +204,22 @@ const REPLACED: &str = "Cargo reads this entry in place of a file the chaos judg
 /// with no hashed file, or, for a judge of [`SHARING`], an entry of any kind at `.cargo/config` below
 /// `root`, which Cargo reads in place of the hashed `.cargo/config.toml`.
 pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
+    tree_digest_read(judge, root, false)
+}
+
+/// `tree_digest_reserving` is [`tree_digest`] for the chaos judge tool: it reserves
+/// [`READ_BYTES`] bytes at once ahead of each hashed file's first read, as the frozen judges'
+/// `read_regular` asks its whole bound, and hashes a longer file in reads of that size.
+///
+/// # Errors
+///
+/// `tree_digest_reserving` returns the errors of [`tree_digest`]. A refused reservation is a
+/// [`TreeError::Io`] of kind `OutOfMemory` without a system error number.
+pub fn tree_digest_reserving(judge: &str, root: &Path) -> Result<String, TreeError> {
+    tree_digest_read(judge, root, true)
+}
+
+fn tree_digest_read(judge: &str, root: &Path, reserving: bool) -> Result<String, TreeError> {
     let (shared_directories, shared_files) = shared(judge).ok_or(TreeError::Name)?;
     let inputs = inputs(judge).ok_or(TreeError::Name)?;
     let home = format!("src/{judge}");
@@ -285,7 +301,7 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
     let mut lines = String::new();
     for path in &hashed {
         let at = root.join(below_top(path));
-        lines.push_str(&format!("{}  {path}\n", file_sha256(&at)?));
+        lines.push_str(&format!("{}  {path}\n", file_sha256(&at, reserving)?));
     }
     Ok(hex(&Sha256::digest(lines.as_bytes())))
 }
@@ -454,16 +470,17 @@ fn held(root: &Path, below: &Path) -> Result<(), TreeError> {
     Ok(())
 }
 
-/// The most bytes one read of a hashed file asks for: one more than the bound the frozen chaos
-/// judges set for a judge file, `SOURCE_BYTES` of `chaos/judges/core/common.py`.
+/// The most bytes one read of a hashed file asks for under [`tree_digest_reserving`]: one more
+/// than the bound the frozen chaos judges set for a judge file, `SOURCE_BYTES` of
+/// `chaos/judges/core/common.py`.
 const READ_BYTES: usize = (1 << 22) + 1;
 
 /// `file_sha256` opens `path` once, and the open fails on a symbolic link at the last component. It
-/// requires the opened file to be regular and hashes what it reads from that descriptor. It
-/// reserves [`READ_BYTES`] bytes at once ahead of the first read, as the frozen judges'
-/// `read_regular` asks its whole bound, and hashes a longer file in reads of that size. A refused
-/// reservation is a [`TreeError::Io`] of kind `OutOfMemory` without a system error number.
-fn file_sha256(path: &Path) -> Result<String, TreeError> {
+/// requires the opened file to be regular and hashes what it reads from that descriptor, in reads
+/// of 64 KiB. With `reserving` it reserves [`READ_BYTES`] bytes at once ahead of the first read
+/// and hashes a longer file in reads of that size; a refused reservation is a [`TreeError::Io`]
+/// of kind `OutOfMemory` without a system error number.
+fn file_sha256(path: &Path, reserving: bool) -> Result<String, TreeError> {
     let failed = |error| TreeError::Io {
         path: path.to_owned(),
         error,
@@ -481,15 +498,26 @@ fn file_sha256(path: &Path) -> Result<String, TreeError> {
     }
     let mut hasher = Sha256::new();
     let mut buffer = Vec::new();
-    buffer
-        .try_reserve_exact(READ_BYTES)
-        .map_err(|_| failed(io::ErrorKind::OutOfMemory.into()))?;
-    let most = u64::try_from(READ_BYTES).unwrap_or(u64::MAX);
+    if reserving {
+        buffer
+            .try_reserve_exact(READ_BYTES)
+            .map_err(|_| failed(io::ErrorKind::OutOfMemory.into()))?;
+        let most = u64::try_from(READ_BYTES).unwrap_or(u64::MAX);
+        loop {
+            buffer.clear();
+            match (&mut file).take(most).read_to_end(&mut buffer) {
+                Ok(0) => return Ok(hex(&hasher.finalize())),
+                Ok(_) => hasher.update(&buffer),
+                Err(error) => return Err(failed(error)),
+            }
+        }
+    }
+    buffer.resize(1 << 16, 0);
     loop {
-        buffer.clear();
-        match (&mut file).take(most).read_to_end(&mut buffer) {
+        match file.read(&mut buffer) {
             Ok(0) => return Ok(hex(&hasher.finalize())),
-            Ok(_) => hasher.update(&buffer),
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(failed(error)),
         }
     }

@@ -17,7 +17,6 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::Path;
-use std::sync::OnceLock;
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer};
 use crate::fixtures::close;
@@ -417,9 +416,10 @@ pub(super) fn ascii(text: &Text) -> String {
 }
 
 /// `filed` resolves a relative `name` from `folder` and an absolute `name` from the root. After
-/// exclusive creation, `filed` sets `*created` to `true`. If [`arm_through`] has installed a
-/// handler, `filed` passes it a [`Fault`] directing the allocator to write `cannot` on descriptor
-/// 2 and remove the receipt. `filed` then
+/// exclusive creation, `filed` sets `*created` to `true`. With a handler in `arming`, `filed`
+/// passes it [`Stage::Receipt`] ahead of the creation, with `cannot` as the line for descriptor 2,
+/// and [`Stage::Created`] right behind the creation, with no allocation between the creation and
+/// that call. `filed` then
 /// writes `text` followed by a line feed and closes the file. If both operations fail, `filed` returns
 /// the write error.
 fn filed(
@@ -428,16 +428,21 @@ fn filed(
     text: &str,
     created: &mut bool,
     cannot: &str,
+    arming: Option<&dyn Fn(Stage<'_>)>,
 ) -> io::Result<()> {
-    let mut file = created_under(folder.as_fd(), name)?;
-    *created = true;
-    if let Some(arm) = ARMING.get() {
-        arm(Fault {
+    if let Some(arming) = arming {
+        arming(Stage::Receipt {
             descriptor: libc::STDERR_FILENO,
             line: cannot.to_owned(),
             exit: INVALID.exit(),
-            created: Some((folder.as_fd(), name)),
+            folder: folder.as_fd(),
+            name,
         });
+    }
+    let mut file = created_under(folder.as_fd(), name)?;
+    *created = true;
+    if let Some(arming) = arming {
+        arming(Stage::Created);
     }
     let written = file.write_all(format!("{text}\n").as_bytes());
     let closed = close(file);
@@ -452,35 +457,40 @@ pub struct Unhashed {
     pub words: Text,
 }
 
-/// On allocation failure, the armed allocator writes `line` on `descriptor` and, if `created` is
-/// `Some((folder, name))`, attempts to remove `name` from `folder`. It then exits with `exit` for
-/// complete or empty output, or 120 if the write returns zero or fails with an error other than
-/// `EINTR`.
-pub struct Fault<'a> {
-    pub descriptor: libc::c_int,
-    pub line: String,
-    pub exit: u8,
-    pub created: Option<(BorrowedFd<'a>, &'a OsStr)>,
+/// What [`judge_armed`] passes its handler as the judgement moves through its stages. The
+/// handler uses `Fault` to arm the allocator's line and exit for a refused allocation, and the
+/// receipt stages to manage the removal of a created receipt.
+pub enum Stage<'a> {
+    /// On allocation failure, the armed allocator writes `line` on `descriptor` and exits with
+    /// `exit` for complete or empty output.
+    Fault {
+        descriptor: libc::c_int,
+        line: String,
+        exit: u8,
+    },
+    /// The judgement is about to create the receipt `name` in `folder`. The handler prepares a
+    /// record with the members of [`Stage::Fault`] that also removes `name` from `folder`, and
+    /// installs it at [`Stage::Created`].
+    Receipt {
+        descriptor: libc::c_int,
+        line: String,
+        exit: u8,
+        folder: BorrowedFd<'a>,
+        name: &'a OsStr,
+    },
+    /// The receipt exists. The handler installs the prepared record without allocating.
+    Created,
+    /// The judgement reported the verdict or removed the receipt. The handler ends the removal
+    /// that the installed record owes, without allocating.
+    Settled,
 }
 
-/// [`arm_through`] installs the process-wide stage handler on its first call.
-static ARMING: OnceLock<fn(Fault<'_>)> = OnceLock::new();
-
-/// `arm_through` makes each judgement of the process pass `arm` the [`Fault`] of each stage it
-/// enters: the script's result for a `MemoryError` raised in that stage. The judge tool's root
-/// calls `arm_through` once to arm the binary's allocator. Judgements run unarmed until the
-/// first call installs the process-wide handler.
-pub fn arm_through(arm: fn(Fault<'_>)) {
-    let _ = ARMING.set(arm);
-}
-
-fn armed(descriptor: libc::c_int, line: String, exit: u8) {
-    if let Some(arm) = ARMING.get() {
-        arm(Fault {
+fn armed(arming: Option<&dyn Fn(Stage<'_>)>, descriptor: libc::c_int, line: &str, exit: u8) {
+    if let Some(arming) = arming {
+        arming(Stage::Fault {
             descriptor,
-            line,
+            line: line.to_owned(),
             exit,
-            created: None,
         });
     }
 }
@@ -531,8 +541,35 @@ pub fn judge_on(
     err: &mut dyn Write,
     terminal: Option<u16>,
 ) -> u8 {
+    judged_on(start, args, family, out, err, terminal, None)
+}
+
+/// `judge_armed` is [`judge_on`] for the judge tool's root: it passes `arming` the [`Stage`] of
+/// each stage the judgement enters, with which the root arms the binary's allocator.
+/// `judge_armed` alone delivers stages to a handler.
+pub fn judge_armed(
+    start: &Start<'_>,
+    args: &[OsString],
+    family: &mut dyn Family,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    terminal: Option<u16>,
+    arming: &dyn Fn(Stage<'_>),
+) -> u8 {
+    judged_on(start, args, family, out, err, terminal, Some(arming))
+}
+
+fn judged_on(
+    start: &Start<'_>,
+    args: &[OsString],
+    family: &mut dyn Family,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    terminal: Option<u16>,
+    arming: Option<&dyn Fn(Stage<'_>)>,
+) -> u8 {
     let hashed = || {
-        judges::tree_digest(LIBRARY, start.top).map_err(|error| match error {
+        judges::tree_digest_reserving(LIBRARY, start.top).map_err(|error| match error {
             // A refused reservation of the hasher is an error of kind `OutOfMemory` without a
             // number, which the script's interpreter raises as `MemoryError`.
             judges::TreeError::Io { error, .. }
@@ -554,7 +591,7 @@ pub fn judge_on(
         })
     };
     let width = columns(std::env::var_os("COLUMNS").as_deref(), terminal);
-    judge_within(start, args, family, out, err, &hashed, width)
+    judged(start, args, family, out, err, &hashed, width, arming)
 }
 
 /// `judge_hashed` is [`judge`] with `hashed`, which gives the digest of the judges' sources in the
@@ -627,6 +664,26 @@ pub fn judge_within(
     hashed: &dyn Fn() -> Result<String, Unhashed>,
     width: usize,
 ) -> u8 {
+    judged(start, args, family, out, err, hashed, width, None)
+}
+
+/// `judged` is [`judge_within`] with `arming`, the handler of [`judge_armed`]. Stage
+/// construction requires `Some(arming)`; with `None`, `judged` calls `Family::scope` only after
+/// the decision.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the one body of the module's entries takes each entry's arguments"
+)]
+fn judged(
+    start: &Start<'_>,
+    args: &[OsString],
+    family: &mut dyn Family,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    hashed: &dyn Fn() -> Result<String, Unhashed>,
+    width: usize,
+    arming: Option<&dyn Fn(Stage<'_>)>,
+) -> u8 {
     let tool = start.tool;
     let started = format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]");
     let block = usage(tool, width);
@@ -652,7 +709,7 @@ pub fn judge_within(
     };
     let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let row_id = Text::from_os(values.get("row").expect("the row is required"));
-    armed(libc::STDERR_FILENO, UNCAUGHT.to_owned(), 1);
+    armed(arming, libc::STDERR_FILENO, UNCAUGHT, 1);
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
     let loaded = match hashed() {
         Ok(loaded) if loaded == compiled => loaded,
@@ -698,20 +755,29 @@ pub fn judge_within(
     let folder = folder.map(|(folder, _)| folder);
     let directory = Some(Path::new(directory)).filter(|path| path.as_os_str() != "--");
     let descriptors = (descriptor, file_descriptor);
-    let faulted = {
+    let cannot = format!(
+        "{}\n",
+        text!(row_id, ": cannot report the verdict: ", MEMORY)
+    );
+    // The script files the receipt of a judge fault and reports its verdict. A refused
+    // allocation ends the process, so with a receipt asked the stage's result is the script's
+    // for a receipt it cannot write.
+    if arming.is_some() && folder.is_some() {
+        armed(arming, libc::STDERR_FILENO, &cannot, INVALID.exit());
+    } else if arming.is_some() {
         let detail = match family.scope() {
             Some(scope) => text!("judge fault: MemoryError: ; ", scope),
             None => Text::from("judge fault: MemoryError: "),
         };
-        ascii(&text!(row_id, ": ", INVALID.word(), ": ", detail, "\n"))
-    };
-    armed(libc::STDOUT_FILENO, faulted, INVALID.exit());
+        let faulted = ascii(&text!(row_id, ": ", INVALID.word(), ": ", detail, "\n"));
+        armed(arming, libc::STDOUT_FILENO, &faulted, INVALID.exit());
+    }
     let verdict = decided(start, &row_id, directory, family, &mut parts, descriptors);
     let (mut code, mut detail) = match verdict {
         Ok(decided) => decided,
         Err(verdict) => (verdict.code(), verdict.detail().clone()),
     };
-    armed(libc::STDERR_FILENO, UNCAUGHT.to_owned(), 1);
+    armed(arming, libc::STDERR_FILENO, UNCAUGHT, 1);
     let unread = parts
         .evidence
         .as_mut()
@@ -719,15 +785,11 @@ pub fn judge_within(
     if let Some(exit) = traced(unread.as_ref(), &mut warn) {
         return exit;
     }
-    let cannot = format!(
-        "{}\n",
-        text!(row_id, ": cannot report the verdict: ", MEMORY)
-    );
-    armed(libc::STDERR_FILENO, cannot.clone(), INVALID.exit());
     if let Some(error) = &unread {
         let head = "an evidence file could not be read for the receipt's digest: ";
         (code, detail) = (INCOMPLETE, cut(&text!(head, error.sentence()), 600));
     }
+    armed(arming, libc::STDERR_FILENO, &cannot, INVALID.exit());
     let rehashed = hashed();
     if let Ok(after) = &rehashed
         && loaded != *after
@@ -768,7 +830,7 @@ pub fn judge_within(
     let mut created = false;
     let filed = match folder.as_ref().zip(receipt.as_deref()) {
         Some(_) if rehashed.is_err() => Ok(()),
-        Some(((folder, name), text)) => filed(folder, name, text, &mut created, &cannot),
+        Some(((folder, name), text)) => filed(folder, name, text, &mut created, &cannot, arming),
         None => Ok(()),
     };
     // The script writes the receipt with sorted member names, and its `rows` map holds the judged
@@ -783,14 +845,19 @@ pub fn judge_within(
         (_, Ok(()), false) => {
             let line = text!(row_id, ": ", code.word(), ": ", detail, "\n");
             let written = out.write_all(ascii(&line).as_bytes());
-            written
-                .and_then(|()| out.flush())
-                .map_err(|error| class_of(&error))
+            let flushed = written.and_then(|()| out.flush());
+            if let (Ok(()), Some(arming)) = (&flushed, arming) {
+                arming(Stage::Settled);
+            }
+            flushed.map_err(|error| class_of(&error))
         }
     };
     if let Err(class) = reported {
         if let Some((folder, name)) = folder.as_ref().filter(|_| created) {
             let _ = removed_under(folder.as_fd(), name);
+        }
+        if let Some(arming) = arming {
+            arming(Stage::Settled);
         }
         warn(text!(row_id, ": cannot report the verdict: ", class));
         return INVALID.exit();

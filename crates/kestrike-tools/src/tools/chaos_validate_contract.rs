@@ -9,6 +9,7 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::ffi::CStr;
+use std::os::fd::{BorrowedFd, IntoRawFd as _};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
@@ -64,7 +65,12 @@ struct Armed {
     line: &'static str,
     code: libc::c_int,
     /// The directory descriptor and the name of a file [`refused`] unlinks ahead of the line.
+    /// The descriptor is a duplicate that [`prepare_removing`] made and that stays open for the
+    /// rest of the process.
     created: Option<(libc::c_int, &'static CStr)>,
+    /// Holds while the removal of `created` is owed: [`settle`] and the first [`refused`] that
+    /// reads the record clear it, so the record gives one unlink attempt at most.
+    owed: AtomicBool,
 }
 
 /// `ARMED` points to the most recently installed [`Armed`] record, or is null while no tool has
@@ -89,6 +95,7 @@ pub fn arm(line: &'static str) {
         line,
         code: 2,
         created: None,
+        owed: AtomicBool::new(false),
     });
     let _ = ARMED.compare_exchange(
         std::ptr::null_mut(),
@@ -106,36 +113,69 @@ pub fn arm(line: &'static str) {
 /// that stage. Each call leaks one record, which a failed allocation on another thread may still
 /// read.
 pub fn arm_on(descriptor: libc::c_int, line: &'static str, code: u8) {
-    install(descriptor, line, code, None);
-}
-
-/// `arm_removing` is [`arm_on`] with a file the allocator unlinks ahead of the line: `name` in
-/// the directory the descriptor `folder` holds, as the script removes a receipt it created when
-/// the verdict cannot be reported. The caller keeps `folder` open until it arms again or calls
-/// [`disarm`].
-pub fn arm_removing(
-    descriptor: libc::c_int,
-    line: &'static str,
-    code: u8,
-    folder: libc::c_int,
-    name: &'static CStr,
-) {
-    install(descriptor, line, code, Some((folder, name)));
-}
-
-fn install(
-    descriptor: libc::c_int,
-    line: &'static str,
-    code: u8,
-    created: Option<(libc::c_int, &'static CStr)>,
-) {
     let armed = Box::new(Armed {
         descriptor: Some(descriptor),
         line,
         code: libc::c_int::from(code),
-        created,
+        created: None,
+        owed: AtomicBool::new(false),
     });
     ARMED.store(Box::into_raw(armed), Ordering::Release);
+}
+
+/// A record that [`prepare_removing`] built and leaked and that [`Prepared::commit`] installs.
+#[derive(Clone, Copy)]
+pub struct Prepared(*mut Armed);
+
+/// `prepare_removing` builds the record of [`arm_on`] with a file the allocator unlinks ahead of
+/// the line: `name` in the directory `folder` holds, as the script removes a receipt it created
+/// when the verdict cannot be reported. The caller installs the returned record with
+/// [`Prepared::commit`]. The record holds a close-on-exec
+/// duplicate of `folder`, which stays open for the rest of the process, so a refusal that read
+/// the record unlinks in that directory whatever the caller does with `folder` afterwards. A
+/// tool prepares the record ahead of the file's creation and commits it once the file exists.
+///
+/// # Errors
+///
+/// `prepare_removing` returns the I/O error if duplicating `folder` fails.
+pub fn prepare_removing(
+    descriptor: libc::c_int,
+    line: &'static str,
+    code: u8,
+    folder: BorrowedFd<'_>,
+    name: &'static CStr,
+) -> std::io::Result<Prepared> {
+    let kept = folder.try_clone_to_owned()?.into_raw_fd();
+    let armed = Box::new(Armed {
+        descriptor: Some(descriptor),
+        line,
+        code: libc::c_int::from(code),
+        created: Some((kept, name)),
+        owed: AtomicBool::new(true),
+    });
+    Ok(Prepared(Box::into_raw(armed)))
+}
+
+impl Prepared {
+    /// `commit` replaces the installed record with the prepared record. It allocates nothing,
+    /// so a tool commits right behind the file's creation with no allocation between them.
+    pub fn commit(self) {
+        ARMED.store(self.0, Ordering::Release);
+    }
+}
+
+/// `settle` ends the removal the installed record owes and keeps its line, descriptor and
+/// status. A later refusal using that record skips `unlinkat` and follows the record's output
+/// policy. A tool calls `settle` once the tool reports the verdict or removes the file.
+/// `settle` allocates nothing. An unlink that a refusal on another thread already claimed still
+/// runs, in the directory the record's own descriptor holds.
+pub fn settle() {
+    let armed = ARMED.load(Ordering::Acquire);
+    if !armed.is_null() {
+        // SAFETY: a non-null `ARMED` points to a record in the static `FIRST` or to one leaked
+        // from a `Box`, valid for the rest of the process; the flag is atomic.
+        unsafe { &*armed }.owed.store(false, Ordering::Release);
+    }
 }
 
 /// `disarm` clears the installed record, so a failed allocation goes back to its caller as
@@ -164,8 +204,11 @@ pub fn fallible<T>(work: impl FnOnce() -> T) -> T {
 /// `refused` returns if the allocator is unarmed or the calling thread is inside [`fallible`].
 /// Armed by [`arm`], it writes the line where the script's `print(file=sys.stderr)`
 /// writes: on descriptor 2, on descriptor 1 where the process started without descriptor 2, and
-/// nowhere where it started without both. Armed by [`arm_on`], it writes the line on that call's
-/// descriptor. It then ends the process with the arming's status, 2 for [`arm`], after completing
+/// nowhere where it started without both. Armed by [`arm_on`] or a committed [`Prepared`], it
+/// writes the line on that record's descriptor. For a committed record whose removal is still
+/// owed it first claims the removal and attempts one `unlinkat` of the record's name in the
+/// record's directory, whose result changes nothing. It then ends the process with the arming's
+/// status, 2 for [`arm`], after completing
 /// or skipping output. It retries `EINTR` and exits with status 120 if `write` returns zero or
 /// reports another error.
 fn refused() {
@@ -174,12 +217,15 @@ fn refused() {
         return;
     }
     // SAFETY: a non-null `ARMED` points to the record `arm` initialized in the static `FIRST` or
-    // to a record that `install` leaked from a `Box`, so it stays valid and unchanged for the
-    // rest of the process.
+    // to a record that `arm_on` or `prepare_removing` leaked from a `Box`, so it stays valid for
+    // the rest of the process, and its one changing field is atomic.
     let armed = unsafe { &*armed };
-    if let Some((folder, name)) = armed.created {
-        // SAFETY: `name` is a NUL-terminated string that lives for the process, and `unlinkat`
-        // reads it and takes two integers.
+    if let Some((folder, name)) = armed.created
+        && armed.owed.swap(false, Ordering::AcqRel)
+    {
+        // SAFETY: `name` is a NUL-terminated string that lives for the process, `folder` is the
+        // record's own duplicate, which stays open, and `unlinkat` reads the name and takes
+        // two integers.
         unsafe { libc::unlinkat(folder, name.as_ptr(), 0) };
     }
     let stream = match armed.descriptor {
@@ -221,7 +267,8 @@ pub struct Refusing<A>(pub A);
 // inner allocator's. `refused` allocates nothing and does not unwind. `refused` returns
 // immediately if `ARMED` is null or the thread's `EXEMPT`, a thread-local `Cell` with a constant
 // initializer and no destructor, counts a call of `fallible`. Otherwise, it reads the leaked
-// record, selects the first descriptor open at startup from 2 and 1 when the record's
+// record, claims an owed removal with one atomic swap and calls `unlinkat` for it, selects the
+// first descriptor open at startup from 2 and 1 when the record's
 // `descriptor` is `None`, and calls `write` before `_exit` only if the line is nonempty and a
 // descriptor is available.
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Refusing<A> {

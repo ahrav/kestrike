@@ -12,6 +12,7 @@ use std::collections::HashSet;
 
 use crate::json::Text;
 use crate::python;
+use crate::tools::chaos_validate_contract::fallible;
 
 /// The digits of the longest integer the interpreter converts.
 const DIGITS: usize = 4300;
@@ -198,7 +199,7 @@ impl Scan<'_> {
             }
             if let Some(out) = out.as_mut() {
                 let chunk = std::str::from_utf8(&s[end..next]).unwrap_or_default();
-                out.try_reserve(chunk.len()).map_err(|_| Fault::Memory)?;
+                fallible(|| out.try_reserve(chunk.len())).map_err(|_| Fault::Memory)?;
                 out.extend(chunk.chars().map(u32::from));
             }
             if s[next] == b'"' {
@@ -240,7 +241,7 @@ impl Scan<'_> {
                 }
             };
             if let Some(out) = out.as_mut() {
-                out.try_reserve(1).map_err(|_| Fault::Memory)?;
+                fallible(|| out.try_reserve(1)).map_err(|_| Fault::Memory)?;
                 out.push(code);
             }
         }
@@ -262,7 +263,7 @@ impl Scan<'_> {
                 if twice.is_none() && names.contains(&name) {
                     twice = Some(name);
                 } else {
-                    names.try_reserve(1).map_err(|_| Fault::Memory)?;
+                    fallible(|| names.try_reserve(1)).map_err(|_| Fault::Memory)?;
                     names.insert(name);
                 }
                 if s.get(at) != Some(&b':') {

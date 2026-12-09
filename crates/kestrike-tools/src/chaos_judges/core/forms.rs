@@ -309,23 +309,20 @@ pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
 /// [`ParseError::Raised`] for a `JSONDecodeError` and for an integer of more than 4,300 digits,
 /// [`ParseError::Deep`] for nesting past `levels`, and [`ParseError::Repeated`] for a member named
 /// twice in an object that has closed.
-/// A failed memory reservation is an error for which [`ParseError::memory`] holds: the read runs
-/// inside [`fallible`], so an armed allocator returns the refused reservation to the reader.
+/// A failed memory reservation is an error for which [`ParseError::memory`] holds: the reader's
+/// pass and the nesting check run inside [`fallible`], and `decode::fault` reports a failed
+/// reservation as `Fault::Memory`.
 pub fn parse_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
-    fallible(|| parsed_within(data, levels))
-}
-
-fn parsed_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
     let Ok(text) = std::str::from_utf8(data) else {
         let words = unicode_decode_text(data).unwrap_or_default();
         return Err(ParseError::Raised("UnicodeDecodeError", words));
     };
-    let read = json::try_parse_unique(text).map_err(ParseError::Memory)?;
+    let read = fallible(|| json::try_parse_unique(text)).map_err(ParseError::Memory)?;
     // The scanner's own recursion follows `levels`, so the budget stays within the reader's depth.
     let levels = levels.min(json::MAX_DEPTH);
     let unreserved = |_| ParseError::Raised(MEMORY, String::new());
     if let Ok(value) = &read
-        && nesting_reserved(value).map_err(unreserved)? < levels
+        && fallible(|| nesting_reserved(value)).map_err(unreserved)? < levels
     {
         return read.map_err(|_| ParseError::Deep);
     }
