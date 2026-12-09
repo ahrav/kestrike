@@ -179,11 +179,9 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// the record that `--record` names and each directory on the path it resolves to, and keeps every
 /// other writer off that record while `pin` runs, since `pin` reads the record and, where a pin
 /// changed, replaces it at that resolved path, and [`hit_gate::write_receipt`] resolves that path by
-/// name at each step. `pin` resolves the record's links by recursion, one level a link up to
-/// [`paths::DEPTH`], on the calling thread's stack, and `judge` resolves `--output`, the paths its
-/// guard names and each evidence path the inputs name the same way. The caller runs `run` on a thread
-/// whose stack holds [`paths::DEPTH`] levels of that recursion, since a stack overflow ends the
-/// process. While the call runs, the call is each child's only waiter until the call reaps the child,
+/// name at each step. `pin` resolves the record's links through [`paths`], and `judge` resolves
+/// `--output`, the paths its guard names and each evidence path the inputs name the same way. While
+/// the call runs, the call is each child's only waiter until the call reaps the child,
 /// SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays
 /// ignored.
 ///

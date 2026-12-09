@@ -255,8 +255,7 @@ fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Result<u8> {
 /// Pass the words after `run`. Help returns 0 on `out`; usage faults return 2 on `err`.
 /// `top` supplies the default manifest; relative artifacts resolve from the working directory.
 /// The platform defaults from the environment and the episode from wall time and PID.
-/// Appending `end` can create its directory and log. Allow an 8 MiB calling stack for
-/// [`paths::DEPTH`] nested links. A stack overflow aborts the process before `end`.
+/// Appending `end` can create its directory and log.
 /// A resolver loop or nesting fault returns 1 on `err`. Other preparation errors attempt an `end`
 /// with status 2. An encodable refusal then returns 2 on `out`; an unencodable one returns 1 on `err`.
 /// The manifest, role file and existing observer log must fit in memory. The caller trusts their

@@ -1672,8 +1672,7 @@ fn kept_behavior_control_pin_writes_a_record_at_its_limit_that_pin_and_check_the
 /// A record behind a chain of one link more than [`crate::paths::DEPTH`] does not resolve, so `pin`
 /// refuses it with the path and the resolver's reason and leaves the record's bytes. Behind the chain
 /// one link shorter, `pin` writes the record at the chain's end with an empty standard error and
-/// leaves every link. The
-/// resolver walks one level a link, so the case runs on a stack of the main thread's size.
+/// leaves every link.
 #[test]
 fn a_record_behind_links_past_the_resolver_s_depth_is_refused() {
     crate::paths::tests::on_main_thread_stack(|| {

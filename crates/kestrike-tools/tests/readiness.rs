@@ -27,8 +27,7 @@ const WITHIN: Duration = Duration::from_secs(120);
 const BUILT_WITHIN: Duration = Duration::from_secs(1800);
 /// `LIMIT` is the soft file size limit of a run under `prlimit`, in bytes.
 const LIMIT: usize = 4096;
-/// `STACK_LIMIT` is the soft stack limit of a run under `prlimit`, in bytes. The walk of a chain of
-/// `DEPTH` links needs more stack than this limit gives the main thread.
+/// `STACK_LIMIT` is the soft stack limit of a run under `prlimit`, in bytes.
 const STACK_LIMIT: usize = 256 << 10;
 /// `KEPT` names the variables of the test process that reach the launcher: `PATH` holds rustup,
 /// Cargo, Python and Git, `HOME`, `RUSTUP_HOME` and `CARGO_HOME` place the toolchains and Cargo's
@@ -157,13 +156,10 @@ fn pinned(record: &Path) -> Output {
     bounded(command, WITHIN)
 }
 
-/// The root runs the entry on a stack that holds `DEPTH` levels of the walk's recursion whatever the
-/// stack limit of the main thread. The copy of the committed record holds zeros at its first pin.
 /// Under a soft stack limit of `STACK_LIMIT` bytes, `pin` over the head of a chain of `DEPTH` links
 /// to the copy exits 0, writes that pin's line on standard output and nothing on standard error,
 /// and leaves the committed bytes at the copy and a link at the head, as the control does over the
-/// copy itself. With the entry on the main thread the chain's run overflows that stack and the
-/// runtime aborts it.
+/// copy itself.
 #[test]
 fn pin_repairs_a_record_behind_the_deepest_chain_of_links_under_a_stack_limit_of_256_kib() {
     let scratch = Scratch::new();
