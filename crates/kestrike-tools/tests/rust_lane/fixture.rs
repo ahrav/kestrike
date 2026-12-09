@@ -21,14 +21,7 @@ pub(crate) fn copy_with_cpu(lane: &Lane, root: &Path, cpuinfo: &str, swaps: &[(&
 }
 
 pub(crate) fn git_env(command: &mut Command) {
-    for (key, _) in std::env::vars_os() {
-        if key.as_encoded_bytes().starts_with(b"GIT_") {
-            command.env_remove(key);
-        }
-    }
     command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_CONFIG_COUNT", "2")
         .env("GIT_CONFIG_KEY_0", "core.excludesFile")
