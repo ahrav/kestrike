@@ -1822,7 +1822,7 @@ fn answer_statx_with_no_record() {
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
     ];
-    crate::seccomp::install(&filter, 0);
+    super::binding::filtered(&filter);
 }
 
 /// When `statx` returns 0 and leaves the record unchanged, `identified` and `viewed` return `InvalidData` even though `fdinfo` still reports the mount ID that `identified` read before filtering.
