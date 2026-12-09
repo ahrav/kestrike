@@ -5,7 +5,6 @@ use std::fs;
 
 use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST};
 #[cfg(target_os = "linux")]
-use super::push::STUB;
 use super::push::{
     Fixture, RECONCILE_FAILED, VERUS_INVENTORY, VERUS_PACKAGE, ZERO, reconcile_line,
     verus_inventory,

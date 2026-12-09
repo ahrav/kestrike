@@ -8,9 +8,8 @@ use std::sync::LazyLock;
 
 use super::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, RECORDED_RC11, RECORDED_SCRIPT, argument, at, bytes, count, denies, edited, ended,
-    entry_blob,
-    environ_of, items, members, one_line, overlaid, place, relative, utf8,
+    Ended, Places, RECORDED_RC11, RECORDED_SCRIPT, argument, at, bytes, count, denies, edited,
+    ended, environ_of, items, members, one_line, overlaid, place, relative, utf8,
 };
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;

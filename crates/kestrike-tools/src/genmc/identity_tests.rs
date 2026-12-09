@@ -856,15 +856,14 @@ fn the_document_names_the_blob_of_each_script_the_tree_holds() {
     let scripts = members(at(members(at(&RECORDED, "recorded")), "scripts"));
     assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
     assert_eq!(utf8(at(scripts, "scripts/judge-rc11.py")), RECORDED_RC11);
-    for script in ["scripts/hit-gate.py"] {
-        assert_eq!(
-            utf8(at(scripts, script)),
-            entry_blob(&top, script),
-            "{script} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
-             the change against the rows it touches and, where they still hold, pin its new blob in this \
-             case as a literal, leaving the document's head as recorded"
-        );
-    }
+    let script = "scripts/hit-gate.py";
+    assert_eq!(
+        utf8(at(scripts, script)),
+        entry_blob(&top, script),
+        "{script} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
+         the change against the rows it touches and, where they still hold, pin its new blob in this \
+         case as a literal, leaving the document's head as recorded"
+    );
 }
 
 /// `RECORDED_SCRIPT` is the SHA-1 blob ID of the `scripts/judge-genmc.py` whose commands the recorded rows

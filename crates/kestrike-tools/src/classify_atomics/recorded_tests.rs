@@ -1,6 +1,6 @@
 //! Each tree shares one store across its recorded calls, so later calls observe the paths earlier calls read.
 
-use super::test_support::{list, member, record, string, top, val, write_tree};
+use super::test_support::{list, member, record, string, val, write_tree};
 use super::{End, Span, Store, enclosing_fns, flat, innermost};
 use crate::{json::Value, paths::tests::Scratch, python, text::Text};
 use std::fs::DirBuilder;

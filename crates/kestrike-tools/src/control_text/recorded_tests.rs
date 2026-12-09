@@ -311,7 +311,10 @@ fn the_recording_names_its_script_and_its_pinned_texts() {
     assert_eq!(object(texts).len(), 3);
     for (script, counts) in [(verifier, [16, 6, 2]), ("scripts/judge-rc11.py", [1, 2, 0])] {
         let pinned = field(texts, script);
-        for (member, count) in ["functions", "assignments", "classes"].into_iter().zip(counts) {
+        for (member, count) in ["functions", "assignments", "classes"]
+            .into_iter()
+            .zip(counts)
+        {
             let digests = object(field(pinned, member));
             assert_eq!(digests.len(), count, "{script} {member}");
             for (name, digest) in digests.iter() {
