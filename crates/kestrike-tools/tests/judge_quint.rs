@@ -411,9 +411,9 @@ fn a_runner_that_fails_to_load_is_a_refusal_of_exit_2_and_a_runner_that_loads_is
     }
 }
 
-/// The checkout holds the committed models: the tool lists the cases of the run table's families
-/// from the models under `quint/`, so a runner that loads is judged with its constants where
-/// those models stand.
+/// The checkout holds the committed models and the committed trace directories: the tool lists the
+/// cases of the run table's families from the models under `quint/` and checks the names of a
+/// family's committed traces, so a runner that loads is judged with its constants where both stand.
 #[test]
 fn a_runner_that_fails_to_load_is_judged_into_a_report_of_code_2_and_its_receipt() {
     let scratch = Scratch::new();
@@ -431,6 +431,28 @@ fn a_runner_that_fails_to_load_is_judged_into_a_report_of_code_2_and_its_receipt
         }
     }
     assert!(models > 1, "the checkout holds {models} models");
+    let mut traces = 0;
+    let mut pending = vec![PathBuf::from("crates/kestrike/src")];
+    while let Some(below) = pending.pop() {
+        for entry in fs::read_dir(tree().join(&below)).expect("the directory lists") {
+            let entry = entry.expect("the directory lists");
+            let path = below.join(entry.file_name());
+            let kind = entry.file_type().expect("the entry's kind reads");
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file()
+                && below
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with("_fixtures"))
+            {
+                fs::create_dir_all(scratch.0.join(&below)).expect("the directory is made");
+                fs::copy(entry.path(), scratch.0.join(&path)).expect("a trace copies");
+                traces += 1;
+            }
+        }
+    }
+    assert!(traces > 1, "the checkout holds {traces} traces");
     fs::copy(
         tree().join("verification/quint/expected.json"),
         scratch.0.join("verification/quint/expected.json"),
@@ -491,7 +513,8 @@ fn a_runner_that_fails_to_load_is_judged_into_a_report_of_code_2_and_its_receipt
             panic!("the receipt holds no bounds");
         };
         if text == loads {
-            assert_ne!(reason, unloaded);
+            let unread = format!("unreadable {}/identity.json: ", evidence.display());
+            assert!(reason.starts_with(&unread), "{reason}");
             assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
         } else {
             assert_eq!(reason, unloaded);
