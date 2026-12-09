@@ -745,6 +745,7 @@ jobs:
           exec timeout --kill-after=60s 25m
           bash scripts/rust-lane.sh herdtools
       - name: Pinned toolchain
+        if: always()
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal

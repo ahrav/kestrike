@@ -1210,7 +1210,7 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
         )
     };
     assert!(
-        body.contains(&install("always()", "RC11 litmus oracle")),
+        body.contains(&install("always()", "Judge build")),
         "{body}"
     );
     let join = jobs.get("quint");
