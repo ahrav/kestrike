@@ -85,7 +85,7 @@ esac
 "#;
 
 /// The launcher `scripts/tool.sh`, with `TOOL` for the tools executable's path. A query start
-/// sources `query` in the state directory if that file exists, and a start without
+/// sources `query` in the state directory if that file exists, and a start of `reproduce-test` without
 /// `--registry-key` sources `run` there if that file exists, so the case sets how a start ends; a
 /// fragment can start the tool through `tool`. Each start that reaches the last lines records an id
 /// in `reproducer.pid`: the content of `recorded` where the case wrote one, else the launcher's own
@@ -98,7 +98,7 @@ state=$FAKE_STATE
 tool() { 'TOOL' "${0%/*}/.." "$@"; }
 if [ "$2" = --registry-key ] && [ -f "$state/query" ]; then
   . "$state/query"
-elif [ "$2" != --registry-key ] && [ -f "$state/run" ]; then
+elif [ "$1" = reproduce-test ] && [ "$2" != --registry-key ] && [ -f "$state/run" ]; then
   . "$state/run"
 fi
 if [ -f "$state/recorded" ]; then
@@ -790,6 +790,34 @@ fn a_malformed_recipe_is_unusable_and_later_rows_still_run() {
     ] {
         assert!(laned.summary.contains(&line), "{line}\n{}", laned.summary);
     }
+}
+
+#[test]
+fn a_recipe_whose_key_query_cannot_start_is_unusable_and_later_rows_still_run() {
+    let quarantine = Quarantine::new();
+    quarantine.outcome("pass");
+    let nul = "bash scripts/tool.sh reproduce-test --package kestrike --test a\0b";
+    let laned = quarantine.lane(
+        &[(CHURN, nul), (HISTORY, &recipe("store_history", HISTORY))],
+        &[],
+    );
+    assert_eq!(laned.code, Some(1), "{}", laned.shown());
+    assert!(!laned.output.contains("Traceback"), "{}", laned.output);
+    let line = format!("::error::{CHURN}: unusable recipe");
+    assert!(laned.output.contains(&line), "{}", laned.output);
+    let refused = format!(
+        "- `{CHURN}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with"
+    );
+    let verdict = format!("- `{HISTORY}`: not reproduced in 2 attempts (exit 0)");
+    let places = [&refused, &verdict].map(|line| laned.summary.find(line.as_str()));
+    assert!(
+        matches!(places, [Some(first), Some(second)] if first < second),
+        "{places:?}\n{}",
+        laned.summary
+    );
+    let registry = fs::read_to_string(quarantine.work.join("scripts/test-registry.json"))
+        .expect("the registry reads");
+    assert!(registry.contains("a\\u0000b"), "the registry holds the NUL");
 }
 
 #[test]

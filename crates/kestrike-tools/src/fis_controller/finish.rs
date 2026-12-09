@@ -248,8 +248,6 @@ impl<C: Case> Episode<'_, C> {
             hardware_manifest: manifest,
             identity: self.launch_identity.as_ref().unwrap_or(&Value::Null),
             receipt: &reading.data,
-            limit: duration(self.invocation.aws_seconds),
-            environ: self.invocation.environ,
         };
         let judged = seam.judge(record, &judgment)?;
         record.read()?;

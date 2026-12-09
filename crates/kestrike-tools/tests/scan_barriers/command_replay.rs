@@ -37,22 +37,12 @@ fn stand_ins(case: &Path, top: &Path) {
         top.join(".github/workflows/agent-checks.yml"),
     )
     .expect("the workflow is copied");
-    let pin = fs::read_to_string(tree().join(".github/workflows/agent-checks.yml"))
-        .expect("the workflow reads")
-        .lines()
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("STABLE: ")
-                .map(|pin| pin.trim_matches('"').to_owned())
-        })
-        .expect("the workflow pins a toolchain");
-    let root = case.display();
     executable(
         &case.join("bin/rustup"),
         &format!(
-            "#!/bin/sh\ncase \"$1 $2\" in\n'show ') printf 'Default host: {HOST}\\nrustup home:  {root}\\n' ;;\n\
-             'toolchain list') printf '{pin}-{HOST} (default)\\n' ;;\n\
-             'which --toolchain') printf '{root}/toolchain/bin/cargo\\n' ;;\n*) exit 3 ;;\nesac\n"
+            "#!/bin/sh\ncase \"$1 $2\" in\n'show ') printf 'Default host: {HOST}\\nrustup home:  %s\\n' \"$REPLAY_CASE\" ;;\n\
+             'toolchain list') printf '%s-{HOST} (default)\\n' \"$REPLAY_PIN\" ;;\n\
+             'which --toolchain') printf '%s/toolchain/bin/cargo\\n' \"$REPLAY_CASE\" ;;\n*) exit 3 ;;\nesac\n"
         ),
     );
     executable(
@@ -62,9 +52,21 @@ fn stand_ins(case: &Path, top: &Path) {
     executable(
         &case.join("toolchain/bin/cargo"),
         &format!(
-            "#!/bin/sh\nfor arg; do target=$arg; done\nmkdir -p \"$target/{HOST}/debug\" && cp '{BINARY}' \"$target/{HOST}/debug/kestrike-tools\"\n"
+            "#!/bin/sh\nfor arg; do target=$arg; done\nmkdir -p \"$target/{HOST}/debug\" && cp \"$REPLAY_BINARY\" \"$target/{HOST}/debug/kestrike-tools\"\n"
         ),
     );
+}
+
+fn pin() -> String {
+    fs::read_to_string(tree().join(".github/workflows/agent-checks.yml"))
+        .expect("the workflow reads")
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("STABLE: ")
+                .map(|pin| pin.trim_matches('"').to_owned())
+        })
+        .expect("the workflow pins a toolchain")
 }
 
 fn launched(row: &Object, top_files: &Object) -> (std::process::Output, Object) {
@@ -79,6 +81,9 @@ fn launched(row: &Object, top_files: &Object) -> (std::process::Output, Object) 
         .env_clear()
         .envs(shared(&laid.case))
         .env("PATH", path)
+        .env("REPLAY_CASE", &laid.case)
+        .env("REPLAY_PIN", pin())
+        .env("REPLAY_BINARY", BINARY)
         .envs(environment(row))
         .current_dir(&laid.work)
         .stdin(Stdio::null());

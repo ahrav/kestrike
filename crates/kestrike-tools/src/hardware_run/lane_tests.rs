@@ -1,7 +1,12 @@
 //! These cases cover lane state, waiting for predecessor readiness, and relay behavior. Each case
 //! assigns custody and observer paths and creates a boot identity file and a process table in a
-//! scratch directory; the table's `self/status` holds the `NStgid` line of this process. The rows of
-//! `supervise_recorded.json` were recorded from `scripts/hardware-lane.py`.
+//! scratch directory; the table's `self/status` holds the `NStgid` line of this process.
+//!
+//! The hardware lane script produced the rows in `supervise_recorded.json` at the commit and the
+//! blobs named in the fixture's head. The head's `in_source` member names each expected value the
+//! cases state themselves. When replay behavior intentionally differs from a recorded script rule,
+//! maintainers remove the rows governed by that rule, identify each removed row and the reason for
+//! removal, and set `Family.rows` to the remaining row count.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -13,6 +18,7 @@ use std::time::Duration;
 
 use super::{Case, Error, Host, Lane, Role};
 use crate::hardware_host::{Clocks, EventError, ObserverError, POLL, System};
+use crate::hardware_run::recorded::{Family, SCRIPTS, admitted, output, rows_of};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -227,20 +233,43 @@ pub(crate) fn lane_in<'a, C: Clocks>(
     }
 }
 
+/// The families of `supervise_recorded.json` with the pinned count of rows and the recorded
+/// outputs of each.
+const FAMILIES: [Family; 3] = [
+    Family {
+        name: "wait_after",
+        rows: 13,
+        outputs: &["log", "snapshots", "sleeps", "result", "raises"],
+    },
+    Family {
+        name: "relay",
+        rows: 6,
+        outputs: &["polls"],
+    },
+    Family {
+        name: "supervise",
+        rows: 6,
+        outputs: &[
+            "argv",
+            "entry",
+            "files",
+            "first_failure",
+            "listing",
+            "ran",
+            "result",
+            "raises",
+            "text",
+            "written",
+        ],
+    },
+];
+
 pub(crate) fn recorded(name: &str) -> Vec<Object> {
-    let document = json::parse(include_str!("supervise_recorded.json")).expect("the rows are JSON");
-    let Value::Object(document) = document else {
-        panic!("the recorded file is an object");
-    };
-    let Some(Value::Array(rows)) = document.get(name) else {
-        panic!("the recorded file holds {name}");
-    };
-    rows.iter()
-        .map(|row| match row {
-            Value::Object(row) => row.clone(),
-            other => panic!("a row of {name} is an object, not {other:?}"),
-        })
-        .collect()
+    let text = include_str!("supervise_recorded.json");
+    match admitted(text, "recorded", &SCRIPTS, &FAMILIES) {
+        Ok(document) => rows_of(&document, name),
+        Err(refusal) => panic!("supervise_recorded.json: {refusal}"),
+    }
 }
 
 pub(crate) fn text_of(row: &Object, name: &str) -> String {
@@ -350,6 +379,7 @@ fn a_readiness_published_just_before_the_end_still_acknowledges() {
 
 #[test]
 fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault() {
+    let mut ran = 0;
     for row in recorded("wait_after") {
         let name = text_of(&row, "name");
         let place = Place::new("lane-wait");
@@ -365,23 +395,32 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
         let mut lane = lane_in(&place, waiter, &interrupt, clocks);
         let waited = lane.wait_after(&case("5"), Duration::from_millis(300));
         let acknowledged = matches!(waited, Ok(Some(_)));
-        match (waited, row.get("result"), row.get("text")) {
-            (Ok(None), Some(Value::Null), _) => {}
-            (Ok(Some(ack)), Some(expected), _) => assert_eq!(stable(&ack), *expected, "{name}"),
+        let raises = match output(&row, "raises") {
+            Value::Null => None,
+            Value::String(class) => Some(class.to_string()),
+            other => panic!("{name}: the recorded fault is a class name, not {other:?}"),
+        };
+        match (waited, output(&row, "result"), raises.as_deref()) {
+            (Ok(None), Value::Null, None) => {}
+            (Ok(Some(ack)), expected @ Value::Object(_), None) => {
+                assert_eq!(stable(&ack), *expected, "{name}");
+            }
             (
                 Err(Error::Observer(ObserverError::Event(EventError::Missing(member)))),
-                None,
-                Some(Value::String(said)),
-            ) => assert_eq!(*said, format!("'{member}'").as_str(), "{name}"),
-            (Err(Error::Observer(ObserverError::Event(EventError::NotObject(line)))), None, _) => {
-                assert_eq!(
-                    row.get("raises"),
-                    Some(&Value::String(Text::from("AttributeError"))),
-                    "{name}: {line:?}"
-                );
-            }
-            (waited, result, said) => {
-                panic!("{name}: {waited:?} where the row gives {result:?} and {said:?}")
+                Value::Null,
+                Some("KeyError"),
+            ) => assert_eq!(text_of(&row, "text"), format!("'{member}'"), "{name}"),
+            (
+                Err(Error::Observer(ObserverError::Event(EventError::NotObject(line)))),
+                Value::Null,
+                Some("AttributeError"),
+            ) => assert_eq!(
+                text_of(&row, "text"),
+                "'list' object has no attribute 'get'",
+                "{name}: {line:?}"
+            ),
+            (waited, result, raised) => {
+                panic!("{name}: {waited:?} where the row gives {result:?} and {raised:?}")
             }
         }
         let (slept, reads, waited) = (
@@ -389,30 +428,28 @@ fn every_recorded_wait_after_row_gives_the_script_s_acknowledgement_or_its_fault
             lane.clocks.reads.get(),
             lane.clocks.waited,
         );
-        if row.get("snapshots") == Some(&Value::Null) {
-            assert_eq!(slept, 6, "{name}: the wait runs to its limit of six polls");
-            assert_eq!(reads, 2 + 2 * slept + waited, "{name}: one snapshot a turn");
-        }
-        if let Some(Value::Integer(snapshots)) = row.get("snapshots") {
-            let read = Value::Integer((slept + 1).into());
+        let count = |member: &str| match output(&row, member) {
+            Value::Integer(count) => count.to_string().parse::<usize>().expect("a count"),
+            other => panic!("{name}: the recorded {member} is a count, not {other:?}"),
+        };
+        let (snapshots, sleeps) = (count("snapshots"), count("sleeps"));
+        assert_eq!(slept, sleeps, "{name}: the sleeps");
+        if !acknowledged {
+            let ahead = if sleeps == snapshots { 2 } else { 1 };
             assert_eq!(
-                read,
-                Value::Integer(snapshots.clone()),
-                "{name}: the snapshots"
+                reads,
+                ahead + 2 * snapshots + waited,
+                "{name}: one snapshot a turn"
             );
-            if !acknowledged {
-                assert_eq!(
-                    reads,
-                    1 + 2 * (slept + 1) + waited,
-                    "{name}: one snapshot a turn"
-                );
-            }
         }
+        ran += 1;
     }
+    assert_eq!(ran, 13, "each recorded wait ran");
 }
 
 #[test]
 fn every_recorded_relay_row_gives_the_script_s_offsets_and_observations() {
+    let mut ran = 0;
     for row in recorded("relay") {
         let name = text_of(&row, "name");
         let place = Place::new("lane-relay");
@@ -450,10 +487,14 @@ fn every_recorded_relay_row_gives_the_script_s_offsets_and_observations() {
             let before = observed(&entry).len();
             match (
                 lane.relay(&case("5"), &mut entry, &mut relayed),
-                poll.get("raises"),
+                output(poll, "raises"),
             ) {
-                (Ok(()), None) => {}
-                (Err(Error::Observer(error @ ObserverError::Directory(_))), Some(_)) => {
+                (Ok(()), Value::Null) => {}
+                (
+                    Err(Error::Observer(error @ ObserverError::Directory(_))),
+                    Value::String(class),
+                ) => {
+                    assert_eq!(*class, "FileExistsError", "{name}");
                     assert!(super::failure(&error), "{name}: {error}");
                 }
                 (relayed, raised) => panic!("{name}: {relayed:?} where the row gives {raised:?}"),
@@ -462,11 +503,13 @@ fn every_recorded_relay_row_gives_the_script_s_offsets_and_observations() {
                 .iter()
                 .map(|(_, offset)| Value::Integer((*offset).into()))
                 .collect();
-            assert_eq!(Some(&Value::Array(offsets)), poll.get("offsets"), "{name}");
+            assert_eq!(&Value::Array(offsets), output(poll, "offsets"), "{name}");
             let fresh = seen(&observed(&entry)[before..]);
-            assert_eq!(Some(&Value::Array(fresh)), poll.get("observed"), "{name}");
+            assert_eq!(&Value::Array(fresh), output(poll, "observed"), "{name}");
+            ran += 1;
         }
     }
+    assert_eq!(ran, 10, "each recorded poll of the six relay rows ran");
 }
 
 #[test]
