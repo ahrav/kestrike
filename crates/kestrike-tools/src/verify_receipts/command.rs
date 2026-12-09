@@ -17,7 +17,7 @@ use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_rece
 use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
-use super::receipt::{LaneRun, build_receipt, ci_of};
+use super::receipt::{COMMITTED, LaneRun, build_receipt, ci_of};
 use super::report::{Output, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::receipt_shape_gap;
@@ -34,11 +34,6 @@ use crate::{hit_gate, python};
 
 const LANE_SCRIPT: &str = "scripts/rust-lane.sh";
 const UNHELD: &str = "unheld.txt";
-const COMMITTED: [&str; 3] = [
-    INVENTORY,
-    "scripts/test-registry.json",
-    "verification/obligations.json",
-];
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
