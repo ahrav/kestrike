@@ -377,3 +377,45 @@ fn an_altered_line_and_an_altered_exit_make_the_limit_replay_fail() {
         "{found:?}"
     );
 }
+
+fn kept_rows(document: &Document) -> Vec<&Object> {
+    let rows = document.rows();
+    rows.filter(|row| row.get("kept").is_some()).collect()
+}
+
+#[test]
+fn the_tool_is_held_to_the_kept_result_of_each_kept_row() {
+    let (document, _) = document(NAME);
+    let since = now();
+    let kept = kept_rows(&document);
+    assert_eq!(kept.len(), 3);
+    let row = kept[0];
+    assert_eq!(differences(&document, row, &since), [""; 0]);
+    let held = row.get("kept").and_then(object).expect("a kept result");
+    let mut altered = held.clone();
+    altered.insert("exit", row.get("exit").expect("a row's exit").clone());
+    let mut other = row.clone();
+    other.insert("kept", Value::Object(altered));
+    let found = differences(&document, &other, &since);
+    assert!(
+        found.iter().any(|one| one.starts_with("exit: ")),
+        "{found:?}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the kept result is the script's")]
+fn a_kept_result_that_is_the_script_s_is_refused() {
+    let (document, _) = document(NAME);
+    let row = kept_rows(&document)[0];
+    let mut own = Object::new();
+    for key in ["name", "reason"] {
+        own.insert(key, Value::String("a text".into()));
+    }
+    for key in RESULT {
+        own.insert(key, row.get(key).expect("a row's result").clone());
+    }
+    let mut same = row.clone();
+    same.insert("kept", Value::Object(own));
+    let _ = owed(&same);
+}
