@@ -617,8 +617,9 @@ fn took(
 ///
 /// # Errors
 ///
-/// `stopped` propagates PID conversion errors and `try_wait` errors other than `ECHILD`. Only
-/// `Ok(None)` from `try_wait` exposes a `pidfd_open` error other than `ESRCH`. `stopped`
+/// `stopped` propagates PID conversion errors and `try_wait` errors other than `ECHILD`. Where
+/// `pidfd_open` fails other than with `ESRCH`, as on a kernel without the call or a process with
+/// no free descriptor, `stopped` calls `child.kill()` by PID if `try_wait` returns `Ok(None)`. `stopped`
 /// propagates signal errors other than `ESRCH` and wait errors other than `ECHILD`.
 #[cfg(target_os = "linux")]
 fn stopped(child: &mut Child) -> io::Result<()> {
@@ -646,29 +647,31 @@ fn stopped(child: &mut Child) -> io::Result<()> {
         Err(error) if gone(&error, libc::ECHILD) => return Ok(()),
         Err(error) => return Err(error),
     }
-    let held = match held {
-        Ok(held) => held,
+    let sent = match held {
+        Ok(held) => {
+            // SAFETY: `pidfd_send_signal` takes the descriptor, the signal's number, a null
+            // `siginfo_t` pointer and a flag word, and reads no memory through the null pointer.
+            let sent = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    libc::c_long::from(held.as_raw_fd()),
+                    libc::c_long::from(libc::SIGKILL),
+                    std::ptr::null::<libc::siginfo_t>(),
+                    libc::c_long::from(0_i32),
+                )
+            };
+            match sent {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+        Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+        Err(_) => child.kill(),
+    };
+    match sent {
+        Ok(()) => {}
         Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
         Err(error) => return Err(error),
-    };
-    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal's number, a null `siginfo_t`
-    // pointer and a flag word, and reads no memory through the null pointer.
-    let sent = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            libc::c_long::from(held.as_raw_fd()),
-            libc::c_long::from(libc::SIGKILL),
-            std::ptr::null::<libc::siginfo_t>(),
-            libc::c_long::from(0_i32),
-        )
-    };
-    if sent != 0 {
-        let error = io::Error::last_os_error();
-        return if gone(&error, libc::ESRCH) {
-            Ok(())
-        } else {
-            Err(error)
-        };
     }
     match child.wait() {
         Ok(_) => Ok(()),
