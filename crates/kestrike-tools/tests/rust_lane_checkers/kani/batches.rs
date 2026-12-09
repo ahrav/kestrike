@@ -565,7 +565,12 @@ fn observe_stop(fixture: &BatchLane, child: Running, bound: Duration) {
     }
     assert_eq!(fixture.lane.read("evidence/exit.txt"), "143\n");
     no_survivors(fixture);
-    child.wait(HANG);
+    let (status, stdout, stderr) = child.wait(HANG);
+    assert_eq!(
+        status.code(),
+        Some(143),
+        "the stopped lane's own exit: {status:?}\n{stdout}\n{stderr}"
+    );
 }
 
 fn wait_for_batch(fixture: &BatchLane, lane: &Running) -> libc::pid_t {
