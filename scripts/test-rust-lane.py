@@ -8,7 +8,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import textwrap
 import tempfile
 import time
 import unittest
@@ -17,8 +16,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/agent-checks.yml"
-# The hardware job waits for a provisioned host, so it runs from its own workflow and holds back only itself.
-HARDWARE_WORKFLOW = ROOT / ".github/workflows/hardware.yml"
 
 
 def load(name, path):
@@ -428,110 +425,6 @@ class EventPolicy(unittest.TestCase):
         selected = self.verify.selected_jobs(event)
         return {name: {"result": "success" if name in selected else "skipped"}
                 for name in self.FAST | self.HEAVY | self.PENDING}
-
-    def test_fast_dependencies_precede_heavy_lanes(self):
-        dependencies = {
-            "comment-policy": [], "lane-script": [], "rust-format": [],
-            "rc11": ["[comment-policy, lane-script, rust-format]"],
-            "preflight": [], "workspace": ["preflight"],
-            "campaigns": ["[preflight, workspace]"], "search": ["[preflight, workspace]"], "fuzz-smoke": ["preflight"],
-        }
-        for name, expected in dependencies.items():
-            with self.subTest(lane=name):
-                self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", self.jobs[name]), expected)
-        condition = "if: >-\n      github.event_name == 'schedule' ||\n      github.event_name == 'workflow_dispatch'"
-        for name in self.HEAVY | {"quarantine", "fis-controller"}:
-            with self.subTest(lane=name):
-                self.assertIn(condition, self.jobs[RUNNERS.get(name, name)])
-        self.assertIn("needs: workspace", self.jobs["fis-controller"])
-        # A pending job keeps the schedule and dispatch condition behind a `false &&`; enabling it replaces the
-        # `if:` with the heavy jobs' condition above (the `false &&` and its parentheses go) beside its move from
-        # PENDING_JOBS to HEAVY_JOBS.
-        pending = "if: >-\n      false &&\n      (github.event_name == 'schedule' ||\n      github.event_name == 'workflow_dispatch')"
-        for name in self.PENDING:
-            with self.subTest(lane=name):
-                if name == "barriers":
-                    self.assertIn("if: >-\n      false && (github.event_name != 'pull_request' ||", self.jobs[name])
-                    self.assertIn("needs: [comment-policy, lane-script, rust-format]", self.jobs[name])
-                else:
-                    self.assertIn(pending, self.jobs[name])
-                    self.assertIn("needs: [preflight, workspace]", self.jobs[name])
-                self.assertNotIn(name, self.verify.selected_jobs("schedule"))
-        triggers = HARDWARE_WORKFLOW.read_text().partition("\npermissions:")[0]
-        # A key beside `types` filters the completed runs out before the gate reads one: a `branches` key withholds
-        # the run of a dispatched branch it does not name. The block under `on:` is compared whole.
-        self.assertEqual(triggers.partition("\non:\n")[2],
-                         "  workflow_run:\n    workflows: [agent-checks]\n    types: [completed]\n",
-                         "the hardware workflow starts from a completed agent-checks run and from no other event")
-        self.assertNotIn("pull_request", triggers)
-        gate = self.jobs["gate"]
-        self.assertIn("(github.event.workflow_run.event == 'schedule' ||\n      github.event.workflow_run.event == 'workflow_dispatch') &&\n"
-                      "      github.event.workflow_run.conclusion != 'cancelled'",
-                      gate, "a nightly or manual run admits the lane; a pull request, a push or a cancelled run never does")
-        self.assertIn("RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}", gate)
-        # The gate's admission rule runs against synthetic job lists. A re-run of a failed workspace leaves preflight
-        # at the earlier attempt, and workspace needs preflight, so the workspace alone names the attempt.
-        script = textwrap.dedent(gate.split("python3 - <<'PY'\n", 1)[1].split("\n          PY\n", 1)[0])
-        # FIS admission uses the fis-controller attempt because the controller suite depends on the workspace: a
-        # successful fis-controller re-run admits the FIS campaign, and hardware admission uses the workspace attempt.
-        # Hardware and FIS admission require comment-policy success, which may come from an earlier attempt.
-        policy = {"comment-policy": ("success", 1)}
-        for jobs, attempt, admitted in (
-            ({**policy, "preflight": ("success", 1), "workspace": ("success", 1), "fis-controller": ("success", 1)}, 1, "true true"),
-            ({**policy, "preflight": ("success", 1), "workspace": ("success", 2), "fis-controller": ("success", 2)}, 2, "true true"),
-            ({**policy, "preflight": ("success", 1), "workspace": ("success", 1), "fis-controller": ("success", 2)}, 2, "false true"),
-            ({**policy, "preflight": ("success", 1), "workspace": ("success", 1), "fis-controller": ("failure", 1)}, 1, "true false"),
-            ({**policy, "preflight": ("success", 1), "workspace": ("success", 1)}, 1, "true false"),
-            ({**policy, "preflight": ("success", 1), "workspace": ("success", 1), "fis-controller": ("success", 1)}, 2, "false false"),
-            ({**policy, "preflight": ("success", 1), "workspace": ("failure", 1), "fis-controller": ("success", 1)}, 1, "false false"),
-            ({**policy, "preflight": ("failure", 1), "workspace": ("skipped", 1)}, 1, "false false"),
-            ({**policy, "preflight": ("success", 1)}, 1, "false false"),
-            ({"comment-policy": ("failure", 1), "preflight": ("success", 1), "workspace": ("success", 1),
-              "fis-controller": ("success", 1)}, 1, "false false"),
-            ({"preflight": ("success", 1), "workspace": ("success", 1), "fis-controller": ("success", 1)}, 1, "false false"),
-            ({}, 1, "false false"),
-        ):
-            with self.subTest(jobs=jobs, attempt=attempt), tempfile.TemporaryDirectory() as directory:
-                (Path(directory) / "jobs.json").write_text(json.dumps({"jobs": [
-                    {"name": name, "conclusion": conclusion, "run_attempt": ran} for name, (conclusion, ran) in jobs.items()]}))
-                done = subprocess.run([sys.executable, "-c", script], cwd=directory, text=True, capture_output=True,
-                                      env=dict(os.environ, RUN_ATTEMPT=str(attempt)))
-                self.assertEqual((done.returncode, done.stdout.strip()), (0, admitted), done.stderr)
-        self.assertIn("    needs: gate\n    if: needs.gate.outputs.admitted == 'true'\n", self.jobs["hardware"])
-        self.assertIn("ref: ${{ github.event.workflow_run.head_sha }}", self.jobs["hardware"],
-                      "the lane checks out the revision the admitted run judged")
-        # The FIS job runs on its own registration once the run's controller suite passed in the completed attempt;
-        # the campaign's custody check guards the host it lands on, so the job waits on the gate alone.
-        self.assertIn("    needs: gate\n", self.jobs["fis"])
-        self.assertIn("    if: needs.gate.outputs.fis-admitted == 'true'\n", self.jobs["fis"])
-        self.assertIn("fis-admitted: ${{ steps.jobs.outputs.fis-admitted }}", gate)
-        self.assertNotIn("needs.hardware", self.jobs["fis"], "a hardware host offline elsewhere holds back no FIS result")
-        self.assertIn("ref: ${{ github.event.workflow_run.head_sha }}", self.jobs["fis"],
-                      "the campaign checks out the revision the admitted run judged")
-        self.assertIn('re.search(r"(?m)^  fis\\) ", lane) is not None and re.search(r"(?m)^  fis:$", text) is None',
-                      self.jobs["fis"], "a revision from before the fis lane has nothing to run")
-        self.assertEqual(self.jobs["fis"].count("if: steps.revision.outputs.split == 'true'"), 2)
-        self.assertIn("if: always() && steps.revision.outputs.split == 'true'", self.jobs["fis"])
-        for name in self.HEAVY:
-            with self.subTest(lane=name):
-                self.assertRegex(self.jobs[RUNNERS.get(name, name)], r"needs: (?:workspace|\[preflight, workspace\])")
-        self.assertIn("needs: preflight", self.jobs["quarantine"])
-        self.assertNotIn("needs: [preflight, workspace]", self.jobs["hardware"], "the gate job carries the ordering")
-        hardware = load("hardware_lane", ROOT / "scripts/hardware-lane.py")
-        manifest = json.loads((ROOT / "scripts/hardware-profiles.json").read_text())
-        grace = max(case["grace"] for profile in manifest["profiles"].values()
-                    for role in profile["roles"].values() for case in role["cases"])
-        kill_after, budget = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh hardware",
-                                                self.jobs["hardware"]).groups())
-        self.assertGreaterEqual(kill_after, grace + hardware.STOP_SECONDS + hardware.CONTROLLER_SECONDS + 20,
-                                "timeout's kill-after outlasts the longest close path: the grace, the stop window, "
-                                "the controller window and stop_group's two waits")
-        self.assertLessEqual(budget + kill_after / 60, int(matched(r"timeout-minutes: (\d+)", self.jobs["hardware"])[1]))
-        self.assertIn("needs: [preflight, workspace]", self.jobs["loom"])
-        self.assertIn("fromJSON(needs.preflight.outputs.loom-modules)", self.jobs["loom"])
-        self.assertIn("      max-parallel: 2\n", self.jobs["loom"])
-        for name in ("genmc", "kani"):
-            self.assertIn("github.event_name == 'schedule' && 'scheduled' || 'pr'", self.jobs[name])
 
     def test_nightly_verus_preserves_proof_deadlines_and_evidence(self):
         body = self.jobs["verus"]

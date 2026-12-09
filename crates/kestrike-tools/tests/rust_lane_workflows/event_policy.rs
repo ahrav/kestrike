@@ -3,8 +3,8 @@
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::verify_receipts;
 
-use super::workflow::{WORKFLOW, read, run_values, workflow_jobs};
-use super::{EVENTS, assert_in, find_all, sorted};
+use super::workflow::{HARDWARE_WORKFLOW, WORKFLOW, read, run_values, runner, workflow_jobs};
+use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, sorted};
 
 const SAME_REPOSITORY: &str = "    if: >-\n      github.event_name != 'pull_request' ||\n      \
                                github.event.pull_request.head.repo.full_name == github.repository";
@@ -141,4 +141,270 @@ fn the_gate_refuses_a_fork_before_reading_the_checkout() {
         results,
     );
     assert_in("python3 scripts/verify-receipts.py gate", results);
+}
+
+#[test]
+fn fast_dependencies_precede_heavy_lanes() {
+    let hardware_workflow = read(HARDWARE_WORKFLOW);
+    let jobs = workflow_jobs(&read(WORKFLOW)).union(workflow_jobs(&hardware_workflow));
+    let early = "[comment-policy, lane-script, rust-format]";
+    let after_workspace = "[preflight, workspace]";
+    for (name, needs) in [
+        ("comment-policy", None),
+        ("lane-script", None),
+        ("rust-format", None),
+        ("rc11", Some(early)),
+        ("preflight", None),
+        ("workspace", Some("preflight")),
+        ("campaigns", Some(after_workspace)),
+        ("search", Some(after_workspace)),
+        ("fuzz-smoke", Some("preflight")),
+        ("fis-controller", Some("workspace")),
+        ("quarantine", Some("preflight")),
+    ] {
+        assert_eq!(
+            find_all(r"(?m)^    needs: (.+)$", jobs.get(name)),
+            needs.as_slice(),
+            "{name} dependencies"
+        );
+    }
+    let scheduled = expected_results("schedule");
+    let push = expected_results("push");
+    let skipped = Value::String("skipped".into());
+    for (name, state) in scheduled.iter() {
+        let name = name.to_str().expect("job name is UTF-8");
+        if state == &skipped {
+            let body = jobs.get(name);
+            if name == "barriers" {
+                assert_job_if(body, DISABLED_BARRIERS, name);
+                assert_eq!(find_all(r"(?m)^    needs: (.+)$", body), [early]);
+            } else {
+                assert_job_if(body, PENDING_EVENTS, name);
+                assert_eq!(find_all(r"(?m)^    needs: (.+)$", body), [after_workspace]);
+            }
+        } else if push.get(name) == Some(&skipped) {
+            let body = jobs.get(runner(name));
+            assert_job_if(body, HEAVY_EVENTS, name);
+            let needs = find_all(r"(?m)^    needs: (.+)$", body);
+            assert!(
+                matches!(needs.as_slice(), ["workspace" | "[preflight, workspace]"]),
+                "{name} follows workspace: {needs:?}"
+            );
+        }
+    }
+    for name in ["quarantine", "fis-controller"] {
+        assert_job_if(jobs.get(name), HEAVY_EVENTS, name);
+    }
+    let loom = jobs.get("loom");
+    assert_eq!(find_all(r"(?m)^    needs: (.+)$", loom), [after_workspace]);
+    assert_in("fromJSON(needs.preflight.outputs.loom-modules)", loom);
+    assert_in("      max-parallel: 2\n", loom);
+    for name in ["genmc", "kani"] {
+        assert_in(
+            "github.event_name == 'schedule' && 'scheduled' || 'pr'",
+            jobs.get(name),
+        );
+    }
+
+    let triggers = before(&hardware_workflow, "\npermissions:");
+    assert_eq!(
+        triggers
+            .split_once("\non:\n")
+            .expect("hardware has triggers")
+            .1,
+        "  workflow_run:\n    workflows: [agent-checks]\n    types: [completed]\n",
+        "hardware starts from a completed agent-checks run"
+    );
+    assert_not_in("pull_request", triggers);
+    let gate = jobs.get("gate");
+    assert_job_if(gate, HARDWARE_GATE_EVENTS, "hardware gate");
+    assert_in(
+        "RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}",
+        gate,
+    );
+    #[cfg(target_os = "linux")]
+    hardware_admission_rows(gate);
+
+    let hardware = jobs.get("hardware");
+    let fis = jobs.get("fis");
+    let admitted_sha = "ref: ${{ github.event.workflow_run.head_sha }}";
+    assert_in(
+        "    needs: gate\n    if: needs.gate.outputs.admitted == 'true'\n",
+        hardware,
+    );
+    assert_in(admitted_sha, hardware);
+    assert_not_in("needs: [preflight, workspace]", hardware);
+    assert_eq!(find_all(r"(?m)^    needs: (.+)$", fis), ["gate"]);
+    assert_in("    if: needs.gate.outputs.fis-admitted == 'true'\n", fis);
+    assert_in("fis-admitted: ${{ steps.jobs.outputs.fis-admitted }}", gate);
+    assert_not_in("needs.hardware", fis);
+    assert_in(admitted_sha, fis);
+    assert_in(
+        r#"re.search(r"(?m)^  fis\) ", lane) is not None and re.search(r"(?m)^  fis:$", text) is None"#,
+        fis,
+    );
+    assert_eq!(
+        fis.matches("if: steps.revision.outputs.split == 'true'")
+            .count(),
+        2
+    );
+    assert_in(
+        "if: always() && steps.revision.outputs.split == 'true'",
+        fis,
+    );
+    hardware_deadline_covers_close(hardware);
+}
+
+const PENDING_EVENTS: &str = "    if: >-\n      false &&\n      \
+                              (github.event_name == 'schedule' ||\n      \
+                              github.event_name == 'workflow_dispatch')";
+const HARDWARE_GATE_EVENTS: &str = "    if: >-\n      (github.event.workflow_run.event == 'schedule' ||\n      \
+                                    github.event.workflow_run.event == 'workflow_dispatch') &&\n      \
+                                    github.event.workflow_run.conclusion != 'cancelled'";
+
+#[track_caller]
+fn assert_job_if(body: &str, condition: &str, name: &str) {
+    assert_eq!(
+        find_all(r"(?m)^(    if: .+(?:\n      \S[^\n]*)*)$", body),
+        [condition],
+        "{name} job condition"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn hardware_admission_rows(gate: &str) {
+    use std::{path::Path, time::Duration};
+
+    use crate::rust_lane::Lane;
+
+    let (_, tail) = gate
+        .split_once("python3 - <<'PY'\n")
+        .expect("hardware gate has an admission program");
+    let (body, _) = tail
+        .split_once("\n          PY\n")
+        .expect("the admission program has a closing delimiter");
+    let script = body
+        .lines()
+        .map(|line| {
+            if line.trim().is_empty() {
+                ""
+            } else {
+                line.strip_prefix("          ")
+                    .expect("the admission program is indented")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let first = Some(("success", 1_u64));
+    let retry = Some(("success", 2));
+    let failed = Some(("failure", 1));
+    let skipped = Some(("skipped", 1));
+    for (states, attempt, admitted) in [
+        ([first, first, first, first], 1, "true true"),
+        ([first, first, retry, retry], 2, "true true"),
+        ([first, first, first, retry], 2, "false true"),
+        ([first, first, first, failed], 1, "true false"),
+        ([first, first, first, None], 1, "true false"),
+        ([first, first, first, first], 2, "false false"),
+        ([first, first, failed, first], 1, "false false"),
+        ([first, failed, skipped, None], 1, "false false"),
+        ([first, first, None, None], 1, "false false"),
+        ([failed, first, first, first], 1, "false false"),
+        ([None, first, first, first], 1, "false false"),
+        ([None, None, None, None], 1, "false false"),
+    ] {
+        let jobs = ["comment-policy", "preflight", "workspace", "fis-controller"]
+            .into_iter()
+            .zip(states)
+            .filter_map(|(name, state)| {
+                let (conclusion, run_attempt) = state?;
+                let mut job = Object::new();
+                job.insert("name", Value::String(name.into()));
+                job.insert("conclusion", Value::String(conclusion.into()));
+                job.insert("run_attempt", Value::Integer(run_attempt.into()));
+                Some(Value::Object(job))
+            })
+            .collect();
+        let mut fixture = Object::new();
+        fixture.insert("jobs", Value::Array(jobs));
+        let lane = Lane::new();
+        lane.tree()
+            .create(
+                Path::new("jobs.json"),
+                json::text(&Value::Object(fixture)).as_bytes(),
+            )
+            .expect("write an exclusive admission fixture");
+        let mut command = lane.command("/usr/bin/python3");
+        command
+            .args(["-I", "-B", "-c", &script])
+            .current_dir(lane.dir())
+            .env("RUN_ATTEMPT", attempt.to_string());
+        let result = lane.run_within(command, Duration::from_secs(10));
+        assert_eq!(
+            (result.code, result.stdout.trim()),
+            (Some(0), admitted),
+            "attempt {attempt}, jobs {states:?}: {}",
+            result.stderr
+        );
+    }
+}
+
+fn hardware_deadline_covers_close(hardware: &str) {
+    use kestrike_tools::hardware_lane::{CONTROLLER_SECONDS, STOP_SECONDS, check_manifest};
+
+    let manifest = json::parse_unique(&read("scripts/hardware-profiles.json"))
+        .expect("the hardware profiles are JSON with unique keys");
+    check_manifest(&manifest).expect("the hardware manifest has valid profiles and grace periods");
+    let profiles = object_member(&manifest, "profiles");
+    let longest = profiles
+        .iter()
+        .flat_map(|(_, profile)| {
+            object_member(profile, "roles")
+                .iter()
+                .flat_map(|(_, role)| {
+                    let Value::Object(role) = role else {
+                        panic!("hardware role is an object");
+                    };
+                    let Some(Value::Array(cases)) = role.get("cases") else {
+                        panic!("hardware role has cases");
+                    };
+                    cases.iter().map(|case| {
+                        let Value::Object(case) = case else {
+                            panic!("hardware case is an object");
+                        };
+                        let grace = case.get("grace").expect("hardware case has a grace period");
+                        json::text(grace)
+                            .parse::<f64>()
+                            .expect("hardware grace is numeric")
+                    })
+                })
+        })
+        .max_by(f64::total_cmp)
+        .expect("at least one hardware case declares a grace period");
+    let deadline = matched(
+        r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh hardware",
+        hardware,
+    );
+    let kill_grace: f64 = deadline[1].parse().expect("hardware kill grace is numeric");
+    let close_seconds = longest + STOP_SECONDS + CONTROLLER_SECONDS + 20.0;
+    assert!(
+        kill_grace >= close_seconds,
+        "hardware kill grace {kill_grace} s covers {close_seconds} s of close work"
+    );
+    let limit = matched(r"(?m)^    timeout-minutes: (\d+)$", hardware);
+    assert!(
+        number(&deadline[2]) * 60 + number(&deadline[1]) <= number(&limit[1]) * 60,
+        "hardware budget and kill grace fit in its job timeout"
+    );
+}
+
+fn object_member<'a>(value: &'a Value, name: &str) -> &'a Object {
+    match value {
+        Value::Object(row) => match row.get(name) {
+            Some(Value::Object(member)) => member,
+            _ => panic!("{name} is an object"),
+        },
+        _ => panic!("the parent of {name} is an object"),
+    }
 }
