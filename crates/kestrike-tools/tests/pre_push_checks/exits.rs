@@ -10,6 +10,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 
+use super::chaos_checks::{CONTROLS, JUDGES, JUDGES_RUN};
 use super::push::{Fixture, STUB, directory, executable, finished, spawn_with_input, which};
 
 const PATHSPEC_MODES: [&str; 4] = [
@@ -19,12 +20,13 @@ const PATHSPEC_MODES: [&str; 4] = [
     "GIT_ICASE_PATHSPECS",
 ];
 
-const INVENTORY: (&str, &str) = ("scripts/test-inventory.json", r#"{"rows": []}"#);
+/// A registry change selects the admission, the one check of these cases that starts `python3`.
+const REGISTRY: (&str, &str) = ("scripts/test-registry.json", r#"{"rows": []}"#);
 
 fn reporting(fx: &Fixture) -> String {
     fx.commit(&[
-        INVENTORY,
-        ("scripts/test-select-tests.py", &format!("# env\n{STUB}")),
+        REGISTRY,
+        ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
     ])
 }
 
@@ -60,10 +62,10 @@ fn a_check_runs_in_the_pushed_tip_s_worktree_with_the_push_s_environment_and_out
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(run.stdout, "output of test-select-tests.py\n");
+    assert_eq!(run.stdout, "output of verify-receipts.py\n");
     assert!(
         run.stderr
-            .contains("\nerror output of test-select-tests.py\n"),
+            .contains("\nerror output of verify-receipts.py\n"),
         "{}",
         run.stderr
     );
@@ -640,7 +642,7 @@ fn a_tmp_that_reads_as_another_id_is_refused_with_the_id_and_a_private_directory
 #[test]
 fn a_check_that_cannot_start_exits_1_after_the_worktree_is_removed() {
     let mut fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let bare = fx.temp.join("git-only");
     directory(&bare, 0o755);
     symlink(which("git"), bare.join("git")).expect("the link is made");
@@ -664,7 +666,7 @@ fn a_check_that_cannot_start_exits_1_after_the_worktree_is_removed() {
 #[test]
 fn a_worktree_add_whose_output_is_not_utf8_exits_2_before_any_check() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let git = which("git");
     executable(
         &fx.bin.join("git"),
@@ -696,7 +698,7 @@ fn a_worktree_add_whose_output_is_not_utf8_exits_2_before_any_check() {
 #[test]
 fn a_failed_worktree_add_exits_2_after_the_directory_is_removed() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree add' ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
     );
@@ -723,7 +725,7 @@ fn a_failed_worktree_add_exits_2_after_the_directory_is_removed() {
 #[test]
 fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree remove' ]; then echo 'error: kept by the stand-in' >&2; exit 1; fi",
     );
@@ -732,7 +734,7 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
         fx.tmp.display()
     );
     for (pushes, code) in (1..).zip([0, 1]) {
-        let run = fx.push_with(&[(&head, &fx.base)], &[("test_select_tests", code)]);
+        let run = fx.push_with(&[(&head, &fx.base)], &[("verify_receipts", code)]);
         assert_eq!(run.code, Some(code), "{}", run.stderr);
         let named: Vec<&str> = run
             .stderr
@@ -766,7 +768,7 @@ fn a_failed_write_to_standard_error_exits_120_before_any_check() {
     use std::io::Write;
 
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let unread = crate::model_links::runs::unread(
         std::io::pipe().expect("the pipe is made"),
         "a_failed_write_to_standard_error_exits_120_before_any_check",
@@ -813,7 +815,7 @@ fn a_failed_read_of_standard_input_exits_1() {
 #[test]
 fn a_git_that_cannot_start_exits_1_before_any_check() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let empty = fx.temp.join("empty");
     directory(&empty, 0o755);
     for ignored in [false, true] {
@@ -839,28 +841,26 @@ fn a_git_that_cannot_start_exits_1_before_any_check() {
 #[test]
 fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let held = fx.commit(&[(JUDGES, STUB)]);
+    let head = fx.commit(&[REGISTRY, (CONTROLS, "edited\n")]);
     for code in [0, 1] {
         fx.clear();
         let mut command = fx.tool();
         ignoring_sigchld(&mut command);
-        command.env("STUB_TEST_SELECT_TESTS", code.to_string());
+        command.env("STUB_VERIFY_RECEIPTS", code.to_string());
         let run = finished(spawn_with_input(
             &mut command,
-            Fixture::input(&[(&head, &fx.base)]),
+            Fixture::input(&[(&head, &held)]),
         ));
         assert_eq!(run.code, Some(code), "{}", run.stderr);
         assert_eq!(
             run.stderr
-                .contains("failed: python3 scripts/test-select-tests.py"),
+                .contains("failed: python3 scripts/verify-receipts.py admit"),
             code == 1,
             "{}",
             run.stderr
         );
-        assert_eq!(
-            fx.ran(),
-            ["test-select-tests.py", "verify-receipts.py admit"]
-        );
+        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RUN]);
         assert_eq!(fx.worktrees(), 1);
         assert!(fx.left().is_empty(), "{:?}", fx.left());
     }
@@ -869,7 +869,7 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
 #[test]
 fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
     let mut fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let tools = fx.temp.join("tools");
     let linked = fx.temp.join("git-dir");
     for dir in [&tools, &linked] {
@@ -917,10 +917,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
     assert_eq!(fx.worktrees(), 2, "the worktree stays registered");
     fx.git(&["worktree", "prune"]);
@@ -934,7 +931,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
 #[test]
 fn a_half_linked_locked_worktree_stays_registered_after_a_failed_add() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     executable(
         &fx.bin.join("git"),
         &format!(
@@ -974,7 +971,7 @@ fn a_half_linked_locked_worktree_stays_registered_after_a_failed_add() {
 #[test]
 fn a_locked_only_entry_left_by_a_failed_add_stays_and_is_not_listed() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     executable(
         &fx.bin.join("git"),
         &format!(
@@ -1055,7 +1052,7 @@ fn tree_line(line: &str, parent: &Path, ending: &str) -> bool {
 #[test]
 fn a_tmpdir_that_names_a_missing_directory_exits_1() {
     let mut fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let missing = fx.temp.join("missing");
     let walked = fs::canonicalize(&fx.temp)
         .expect("the fixture's directory resolves")
@@ -1120,10 +1117,7 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
         "add\n"
@@ -1313,10 +1307,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     fx.wrap_git_around(log_adds);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
         "add\n"
@@ -1337,7 +1328,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(!fx.logged(".git").exists(), "a worktree was added");
     fx.clear();
-    let second = fx.commit(&[(INVENTORY.0, r#"{"rows": [ ]}"#)]);
+    let second = fx.commit(&[(REGISTRY.0, r#"{"rows": [ ]}"#)]);
     fx.wrap_git_around(&format!(
         "if [ \"$1 $2\" = 'worktree remove' ]; then chmod 777 \"$TMPDIR\"; fi\n{log_adds}"
     ));
@@ -1352,7 +1343,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     );
     assert_eq!(
         fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"],
+        ["verify-receipts.py admit"],
         "the first tip's checks run and the second tip's do not"
     );
     assert_eq!(
@@ -1481,7 +1472,7 @@ fn a_scratch_path_whose_parent_steps_cancel_through_a_chain_of_relative_links_ru
 #[test]
 fn a_tmpdir_that_names_a_file_others_can_write_is_named_as_no_directory() {
     let mut fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let file = fx.temp.join("file");
     File::create_new(&file).expect("the file is made");
     let walked = fs::canonicalize(&file).expect("the file resolves");
@@ -1510,7 +1501,7 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
         return;
     }
     let mut fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let closed = fx.temp.join("closed");
     DirBuilder::new()
         .mode(0o700)
@@ -1591,8 +1582,8 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
     }
     let fx = Fixture::new();
     let head = fx.commit(&[
-        INVENTORY,
-        ("scripts/test-select-tests.py", &format!("# locked\n{STUB}")),
+        REGISTRY,
+        ("scripts/verify-receipts.py", &format!("# locked\n{STUB}")),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     let left = fx.left();
@@ -1615,10 +1606,7 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
     assert_eq!(left.len(), 1, "{left:?}");
     fx.git(&["worktree", "prune"]);
 }
@@ -1631,15 +1619,12 @@ fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {
     let run = finished(spawn_with_input(&mut fx.tool(), b"ref\xff\n"));
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     assert_eq!(run.stderr, "pre-push: malformed ref line: 'ref\\udcff'\n");
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let mut line = b"refs/heads/\xff ".to_vec();
     line.extend(format!("{head} refs/heads/x {}\n", fx.base).as_bytes());
     let run = finished(spawn_with_input(&mut fx.tool(), line));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["test-select-tests.py", "verify-receipts.py admit"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
 }
 
 /// A removal that Git refuses with an interior CRLF and a lone CR in its error prints each as one line
@@ -1647,7 +1632,7 @@ fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {
 #[test]
 fn a_refused_removal_s_carriage_returns_read_as_line_feeds() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     fx.wrap_git_around(
         "if [ \"$1 $2\" = 'worktree remove' ]; then printf 'error: kept\\r\\nby the\\rstand-in\\r\\n' >&2; exit 1; fi",
     );
@@ -1669,7 +1654,7 @@ fn a_refused_removal_s_carriage_returns_read_as_line_feeds() {
 #[test]
 fn a_failed_add_beside_a_removal_whose_git_cannot_start_exits_1() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY]);
+    let head = fx.commit(&[REGISTRY]);
     let tools = fx.temp.join("tools");
     directory(&tools, 0o755);
     symlink(which("rm"), tools.join("rm")).expect("the link is made");
@@ -1715,7 +1700,7 @@ fn a_failed_add_beside_a_removal_whose_git_cannot_start_exits_1() {
 #[test]
 fn a_git_that_cannot_start_for_the_add_exits_1() {
     let fx = Fixture::new();
-    let head = fx.commit(&[INVENTORY, ("chaos/receipts/run/notes.txt", "n\n")]);
+    let head = fx.commit(&[REGISTRY, ("chaos/receipts/run/notes.txt", "n\n")]);
     let rm = which("rm");
     fx.wrap_git_around(&format!(
         "if [ \"$1\" = diff-tree ]; then \"{}\" -f \"$0\"; fi",

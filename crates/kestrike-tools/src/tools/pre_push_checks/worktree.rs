@@ -690,6 +690,9 @@ fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
 fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     match check {
         _ if linux => None,
+        Check::SelectTests => {
+            Some("the test selection's check runs on Linux alone, so this host does not run it")
+        }
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
         ),
@@ -707,6 +710,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         }
         Check::Judges => {
             Some("the chaos judges' cases run on Linux alone, so this host runs none of them")
+        }
+        Check::Reconcile => {
+            Some("the Verus reconciliation runs on Linux alone, so this host does not run it")
         }
         Check::Links => Some("the links check runs on Linux alone, so this host does not run it"),
         Check::LinksSelfTest => Some(

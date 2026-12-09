@@ -10,24 +10,37 @@ use std::path::Path;
 use super::declaration::{check_declaration, read_within};
 #[cfg(target_os = "linux")]
 use super::identity::identity;
+use super::inventory::check_inventory;
+#[cfg(target_os = "linux")]
+use super::receipt::judged;
+use super::receipt::{Derived, OUTSIDE, committed, derive};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
+use crate::json::{self, Object, Value};
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
 const TOOL: &str = "judge-verus";
 const STREAM_FAILED: u8 = 120;
 const EXPECTED: &str = "verification/verus/expected.json";
-const WORDS: [&str; 2] = ["command", "identity"];
+pub(super) const WORDS: [&str; 6] = [
+    "command",
+    "identity",
+    "judge",
+    "reconcile",
+    "derive",
+    "committed",
+];
+const MATCHED: &[u8] = b"judge-verus: the trust inventory matches its sources\n";
 
 const HELP: &str = concat!(
     "usage: judge-verus [-h] [--verus VERUS] [--evidence EVIDENCE]\n",
     "                   [--revision REVISION]\n",
-    "                   {command,identity}\n\n",
+    "                   {command,identity,judge,reconcile,derive,committed}\n\n",
     "Pin the Verus installation and judge the verification package run.\n\n",
     "positional arguments:\n",
-    "  {command,identity}\n\n",
+    "  {command,identity,judge,reconcile,derive,committed}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --verus VERUS\n",
@@ -74,17 +87,26 @@ fn usage(help: &str) -> &str {
 /// process's standard output, standard error and environment. The declaration is
 /// `verification/verus/expected.json` under `top`. `run` returns:
 ///
-/// - 0 with the help text, the declared command or the line of `identity` on standard output and
-///   nothing on standard error;
-/// - 2 with a usage fault, or with the one line `judge-verus: <words>` of a refused declaration, on
-///   standard error, and for `identity` also with that line for a refused install or record, a
-///   system error and a `version.json` without `verus`, and with `judge-verus: identity needs Linux`
-///   on a target other than Linux, behind the usage faults and ahead of every read;
-/// - 1 with one line `judge-verus: <statement>` on standard error for an [`Error`] of another class,
-///   as for a declaration nested past the reader's bound;
+/// - 0 with the help text, the declared command, the line of `identity`, the line of a matching
+///   `reconcile`, the list of `committed` or the document of `derive` on standard output and nothing
+///   on standard error; `derive` returns 0 whatever code its report holds;
+/// - the report's code, 0 to 3, for `judge`, with the report as one line on standard output, the two
+///   documents written and, where the report has a reason, `judge-verus: <reason>` on standard error;
+/// - 2 with a usage fault, or with the diagnostic `judge-verus: <words>` of a refused declaration, on
+///   standard error; with that diagnostic also for a refused install or record, a system error and a
+///   `version.json` without `verus` under `identity`, for a refused inventory and an error of the
+///   operating system under `reconcile`, for an error of the receipt's reads or of a document's write
+///   under `judge` and `derive`, and under `derive` alone for an `Error::Value` whose words hold
+///   [`OUTSIDE`];
+/// - 1 with the diagnostic `judge-verus: <statement>` on standard error for any [`Error`] outside
+///   `Error::Refusal`, `Error::Os` and `Error::Key`, as for a declaration nested past the reader's
+///   bound;
 /// - 120 where a write to standard output returns an error or makes no progress, or a write to
 ///   standard error returns an error. `run` writes the error of a failed write to standard output to
 ///   standard error, and the result of that write leaves the exit at 120.
+///
+/// A diagnostic ends in one line feed, and a name, an item or a path it writes keeps any line feed it
+/// holds.
 ///
 /// A write to a pipe that has no reader returns `EPIPE`, and `run` returns 120, where the writing
 /// thread ignores, blocks or catches SIGPIPE with a handler that returns; under SIGPIPE's default
@@ -109,8 +131,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     )
 }
 
-/// `command` returns 0 with the help or the command's output on `out`, 2 with a usage fault or the line
-/// of a refusal on `err`, and 1 with one line on `err` for an [`Error`] of another variant. A failed
+/// `command` returns 0 with the help or the command's output on `out`, 2 with a usage fault or the
+/// diagnostic of a refusal, an operating-system error or a missing key on `err`, and 1 with a diagnostic
+/// on `err` for an [`Error`] of another variant. A failed
 /// write to `out` puts its error on `err`, and `command` returns 120 if a write to either stream fails.
 pub(crate) fn command(
     top: &Path,
@@ -127,19 +150,54 @@ pub(crate) fn command(
             return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
     };
-    if values.get("command").is_some_and(|word| word == "identity") {
+    let word = values.get("command").unwrap_or_default();
+    if word == "identity" {
         return identify(top, &values, environ, out, err);
     }
-    match declared(top) {
+    let given = |name: &str| values.get(name).unwrap_or_default();
+    if word == "judge" {
+        return judge(top, &values, environ, out, err);
+    }
+    if word == "derive" {
+        let revision = Value::String(Text::from_os(given("--revision")));
+        return match derive(top, Path::new(given("--evidence")), revision, environ) {
+            Ok(Derived { report, receipt }) => {
+                let mut both = Object::new();
+                both.insert("report", report);
+                both.insert("receipt", receipt);
+                let mut line = json::line_sorted(&Value::Object(both));
+                line.push('\n');
+                printed(out, err, line.as_bytes())
+            }
+            Err(error) => ended(err, &error, true),
+        };
+    }
+    if word == "committed" {
+        return match committed(top) {
+            Ok(files) => {
+                let paths = files.into_iter().map(Value::String);
+                let mut line = json::line(&Value::Array(paths.collect()));
+                line.push('\n');
+                printed(out, err, line.as_bytes())
+            }
+            Err(error) => ended(err, &error, false),
+        };
+    }
+    let result = if word == "reconcile" {
+        check_inventory(top).map(|()| MATCHED.to_vec())
+    } else {
+        declared(top)
+    };
+    match result {
         Ok(text) => printed(out, err, &text),
-        Err(error @ Error::Refusal(_)) => refused(err, 2, &error.to_string()),
-        Err(error) => refused(err, 1, &error.to_string()),
+        Err(error) => ended(err, &error, false),
     }
 }
 
 /// `parse` checks, in order, for an unknown command found by [`word_at`] where every argument ahead of
-/// the first `--` reads, help or a reader fault, an unknown parsed command, leftover arguments, and for
-/// `identity` an absent or empty `--evidence` and then an absent or empty `--verus`.
+/// the first `--` reads, help or a reader fault, an unknown parsed command, leftover arguments, and the
+/// first option a word needs that is absent or empty: `--evidence` and then `--verus` for `identity`,
+/// `--evidence` for `judge`, and `--evidence` and then `--revision` for `derive`.
 fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     let classified = || {
         args.iter()
@@ -162,12 +220,14 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
         return reader.refuse(unrecognized(&extras));
     }
     let given = |name: &str| values.get(name).is_some_and(|value| !value.is_empty());
-    if word == "identity" {
-        for option in ["--evidence", "--verus"] {
-            if !given(option) {
-                return reader.refuse(format!("identity needs {option}"));
-            }
-        }
+    let needs: &[&str] = match word.as_bytes() {
+        b"identity" => &["--evidence", "--verus"],
+        b"judge" => &["--evidence"],
+        b"derive" => &["--evidence", "--revision"],
+        _ => &[],
+    };
+    if let Some(option) = needs.iter().find(|option| !given(option)) {
+        return reader.refuse(format!("{} needs {option}", word.display()));
     }
     Parsed::Run(values)
 }
@@ -222,6 +282,35 @@ fn written(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+fn judge(
+    top: &Path,
+    values: &Values,
+    environ: &Environ,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let evidence = Path::new(values.get("--evidence").unwrap_or_default());
+    match judged(top, evidence, values.get("--revision"), environ) {
+        Ok((code, line, reason)) => match printed(out, err, line.as_bytes()) {
+            0 => reason.map_or(code, |reason| refused(err, code, &reason)),
+            failed => failed,
+        },
+        Err(error) => ended(err, &error, false),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn judge(
+    _top: &Path,
+    _values: &Values,
+    _environ: &Environ,
+    _out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    refused(err, 2, "judge needs Linux")
+}
+
+#[cfg(target_os = "linux")]
 fn identify(
     top: &Path,
     values: &Values,
@@ -237,10 +326,7 @@ fn identify(
         environ,
     ) {
         Ok(line) => printed(out, err, &line),
-        Err(error @ (Error::Refusal(_) | Error::Os(_) | Error::Key(_))) => {
-            refused(err, 2, &error.to_string())
-        }
-        Err(error) => refused(err, 1, &error.to_string()),
+        Err(error) => ended(err, &error, false),
     }
 }
 
@@ -270,6 +356,15 @@ fn printed(out: &mut dyn Write, err: &mut dyn Write, bytes: &[u8]) -> u8 {
     }
 }
 
+fn ended(err: &mut dyn Write, error: &Error, outside_is_a_tool_failure: bool) -> u8 {
+    let exit = match error {
+        Error::Refusal(_) | Error::Os(_) | Error::Key(_) => 2,
+        Error::Value(words) if outside_is_a_tool_failure && words.contains(OUTSIDE) => 2,
+        _ => 1,
+    };
+    refused(err, exit, &error.to_string())
+}
+
 fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {
     let line = format!("{TOOL}: {words}\n");
     written(err, line.as_bytes()).map_or(STREAM_FAILED, |()| exit)
@@ -277,4 +372,4 @@ fn refused(err: &mut dyn Write, exit: u8, words: &str) -> u8 {
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
-pub(super) mod tests;
+pub(in crate::verus) mod tests;
