@@ -4,6 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use super::{
     borrowed, checkout, cleared, commands, digest, env_dump, exists, lane_run, made, member, names,
     object, parsed, private_top, read_file, run_file, string, text, written,
 };
-use crate::pre_push_checks::push::{Run, top, which};
+use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
 use crate::rust_lane::cancel::cancel;
@@ -79,10 +80,22 @@ fn key() -> String {
 
 /// The entry `key` of the cache under the `Lane`'s home holds a `genmc` that exits 0, a `genmc-std`
 /// of one source file, a `libLLVM` that the stand-in `ldd` names and an `identity.json` that binds
-/// them with the stand-in `rustc` of the nightly's sysroot.
+/// them with the stand-in `rustc` of the nightly's sysroot. The private top's `scripts/tool.sh` is a
+/// link to the checkout's, which resolves its top through the link, so the lane's starts of
+/// `judge-genmc` run the checkout's tool; one start of `judge-genmc options` builds it ahead of the
+/// lane runs, whose [`LIMIT`] would otherwise also bound a cold build.
 fn genmc_toolchain(key: &str) -> Toolchain {
     let lane = Lane::new();
+    let mut build = lane.command("bash");
+    build
+        .args(["scripts/tool.sh", "judge-genmc", "options"])
+        .current_dir(top());
+    let built = bounded(build, Duration::from_secs(1800));
+    assert!(built.status.success(), "{built:?}");
     let top = private_top(&lane);
+    let launcher = top.join("scripts/tool.sh");
+    fs::remove_file(&launcher).expect("the copied launcher is removed");
+    symlink(checkout("scripts/tool.sh"), &launcher).expect("the launcher link is made");
     executable(
         &lane.bin().join("ldd"),
         "#!/usr/bin/env bash\nprintf '\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n",
@@ -361,10 +374,10 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
     }
     let full = chain.lane.path("full");
     chain.run(&["genmc", "pr"], &[stub, ("EVIDENCE", full.as_os_str())]);
-    let mut cases = chain.lane.command(which("python3"));
+    let mut cases = chain.lane.command("bash");
     cases
-        .args(["scripts/judge-genmc.py", "cases", "--profile", "pr"])
-        .current_dir(&chain.top);
+        .args(["scripts/tool.sh", "judge-genmc", "cases", "--profile", "pr"])
+        .current_dir(top());
     let cases = bounded(cases, LIMIT);
     assert!(cases.status.success(), "{cases:?}");
     let mut profile: Vec<String> = String::from_utf8(cases.stdout)
