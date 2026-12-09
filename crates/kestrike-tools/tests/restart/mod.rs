@@ -12,12 +12,14 @@ mod bounded;
 #[cfg(target_os = "linux")]
 mod limits;
 #[cfg(target_os = "linux")]
+#[path = "../../../kestrike/src/restart/own.rs"]
 mod own;
 #[cfg(target_os = "linux")]
 mod ran;
 #[cfg(target_os = "linux")]
 mod run;
 mod sigchld;
+#[path = "../../../kestrike/src/restart/token.rs"]
 mod token;
 #[cfg(target_os = "linux")]
 mod traced;

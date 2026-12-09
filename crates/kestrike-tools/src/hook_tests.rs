@@ -414,7 +414,6 @@ fn each_admission_input_runs_its_checks() {
         "scripts/test-verify-receipts.py",
         "scripts/run-receipt-selftests.py",
         "scripts/scan-tag-compare.py",
-        "scripts/classify-atomics.py",
         "verification/atomics/census.json",
         "quint/check.py",
         "verification/intake/dsw-4.json",
@@ -448,6 +447,49 @@ fn each_admission_input_runs_its_checks() {
         [Check::SelectTests, Check::Admit, Check::Reconcile]
     );
     assert!(selected(&["tla/check.py"], Some(&none), Some(&none)).starts_with(&both));
+    for path in [
+        "crates/kestrike-tools/src/classify_atomics",
+        "crates/kestrike-tools/src/classify_atomics/judge.rs",
+        "crates/kestrike-tools/src/control_text/reader.rs",
+        "crates/kestrike-tools/src/tools/classify_atomics.rs",
+        "crates/kestrike-tools/src/production_text.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(
+            checks,
+            [Check::SelectTests, Check::Admit, Check::Links],
+            "{path:?}"
+        );
+    }
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/src/rust_text.rs"],
+            Some(&none),
+            Some(&none)
+        ),
+        [
+            Check::SelectTests,
+            Check::Admit,
+            Check::Links,
+            Check::Contract
+        ]
+    );
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/src/classify_atomics_x.rs"],
+            Some(&none),
+            Some(&none)
+        ),
+        [Check::Links]
+    );
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/src/classes.rs"],
+            Some(&none),
+            Some(&none)
+        ),
+        [Check::Links, Check::Contract]
+    );
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),
@@ -630,6 +672,9 @@ fn a_change_to_the_start_helper_runs_the_rows_whose_unit_cases_start_through_it(
         "crates/kestrike-tools/tests/restart",
         "crates/kestrike-tools/tests/restart/token.rs",
         "crates/kestrike-tools/tests/restart/ran.rs",
+        "crates/kestrike/src/restart",
+        "crates/kestrike/src/restart/own.rs",
+        "crates/kestrike/src/restart/token.rs",
     ] {
         assert_eq!(
             selected(&[path], Some(&none), Some(&none)),
