@@ -90,7 +90,9 @@ impl Corpus {
 
 fn stub(lane: &Lane, command: &mut Command, key: &str, text: &str) {
     let path = lane.path(key);
-    lane.tree().create(Path::new(key), text.as_bytes()).unwrap();
+    lane.tree()
+        .replace(Path::new(key), text.as_bytes())
+        .unwrap();
     command.env(key, path);
 }
 
@@ -111,7 +113,8 @@ fn configure_corpus(
     stub(lane, command, "STUB_RUN", run);
 }
 
-fn step(lane: &Lane, scope: &str) -> Command {
+/// Call `provision` once per lane; each [`scoped`] command then runs in the same scratch tree.
+fn provision(lane: &Lane) {
     lane.tree().make_directory(OsStr::new("home")).unwrap();
     for relative in [
         "Cargo.lock",
@@ -125,11 +128,19 @@ fn step(lane: &Lane, scope: &str) -> Command {
         let (directory, name) = lane.tree().parent(Path::new(relative), true).unwrap();
         directory.create(&name, &bytes).unwrap();
     }
+}
+
+fn scoped(lane: &Lane, scope: &str) -> Command {
     let mut command = lane.lane(lane.dir(), Path::new("scripts/rust-lane.sh"), &[scope]);
     command
         .env("HOME", lane.path("home"))
         .env("RUNNER_TEMP", lane.dir());
     command
+}
+
+fn step(lane: &Lane, scope: &str) -> Command {
+    provision(lane);
+    scoped(lane, scope)
 }
 
 fn evidence_json(lane: &Lane) -> Value {
@@ -258,6 +269,10 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
         .join("; ");
     let all = format!("error: Undefined Behavior: {named}");
     let timed_out = format!("{all}\ndeadline: cargo passed 10m; stopping it");
+    // The rows share one lane, so the test detects `controls.txt` lines left over from the row
+    // before.
+    let lane = Lane::new();
+    provision(&lane);
     for (text, exit, passes) in [
         (all.as_str(), "1", true),
         ("test result: ok. 1 passed; 0 failed", "0", false),
@@ -268,8 +283,7 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
         ),
         (timed_out.as_str(), "124", false),
     ] {
-        let lane = Lane::new();
-        let mut command = step(&lane, "miri");
+        let mut command = scoped(&lane, "miri");
         configure_corpus(&lane, &mut command, &corpus, true, &run);
         stub(&lane, &mut command, "STUB_CONTROL", text);
         command.env("STUB_CONTROL_EXIT", exit);
