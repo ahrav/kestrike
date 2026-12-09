@@ -93,7 +93,7 @@ pub(super) fn verus_sources(bytes: &[u8]) -> Option<Members> {
     Some(members)
 }
 
-/// `link_inputs` reads the links registry `bytes`: the registry, the scripts the check loads, the `path` of
+/// `link_inputs` reads the links registry `bytes`: the registry, the files of `LINKS_SCRIPTS`, the `path` of
 /// each item of `models`, and the `path` of each item of each row's `anchors`. A registry that is no object
 /// or lacks `models` or `rows`, a model or an anchor that is no object or lacks `path`, a row that is no
 /// object, a list that cannot be iterated, and a `path` that is an array or an object read as `None`.
