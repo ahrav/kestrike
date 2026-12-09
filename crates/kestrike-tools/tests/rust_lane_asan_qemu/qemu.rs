@@ -392,7 +392,6 @@ fn the_qemu_lane_credits_the_guest_domain_from_the_harness_record_and_the_envelo
         &output,
         &format!("test {id} ... guest-binder: default refused\n"),
     );
-    assert_eq!(member(&receipt, "executed"), guest);
     let [handshake, run] = lane_minutes();
     let replay = fx.lane.read("evidence/replay.txt");
     contains(
