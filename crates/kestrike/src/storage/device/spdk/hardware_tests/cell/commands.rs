@@ -1625,13 +1625,33 @@ fn stop_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
-    let base = match Reader(var).stop_base() {
+    let caller = (0, (own_euid(), &Host::system()));
+    let units = |base: &Base| Systemd::new(base.limit_s);
+    stop_as(
+        var,
+        &super::inputs::placed,
+        caller,
+        kind,
+        units,
+        &mut clock_us,
+    )
+}
+
+/// When `placed` reports `Overlap::DeviceUnread`, `stop_as` calls `stop_by` if the remaining input validation succeeds. On input validation failure, `stop_as` returns 2 before calling `units`.
+pub(crate) fn stop_as<U: Units>(
+    var: Var<'_>,
+    placed: super::inputs::Placed<'_>,
+    caller: (u32, (u32, &Host)),
+    kind: Kind<'_>,
+    units: impl FnOnce(&Base) -> U,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> i32 {
+    let base = match Reader(var).stop_base_by(placed) {
         Ok(base) => base,
         Err(reason) => return usage(&reason),
     };
-    let mut units = Systemd::new(base.limit_s);
-    let caller = (own_euid(), &Host::system());
-    stop_by(&base, (0, caller), kind, &mut units, &mut clock_us)
+    let mut units = units(&base);
+    stop_by(&base, caller, kind, &mut units, clock)
 }
 
 /// `stop_by` returns exit 2 where `ruled` refuses the caller or `kind` refuses the binder, ahead of any call of

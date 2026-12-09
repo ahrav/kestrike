@@ -1236,6 +1236,12 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
         (&stepped, Overlap::Overlapping, refused.clone()),
         (
             &stepped,
+            Overlap::StateUnread(ErrorKind::PermissionDenied),
+            refused.clone(),
+        ),
+        (&stepped, Overlap::StateUnread(looping), refused.clone()),
+        (
+            &stepped,
             Overlap::DeviceUnread(looping),
             Ok((stepped.clone(), Some(looping))),
         ),
@@ -1243,13 +1249,36 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     for (row, (state, overlap, expected)) in rows.into_iter().enumerate() {
         assert_eq!(read(state, overlap), expected, "row {row}");
     }
+    let device = scratch.path().join("device");
+    let read = |state: &Path| {
+        let changed = given(&whole, &[("STATE", state.to_str().unwrap())]);
+        let reader = Reader(&|name| changed.get(name).cloned().map(Into::into));
+        let read = reader.base_by(&|state| super::owner::overlap(state, &device));
+        read.map(|(base, unread)| (base.state, unread))
+    };
+    let turned = link.join("../state");
+    let unread = super::owner::overlap(&turned, &device);
+    assert_eq!(unread, Overlap::StateUnread(looping));
+    assert_eq!(
+        read(&turned),
+        refused,
+        "a parent step behind a looping link"
+    );
+    let unread = super::owner::overlap(&stepped, &device);
+    assert_eq!(unread, Overlap::StateUnread(ErrorKind::InvalidInput));
+    assert_eq!(read(&stepped), Ok((stepped.clone(), None)));
+    for state in [&stepped, &turned] {
+        let refused = refusal(&whole, &[("STATE", state.to_str().unwrap())]);
+        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{state:?}");
+    }
+    assert!(!scratch.path().join("missing").exists());
     let source = include_str!("inputs.rs");
     let refusing = "(_, Some(kind)) => Err(format!(\"device-directory view {kind:?}\")),";
-    let stopping = "self.base_by(&placed).map(|(base, _)| base)";
-    for wired in [refusing, stopping] {
+    let stopping = "self.base_by(placed).map(|(base, _)| base)";
+    for wired in [refusing, stopping, "self.stop_base_by(&placed)"] {
         assert_eq!(source.matches(wired).count(), 1, "{wired}");
     }
-    let stop = "pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {\n    let base = match Reader(var).stop_base() {";
+    let stop = "pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {\n    let caller = (0, (own_euid(), &Host::system()));\n    let units = |base: &Base| Systemd::new(base.limit_s);\n    stop_as(\n        var,\n        &super::inputs::placed,\n        caller,\n        kind,\n        units,\n        &mut clock_us,\n    )\n}";
     assert_eq!(include_str!("commands.rs").matches(stop).count(), 1);
     let binders = include_str!("binding/kinds.rs");
     let reread = "fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {\n    let local = Local::of(var, binder)?;\n    local.recorded()?;\n    let base = Reader(var).stop_base()?;";

@@ -8346,6 +8346,14 @@ fn both_usage_texts_state_the_device_directory_and_the_authorization_s_limits() 
             super::inputs::USAGE,
             "the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs, ahead of any act",
         ),
+        (
+            super::exercise::USAGE,
+            "Where a check cannot read the device directory or /var/lib, for a cause other than an absent entry, each command but stop exits 2 (`device-directory view <kind>`). stop goes on there to end the unit and release the device, unless the checks that need no such read show such a KESTRIKE_CELL_STATE.",
+        ),
+        (
+            super::inputs::USAGE,
+            "Where a check cannot read the device directory or /var/lib, for a cause other than an absent entry, the run is refused as it reads its inputs (`device-directory view <kind>`).",
+        ),
     ];
     for (usage, sentence) in own {
         assert_eq!(folded(usage).matches(sentence).count(), 1, "{sentence}");

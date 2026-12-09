@@ -93,7 +93,9 @@ refused (state-directory), by its spelling or by its resolved path, or by its de
 gives one directory two names, as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>, and each
 command refuses such a KESTRIKE_CELL_STATE ahead of any act. These checks read the two directories and their
 ancestors alone: a mount of the device directory below the state directory is read by none of them, and the host's
-layout must not make one.
+layout must not make one. Where a check cannot read the device directory or /var/lib, for a cause other than an
+absent entry, each command but stop exits 2 (`device-directory view <kind>`). stop goes on there to end the unit
+and release the device, unless the checks that need no such read show such a KESTRIKE_CELL_STATE.
 Every tenure must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root,
 /var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
 /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused

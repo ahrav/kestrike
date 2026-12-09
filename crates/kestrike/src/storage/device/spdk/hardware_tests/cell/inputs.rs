@@ -133,7 +133,9 @@ at, inside or holding the device directory is refused (state-directory), by its 
 path, or by its device and inode where a bind mount gives one directory two names, as is one at or inside a staging
 name /var/lib/.kestrike-cell.staging.<pid>, and the run refuses such a KESTRIKE_CELL_STATE as it reads its inputs,
 ahead of any act. These checks read the two directories and their ancestors alone: a mount of the device directory
-below the state directory is read by none of them, and the host's layout must not make one. Every tenure
+below the state directory is read by none of them, and the host's layout must not make one. Where a check cannot
+read the device directory or /var/lib, for a cause other than an absent entry, the run is refused as it reads its
+inputs (`device-directory view <kind>`). Every tenure
 must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root, /var/lib or
 /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
 /var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
@@ -244,7 +246,7 @@ pub(crate) struct Base {
 /// `Placed` classifies a state path's overlap with the cell's device directory.
 pub(crate) type Placed<'p> = &'p dyn Fn(&std::path::Path) -> Overlap;
 
-fn placed(state: &std::path::Path) -> Overlap {
+pub(crate) fn placed(state: &std::path::Path) -> Overlap {
     super::owner::overlap(state, std::path::Path::new(super::device::DEVICE_DIR))
 }
 
@@ -258,10 +260,15 @@ impl Reader<'_> {
 
     /// When `base_by` succeeds with `Some(kind)` from `Overlap::DeviceUnread`, `stop_base` returns the `Base` and `base` returns `Err(format!("device-directory view {kind:?}"))`. Otherwise both methods return the same result.
     pub(crate) fn stop_base(&self) -> Result<Base, String> {
-        self.base_by(&placed).map(|(base, _)| base)
+        self.stop_base_by(&placed)
     }
 
-    /// On success, `base_by` pairs the `Base` with `Some(kind)` for `Overlap::DeviceUnread(kind)` and `None` otherwise. It returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. For `Overlap::StateUnread`, it continues validation if the state path contains `Component::ParentDir` and returns the same error otherwise.
+    /// `stop_base_by` accepts `Overlap::DeviceUnread(kind)` when the remaining validation succeeds.
+    pub(crate) fn stop_base_by(&self, placed: Placed<'_>) -> Result<Base, String> {
+        self.base_by(placed).map(|(base, _)| base)
+    }
+
+    /// On success, `base_by` pairs the `Base` with `Some(kind)` for `Overlap::DeviceUnread(kind)` and `None` otherwise. It returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. For `Overlap::StateUnread(InvalidInput)`, it continues validation if the state path contains `Component::ParentDir`. It returns the same error for every other `Overlap::StateUnread`.
     pub(crate) fn base_by(
         &self,
         placed: Placed<'_>,
@@ -288,7 +295,7 @@ impl Reader<'_> {
         match placed(&state) {
             Overlap::Apart => Ok((state, None)),
             Overlap::DeviceUnread(kind) => Ok((state, Some(kind))),
-            Overlap::StateUnread(_) if stepped => Ok((state, None)),
+            Overlap::StateUnread(std::io::ErrorKind::InvalidInput) if stepped => Ok((state, None)),
             Overlap::Overlapping | Overlap::StateUnread(_) => Err(Self::name("STATE")),
         }
     }
