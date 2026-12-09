@@ -32,7 +32,7 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 36] = [
+const MAKERS: &[(&str, &str)] = &[
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
     ("src/fixtures/quint.rs", "start"),
