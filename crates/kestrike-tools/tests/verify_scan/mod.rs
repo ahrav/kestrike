@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::process_support::Stat;
 use crate::restart::{executable, shell_word};
 use crate::scratch_support::scratch_root;
 
@@ -152,15 +153,19 @@ fn stopped(number: libc::c_int) -> bool {
         "the signal is sent"
     );
     child.wait().expect("the verifier is reaped");
-    // SAFETY: a signal of 0 checks that `pid` names a process and sends nothing.
-    let standing = unsafe { libc::kill(pid, 0) } == 0;
-    while std::time::Instant::now() < deadline
-        // SAFETY: a signal of 0 checks that `pid` names a process and sends nothing.
-        && unsafe { libc::kill(pid, 0) } == 0
-    {
+    let standing = running(pid);
+    while std::time::Instant::now() < deadline && running(pid) {
         std::thread::sleep(Duration::from_millis(50));
     }
     standing
+}
+
+/// A zombie counts as exited: this test process adopts orphans while another case holds it as a
+/// child subreaper, and reaps none of them.
+fn running(pid: libc::pid_t) -> bool {
+    Stat::read(pid)
+        .unwrap_or_else(|error| panic!("the stand-in's record reads: {error}"))
+        .is_some_and(|stat| stat.state != b'Z')
 }
 
 /// A verifier handling SIGTERM or SIGINT during a build kills the build's process group and reaps
