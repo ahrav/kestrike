@@ -19,7 +19,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -1806,10 +1806,8 @@ fn a_state_path_is_printable_ascii_without_a_quote_a_backslash_or_the_word_error
     }
 }
 
-/// The control of the interpreter's marker: a start that names a case outside the run table
-/// reaches the stand-in of `python3`, and the comparison refuses its run by the marker.
 #[test]
-fn a_start_that_reaches_the_interpreter_leaves_the_marker_and_fails_the_comparison() {
+fn a_start_of_the_interpreter_leaves_the_marker_and_fails_the_comparison() {
     let family = &FAMILIES[0];
     let document = parsed(family);
     let corpus = checked(family, &document).expect("the document is the family's corpus");
@@ -1819,22 +1817,21 @@ fn a_start_that_reaches_the_interpreter_leaves_the_marker_and_fails_the_comparis
     let run = state.start(registered).expect("the registered case starts");
     assert!(!marker.exists());
     assert_eq!(state.compared(registered, &run), Ok(()));
-    let session = Row {
-        label: "typecheck",
-        rule: None,
-        cases: vec!["typecheck"],
-        probe: "",
-        reports: Vec::new(),
-        exit: 0,
-        stdout: "",
-        stderr: "",
-        refusal: None,
-        files: BTreeMap::new(),
-    };
-    let run = state.start(&session).expect("the session case starts");
+    let place = state.dir.to_str().expect("the state's path is text");
+    let status = Command::new("/bin/sh")
+        .args(["-c", "python3"])
+        .env_clear()
+        .env("PATH", format!("{place}/bin:/usr/bin:/bin"))
+        .env("HOME", &state.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("sh runs");
+    assert_eq!(status.code(), Some(97));
     assert!(marker.exists());
     assert_eq!(
-        state.compared(&session, &run),
+        state.compared(registered, &run),
         Err("the run started python3".into())
     );
 }

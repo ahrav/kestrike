@@ -18,7 +18,7 @@ pub(crate) const MODEL: Model = Model {
     about: "PUT owner model traces for the replay against the PUT owner: the directed recipes and seeded runs of `step`.",
     name: "put",
     style: Style::Record,
-    limit: Duration::from_secs(60),
+    limit: Some(Duration::from_secs(60)),
 };
 
 pub const STEPS: usize = 10;

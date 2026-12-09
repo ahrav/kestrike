@@ -252,12 +252,7 @@ const STATED: &[&str] = &[
     "unreadable-log",
 ];
 
-const DISPATCH_REFUSALS: &[&str] = &[
-    "binder-replay",
-    "binder-safety",
-    "binder-typecheck",
-    "standbys-replay",
-];
+const DISPATCH_REFUSALS: &[&str] = &["standbys-replay"];
 
 #[test]
 fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_difference() {
