@@ -196,7 +196,7 @@ pub fn committed(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut files = vec![top.join(EXPECTED), top.join(VERUS), top.join(INVENTORY)];
     let environ = std::env::vars_os().collect();
     files.extend(
-        compiled_sources(top, &environ)?
+        compiled_sources(top, &environ, &[])?
             .into_iter()
             .map(|path| top.join(path)),
     );

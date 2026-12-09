@@ -919,8 +919,8 @@ def checker_inputs(job):
     binds the tool's committed list: the declarations, the manifests, the tracked files of the compiled packages and the
     judge's own hashed sources. A TLC lane binds its declaration and every model,
     configuration and the runner under `tla/`, and a Quint lane its declaration, the model and the runner under `quint/`,
-    and the manifests and tracked package files the Kani judge lists, which its replay cases compile. A tag comparison
-    lane binds its declaration and `scripts/scan-barriers.py`."""
+    the manifests and tracked package files the Kani judge lists, which its replay cases compile, and the build inputs
+    of the binder replay's writer. A tag comparison lane binds its declaration and `scripts/scan-barriers.py`."""
     if job in ("verus", "kani"):
         return [ROOT / path for path in json.loads(kani_tool("committed"))] if job == "kani" else judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
