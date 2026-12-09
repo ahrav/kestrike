@@ -378,11 +378,7 @@ fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
             opened.push(path.to_path_buf());
         }
     });
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| unread(path, &e))?;
+    let file = open_for_read(path).map_err(|e| unread(path, &e))?;
     let outcome = whole(&file, path);
     closed(outcome, close(file), path)
 }
@@ -398,7 +394,14 @@ fn closed(
     }
 }
 
-fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
     let info = file.metadata().map_err(|e| unread(path, &e))?;
     if !info.is_file() {
         return Err(Refusal(format!("{} is no regular file", path.display())));

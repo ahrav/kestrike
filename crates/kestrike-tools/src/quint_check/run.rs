@@ -84,6 +84,9 @@ pub(super) fn bounded(
     if let Some(signal) = interrupt.recorded() {
         return Ok(Bounded::Stopped(signal));
     }
+    if Instant::now().checked_add(deadline).is_none() {
+        return Err(ProcessError::Wait(clock_range()));
+    }
     let mut child = start()?;
     let cutoff = Instant::now().checked_add(deadline);
     let interrupted = || interrupt.recorded().is_some();
@@ -93,10 +96,7 @@ pub(super) fn bounded(
             Ok(Leader::Running) if !interrupted() => process::leader(child.id()),
             found => found,
         },
-        None => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the deadline does not fit the monotonic clock",
-        )),
+        None => Err(clock_range()),
     };
     if matches!(waited, Ok(Leader::Exited)) && !interrupted() {
         let status = child.wait().map_err(ProcessError::Wait)?;
@@ -110,6 +110,13 @@ pub(super) fn bounded(
     Ok(interrupt
         .recorded()
         .map_or(Bounded::Deadline, Bounded::Stopped))
+}
+
+fn clock_range() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the deadline does not fit the monotonic clock",
+    )
 }
 
 fn case_stop(grace: Duration) -> GroupStop<'static> {
@@ -180,6 +187,14 @@ fn claim_port(draw: impl Fn() -> io::Result<u16>, interrupt: &Interrupt) -> io::
         io::ErrorKind::AddrInUse,
         "no loopback port could be claimed",
     ))
+}
+
+fn create_log(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 fn incomplete(status: i32) -> bool {
@@ -379,12 +394,7 @@ impl<'a> Runner<'a> {
         line(self.out, format_args!("RUN  {}", f.name))?;
         let log_name = Path::new("quint.log");
         let log_path = directory.join(log_name);
-        let mut log = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&log_path)
-            .map_err(|e| at(&log_path, e))?;
+        let mut log = create_log(&log_path).map_err(|e| at(&log_path, e))?;
         let ended = run_bounded(
             &started_argv,
             cwd,

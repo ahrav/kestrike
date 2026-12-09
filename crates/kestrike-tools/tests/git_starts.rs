@@ -32,7 +32,7 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 36] = [
+const MAKERS: [(&str, &str); 37] = [
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
     ("src/fixtures/quint.rs", "run"),
@@ -69,6 +69,10 @@ const MAKERS: [(&str, &str); 36] = [
     (
         "src/quint_check/bridge.rs",
         "the_roster_refuses_auto_reaping_before_starting_python",
+    ),
+    (
+        "src/quint_check/bridge_case.rs",
+        "a_reply_must_be_a_bounded_regular_file",
     ),
     (
         "src/restart/guard.rs",

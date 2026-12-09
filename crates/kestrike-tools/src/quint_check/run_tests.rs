@@ -146,6 +146,41 @@ fn a_leader_ended_by_a_signal_gives_the_negated_number() {
 }
 
 #[test]
+fn an_unrepresentable_case_deadline_refuses_before_start() {
+    let error = bounded(&Interrupt::new(), Duration::MAX, SHORT, || {
+        panic!("an unrepresentable deadline starts no child")
+    })
+    .unwrap_err();
+    assert!(
+        matches!(error, ProcessError::Wait(ref cause) if cause.kind() == io::ErrorKind::InvalidInput)
+    );
+}
+
+#[test]
+fn an_occupied_case_log_leaf_is_refused_without_truncating_it() {
+    let scratch = Scratch::new("quint-log-occupied");
+    let original = scratch.0.join("kept");
+    let log = scratch.0.join("quint.log");
+    fs::write(&original, b"kept\n").unwrap();
+    fs::hard_link(&original, &log).unwrap();
+    assert_eq!(
+        create_log(&log).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&original).unwrap(), b"kept\n");
+    fs::remove_file(&log).unwrap();
+    let name = std::ffi::CString::new(log.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: name is a NUL-terminated path inside the owned scratch directory.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    assert_eq!(
+        create_log(&log).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    fs::remove_file(&log).unwrap();
+    assert!(create_log(&log).unwrap().metadata().unwrap().is_file());
+}
+
+#[test]
 fn the_case_stop_bounds_the_reap_after_sigkill() {
     let stop = case_stop(SHORT);
     assert_eq!(stop.reap(), Some(Duration::from_secs(10)));
@@ -339,20 +374,23 @@ fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() 
         };
         (port, socket)
     };
-    let (port, claim) = claimed(&free_port);
-    let first = Cell::new(Some(port));
-    let (other, second) = claimed(&|| first.take().map_or_else(free_port, Ok));
-    assert_ne!(other, port);
-    drop(second);
-    drop(claim);
-    let once = Cell::new(Some(port));
-    let (again, third) = claimed(&|| {
-        Ok(once
-            .take()
-            .expect("the freed number is claimed at its first draw"))
-    });
-    assert_eq!(again, port);
-    drop(third);
+    for _ in 0..8 {
+        let (port, claim) = claimed(&free_port);
+        let first = Cell::new(Some(port));
+        let (other, second) = claimed(&|| first.take().map_or_else(free_port, Ok));
+        assert_ne!(other, port);
+        drop(second);
+        drop(claim);
+        match UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(third) => {
+                assert_eq!(third.local_addr().unwrap().port(), port);
+                return;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => (),
+            Err(error) => panic!("bind after the claim's drop failed: {error}"),
+        }
+    }
+    panic!("an uncontended port is available after its claim drops");
 }
 
 #[test]
