@@ -151,8 +151,9 @@ revision, which [the CI guide](ci.md#hardware-and-fis) gives as
 new `target/quint-tools.XXXXXX` of the checkout ahead of its runner, exports that build's binary as
 `KESTRIKE_REPLAY_TOOLS`, and removes the directory behind the runner or at an earlier exit; `tools` of
 `crates/kestrike/src/bind/fixture.rs` starts that binary for the generated-traces tests of the binder, detect,
-route and detect-witness replays, and starts `bash scripts/tool.sh` where the variable is unset. The receipt verifier and the Kani judge use the shared judge-genmc binary. Each rerun
-makes the directory inside a directory of its own under the
+route and detect-witness replays, and starts `bash scripts/tool.sh` where the variable is unset.
+The receipt verifier starts `judge-genmc` and the Kani judge starts `judge-genmc config` through the shared binary.
+Each readiness rerun makes the directory inside a directory of its own under the
 checkout's `target` and attempts to remove both before every return; a failed removal replaces the
 rerun's result with a fault. Either tool keeps the disposition of SIGINT, SIGTERM and SIGHUP
 it inherits and changes no signal mask; at the default action such a signal ends it at once, and during

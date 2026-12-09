@@ -410,12 +410,13 @@ const SUITE_READS: [&str; 3] = [
     "verification/obligations.json",
 ];
 
-const TLA_CHECK_OWN: [&str; 6] = [
+const TLA_CHECK_OWN: [&str; 7] = [
     "crates/kestrike-tools/src/judge_tlc/",
     "crates/kestrike-tools/src/tla_check/",
     "crates/kestrike-tools/src/tools/judge_tlc.rs",
     "crates/kestrike-tools/tests/judge_tlc/",
-    "crates/kestrike-tools/tests/restart/",
+    RESTART_CASES,
+    RESTART_CORE,
     "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
