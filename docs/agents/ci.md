@@ -3093,7 +3093,7 @@ require:
   `crates/kestrike-tools/src/control_text/`, and the files
   `crates/kestrike-tools/src/tools/classify_atomics.rs`,
   `crates/kestrike-tools/src/production_text.rs` and
-  `crates/kestrike-tools/src/rust_text.rs`), the Quint runner and a file at or under the TLC or Quint runner libraries,
+  `crates/kestrike-tools/src/rust_text.rs`), a `.qnt` file directly under `quint/`, or a file at or under the TLC or Quint runner libraries,
   `crates/kestrike-tools/src/tla_check/` and
   `crates/kestrike-tools/src/quint_check/`, or the Quint judge's library
   `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or

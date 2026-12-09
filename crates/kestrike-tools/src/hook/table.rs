@@ -253,9 +253,6 @@ impl Check {
 /// The links registry, which the links check reads at the tip.
 pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 
-/// The paths whose change selects the test selection and the receipt admission, beside
-/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`CENSUS_DIRS`], [`CENSUS_READS`],
-/// [`QUINT_CHECK_PREFIX`] and [`JUDGE_QUINT_PREFIX`].
 const SELECTION_INPUTS: [&str; 11] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
