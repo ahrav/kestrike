@@ -210,6 +210,8 @@ pub(super) fn tools_from(binary: Option<std::ffi::OsString>, tool: &str) -> Comm
         Some(binary) => {
             let top =
                 fs::canonicalize(&top).unwrap_or_else(|error| panic!("{}: {error}", top.display()));
+            let binary = std::path::absolute(&binary)
+                .unwrap_or_else(|error| panic!("{}: {error}", Path::new(&binary).display()));
             let mut command = Command::new(binary);
             command.arg(top);
             command

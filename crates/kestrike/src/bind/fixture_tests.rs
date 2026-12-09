@@ -981,6 +981,10 @@ fn a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_no
     let words: Vec<_> = named.get_args().collect();
     assert_eq!(words, [top.as_os_str(), "binder_fixtures".as_ref()]);
 
+    let relative = tools_from(Some("built/kestrike-tools".into()), "binder_fixtures");
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(relative.get_program(), here.join("built/kestrike-tools"));
+
     let launched = tools_from(None, "binder_fixtures");
     assert_eq!(launched.get_program(), "bash");
     let words: Vec<_> = launched.get_args().collect();

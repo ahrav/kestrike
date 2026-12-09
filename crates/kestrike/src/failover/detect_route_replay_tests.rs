@@ -726,16 +726,32 @@ fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
             .unwrap();
         file.write_all(STAND_IN).unwrap();
     }
-    let env = [
-        ("KESTRIKE_REPLAY_TOOLS", stand_in.to_str().unwrap()),
-        ("KESTRIKE_REPLAY_HANDOFF", record.to_str().unwrap()),
-    ];
-    let child = ExactChild::spawn(CASE, &env).expect("the child starts");
-    let outcome = child.finish(Instant::now() + Duration::from_secs(30));
-    let recorded = std::fs::read_to_string(&record);
+    let here = std::env::current_dir().unwrap();
+    let mut relative = std::path::PathBuf::from("src/..");
+    for _ in here.components().skip(1) {
+        relative.push("..");
+    }
+    relative.push(stand_in.strip_prefix("/").unwrap());
+    assert!(relative.is_relative(), "{}", relative.display());
+    let mut records = Vec::new();
+    for named in [stand_in.as_path(), relative.as_path()] {
+        let _ = std::fs::remove_file(&record);
+        let env = [
+            ("KESTRIKE_REPLAY_TOOLS", named.to_str().unwrap()),
+            ("KESTRIKE_REPLAY_HANDOFF", record.to_str().unwrap()),
+        ];
+        let child = ExactChild::spawn(CASE, &env).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(30));
+        records.push((outcome, std::fs::read_to_string(&record)));
+    }
     let _ = std::fs::remove_dir_all(&place);
-    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
-    let recorded = recorded.unwrap();
+    for (outcome, recorded) in records {
+        assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+        held(&recorded.unwrap());
+    }
+}
+
+fn held(recorded: &str) {
     let words: Vec<&str> = recorded.lines().collect();
     let [
         directory,
