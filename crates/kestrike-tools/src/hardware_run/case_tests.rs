@@ -13,9 +13,10 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -31,6 +32,7 @@ use crate::hardware_run::{Host, Lane, Role};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{self, Object, Value};
 use crate::process::Interrupt;
+use crate::restart::{Start, rerun, started_again};
 use crate::test_run::{self, Request, Run};
 use crate::text::Text;
 
@@ -633,14 +635,65 @@ fn a_case_passes_only_with_exit_0_and_one_summary_line_of_the_expected_count() {
     ]);
 }
 
+const ADOPTER: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_CASE_ADOPTER";
+const ADOPTED: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_CASE_ADOPTED";
+const DESCENDANTS: &str =
+    "a_member_left_in_the_group_of_a_passing_case_fails_the_case_and_is_contained";
+
+/// The case runs two test processes down. The first makes itself a subreaper whose ended children
+/// the kernel reaps at their exit, and starts the second, which replays the row. The member the
+/// stand-in leaves becomes the first process's child at the leader's exit, so the kernel removes
+/// the member at its SIGKILL, ahead of the lane's census of the group.
 #[test]
 fn a_member_left_in_the_group_of_a_passing_case_fails_the_case_and_is_contained() {
-    let ran = replayed("descendants");
-    assert!(
-        ran.held.is_empty() && ran.markers.is_empty(),
-        "{:?}",
-        ran.held
-    );
+    if started_again(ADOPTED).is_some() {
+        let ran = replayed("descendants");
+        assert!(
+            ran.held.is_empty() && ran.markers.is_empty(),
+            "{:?}",
+            ran.held
+        );
+        return;
+    }
+    let executable = std::env::current_exe().expect("the test executable is named");
+    if started_again(ADOPTER).is_none() {
+        rerun(
+            Command::new(executable),
+            module_path!(),
+            DESCENDANTS,
+            ADOPTER,
+        );
+        return;
+    }
+    let (one, zero): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `prctl` reads its four `c_ulong` operands after the option and no memory of the
+    // caller.
+    let set = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, one, zero, zero, zero) };
+    assert_eq!(set, 0, "this process is made a subreaper");
+    // SAFETY: an all-zero `sigaction` is the default action with an empty mask, `sigaction` reads
+    // it for the length of the call, and a null pointer asks for no earlier action.
+    let reaping = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_flags = libc::SA_NOCLDWAIT;
+        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
+    };
+    assert_eq!(reaping, 0, "the kernel reaps this process's children");
+    let mut replay = Command::new(executable);
+    replay
+        .args(["--exact", "--test-threads=1"])
+        .arg(format!("hardware_run::case::tests::{DESCENDANTS}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    let start = Start::of(&mut replay, ADOPTED);
+    let mut child = replay.spawn().expect("the replay starts");
+    let mut printed = String::new();
+    let mut output = child.stdout.take().expect("the replay's output is piped");
+    let read = output.read_to_string(&mut printed);
+    assert!(read.is_ok(), "{read:?}");
+    let waited = child.wait().map_err(|error| error.raw_os_error());
+    assert_eq!(waited.err(), Some(Some(libc::ECHILD)), "{printed}");
+    assert!(printed.contains("test result: ok. 1 passed"), "{printed}");
+    start.expect_taken();
 }
 
 #[test]
