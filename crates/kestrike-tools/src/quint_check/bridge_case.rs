@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::super::End;
@@ -24,7 +25,7 @@ pub(in crate::quint_check) struct LegacyCase {
 }
 
 pub(in crate::quint_check) fn roster(top: &Path) -> Result<Vec<LegacyCase>, String> {
-    let (tag, Value::Array(rows)) = response(top, ROSTER)? else {
+    let (tag, Value::Array(rows)) = response(top, ROSTER, &[])? else {
         return Err(unlisted());
     };
     if tag != "cases" {
@@ -129,19 +130,22 @@ impl LegacyCase {
         let cutoff = Instant::now()
             .checked_add(bound)
             .ok_or_else(|| "deadline is too large".to_owned())?;
-        let mut child = process::spawned(OsStr::new("python3"), runner.environ, &mut |command| {
-            process::session(command);
-            command
-                .args(["-I", "-B", "-c", &format!("{IMPORT}{ONE}")])
-                .arg(source.join("check.py"))
-                .arg(output)
-                .arg(quint)
-                .arg(workers.to_string())
-                .arg(&self.name)
-                .arg(reply);
-            Ok(())
-        })
-        .map_err(|e| format!("python3 cannot be started: {e}"))?;
+        let failed = |e: io::Error| format!("python3 cannot be started: {e}");
+        crate::environ::check(runner.environ).map_err(failed)?;
+        let mut command = Command::new("python3");
+        command.env_clear();
+        crate::environ::give(&mut command, runner.environ);
+        command
+            .args(["-I", "-B", "-c", &format!("{IMPORT}{ONE}")])
+            .arg(source.join("check.py"))
+            .arg(output)
+            .arg(quint)
+            .arg(workers.to_string())
+            .arg(&self.name)
+            .arg(reply);
+        process::session(&mut command);
+        process::exec_last(&mut command, process::Environment::Cleared).map_err(failed)?;
+        let mut child = command.spawn().map_err(failed)?;
         let waited = process::leader_left_by(child.id(), Some(cutoff), POLL, &|| {
             runner.interrupt.recorded().is_some()
         });
@@ -226,4 +230,42 @@ impl LegacyCase {
 
 fn signal_exit(signal: i32) -> u8 {
     u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::paths::tests::Scratch;
+    use crate::process::Interrupt;
+
+    #[test]
+    fn the_per_case_start_reports_exec_format_for_an_invalid_python_executable() {
+        let scratch = Scratch::new("quint-bridge-format");
+        let python = scratch.0.join("python3");
+        fs::write(&python, "not an executable\n").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = scratch.0.join("out");
+        fs::create_dir(&out).unwrap();
+        let environ = vec![("PATH".into(), scratch.0.clone().into_os_string())];
+        let runner = Runner {
+            environ: &environ,
+            interrupt: &Interrupt::new(),
+            seconds: CASE_SECONDS,
+            grace: KILL_GRACE,
+        };
+        let end = LegacyCase::planted("probe", "session").run(
+            &runner,
+            &scratch.0,
+            &out,
+            OsStr::new("quint"),
+            &2u64.into(),
+        );
+        assert!(
+            matches!(end, End::Failed(ref reason) if reason.contains("Exec format error")),
+            "{end:?}"
+        );
+        assert!(fs::read_dir(out).unwrap().next().is_none());
+    }
 }

@@ -1,7 +1,4 @@
-//! [`command`] rejects a `--workers` value below 1 or a `--case` that matches no loaded case with
-//! exit 2 before it creates a directory. On a valid invocation it creates the output directory,
-//! writes `Evidence: <output>`, makes four bounded starts, runs each selected case through the
-//! caller's [`RunCase`] and writes `results.json`.
+//! The runner records case outcomes in `results.json`.
 //!
 //! `command` trusts the directory `--output` names and the directories `TMPDIR`, `TEMP` and `TMP`
 //! name. It creates the output directory and writes `results.json` by name inside that directory.
@@ -120,9 +117,6 @@ enum Stop {
     Stream,
 }
 
-/// `main` runs [`command`] with this process's environment and standard streams, [`DISPATCH`],
-/// [`START_BOUND`] and [`SystemTime::now`], and returns its exit. The caller keeps the conditions
-/// [`command`] names for SIGXFSZ and for the children it starts.
 pub fn main(top: &Path, args: &[OsString]) -> u8 {
     let environ: Environ = std::env::vars_os().collect();
     let setting = Setting {
