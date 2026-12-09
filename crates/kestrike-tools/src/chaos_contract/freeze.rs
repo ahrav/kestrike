@@ -8,8 +8,9 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::chaos_contract::Checker;
+use crate::chaos_contract::locale;
 use crate::chaos_contract::project::yaml_list;
-use crate::chaos_contract::python_text::{self, unencodable};
+use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::{
     BLOB_DEPTH, FROZEN_DEPTH, Refusal, blob_document, git, load_under, memory,
 };
@@ -28,13 +29,7 @@ fn system(error: ownership::PathError) -> Refusal {
 }
 
 fn os(text: &Text) -> Result<OsString, Refusal> {
-    text.to_os().ok_or_else(|| {
-        let words = "UnicodeEncodeError: surrogates not allowed";
-        unencodable(text).map_or_else(
-            || Refusal::failed(Text::from(words)),
-            |raised| Refusal::raised_by(&raised),
-        )
-    })
+    locale::encode(text).map_err(|raised| Refusal::raised_by(&raised))
 }
 
 /// `listed` reads one record of `ls-tree -z` as the path behind its first tab, its first word as the
@@ -93,7 +88,7 @@ fn walked(
         if folder && !ownership::is_link(&path).map_err(system)? {
             folders.push((path, inner));
         } else {
-            found.insert(Text::from_os(OsStr::from_bytes(&inner)));
+            found.insert(locale::decode(OsStr::from_bytes(&inner)));
         }
     }
     for (path, inner) in folders {
@@ -365,7 +360,7 @@ impl Checker {
             for at in 1..parts.len() {
                 let above = parts[..at].join(&b'/');
                 if ownership::is_link(&root.join(OsStr::from_bytes(&above))).map_err(system)? {
-                    through = Some(Text::from_os(OsStr::from_bytes(&above)));
+                    through = Some(locale::decode(OsStr::from_bytes(&above)));
                     break;
                 }
             }
@@ -388,7 +383,7 @@ impl Checker {
                 .iter()
                 .rposition(|&byte| byte != b'/')
                 .map_or(0, |at| at + 1)];
-            let stripped = Text::from_os(OsStr::from_bytes(kept));
+            let stripped = locale::decode(OsStr::from_bytes(kept));
             let link = ownership::is_link(&target).map_err(system)?;
             if link && !blobs.contains_key(&stripped) {
                 let detail = text!(

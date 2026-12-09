@@ -1,7 +1,9 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 
-use super::{encoded, escapes, installed, rendered, settled, validate};
+use super::{escapes, installed, rendered, settled, validate};
+use crate::chaos_contract::Refusal;
+use crate::chaos_contract::locale::{self, Handler};
 use crate::chaos_contract::{Arguments, run};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -402,6 +404,16 @@ fn a_claim_with_a_surrogate_is_written_or_refused_by_the_locale() {
         let opening = "# Readiness claim: K".chars().map(u32::from);
         Text::from_code_points(opening.chain(codes.iter().copied()).chain([u32::from('S')]))
             .expect("code points")
+    };
+    let encoded = |claim: &Text, escapes: bool| {
+        let handler = if escapes {
+            Handler::Escape
+        } else {
+            Handler::Strict
+        };
+        locale::process()
+            .encode(claim, handler)
+            .map_err(|raised| Refusal::raised_by(&raised))
     };
     let refused = |codes: &[u32], escapes: bool| {
         let refusal = encoded(&claim(codes), escapes).expect_err("refused");

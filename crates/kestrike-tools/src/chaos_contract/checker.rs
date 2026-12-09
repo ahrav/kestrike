@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
 
+use crate::chaos_contract::locale;
 use crate::chaos_contract::reads::Files;
 use crate::chaos_contract::run::{Clock, Run, system_clock};
 use crate::chaos_contract::values::{
@@ -54,7 +55,7 @@ pub struct Checker {
 impl Checker {
     pub fn new(doc: Object, args: Arguments) -> Self {
         let root = given(&args.root)
-            .and_then(Text::to_os)
+            .and_then(|root| locale::encode(root).ok())
             .map(|root| PathBuf::from(OsString::from_vec(pure_os(root.as_bytes()))));
         let invariants = rows_by_id(get(&doc, "invariants"));
         let scenarios = rows_by_id(get(&doc, "scenarios"));

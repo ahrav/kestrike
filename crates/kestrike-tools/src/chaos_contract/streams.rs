@@ -5,9 +5,11 @@
 
 use std::io::{self, Write};
 
+use crate::chaos_contract::locale::{self, Handler};
 use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::Refusal;
 use crate::json::Text;
+use crate::text::text;
 
 /// The bytes Python's text layer holds before it passes them to the stream's buffer, and the size of
 /// that buffer where the descriptor names no block size.
@@ -46,6 +48,9 @@ pub struct Streams<'a> {
     /// The block size the status of standard output names, the size of its buffer in the
     /// interpreter; [`CHUNK`] where the status names none above 1.
     pub block: usize,
+    /// Whether standard output was a terminal when the process started. The interpreter then
+    /// flushes each text that holds a line feed or a carriage return as the script writes it.
+    pub lines: bool,
 }
 
 /// `Standard` writes through [`Streams`] as Python 3.9 does. Its text layer holds the bytes of
@@ -55,6 +60,9 @@ pub struct Streams<'a> {
 /// when it exits.
 pub(super) struct Standard<'a> {
     streams: Streams<'a>,
+    /// The handler of `sys.stdout`: [`Handler::Escape`] where the interpreter runs in the C
+    /// locale, and [`Handler::Strict`] under each other locale.
+    handler: Handler,
     pending: Vec<u8>,
     buffer: Vec<u8>,
 }
@@ -63,9 +71,15 @@ impl<'a> Standard<'a> {
     pub(super) fn new(streams: Streams<'a>) -> Self {
         Self {
             streams,
+            handler: Handler::Strict,
             pending: Vec::new(),
             buffer: Vec::new(),
         }
+    }
+
+    pub(super) fn handled(mut self, handler: Handler) -> Self {
+        self.handler = handler;
+        self
     }
 
     pub(super) fn closed(&self) -> bool {
@@ -154,7 +168,8 @@ impl<'a> Standard<'a> {
 
     /// `put` is the script's write of `bytes` through `sys.stdout`. It passes nonempty `pending`
     /// before appending `bytes` if their combined length exceeds [`CHUNK`]. After appending, `put`
-    /// passes `pending` if its length reaches [`CHUNK`].
+    /// passes `pending` if its length reaches [`CHUNK`]. With `lines` set, `put` flushes after
+    /// appending `bytes` that hold a line feed or a carriage return.
     ///
     /// # Errors
     ///
@@ -169,10 +184,31 @@ impl<'a> Standard<'a> {
             self.pass().map_err(failed)?;
         }
         self.pending.extend_from_slice(bytes);
+        if self.streams.lines && bytes.iter().any(|byte| matches!(byte, b'\n' | b'\r')) {
+            return self.flush().map_err(failed);
+        }
         if self.pending.len() >= CHUNK {
             self.pass().map_err(failed)?;
         }
         Ok(())
+    }
+
+    /// `write` is the script's write of `text` through `sys.stdout`: [`Standard::put`] of the
+    /// bytes the process's codec gives `text` under the stream's handler.
+    ///
+    /// # Errors
+    ///
+    /// `write` refuses with [`ABSENT`] where standard output is `None`, with the codec's
+    /// `UnicodeEncodeError` for unencodable text (leaving the stream unchanged), and with the
+    /// refusals of [`Standard::put`].
+    pub(super) fn write(&mut self, text: &Text) -> Result<(), Refusal> {
+        if self.streams.out.is_none() {
+            return Err(Refusal::failed(Text::from(ABSENT)));
+        }
+        let bytes = locale::process()
+            .encode(text, self.handler)
+            .map_err(|raised| Refusal::raised_by(&raised))?;
+        self.put(&bytes)
     }
 
     /// `say` is the script's write of `bytes` through `sys.stderr`, and gives `code`, or 120 where
@@ -188,31 +224,38 @@ impl<'a> Standard<'a> {
         }
     }
 
+    /// # Errors
+    ///
+    /// `tell` returns an [`ABSENT`] refusal when standard error is `None`.
+    pub(super) fn tell(&mut self, text: &Text, code: u8) -> Result<u8, Refusal> {
+        self.say(&locale::backslashed(text), code)
+    }
+
     /// `print` is the script's `print(text, file=sys.stderr)`: on standard error, on standard
     /// output where standard error is `None`, and nowhere where both are. It gives `code`, 120
     /// where `write_all` or `flush` on standard error fails, and 1, the exit status for an
-    /// unhandled exception, where [`Standard::put`] on standard output fails.
-    pub(super) fn print(&mut self, text: &[u8], code: u8) -> u8 {
+    /// unhandled exception, where [`Standard::write`] on standard output fails.
+    pub(super) fn print(&mut self, text: &Text, code: u8) -> u8 {
         match self.streams.err.as_mut() {
-            Some(err) => reported(*err, text, code),
-            None if self.streams.out.is_some() => self.put(text).map_or(1, |()| code),
+            Some(err) => reported(*err, &locale::backslashed(text), code),
+            None if self.streams.out.is_some() => self.write(text).map_or(1, |()| code),
             None => code,
         }
     }
 
     /// `refuse` prints the line of `refusal` as [`Standard::print`] does. On standard output, a
-    /// failed [`Standard::put`] of a refusal the script raises inside `main` is an exception its
+    /// failed [`Standard::write`] of a refusal the script raises inside `main` is an exception its
     /// handler takes: `refuse` prints the `decided nothing` line of that failure and gives 2. A
-    /// failed `put` of a `decided nothing` line, the handler's own print, gives 1.
+    /// failed `write` of a `decided nothing` line, the handler's own print, gives 1.
     pub(super) fn refuse(&mut self, refusal: &Refusal) -> u8 {
-        let line = format!("{}\n", refusal.line());
+        let line = text!(refusal.line(), "\n");
         if self.streams.err.is_some() || self.streams.out.is_none() {
-            return self.print(line.as_bytes(), 2);
+            return self.print(&line, 2);
         }
-        match self.put(line.as_bytes()) {
+        match self.write(&line) {
             Ok(()) => 2,
             Err(_) if refusal.raised().is_some() => 1,
-            Err(failed) => self.print(format!("{}\n", failed.line()).as_bytes(), 2),
+            Err(failed) => self.print(&text!(failed.line(), "\n"), 2),
         }
     }
 
@@ -226,7 +269,8 @@ impl<'a> Standard<'a> {
             return code;
         };
         let ignored = format!(
-            "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n{}\n",
+            "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='{}'>\n{}\n",
+            locale::process().stream(),
             system(&error)
         );
         if let Some(err) = self.streams.err.as_mut() {
