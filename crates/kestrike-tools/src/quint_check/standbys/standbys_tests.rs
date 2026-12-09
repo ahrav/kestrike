@@ -559,7 +559,9 @@ fn every_case_gives_its_recorded_argv_and_texts() {
         row_holds(named(text(name)), &pairs(recorded), &source(), same).unwrap();
     }
     let expected = json::parse_unique(include_str!("writer_recorded.json")).unwrap();
-    let replay = DISPATCH.inputs(named("standbys-replay"), &source()).unwrap();
+    let replay = DISPATCH
+        .inputs(named("standbys-replay"), &source())
+        .unwrap();
     assert_eq!(digests(&replay), pairs(field(&expected, "replay_inputs")));
     let rows = refusals("command");
     assert_eq!(rows.len(), 10);
