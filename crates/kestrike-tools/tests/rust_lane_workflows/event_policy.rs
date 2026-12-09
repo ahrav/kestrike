@@ -591,14 +591,9 @@ fn fast_dependencies_precede_heavy_lanes() {
     let hardware = jobs.get("hardware");
     let fis = jobs.get("fis");
     let admitted_sha = "ref: ${{ github.event.workflow_run.head_sha }}";
-    assert_in(
-        "    needs: gate\n    if: needs.gate.outputs.admitted == 'true'\n",
-        hardware,
-    );
+    assert_eq!(admitted_jobs(hardware, fis), Ok(()));
     assert_in(admitted_sha, hardware);
     assert_not_in("needs: [preflight, workspace]", hardware);
-    assert_eq!(find_all(r"(?m)^    needs: (.+)$", fis), ["gate"]);
-    assert_in("    if: needs.gate.outputs.fis-admitted == 'true'\n", fis);
     assert_in("fis-admitted: ${{ steps.jobs.outputs.fis-admitted }}", gate);
     assert_not_in("needs.hardware", fis);
     assert_in(admitted_sha, fis);
@@ -623,6 +618,41 @@ const PENDING_EVENTS: &str =
 const HARDWARE_GATE_EVENTS: &str = "(github.event.workflow_run.event == 'schedule' || \
                                     github.event.workflow_run.event == 'workflow_dispatch') && \
                                     github.event.workflow_run.conclusion != 'cancelled'";
+
+fn admitted_jobs(hardware: &str, fis: &str) -> Result<(), String> {
+    let runs_on = |body: &str, output: &str| {
+        Ok::<bool, String>(
+            job_keys(body)?.find("needs") == Some("gate")
+                && job_condition(body)? == Some(format!("needs.gate.outputs.{output} == 'true'")),
+        )
+    };
+    if !runs_on(hardware, "admitted")? {
+        return Err("the hardware job does not run on the gate's admission alone".into());
+    }
+    if !runs_on(fis, "fis-admitted")? {
+        return Err("the FIS job does not run on the gate's FIS admission alone".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conjunct_behind_the_hardware_or_the_fis_job_s_admission_is_refused() {
+    let jobs = workflow_jobs(&read(HARDWARE_WORKFLOW));
+    let (hardware, fis) = (jobs.get("hardware"), jobs.get("fis"));
+    assert_eq!(admitted_jobs(hardware, fis), Ok(()));
+    let admitted = "    if: needs.gate.outputs.admitted == 'true'\n";
+    let never = planted(hardware, admitted, &format!("{admitted}      && false\n"));
+    assert_eq!(
+        admitted_jobs(&never, fis),
+        Err("the hardware job does not run on the gate's admission alone".into())
+    );
+    let admitted = "    if: needs.gate.outputs.fis-admitted == 'true'\n";
+    let never = planted(fis, admitted, &format!("{admitted}      && false\n"));
+    assert_eq!(
+        admitted_jobs(hardware, &never),
+        Err("the FIS job does not run on the gate's FIS admission alone".into())
+    );
+}
 
 fn job_condition(body: &str) -> Result<Option<String>, String> {
     Ok(job_keys(body)?.find("if").map(str::to_owned))
