@@ -527,7 +527,7 @@ impl Departures {
         self.runs.iter().find_map(|run| {
             let first = place(run.first)?;
             let within = (run.first..=run.last).contains(&sequence);
-            within.then(|| run.code + at.saturating_sub(first))
+            within.then(|| run.code.saturating_add(at.saturating_sub(first)))
         })
     }
 
@@ -535,7 +535,7 @@ impl Departures {
     fn written(&self, code: u32) -> Option<u16> {
         self.runs.iter().filter(|run| run.written).find_map(|run| {
             let (first, last) = (place(run.first)?, place(run.last)?);
-            let at = first + code.checked_sub(run.code)?;
+            let at = first.checked_add(code.checked_sub(run.code)?)?;
             let (lead, within) = (u8::try_from(at / 157).ok()?, u8::try_from(at % 157).ok()?);
             let trail = if within < 63 {
                 within + 0x40
@@ -942,7 +942,9 @@ impl Codec {
         Text::from_code_points(codes).expect("a codeset decodes to code points up to U+10FFFF")
     }
 
-    /// `encode` writes each code point of `text` as [`Codec::put`] gives it. Code points with no
+    /// `encode` writes each code point of `text` as [`Codec::put`] gives it; under BIG5-HKSCS it
+    /// writes a letter and the combining mark behind it as the one sequence of [`HKSCS_PAIRS`].
+    /// Code points with no
     /// bytes go to `handler` as Python groups them: a multi-byte codec hands over one code point,
     /// and every other codec the whole run of them. [`Handler::Backslash`] writes each as its
     /// escape. [`Handler::Escape`] writes a run that holds only U+DC80 to U+DCFF as their low
