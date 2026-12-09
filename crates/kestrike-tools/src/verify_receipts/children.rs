@@ -23,7 +23,7 @@ use super::ingest::{Reading, ingest};
 use super::rejudge::{Expectation, LaneJudges, recredit};
 use super::shapes::Expected;
 use super::shared::{Crash, read_json};
-use super::starts::{AT_CLOSE, Limit, SLACK, Starts};
+use super::starts::{Limit, SLACK, Starts};
 use crate::json::{self, Object, Text, Value};
 use crate::text::text;
 use crate::tools::verify_receipts_child::NAME as CHILD_TOOL;
@@ -102,18 +102,21 @@ impl<'a> Started<'a> {
 }
 
 /// `stopped` is the crash of a child whose start returned `crash`: [`ran_past`] for a start
-/// stopped at the limit's seconds, [`returned_more`] for one stopped at the limit's bytes, and
+/// stopped at the limit's seconds, whether its supervisor then ended at the close of its standard
+/// input or at the SIGKILL, [`returned_more`] for one stopped at the limit's bytes, and
 /// otherwise `<what> returned no result: <crash>`.
 fn stopped(what: &Text, limit: Limit, crash: &Crash) -> Crash {
     let sentence = crash.sentence();
     let ends = |tail: String| sentence.ends_with(&Text::from(tail));
     let (seconds, bytes) = (limit.seconds(), limit.bytes());
+    let late = Text::from(format!(
+        " ran past its {seconds} s and its supervisor past {} s more; its supervisor ended at ",
+        SLACK.as_secs()
+    ));
     if ends(format!(
         " was stopped: the limit of {seconds} seconds passed"
-    )) || ends(format!(
-        " ran past its {seconds} s and its supervisor past {} s more{AT_CLOSE}",
-        SLACK.as_secs()
-    )) {
+    )) || sentence.contains(&late)
+    {
         return ran_past(what, limit);
     }
     if ends(format!(

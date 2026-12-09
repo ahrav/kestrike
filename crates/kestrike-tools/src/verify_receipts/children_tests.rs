@@ -20,7 +20,7 @@ use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::rejudge::LaneJudges;
 use crate::verify_receipts::shapes::Expected;
 use crate::verify_receipts::shared::Crash;
-use crate::verify_receipts::starts::{Limit, REJUDGE, Starts};
+use crate::verify_receipts::starts::{AT_CLOSE, Limit, REJUDGE, SLACK, Starts};
 
 const ROLE: &str = "KESTRIKE_CHILD_ROLE";
 const BRIEF: Limit = Limit::new(NonZeroU32::new(7).unwrap(), REJUDGE.bytes());
@@ -158,6 +158,28 @@ fn a_child_that_was_stopped_or_printed_no_result_is_a_crash_with_the_reason() {
             "{crash}"
         );
     }
+}
+
+/// A start that ran past its wait is a child past its limit, whether its supervisor ended at the
+/// close of its standard input or at the SIGKILL. A supervisor left unreaped keeps the start's
+/// words.
+#[test]
+fn a_start_past_its_wait_is_a_child_past_its_limit_however_its_supervisor_ended() {
+    let slack = SLACK.as_secs();
+    let late = format!("x ran past its 7 s and its supervisor past {slack} s more");
+    let crash = |tail: &str| {
+        let start = Crash::new(Text::from(format!("{late}{tail}")));
+        super::stopped(&"reading e".into(), BRIEF, &start)
+            .sentence()
+            .to_string()
+    };
+    let killed = format!("; its supervisor ended at a SIGKILL {slack} s behind that close");
+    for tail in [AT_CLOSE, killed.as_str()] {
+        assert_eq!(crash(tail), "reading e ran past 7 s", "{tail}");
+    }
+    let unreaped = "; its supervisor is unreaped 5 s behind a SIGKILL";
+    let kept = format!("reading e returned no result: {late}{unreaped}");
+    assert_eq!(crash(unreaped), kept.as_str());
 }
 
 fn words(words: &[&str]) -> Vec<OsString> {
