@@ -681,6 +681,10 @@ fn each_state_of_a_made_directory_gives_the_runner_s_result() {
                     assert_eq!(text(result), "ok");
                     assert_eq!(actual, "t: fixture is malformed: states is no array");
                 }
+                "a repeated key takes its last value" => {
+                    assert_eq!(text(result), "ok");
+                    assert_eq!(actual, "t: fixture is malformed: repeated member k");
+                }
                 _ => assert_agrees(text(result), &actual, row),
             }
             held += 1;
