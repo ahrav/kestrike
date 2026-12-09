@@ -348,14 +348,74 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
         &mut Closed,
     );
     assert_eq!((exit, family.decided), (2, 0));
-    let exit = judge(
-        &tree.start(),
-        &[],
-        &mut family,
-        &mut Vec::new(),
-        &mut Closed,
+}
+
+/// A standard stream the process started without: each write fails with `EBADF`.
+struct Absent;
+
+impl Write for Absent {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` started without arguments gave each exit
+/// and output pattern in `states`. The expected text substitutes `the-judge` for the script name
+/// and invocation. The stream cases cover standard output and standard error open, closed at the
+/// start, and a pipe whose reading end is closed.
+#[test]
+fn a_refused_command_line_writes_its_usage_through_the_streams_as_the_script_s_reader_does() {
+    #[derive(Clone, Copy, Debug)]
+    enum Stream {
+        Open,
+        Closed,
+        Broken,
+    }
+    use Stream::{Broken, Closed as Shut, Open};
+    let tree = Tree::sound();
+    let block = "usage: the-judge --evidence EVIDENCE [--receipt RECEIPT] row\n";
+    let whole = format!(
+        "{block}the-judge: error: the following arguments are required: row, --evidence\nstart \
+         the judge as the-judge <row-id> --evidence DIR [--receipt FILE]\n"
     );
-    assert_eq!((exit, family.decided), (2, 0));
+    let states: [(Stream, Stream, u8, &str, &str); 8] = [
+        (Open, Open, 2, "", &whole),
+        (Open, Shut, 2, block, ""),
+        (Shut, Open, 2, "", &whole),
+        (Shut, Shut, 2, "", ""),
+        (Open, Broken, 120, "", ""),
+        (Broken, Open, 2, "", &whole),
+        (Broken, Shut, 120, "", ""),
+        (Shut, Broken, 120, "", ""),
+    ];
+    for (out, err, exit, printed, warned) in states {
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let (mut taken, mut said) = (Vec::new(), Vec::new());
+        let (mut absent, mut broken) = (Absent, Closed);
+        let (mut other_absent, mut other_broken) = (Absent, Closed);
+        let out_stream: &mut dyn Write = match out {
+            Open => &mut taken,
+            Shut => &mut absent,
+            Broken => &mut broken,
+        };
+        let err_stream: &mut dyn Write = match err {
+            Open => &mut said,
+            Shut => &mut other_absent,
+            Broken => &mut other_broken,
+        };
+        let gave = judge(&tree.start(), &[], &mut family, out_stream, err_stream);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+        assert_eq!(
+            (gave, text(taken).as_str(), text(said).as_str()),
+            (exit, printed, warned),
+            "{out:?} {err:?}"
+        );
+        assert_eq!(family.decided, 0);
+    }
 }
 
 fn read_receipt(tree: &Tree, name: &str) -> Object {

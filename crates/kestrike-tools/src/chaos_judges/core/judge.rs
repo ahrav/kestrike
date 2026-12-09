@@ -511,6 +511,34 @@ fn traced(unread: Option<&ReadError>, warn: &mut dyn FnMut(Text)) -> Option<u8> 
     })
 }
 
+/// `refused_usage` writes the usage block `block` and the error line `error` as the script's
+/// argument reader writes them through `sys.stderr`, and returns `INVALID.exit()` when both
+/// writes and flushes succeed. `refused_usage` treats `EBADF` while writing or flushing `block`
+/// on `err` as a standard error closed at startup, which the interpreter holds as `None`: the
+/// reader then writes the block to standard output and no error line. If writing or flushing
+/// `block` on `out` also yields `EBADF`, `refused_usage` returns `INVALID.exit()`. Every
+/// remaining write or flush failure returns 120, the interpreter's exit with text it cannot flush.
+fn refused_usage(out: &mut dyn Write, err: &mut dyn Write, block: &str, error: &str) -> u8 {
+    let closed = |error: &io::Error| error.raw_os_error() == Some(libc::EBADF);
+    let put = |stream: &mut dyn Write, text: &str| {
+        stream
+            .write_all(text.as_bytes())
+            .and_then(|()| stream.flush())
+    };
+    let line = format!("{}\n", error.strip_suffix('\n').unwrap_or(error));
+    let written = match put(err, block) {
+        Err(error) if closed(&error) => match put(out, block) {
+            Err(error) if closed(&error) => Ok(()),
+            written => written,
+        },
+        written => written.and_then(|()| put(err, &line)),
+    };
+    match written {
+        Ok(()) => INVALID.exit(),
+        Err(_) => 120,
+    }
+}
+
 /// `judge_within` is [`judge_hashed`] with the usage block wrapped at `width` columns.
 fn judge_within(
     start: &Start<'_>,
@@ -521,7 +549,6 @@ fn judge_within(
     hashed: &dyn Fn() -> Result<String, Unhashed>,
     width: usize,
 ) -> u8 {
-    let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let tool = start.tool;
     let started = format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]");
     let block = usage(tool, width);
@@ -535,16 +562,17 @@ fn judge_within(
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
         refusal => {
+            let mut exit = INVALID.exit();
             if let Parsed::Refused { text, .. } = &refusal
                 && let Some(error) = text.strip_prefix(block.as_str())
             {
-                warn(Text::from(block.trim_end_matches('\n')));
-                warn(Text::from(error.strip_suffix('\n').unwrap_or(error)));
+                exit = refused_usage(out, err, &block, error);
             }
-            warn(Text::from(started.as_str()));
-            return INVALID.exit();
+            let _ = err.write(format!("{started}\n").as_bytes());
+            return exit;
         }
     };
+    let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let row_id = Text::from_os(values.get("row").expect("the row is required"));
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
     let loaded = match hashed() {
