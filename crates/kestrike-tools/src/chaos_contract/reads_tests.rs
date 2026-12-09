@@ -4,8 +4,8 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use super::{
-    BLOB_DEPTH, FROZEN_DEPTH, Files, Refusal, blob_document, git, load, load_under, read_failed,
-    read_text, resolved,
+    ARGUMENT_LINKS, BLOB_DEPTH, CHECK_LINKS, FROZEN_DEPTH, Files, Refusal, blob_document, git,
+    load, load_under, read_failed, read_text, resolved,
 };
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -636,16 +636,51 @@ fn resolved_words_a_link_loop_as_python_s_resolve_does() {
         ("ahead/loop", "loop"),
         ("ahead/loop/x", "loop/x"),
     ] {
-        let refused = resolved(&scratch.0.join(name)).expect_err("a loop");
+        let refused = resolved(&scratch.0.join(name), ARGUMENT_LINKS).expect_err("a loop");
         let words = format!("Symlink loop from '{}/{end}'", top.display());
         assert!(words.chars().count() <= 200, "{words}");
         assert_eq!(line(&refused), format!("{lead}{words}"), "{name}");
     }
-    let refused = resolved(&scratch.0.join(&long).join("loop")).expect_err("a loop");
+    let refused =
+        resolved(&scratch.0.join(&long).join("loop"), ARGUMENT_LINKS).expect_err("a loop");
     let words = format!("Symlink loop from '{}/{long}/loop'", top.display());
     let cut: String = words.chars().take(200).collect();
     assert!(cut.len() < words.len() && !cut.ends_with('\''));
     assert_eq!(line(&refused), format!("{lead}{cut}"));
+}
+
+/// The frozen script under Python 3.9.25 resolves `--root`, the ledger and `--project` through
+/// a chain of 992 links, each the target of the one before, and ends in a `RecursionError` at
+/// 993; where a check resolves the root for a path's place under it, the counts are 989 and
+/// 990. A link whose target is the chain's first link nests one deeper than the chain.
+#[test]
+fn resolved_ends_a_chain_of_links_where_python_passes_its_recursion_limit() {
+    let scratch = Scratch::new("chaos-contract-chain");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    fs::write(scratch.0.join("end"), "").expect("the chain's end");
+    let chain = |name: &str, count: usize| {
+        for at in 0..count {
+            let target = match at + 1 {
+                next if next < count => format!("{name}{next}"),
+                _ => "end".to_owned(),
+            };
+            symlink(target, scratch.0.join(format!("{name}{at}"))).expect("a link");
+        }
+        scratch.0.join(format!("{name}0"))
+    };
+    let words = "validate_contract: the check itself failed and decided nothing: RecursionError: \
+                 maximum recursion depth exceeded while calling a Python object";
+    for (name, limit) in [("a", ARGUMENT_LINKS), ("c", CHECK_LINKS)] {
+        let fits = chain(&format!("{name}-fits-"), limit);
+        assert_eq!(resolved(&fits, limit), Ok(top.join("end")), "{limit}");
+        let deep = chain(&format!("{name}-deep-"), limit + 1);
+        let refused = resolved(&deep, limit).expect_err("one link more");
+        assert_eq!(line(&refused), words, "{limit}");
+        symlink(&fits, scratch.0.join(format!("{name}-ahead"))).expect("a link to the chain");
+        let refused = resolved(&scratch.0.join(format!("{name}-ahead")), limit);
+        assert_eq!(line(&refused.expect_err("one link more")), words, "{limit}");
+    }
+    assert_eq!((ARGUMENT_LINKS, CHECK_LINKS), (992, 989));
 }
 
 /// A `read` that the system fails with `ENOMEM` raises `OSError: [Errno 12] Cannot allocate
@@ -720,7 +755,7 @@ fn resolved_names_the_link_it_cannot_read_as_python_s_readlink_does() {
         return;
     }
     for path in ["/proc/1/cwd", "/proc/1/cwd/x"] {
-        let refused = resolved(Path::new(path)).expect_err("the link is unread");
+        let refused = resolved(Path::new(path), ARGUMENT_LINKS).expect_err("the link is unread");
         assert_eq!(
             line(&refused),
             "validate_contract: the check itself failed and decided nothing: PermissionError: \

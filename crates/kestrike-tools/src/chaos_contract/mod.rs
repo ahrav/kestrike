@@ -5,6 +5,7 @@ pub mod checker;
 pub mod entry;
 pub mod freeze;
 pub mod ledger;
+pub mod locale;
 pub mod project;
 pub mod python_json;
 pub mod python_text;

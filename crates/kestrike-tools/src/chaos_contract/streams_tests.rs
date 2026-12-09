@@ -53,15 +53,21 @@ const IGNORED: &str =
 /// `findings` submits `length` bytes to `Standard` with `sink` as its output and `block` as its
 /// block size. After `put` succeeds, `findings` passes status 1 to `finish`; after a refusal, it
 /// passes the status from `refuse`. It returns the final status and captured standard error.
-fn findings(sink: &mut Sink, block: usize, length: usize) -> (u8, String) {
+fn findings(sink: &mut dyn Write, block: usize, length: usize) -> (u8, String) {
+    written(sink, block, &vec![b'a'; length], false)
+}
+
+/// `written` is [`findings`] for `bytes`, on a stream that flushes each line where `lines` holds.
+fn written(sink: &mut dyn Write, block: usize, bytes: &[u8], lines: bool) -> (u8, String) {
     let mut err = Vec::new();
     let streams = Streams {
         out: Some(sink),
         err: Some(&mut err),
         block,
+        lines,
     };
     let mut standard = Standard::new(streams);
-    let code = match standard.put(&vec![b'a'; length]) {
+    let code = match standard.put(bytes) {
         Ok(()) => 1,
         Err(refusal) => standard.refuse(&refusal),
     };
@@ -129,8 +135,12 @@ fn a_write_that_would_block_keeps_a_block_and_ends_120_with_the_buffered_writer_
     for (length, err) in [
         (370, ignored.as_str()),
         (1396, ignored.as_str()),
+        (4096, ignored.as_str()),
+        (4097, ignored.as_str()),
         (8191, ignored.as_str()),
+        (8192, refused.as_str()),
         (8193, refused.as_str()),
+        (12289, refused.as_str()),
         (20000, refused.as_str()),
     ] {
         let mut sink = Sink::limited(0, libc::EAGAIN);
@@ -140,11 +150,91 @@ fn a_write_that_would_block_keeps_a_block_and_ends_120_with_the_buffered_writer_
     }
 }
 
+/// A sink whose first write would block and whose later writes take every byte.
+#[derive(Default)]
+struct BlocksOnce {
+    blocked: bool,
+    taken: Vec<u8>,
+}
+
+impl Write for BlocksOnce {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !std::mem::replace(&mut self.blocked, true) {
+            return Err(io::Error::from_raw_os_error(libc::EAGAIN));
+        }
+        self.taken.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The buffer keeps the bytes behind a write that would block, so a descriptor that takes bytes
+/// again by the second flush gets them: a text within the block whole, with the status
+/// unchanged, and the first block of a longer text behind its refusal.
+#[test]
+fn a_descriptor_that_takes_bytes_again_gets_the_block_the_buffer_kept() {
+    let text: Vec<u8> = (b'a'..=b'w').cycle().take(20000).collect();
+    let refused = "validate_contract: the check itself failed and decided nothing: BlockingIOError: \
+                   [Errno 11] write could not complete without blocking\n";
+    for (length, code, err, kept) in [
+        (370, 1, "", 370),
+        (4096, 1, "", 4096),
+        (8193, 2, refused, 4096),
+        (20000, 2, refused, 4096),
+    ] {
+        let mut sink = BlocksOnce::default();
+        let ended = written(&mut sink, 4096, &text[..length], false);
+        assert_eq!(ended, (code, err.to_owned()), "{length} bytes");
+        assert_eq!(sink.taken, text[..kept], "{length} bytes");
+    }
+}
+
+/// With standard output on a terminal that hangs up between the start and the write, the frozen
+/// script ends its findings and its claim at the write (Python 3.9.25, block size 1,024): a
+/// text within the block stays in the buffer and fails the exit's flush as well, and a longer
+/// text exceeds the buffer, so the writer discards it when the write fails.
+#[test]
+fn a_terminal_flushes_each_line_so_a_failed_write_is_the_write_s_refusal() {
+    let refused = "validate_contract: the check itself failed and decided nothing: OSError: [Errno 5] \
+                   Input/output error\n";
+    let ignored = format!("{IGNORED}OSError: [Errno 5] Input/output error\n");
+    let lines = |length: usize| [vec![b'a'; length - 1], vec![b'\n']].concat();
+    let mut sink = Sink::limited(0, libc::EIO);
+    let ended = written(&mut sink, 1024, &lines(370), true);
+    assert_eq!(ended, (120, format!("{refused}{ignored}")));
+    let ended = written(&mut sink, 1024, &lines(2265), true);
+    assert_eq!(ended, (2, refused.to_owned()));
+    let ended = written(&mut sink, 1024, &vec![b'a'; 370], true);
+    assert_eq!(
+        ended,
+        (120, ignored),
+        "a text with no line end waits for the exit"
+    );
+
+    let mut taken = Vec::new();
+    let mut err = Vec::new();
+    let streams = Streams {
+        out: Some(&mut taken),
+        err: Some(&mut err),
+        block: 1024,
+        lines: true,
+    };
+    let mut standard = Standard::new(streams);
+    assert_eq!(standard.put(b"held"), Ok(()));
+    assert_eq!(standard.put(b" and passed\r"), Ok(()));
+    assert_eq!(standard.finish(0), 0);
+    assert_eq!(taken, b"held and passed\r");
+}
+
 fn streams<'a>(out: Option<&'a mut dyn Write>, err: Option<&'a mut dyn Write>) -> Streams<'a> {
     Streams {
         out,
         err,
         block: CHUNK,
+        lines: false,
     }
 }
 

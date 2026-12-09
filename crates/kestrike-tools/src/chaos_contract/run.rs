@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
+use crate::chaos_contract::locale;
 use crate::chaos_contract::python_text::unencodable;
 use crate::chaos_contract::reads::{Refusal, STALE_ROW_DEPTH, row_digest_under};
 use crate::chaos_contract::scenarios::judge_words;
@@ -384,7 +385,8 @@ impl Checker {
                     continue;
                 }
                 let differs = if inside(&Value::String(path.clone())) {
-                    let (Some(root), Some(name)) = (self.root.as_ref(), path.to_os()) else {
+                    let encoded = locale::encode(path).ok();
+                    let (Some(root), Some(name)) = (self.root.as_ref(), encoded) else {
                         let root = self.args.root.clone().unwrap_or_default();
                         let joined = if root.ends_with(&Text::from("/")) {
                             text!(root, path)

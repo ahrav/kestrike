@@ -2,6 +2,7 @@
 //! asks gives each ask its own bytes. [`load`] and [`read_text`] follow links and read a file of any
 //! kind; [`git`] starts one Git child.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read as _};
@@ -13,8 +14,9 @@ use std::process::Stdio;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
+use crate::chaos_contract::locale;
 use crate::chaos_contract::python_json::raised;
-use crate::chaos_contract::python_text::{self, Raised, system, undecodable, unencodable};
+use crate::chaos_contract::python_text::{self, Raised, system, undecodable};
 use crate::chaos_judges::core::{nesting, row_digest};
 use crate::environ::Environ;
 use crate::git;
@@ -108,23 +110,137 @@ fn embedded_nul() -> Refusal {
     Refusal::raised_by(&python_text::embedded_nul())
 }
 
-/// `resolved` resolves `path` as [`paths::resolve`] does.
+/// The links the frozen script under Python 3.9.25 resolves, one inside the target of the next,
+/// at an argument check of its `main`. One link more ends the script in a `RecursionError`.
+pub(super) const ARGUMENT_LINKS: usize = 992;
+/// As [`ARGUMENT_LINKS`], three frames deeper: where a check resolves a path for its place
+/// under the root, or the receipt directory.
+pub(super) const CHECK_LINKS: usize = 989;
+
+/// `Probe` walks a path with the steps of [`paths::resolve`] and counts the links it enters one
+/// inside the target of the previous link. `seen` maps each link the walk enters to its resolved
+/// path, or to `None` while the walk is inside its target.
+struct Probe {
+    seen: HashMap<Vec<u8>, Option<Vec<u8>>>,
+    links: usize,
+}
+
+impl Probe {
+    /// `walk` resolves `rest` from `path` with `depth` links entered. It gives the path and
+    /// `true`, or the path and `false` where it stops at a link it is inside of or cannot read,
+    /// and `None` when `depth >= self.links` and the link is absent from `seen`.
+    fn walk(
+        &mut self,
+        mut path: Vec<u8>,
+        mut rest: &[u8],
+        depth: usize,
+    ) -> Option<(Vec<u8>, bool)> {
+        if let Some(stripped) = rest.strip_prefix(b"/") {
+            rest = stripped;
+            path = b"/".to_vec();
+        }
+        while !rest.is_empty() {
+            let (name, tail) = match rest.iter().position(|&byte| byte == b'/') {
+                Some(at) => (&rest[..at], &rest[at.saturating_add(1)..]),
+                None => (rest, &rest[rest.len()..]),
+            };
+            rest = tail;
+            if name.is_empty() || name == b"." {
+                continue;
+            }
+            if name == b".." {
+                path = above(&path);
+                continue;
+            }
+            let next = paths::join(&path, name);
+            let link = fs::symlink_metadata(OsStr::from_bytes(&next))
+                .is_ok_and(|status| status.file_type().is_symlink());
+            if !link {
+                path = next;
+                continue;
+            }
+            match self.seen.get(&next) {
+                Some(Some(target)) => {
+                    path = target.clone();
+                    continue;
+                }
+                Some(None) => return Some((paths::join(&next, rest), false)),
+                None => {}
+            }
+            if depth >= self.links {
+                return None;
+            }
+            let Ok(target) = fs::read_link(OsStr::from_bytes(&next)) else {
+                return Some((next, false));
+            };
+            self.seen.insert(next.clone(), None);
+            let target = target.as_os_str().as_bytes();
+            let (resolved, complete) = self.walk(path, target, depth.saturating_add(1))?;
+            if !complete {
+                return Some((paths::join(&resolved, rest), false));
+            }
+            path = resolved;
+            self.seen.insert(next, Some(path.clone()));
+        }
+        Some((path, true))
+    }
+}
+
+/// `above` returns `..` for an empty `path`, one more `..` behind a path that ends in `..`, and
+/// otherwise the path without its last component, with the slashes before that component removed
+/// unless they are the whole rest.
+fn above(path: &[u8]) -> Vec<u8> {
+    if path.is_empty() {
+        return b"..".to_vec();
+    }
+    let cut = path
+        .iter()
+        .rposition(|&byte| byte == b'/')
+        .map_or(0, |at| at.saturating_add(1));
+    let (head, last) = path.split_at(cut);
+    let stripped = match head.iter().rposition(|&byte| byte != b'/') {
+        Some(at) => &head[..at.saturating_add(1)],
+        None => head,
+    };
+    if last == b".." {
+        paths::join(&paths::join(stripped, b".."), b"..")
+    } else {
+        stripped.to_vec()
+    }
+}
+
+/// `resolved` resolves `path` as [`paths::resolve`] does, where its walk has at most `links`
+/// nested symlinks along any target expansion.
 ///
 /// # Errors
 ///
-/// `resolved` returns a `decided nothing` refusal. It reports `ValueError` for an embedded NUL, the
+/// `resolved` returns a `decided nothing` refusal. It reports `ValueError` for an embedded NUL,
+/// and Python 3.9.25's `RecursionError` when the walk encounters an unseen symlink with
+/// `links` symlink expansions still active. This check precedes `paths::resolve_naming`. It reports the
 /// class of [`system`] for a resolver error with an OS error code, with the name of the link where
 /// [`paths::resolve_naming`] gives one, and `RuntimeError` for other
 /// resolver errors. For a `paths::Loop` with a path from [`paths::resolve_naming`], the message is
 /// `Symlink loop from ` followed by the `repr` of that path, the words of Python's
 /// `Path.resolve`, cut to 200 code points as the script cuts an exception's words.
-pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
+pub(super) fn resolved(path: &Path, links: usize) -> Result<PathBuf, Refusal> {
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(embedded_nul());
     }
+    let mut probe = Probe {
+        seen: HashMap::new(),
+        links,
+    };
+    if probe
+        .walk(Vec::new(), path.as_os_str().as_bytes(), 0)
+        .is_none()
+    {
+        return Err(Refusal::failed(Text::from(
+            "RecursionError: maximum recursion depth exceeded while calling a Python object",
+        )));
+    }
     paths::resolve_naming(path).map_err(|(error, link)| {
         if error.raw_os_error().is_some() {
-            let link = link.map(|link| Text::from_os(OsStr::from_bytes(&link)));
+            let link = link.map(|link| locale::decode(OsStr::from_bytes(&link)));
             return Refusal::raised_by(&system(&error, link.as_ref()));
         }
         let looped = error
@@ -132,7 +248,7 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
             .is_some_and(|inner| inner.is::<paths::Loop>());
         match link {
             Some(end) if looped => {
-                let end = Value::String(Text::from_os(OsStr::from_bytes(&end)));
+                let end = Value::String(locale::decode(OsStr::from_bytes(&end)));
                 let words = text!("Symlink loop from ", repr_3_9(&end));
                 Refusal::raised_by(&Raised::new("RuntimeError", words))
             }
@@ -173,15 +289,12 @@ fn pure(path: &OsStr) -> PathBuf {
 /// pure path for a failed open and for a directory, and `MemoryError` for a read whose
 /// reservation fails. A `read` that the system fails with `ENOMEM` is a system's error.
 pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
-    let Some(name) = path.to_os() else {
-        let fallback = || Raised::new("UnicodeEncodeError", "surrogates not allowed");
-        return Err(unencodable(path).unwrap_or_else(fallback));
-    };
+    let name = locale::encode(path)?;
     if name.as_bytes().contains(&0) {
         return Err(python_text::embedded_nul());
     }
     let name = pure(&name);
-    let shown = Text::from_os(name.as_os_str());
+    let shown = locale::decode(name.as_os_str());
     let named = |error: io::Error| system(&error, Some(&shown));
     let mut file = File::open(&name).map_err(named)?;
     if file.metadata().map_err(named)?.is_dir() {
@@ -502,7 +615,7 @@ impl Files {
         if !status.is_file() {
             return Ok(None);
         }
-        let data = match bytes_of(&Text::from_os(name.as_os_str())).map_err(unread) {
+        let data = match bytes_of(&locale::decode(name.as_os_str())).map_err(unread) {
             Ok(data) => data,
             Err(Ok(refusal)) => return Err(refusal),
             Err(Err(_)) => return Ok(None),

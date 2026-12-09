@@ -8,10 +8,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::chaos_contract::Checker;
-use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system_at, unencodable};
+use crate::chaos_contract::locale;
+use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system_at};
 use crate::chaos_contract::reads::{
-    EVIDENCE_ROW_DEPTH, RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory, resolved,
-    row_digest_under, text_of, unread,
+    CHECK_LINKS, EVIDENCE_ROW_DEPTH, RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory,
+    resolved, row_digest_under, text_of, unread,
 };
 use crate::chaos_contract::run::Run;
 use crate::chaos_contract::values::{Rows, as_dict, get, is_string, text};
@@ -56,7 +57,7 @@ fn entries(directory: &Path) -> Result<Vec<(Text, PathBuf)>, Refusal> {
     let failed = |error: io::Error| failed(directory, &error);
     for entry in fs::read_dir(directory).map_err(failed)? {
         let entry = entry.map_err(failed)?;
-        entries.push((Text::from_os(&entry.file_name()), entry.path()));
+        entries.push((locale::decode(&entry.file_name()), entry.path()));
     }
     Ok(entries)
 }
@@ -105,14 +106,8 @@ impl Checker {
     /// with up to 200 code points of its detail. `read_receipts` propagates other refusals unchanged.
     pub fn read_receipts(&mut self) -> Result<(Vec<Run>, Rows), Refusal> {
         let given = self.args.receipts.clone().unwrap_or_default();
-        let Some(name) = given.to_os() else {
-            let words = "UnicodeEncodeError: surrogates not allowed";
-            return Err(unencodable(&given).map_or_else(
-                || Refusal::failed(Text::from(words)),
-                |raised| Refusal::raised_by(&raised),
-            ));
-        };
-        let base = resolved(Path::new(&name))?;
+        let name = locale::encode(&given).map_err(|raised| Refusal::raised_by(&raised))?;
+        let base = resolved(Path::new(&name), CHECK_LINKS)?;
         let (mut runs, probes) = self.receipt_tree(&base).map_err(|refusal| {
             match refusal.raised().and_then(caught) {
                 Some((class, said)) => {
@@ -174,7 +169,7 @@ impl Checker {
                     continue;
                 };
                 let raised = |raised| Refusal::raised_by(&raised);
-                let source = text_of(&Text::from_os(path.as_os_str())).map_err(raised)?;
+                let source = text_of(&locale::decode(path.as_os_str())).map_err(raised)?;
                 let doc = match document(&source, RECEIPT_DEPTH).map_err(memory)? {
                     Ok(Value::Object(doc)) => doc,
                     Ok(_) => Object::new(),
@@ -344,7 +339,7 @@ impl Checker {
 ///
 /// `history` returns a `Refusal` if the file's read or the JSON reader fails to allocate memory.
 fn history(path: &Path) -> Result<Option<Text>, Refusal> {
-    let decoded = match text_of(&Text::from_os(path.as_os_str())).map_err(unread) {
+    let decoded = match text_of(&locale::decode(path.as_os_str())).map_err(unread) {
         Ok(decoded) => decoded,
         Err(Ok(refusal)) => return Err(refusal),
         Err(Err(_)) => return Ok(None),
