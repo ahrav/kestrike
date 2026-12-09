@@ -1606,12 +1606,12 @@ fn results(record: &Value) -> Vec<&str> {
 }
 
 /// The run table's own selection through the tool: `burst-typecheck` stands in the table and
-/// `typecheck` and `escrow-typecheck` outside it. These cases start the host's `python3` on the
+/// `typecheck` and `creation-typecheck` outside it. These cases start the host's `python3` on the
 /// checkout's `quint/check.py` and leave with the script.
 #[test]
 fn a_mixed_selection_runs_the_table_s_case_in_the_tool_and_the_other_in_an_interpreter_child() {
     assert!(RUN_TABLE.contains(&"burst"));
-    assert!(!RUN_TABLE.contains(&"session") && !RUN_TABLE.contains(&"escrow"));
+    assert!(!RUN_TABLE.contains(&"session") && !RUN_TABLE.contains(&"creation"));
     let passed = mixed(&["burst-typecheck", "typecheck"], "");
     assert_eq!(passed.code, Some(0), "{}{}", passed.stdout, passed.stderr);
     assert_eq!(passed.stderr, "");
@@ -1627,7 +1627,10 @@ fn a_mixed_selection_runs_the_table_s_case_in_the_tool_and_the_other_in_an_inter
         Some(&Value::Bool(true))
     );
 
-    let refused = mixed(&["escrow-typecheck", "burst-typecheck"], "escrow-typecheck");
+    let refused = mixed(
+        &["creation-typecheck", "burst-typecheck"],
+        "creation-typecheck",
+    );
     assert_eq!(
         refused.code,
         Some(1),
@@ -1637,21 +1640,21 @@ fn a_mixed_selection_runs_the_table_s_case_in_the_tool_and_the_other_in_an_inter
     );
     assert_eq!(
         refused.stderr,
-        "quint-check: escrow-typecheck: the model does not typecheck\n"
+        "quint-check: creation-typecheck: the model does not typecheck\n"
     );
     assert_eq!(
         refused.stdout,
         "Evidence: {dir}/out\nRUN  burst-typecheck\nPASS burst-typecheck ({seconds}s)\n\
-         RUN  escrow-typecheck\n"
+         RUN  creation-typecheck\n"
     );
-    assert_eq!(refused.starts, "roster\nescrow-typecheck\n");
+    assert_eq!(refused.starts, "roster\ncreation-typecheck\n");
     assert_eq!(results(&refused.record), ["burst-typecheck"]);
     let record = object(&refused.record).unwrap();
     assert_eq!(record.get("complete"), Some(&Value::Bool(false)));
     let failure = object(member(record, "failure").unwrap()).unwrap();
-    assert_eq!(text(failure, "case"), Ok("escrow-typecheck"));
+    assert_eq!(text(failure, "case"), Ok("creation-typecheck"));
     assert_eq!(
         text(failure, "reason"),
-        Ok("escrow-typecheck: the model does not typecheck")
+        Ok("creation-typecheck: the model does not typecheck")
     );
 }
