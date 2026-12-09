@@ -139,8 +139,8 @@ The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
 the toolchain the workflow pins. A nonempty `RUN_TABLE` selects families for
 native execution: allowance, board, burst, capture, claims, coverage, custody,
 episode, escrow, extent, fill, gate, grace, identity, join, keyops, lookup,
-marklog, mempool, mint, overlap, parked, pool, prefix, preserve, put, read,
-reclaim, register, report, saturation, settle, tenure, visit, watchdog,
+loss, marklog, mempool, mint, overlap, parked, pool, prefix, preserve, put,
+read, reclaim, register, report, saturation, settle, tenure, visit, watchdog,
 watermark and window.
 The tool runs legacy cases in interpreter children and owns
 the output directory, `results.json` and the exit. An explicit native-only
