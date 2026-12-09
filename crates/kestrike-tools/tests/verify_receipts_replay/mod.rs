@@ -15,13 +15,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use kestrike_tools::json;
 use kestrike_tools::temp_dir::make_temp_dir;
+use kestrike_tools::{json, python};
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 mod runner;
-use runner::{Seam, control, document, planting, refusing, replayed};
+use runner::{Seam, control, document, escaping, planting, refusing, replayed};
 
 /// Removes its directory on drop.
 struct Removed(PathBuf);
@@ -123,4 +123,11 @@ fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_starts_the_tool()
 #[test]
 fn the_runner_plants_no_member_through_a_symbolic_link() {
     planting(&CommandLine, "aggregate", CHILDREN);
+}
+
+#[test]
+fn the_command_line_rows_replay_in_a_directory_whose_name_a_report_escapes() {
+    escaping(&CommandLine, "admit", ADMIT, 51);
+    escaping(&CommandLine, "credit", CREDIT, 70);
+    escaping(&CommandLine, "aggregate", CHILDREN, 11);
 }

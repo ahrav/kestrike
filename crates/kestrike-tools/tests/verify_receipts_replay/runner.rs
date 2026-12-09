@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::json::{self, Object, Value};
+use super::python;
 
 /// The way a replay starts the verifier.
 pub(super) trait Seam {
@@ -83,6 +84,9 @@ fn byte(value: &Value, what: &str) -> Result<u8, String> {
     .ok_or_else(|| format!("missing output: {what} holds a value that is no byte"))
 }
 
+/// The names a recorded text gives the two directories of a row's run.
+const PLACES: [&str; 2] = ["{top}", "{work}"];
+
 /// The two directories of one row's run. A recorded text names them `{top}` and `{work}`.
 struct Places {
     top: PathBuf,
@@ -90,16 +94,72 @@ struct Places {
 }
 
 impl Places {
+    /// `placed` is `text` with each place as its directory's path, the form an argument, a
+    /// variable and a plain message hold.
     fn placed(&self, text: &str) -> String {
         let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
-        text.replace("{top}", &path(&self.top))
-            .replace("{work}", &path(&self.work))
+        text.replace(PLACES[0], &path(&self.top))
+            .replace(PLACES[1], &path(&self.work))
+    }
+
+    /// `said` is the message `text` as a run in these directories words it. A pair of single
+    /// quotes that a place opens holds a path the script and the tool write by Python's `repr`,
+    /// so the pair and the text inside it become the `repr` of that text with its places. Every
+    /// other place becomes its path.
+    fn said(&self, text: &str) -> String {
+        let (mut said, mut rest) = (String::new(), text);
+        loop {
+            let quoted = PLACES
+                .iter()
+                .filter_map(|place| rest.find(&format!("'{place}")))
+                .min()
+                .and_then(|open| Some((open, open + 1 + rest[open + 1..].find('\'')?)));
+            let Some((open, close)) = quoted else {
+                return said + &self.placed(rest);
+            };
+            let inside = self.placed(&rest[open + 1..close]);
+            said += &self.placed(&rest[..open]);
+            said += &python::repr_3_9(&Value::String(inside.as_str().into()));
+            rest = &rest[close + 1..];
+        }
+    }
+
+    /// `printed` is the recorded stream or file `text` as a run in these directories leaves it.
+    /// In a text that is one JSON document each string that names a place is decoded, worded by
+    /// [`Places::said`] and encoded as [`json::line`] encodes a string, the escapes of the
+    /// report's writer. Every other text is worded by [`Places::said`] whole.
+    fn printed(&self, text: &str) -> String {
+        if json::parse(text).is_err() {
+            return self.said(text);
+        }
+        let (mut printed, mut rest) = (String::new(), text);
+        while let Some(open) = rest.find('"') {
+            let mut close = open + 1;
+            while rest.as_bytes()[close] != b'"' {
+                close += if rest.as_bytes()[close] == b'\\' {
+                    2
+                } else {
+                    1
+                };
+            }
+            let string = &rest[open..=close];
+            printed += &rest[..open];
+            match json::parse(string) {
+                Ok(Value::String(held)) if PLACES.iter().any(|place| string.contains(place)) => {
+                    let held = held.to_str().expect("a string that names a place is UTF-8");
+                    printed += &json::line(&Value::String(self.said(held).as_str().into()));
+                }
+                _ => printed += string,
+            }
+            rest = &rest[close + 1..];
+        }
+        printed + rest
     }
 
     fn bytes(&self, value: &Value, what: &str) -> Result<Vec<u8>, String> {
         match value {
             Value::Array(bytes) => bytes.iter().map(|value| byte(value, what)).collect(),
-            other => Ok(self.placed(text(other, what)?).into_bytes()),
+            other => Ok(self.printed(text(other, what)?).into_bytes()),
         }
     }
 }
@@ -896,4 +956,41 @@ pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
         Err("\"\" names no place below its directory".to_owned())
     );
     assert!(root.is_dir());
+}
+
+/// A seam whose rows run in a directory of the given name, made in a scratch directory of the
+/// seam it wraps.
+struct Named<'a>(&'a dyn Seam, &'a str);
+
+impl Seam for Named<'_> {
+    fn scratch(&self) -> (PathBuf, Box<dyn Any>) {
+        let (made, removed) = self.0.scratch();
+        let named = made.join(self.1);
+        fs::create_dir(&named).expect("the named directory is made");
+        (named, removed)
+    }
+
+    fn run(
+        &self,
+        top: &Path,
+        args: &[OsString],
+        environ: &[(OsString, OsString)],
+    ) -> (u8, Vec<u8>, Vec<u8>) {
+        self.0.run(top, args, environ)
+    }
+}
+
+/// `escaping` holds that the `rows` rows of `recorded`, a document of `command`, replay in a
+/// directory whose name holds characters a JSON report escapes and a Python `repr` escapes or
+/// chooses its quotes by: a double quote alone, a single quote alone, and both quotes with a
+/// backslash, the delete character and letters past U+007F inside and past the basic plane.
+pub(super) fn escaping(seam: &dyn Seam, command: &str, recorded: &str, rows: usize) {
+    for name in [
+        "a \"double\" quote",
+        "a 'single' quote",
+        "both \" and ' \\ \u{7f} \u{e9} \u{1f600}",
+    ] {
+        let replay = replayed(&Named(seam, name), command, &document(recorded));
+        assert_eq!(replay, Ok(rows), "{name:?}");
+    }
 }
