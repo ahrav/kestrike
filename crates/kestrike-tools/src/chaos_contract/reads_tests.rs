@@ -555,7 +555,7 @@ fn a_blob_keeps_each_private_use_code_point_beside_a_byte_outside_utf_8() {
         let Ok(Value::Object(object)) = read else {
             panic!("an object");
         };
-        let members = object.into_members().into_iter();
+        let members = object.into_members();
         members
             .map(|(name, member)| {
                 let Value::String(member) = member else {
