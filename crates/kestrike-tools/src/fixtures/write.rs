@@ -667,8 +667,10 @@ pub(crate) fn fits(len: usize) -> io::Result<()> {
     if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    match u64::try_from(len) {
-        Ok(len) if limit.rlim_cur == libc::RLIM_INFINITY || len <= limit.rlim_cur => Ok(()),
-        _ => Err(io::Error::from_raw_os_error(libc::EFBIG)),
+    let ceiling = usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX);
+    if limit.rlim_cur == libc::RLIM_INFINITY || len <= ceiling {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(libc::EFBIG))
     }
 }

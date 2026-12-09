@@ -318,11 +318,8 @@ impl Capture<'_> {
             events: libc::POLLIN,
             revents: 0,
         };
-        let time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: pause.subsec_nanos().into(),
-        };
-        // SAFETY: The reader owns the descriptor, and ppoll borrows one pollfd and one timespec for the call.
+        let time = poll_timeout(pause)?;
+        // SAFETY: ppoll gets one live writable pollfd, one live timespec, and a null sigmask.
         if unsafe { libc::ppoll(&mut ready, 1, &time, std::ptr::null()) } == -1 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -331,6 +328,19 @@ impl Capture<'_> {
         }
         Ok(())
     }
+}
+
+fn poll_timeout(pause: Duration) -> io::Result<libc::timespec> {
+    // SAFETY: Every field of libc::timespec accepts zero as a valid integer value.
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    time.tv_sec = pause.as_secs().try_into().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "capture poll timeout is too long",
+        )
+    })?;
+    time.tv_nsec = pause.subsec_nanos() as _;
+    Ok(time)
 }
 
 impl Java<'_> {

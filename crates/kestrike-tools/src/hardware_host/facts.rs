@@ -46,7 +46,13 @@ impl Kernel {
         Self {
             words: named(uname, processor),
             page_size,
-            memlock: memlock.map(u64::cast_signed),
+            memlock: memlock.map(|limit| {
+                if limit == libc::RLIM_INFINITY {
+                    -1
+                } else {
+                    limit as i64
+                }
+            }),
         }
     }
 
@@ -59,11 +65,7 @@ impl Kernel {
     pub fn read() -> io::Result<Self> {
         let uname = uname()?;
         let processor = uname[4].clone();
-        Ok(Self {
-            words: named(uname, processor),
-            page_size: page_size()?,
-            memlock: memlock()?.map(u64::cast_signed),
-        })
+        Ok(Self::new(uname, processor, page_size()?, memlock()?))
     }
 
     pub fn release(&self) -> &Text {
@@ -137,7 +139,8 @@ fn page_size() -> io::Result<i64> {
     if page == -1 {
         return Err(io::Error::other("sysconf gives no page size"));
     }
-    Ok(page)
+    #[allow(clippy::useless_conversion, reason = "c_long width varies by target")]
+    Ok(page.into())
 }
 
 fn memlock() -> io::Result<[libc::rlim_t; 2]> {
