@@ -393,7 +393,7 @@ fn waited(mut child: Child, tree: &Tree, row: &Object) -> (std::process::ExitSta
             Some(Value::Integer(number)) => number.to_string().parse::<i32>(),
             other => panic!("a signal's number is an integer: {other:?}"),
         };
-        let when = tree.below(text_of(signal, "when"));
+        let when = tree.root.join(text_of(signal, "when"));
         (number.expect("a signal's number fits"), when)
     });
     let begun = Instant::now();

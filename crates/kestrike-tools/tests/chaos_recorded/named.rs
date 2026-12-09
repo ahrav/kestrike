@@ -90,11 +90,20 @@ fn receipt(text: &str, root: &Path, rows: &[(String, String)]) -> String {
 }
 
 /// `kind` gives whether the entry at `path` is a directory and whether it is a regular file. It
-/// classifies the final path component itself, so a symbolic link yields `(false, false)`.
+/// classifies the final path component itself, so a symbolic link yields `(false, false)`, as an
+/// absent entry does.
+///
+/// # Panics
+///
+/// `kind` panics if `fs::symlink_metadata` returns an error other than `ErrorKind::NotFound` or
+/// `ErrorKind::NotADirectory`.
 fn kind(path: &Path) -> (bool, bool) {
-    let status = fs::symlink_metadata(path).ok();
-    let folder = status.as_ref().is_some_and(fs::Metadata::is_dir);
-    (folder, status.is_some_and(|status| status.is_file()))
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match fs::symlink_metadata(path) {
+        Ok(status) => (status.is_dir(), status.is_file()),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => (false, false),
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
 }
 
 /// `tools_named` names the judge tools in the tree's ledger and in the receipts of each directory

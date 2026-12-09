@@ -529,12 +529,12 @@ fn copied(row: &Object, program: &str, recorded: &str) -> String {
         .replace(&format!("usage: {file} "), &format!("usage: {program} "))
 }
 
-/// `limited` gives the text a stream owes where the row's file size limit cut the script's
-/// output: the longest UTF-8 prefix of the whole output that fits within the byte limit after
-/// [`named`] rewrites it. The whole output is the stream of the row this row was recorded from,
-/// whose id is this row's id up to its last `.`. `limited` gives `None` when the recorded stream's
-/// byte length differs from the limit, the stream is no prefix of the whole output, or the whole
-/// output names the tree.
+/// `limited` gives the text a stream owes under the row's file size limit: the longest UTF-8
+/// prefix of the whole output that fits within the byte limit after [`named`] rewrites it. A
+/// recorded stream below the limit is the whole output. For a stream of the limit's length, the
+/// whole output is the stream of the row this row was recorded from, whose id is this row's id up
+/// to its last `.`. `limited` gives `None` when that stream does not start with the recorded
+/// one, and when the whole output names the tree or a commit.
 fn limited(document: &Document, row: &Object, key: &str) -> Option<String> {
     let blocks = match shape(row)?.get("file_size")? {
         Value::Integer(blocks) => blocks.to_string().parse::<usize>().ok()?,
@@ -542,12 +542,16 @@ fn limited(document: &Document, row: &Object, key: &str) -> Option<String> {
     };
     let limit = blocks.checked_mul(512)?;
     let cut = text_of(row, key);
-    let (plain, _) = text_of(row, "id").rsplit_once('.')?;
-    let whole = document
-        .rows()
-        .find(|other| text_of(other, "id") == plain)?;
-    let whole = text_of(whole, key);
-    if cut.len() != limit || !whole.starts_with(cut) || whole.contains(PLACE) {
+    let whole = if cut.len() < limit {
+        cut
+    } else {
+        let (plain, _) = text_of(row, "id").rsplit_once('.')?;
+        let whole = document
+            .rows()
+            .find(|other| text_of(other, "id") == plain)?;
+        text_of(whole, key)
+    };
+    if !whole.starts_with(cut) || whole.contains(PLACE) || whole.contains("<commit>") {
         return None;
     }
     let mut owed = named(row, whole);
@@ -640,6 +644,37 @@ fn each_switched_tool_gives_each_recorded_command_row_through_the_launcher() {
         faults.len(),
         faults.join("\n")
     );
+}
+
+#[test]
+fn a_limited_stream_is_owed_within_its_limit_under_the_tool_s_name() {
+    let mut limited_rows = 0;
+    for name in FILES {
+        let (document, _) = document(name);
+        for row in document.rows() {
+            let blocks = match shape(row).and_then(|start| start.get("file_size")) {
+                Some(Value::Integer(blocks)) => blocks.to_string().parse::<usize>(),
+                _ => continue,
+            };
+            let limit = 512 * blocks.expect("a count of blocks");
+            for key in ["stdout", "stderr"] {
+                let owed =
+                    limited(&document, row, key).unwrap_or_else(|| named(row, text_of(row, key)));
+                let id = text_of(row, "id");
+                assert!(owed.len() <= limit, "{name}: {id}: {key}");
+            }
+            limited_rows += 1;
+        }
+    }
+    assert_eq!(limited_rows, 130);
+    let (validator, _) = document("contract_command_recorded.json");
+    let row = |id: &str| {
+        let row = validator.rows().find(|row| text_of(row, "id") == id);
+        row.unwrap_or_else(|| panic!("the validator's file holds {id}"))
+    };
+    let help = text_of(row("usage.chaos-validate-contract.help.plain"), "stdout");
+    let cut = limited(&validator, row("form-help.file-size-1"), "stdout");
+    assert_eq!(cut.as_deref(), Some(&help[..512]));
 }
 
 #[test]

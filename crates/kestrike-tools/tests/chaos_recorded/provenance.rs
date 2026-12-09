@@ -34,7 +34,12 @@ fn an_edit_through_a_link_or_a_parent_component_is_refused() {
         altered.insert("edits", json::parse(&edits).expect("the edits are JSON"));
         altered
     };
-    let link = format!(r#"{{"path": "leak", "link": "{}"}}"#, outside.display());
+    let shown = outside.to_str().expect("the scratch path is UTF-8");
+    assert!(
+        !shown.contains(['"', '\\']),
+        "the scratch path stands in a JSON string as it is"
+    );
+    let link = format!(r#"{{"path": "leak", "link": "{shown}"}}"#);
     let cases = [
         (
             with(format!(
