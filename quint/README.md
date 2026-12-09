@@ -137,8 +137,10 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 
 The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
 the toolchain the workflow pins. A nonempty `RUN_TABLE` selects families for
-native execution: burst, custody, episode, escrow, gate, grace, identity,
-lookup, marklog, mempool, parked, reclaim, register, settle and watchdog.
+native execution: burst, coverage, custody, episode, escrow, extent, fill,
+gate, grace, identity, join, keyops, lookup, marklog, mempool, mint, overlap,
+parked, pool, prefix, preserve, put, read, reclaim, register, settle, tenure,
+visit and watchdog.
 The tool runs legacy cases in interpreter children and owns
 the output directory, `results.json` and the exit. An explicit native-only
 selection uses the native roster. With an empty table the tool replaces itself

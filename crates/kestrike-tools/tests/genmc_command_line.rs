@@ -10,15 +10,20 @@
 //! the binary. A row with a `differs` member holds the tool's own end in its `tool` member, and the
 //! case compares the tool with that member and requires it to differ from the script's end.
 //!
+//! [`program`] writes each file a start runs, a stand-in of mode 0755 and the launcher, through a
+//! writer child. `execve` refuses a file that some process holds open for writing (`ETXTBSY`), and a
+//! child that another test thread forks holds a copy of each descriptor of the test process until its
+//! own `execve`. The test process therefore opens such a file for reading alone.
+//!
 //! [`replay`] returns `Err` for a census row the document lacks, a row outside the census, a row
 //! without one of its outputs, a head or a row recorded at another commit or script, and a run that
 //! starts no row.
 
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path};
 use std::process::Command;
@@ -29,7 +34,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::genmc_declaration::Scratch;
-use crate::restart::bounded;
+use crate::restart::{bounded, executable};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 /// `WITHIN` bounds one start of the launcher.
@@ -261,8 +266,27 @@ fn inside(path: &str) -> bool {
             .all(|component| matches!(component, Component::Normal(_)))
 }
 
+/// `program` creates the file at `path` exclusively and puts `text` in it with the permission bits
+/// `mode`, for a file that a start runs. The test process creates the file by an open for reading
+/// alone, and the writer child of [`executable`] is the one process that opens it for writing.
+/// After the writer exits and releases its descriptor, `program` sets `mode` using `path`.
+///
+/// # Panics
+///
+/// `program` propagates the panic of [`executable`] for a writer that fails to start, runs past its
+/// limit or fails its write, and for a test process whose ended children the kernel reaps.
+fn program(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CREAT | libc::O_EXCL)
+        .open(path)?;
+    executable(path, text);
+    fs::set_permissions(path, Permissions::from_mode(mode))
+}
+
 /// `place` creates the entry `spec` at `path` exclusively, with `{top}` in a text standing for `top`:
-/// a text is a file of mode 0644 and `{"mode": n, "text": ...}` a file of mode `n`.
+/// a text is a file of mode 0644 and `{"mode": n, "text": ...}` a file of mode `n`, which
+/// [`program`] writes where `n` holds an execute bit, since `execve` takes such a file alone.
 /// `{"directory": true}` creates a directory. `place` requests mode 0700 for that directory and any
 /// missing parents, subject to the process umask.
 fn place(path: &Path, spec: &Value, top: &str) -> Result<(), String> {
@@ -287,16 +311,20 @@ fn place(path: &Path, spec: &Value, top: &str) -> Result<(), String> {
         }
         other => return Err(format!("a file spec of another form: {other:?}")),
     };
-    File::create_new(path)
-        .and_then(|mut file| {
-            file.write_all(text.replace("{top}", top).as_bytes())?;
+    let text = text.replace("{top}", top);
+    let written = if mode & 0o111 == 0 {
+        File::create_new(path).and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
             file.set_permissions(Permissions::from_mode(mode))
         })
-        .map_err(|error| format!("{}: {error}", path.display()))
+    } else {
+        program(path, &text, mode)
+    };
+    written.map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// `made` creates a scratch checkout with the files of the head's `top` under the row's `edits`, where
-/// `null` leaves a file out, and the launcher.
+/// `null` leaves a file out, and the launcher, which `bash` reads at mode 0644.
 fn made(head: &Object, row: &Object) -> Result<Tree, String> {
     let scratch = Scratch::new("command-line");
     let name = scratch
@@ -332,9 +360,7 @@ fn made(head: &Object, row: &Object) -> Result<Tree, String> {
         place(&scratch.path().join(path), spec, &name)?;
     }
     fs::create_dir_all(scratch.path().join("scripts"))
-        .and_then(|()| {
-            File::create_new(scratch.path().join(LAUNCHER))?.write_all(launcher().as_bytes())
-        })
+        .and_then(|()| program(&scratch.path().join(LAUNCHER), &launcher(), 0o644))
         .map_err(|error| format!("{LAUNCHER}: {error}"))?;
     Ok(Tree { scratch, name })
 }
@@ -801,6 +827,98 @@ fn a_removed_refusal_fails_its_row() {
         why.starts_with("1 rows fail:\nlane-config-shaping-build-rustc: the tool ended End {"),
         "{why}"
     );
+}
+
+fn stand_in(mode: u64) -> Value {
+    let mut spec = Object::new();
+    spec.insert("mode", Value::Integer(mode.into()));
+    spec.insert("text", text("#!/bin/sh\necho {top}\n"));
+    Value::Object(spec)
+}
+
+/// `written` returns the `wchar` count of `/proc/thread-self/io`: the bytes that the calling thread's
+/// write calls have handed to the kernel, counted on a Linux kernel built with task I/O accounting
+/// (`CONFIG_TASK_XACCT`).
+fn written() -> u64 {
+    const COUNTERS: &str = "/proc/thread-self/io";
+    let counters = fs::read_to_string(COUNTERS).unwrap_or_else(|error| {
+        panic!("{COUNTERS} reads on a Linux kernel with CONFIG_TASK_XACCT: {error}")
+    });
+    counters
+        .lines()
+        .find_map(|line| line.strip_prefix("wchar: "))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or_else(|| {
+            panic!("{COUNTERS} holds wchar on a kernel with CONFIG_TASK_XACCT: {counters:?}")
+        })
+}
+
+/// The mode 0644 arm is the control: the calling thread's `wchar` rises by the length of the text.
+/// At mode 0755 the same text raises it by zero, since the writer child writes the file.
+#[test]
+fn a_file_with_an_execute_bit_is_written_by_another_process() {
+    let scratch = Scratch::new("command-line");
+    let placed = "#!/bin/sh\necho placed\n";
+    let whole = u64::try_from(placed.len()).expect("a length fits a u64");
+    for (name, mode, by_this_thread) in [("bin/plain", 0o644, whole), ("bin/stand-in", 0o755, 0)] {
+        let path = scratch.path().join(name);
+        let before = written();
+        assert_eq!(place(&path, &stand_in(mode), "placed"), Ok(()));
+        assert_eq!(written() - before, by_this_thread, "{name}");
+        assert_eq!(fs::read_to_string(&path).expect(name), placed, "{name}");
+    }
+}
+
+/// A stand-in on a free name holds its text and its mode and runs. That placement is the control arm
+/// of the two refusals: a taken name keeps its bytes, and a link at the name leaves its target
+/// unmade.
+#[test]
+fn a_stand_in_is_placed_once_with_its_text_and_its_mode() {
+    let scratch = Scratch::new("command-line");
+    let spec = stand_in(0o755);
+    let held = |path: &Path| {
+        let mode = fs::symlink_metadata(path)
+            .expect("the entry stands")
+            .permissions()
+            .mode();
+        let text = fs::read_to_string(path).expect("the entry reads");
+        (mode & 0o7777, text)
+    };
+    let path = scratch.path().join("bin/stand-in");
+    assert_eq!(place(&path, &spec, "placed"), Ok(()));
+    let first = (0o755, "#!/bin/sh\necho placed\n".to_owned());
+    assert_eq!(held(&path), first);
+    let ran = bounded(Command::new(&path), WITHIN);
+    assert_eq!(
+        (ran.status.code(), ran.stdout.as_slice()),
+        (Some(0), b"placed\n".as_slice())
+    );
+    assert_eq!(
+        place(&path, &spec, "again"),
+        Err(format!("{}: File exists (os error 17)", path.display()))
+    );
+    assert_eq!(held(&path), first);
+    let (link, target) = (
+        scratch.path().join("bin/link"),
+        scratch.path().join("bin/target"),
+    );
+    std::os::unix::fs::symlink(&target, &link).expect("the link is made");
+    assert_eq!(
+        place(&link, &spec, "linked"),
+        Err(format!("{}: File exists (os error 17)", link.display()))
+    );
+    assert!(
+        fs::symlink_metadata(&target).is_err(),
+        "the link's target stays unmade"
+    );
+    let head = members(at(&DOCUMENT, "recorded").expect("the document holds its head"))
+        .expect("the head is an object");
+    let tree = made(head, row_named("lane-options-declared")).expect("the checkout is made");
+    assert_eq!(
+        held(&tree.scratch.path().join(LAUNCHER)),
+        (0o644, launcher())
+    );
+    assert_eq!(held(&tree.scratch.path().join("bin/ldd")).0, 0o755);
 }
 
 #[test]

@@ -1884,10 +1884,12 @@ fn a_family_with_a_mutant_without_a_recipe_holds_two_more_refusing_rows_on_it() 
 }
 
 /// The families of `tests/quint_replay/`, `tests/quint_replay_1555/` and `tests/quint_replay_reclaim/`,
-/// which stand beside this module.
-const BESIDE: [&str; 11] = [
+/// which stand beside this module, then the families whose replay is a file of `tests/` named
+/// `quint_<family>_replay.rs` or `quint_<family>_cli.rs`.
+const BESIDE: [&str; 25] = [
     "burst", "gate", "grace", "lookup", "episode", "identity", "parked", "reclaim", "register",
-    "settle", "watchdog",
+    "settle", "watchdog", "coverage", "extent", "fill", "join", "keyops", "mint", "overlap",
+    "pool", "prefix", "preserve", "put", "read", "tenure", "visit",
 ];
 
 #[test]

@@ -1531,10 +1531,7 @@ fn a_record_s_state_path_is_marked_in_its_json_spelling_and_an_unusable_path_is_
 /// The stand-in of `quint` of the mixed selections: it answers `--version`, and a case's command
 /// ends 1 in the case directory `FAILING` names and 0 in every other.
 const SELECTED: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\n[ \"${PWD##*/}\" != \"$FAILING\" ] || exit 1\n";
-/// The `python3` of the mixed selections: it appends `roster` to `starts` for a start of five
-/// words, which lists the script's cases, and the case's name for a longer start, which runs one
-/// case, then runs the host's interpreter on the same words.
-const LOGGED: &str = "#!/bin/sh\nif [ \"$#\" -gt 5 ]; then echo \"$9\" >> \"$HOME/starts\"; else echo roster >> \"$HOME/starts\"; fi\nPATH=/usr/bin:/bin exec python3 \"$@\"\n";
+const LOGGED: &str = "#!/bin/sh\ncase ${10-} in */response.json) echo \"$9\" ;; *) echo roster ;; esac >> \"$HOME/starts\"\nPATH=/usr/bin:/bin exec python3 \"$@\"\n";
 
 /// A scratch directory that its drop removes.
 struct Removed(PathBuf);
@@ -1609,12 +1606,12 @@ fn results(record: &Value) -> Vec<&str> {
 }
 
 /// The run table's own selection through the tool: `burst-typecheck` stands in the table and
-/// `typecheck` and `pool-typecheck` outside it. These cases start the host's `python3` on the
+/// `typecheck` and `creation-typecheck` outside it. These cases start the host's `python3` on the
 /// checkout's `quint/check.py` and leave with the script.
 #[test]
 fn a_mixed_selection_runs_the_table_s_case_in_the_tool_and_the_other_in_an_interpreter_child() {
     assert!(RUN_TABLE.contains(&"burst"));
-    assert!(!RUN_TABLE.contains(&"session") && !RUN_TABLE.contains(&"pool"));
+    assert!(!RUN_TABLE.contains(&"session") && !RUN_TABLE.contains(&"creation"));
     let passed = mixed(&["burst-typecheck", "typecheck"], "");
     assert_eq!(passed.code, Some(0), "{}{}", passed.stdout, passed.stderr);
     assert_eq!(passed.stderr, "");
@@ -1630,7 +1627,10 @@ fn a_mixed_selection_runs_the_table_s_case_in_the_tool_and_the_other_in_an_inter
         Some(&Value::Bool(true))
     );
 
-    let refused = mixed(&["pool-typecheck", "burst-typecheck"], "pool-typecheck");
+    let refused = mixed(
+        &["creation-typecheck", "burst-typecheck"],
+        "creation-typecheck",
+    );
     assert_eq!(
         refused.code,
         Some(1),
@@ -1640,21 +1640,21 @@ fn a_mixed_selection_runs_the_table_s_case_in_the_tool_and_the_other_in_an_inter
     );
     assert_eq!(
         refused.stderr,
-        "quint-check: pool-typecheck: the model does not typecheck\n"
+        "quint-check: creation-typecheck: the model does not typecheck\n"
     );
     assert_eq!(
         refused.stdout,
         "Evidence: {dir}/out\nRUN  burst-typecheck\nPASS burst-typecheck ({seconds}s)\n\
-         RUN  pool-typecheck\n"
+         RUN  creation-typecheck\n"
     );
-    assert_eq!(refused.starts, "roster\npool-typecheck\n");
+    assert_eq!(refused.starts, "roster\ncreation-typecheck\n");
     assert_eq!(results(&refused.record), ["burst-typecheck"]);
     let record = object(&refused.record).unwrap();
     assert_eq!(record.get("complete"), Some(&Value::Bool(false)));
     let failure = object(member(record, "failure").unwrap()).unwrap();
-    assert_eq!(text(failure, "case"), Ok("pool-typecheck"));
+    assert_eq!(text(failure, "case"), Ok("creation-typecheck"));
     assert_eq!(
         text(failure, "reason"),
-        Ok("pool-typecheck: the model does not typecheck")
+        Ok("creation-typecheck: the model does not typecheck")
     );
 }
