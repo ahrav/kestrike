@@ -108,6 +108,13 @@ fn name(value: &Value) -> OsString {
 struct Scratch(PathBuf);
 
 impl Scratch {
+    /// `cwd` returns the row's working directory. It panics if any path component is a symbolic
+    /// link.
+    fn cwd(&self, row: &Object) -> PathBuf {
+        let below = name(member(row, "cwd"));
+        self.unlinked(Path::new(&below), true);
+        self.0.join(below)
+    }
     /// `unlinked` panics where a component of `below` above its last is a symbolic link as the
     /// tree stands at the call, and under `whole` where its last component is one.
     fn unlinked(&self, below: &Path, whole: bool) {
@@ -191,9 +198,9 @@ fn library(scratch: &Scratch, entry: &Object) {
     for file in files {
         let below = judges::below_top(file);
         let to = folder.join(&below);
+        scratch.unlinked(&Path::new(&under).join(&below), true);
         fs::create_dir_all(to.parent().expect("a library file stands in a directory"))
             .expect("the directories above a library file are made");
-        scratch.unlinked(&Path::new(&under).join(&below), true);
         let data = fs::read(top().join(&below)).expect("a library file reads");
         let mut copy = fs::File::create_new(&to).expect("a new library file");
         std::io::Write::write_all(&mut copy, &data).expect("a library file is copied");
@@ -317,7 +324,7 @@ fn tool(row: &Object, scratch: &Scratch, commit: Option<&str>) -> Gave {
         .arg(&scratch.0)
         .arg(NAME)
         .args(words(row, commit))
-        .current_dir(scratch.0.join(name(member(row, "cwd"))))
+        .current_dir(scratch.cwd(row))
         .env_clear()
         .env("LC_ALL", text(member(row, "locale")))
         .env("PATH", "/usr/bin:/bin")
@@ -400,7 +407,7 @@ fn threaded(row: &Object, scratch: &Scratch, commit: Option<&str>) -> Gave {
     let mut command = Command::new(own);
     command
         .args(["--exact", CASE, "--test-threads=1"])
-        .current_dir(scratch.0.join(name(member(row, "cwd"))))
+        .current_dir(scratch.cwd(row))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
