@@ -170,15 +170,26 @@ fn blank(bytes: &mut [u8], range: std::ops::RangeInclusive<usize>) {
 /// `text` with its line comments blanked, its literals kept.
 fn blank_comments(text: &str) -> String {
     let mut bytes = text.as_bytes().to_vec();
-    let mut at = 0;
+    for (at, end) in passed(text) {
+        if text.as_bytes()[at] == b'/' {
+            blank(&mut bytes, at..=end);
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+/// `passed` returns inclusive byte ranges for the literals, lifetimes, and
+/// line comments that [`skip`] passes in `text`, in source order.
+fn passed(text: &str) -> Vec<(usize, usize)> {
+    let (mut out, mut at) = (Vec::new(), 0);
     while at < text.len() {
         let end = skip(text.as_bytes(), at);
-        if text.as_bytes()[at] == b'/' && end > at {
-            blank(&mut bytes, at..=end);
+        if end > at {
+            out.push((at, end));
         }
         at = end + 1;
     }
-    String::from_utf8(bytes).unwrap()
+    out
 }
 
 /// `text` with every function a `#[test]` alone on its line marks blanked,
@@ -355,6 +366,9 @@ fn blank_unnamed(sources: &mut [Source]) {
 /// The end of the string, character literal, lifetime or line comment that
 /// starts at `at` in `text`, or `at` itself for any other byte.
 fn skip(text: &[u8], at: usize) -> usize {
+    if let Some(end) = raw_end(text, at) {
+        return end;
+    }
     match text[at] {
         b'"' => {
             let mut end = at + 1;
@@ -375,6 +389,30 @@ fn skip(text: &[u8], at: usize) -> usize {
         }
         _ => at,
     }
+}
+
+/// `raw_end` returns the closing delimiter's final byte offset for a
+/// complete raw string starting at `at` in `text`, and `None` otherwise.
+fn raw_end(text: &[u8], at: usize) -> Option<usize> {
+    let identifier = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80;
+    if at > 0 && identifier(text[at - 1]) {
+        return None;
+    }
+    let r = at + usize::from(text[at] == b'b');
+    if text.get(r) != Some(&b'r') {
+        return None;
+    }
+    let marks = text[r + 1..]
+        .iter()
+        .take_while(|&&byte| byte == b'#')
+        .count();
+    let open = r + 1 + marks;
+    if text.get(open) != Some(&b'"') {
+        return None;
+    }
+    let closing = |end: &[u8]| end[0] == b'"' && end[1..].iter().all(|&byte| byte == b'#');
+    let last = text[open + 1..].windows(marks + 1).position(closing)?;
+    Some(open + 1 + last + marks)
 }
 
 /// The offset of the bracket that closes the one at `open`.
@@ -1234,6 +1272,11 @@ fn an_unsupported_rule_expression_fails_the_catalog() {
             "use super::Failure as F;\nfn f() {}\n",
             "imports or renames Failure's variants",
         ),
+        (
+            "fn f(first: &FirstFailure) {\n    first.record(Failure::Violation(\
+                Obligation::Bytes, r\"x\"));\n}\n",
+            "unsupported expression",
+        ),
     ] {
         let source = Source {
             path: "net/world_tests/added.rs".into(),
@@ -1307,6 +1350,46 @@ fn a_brace_in_a_test_attributes_string_opens_no_body() {
     let kept = text.find("fn harness").unwrap();
     assert_eq!(&blanked[kept..], &text[kept..]);
     assert!(blanked[..kept].trim().is_empty(), "{blanked}");
+}
+
+/// `blank_tests` treats a raw string with an odd number of inner quotes as
+/// one literal, so a test function's body closes at its own brace. It
+/// blanks the whole multiline call that holds a second such string and
+/// keeps the next item.
+#[test]
+fn a_raw_string_with_inner_quotes_leaves_no_test_body_behind() {
+    let text = r##"#[test]
+fn t() {
+    let digest = r#""k":""#;
+    check(
+        &json.replace(digest, r#""k":"0"#),
+    );
+}
+fn harness() {}
+"##;
+    let blanked = blank_tests(text);
+    let kept = text.find("fn harness").unwrap();
+    assert_eq!(&blanked[kept..], &text[kept..]);
+    assert!(blanked[..kept].trim().is_empty(), "{blanked}");
+}
+
+/// `skip` consumes a raw string as one literal. A raw string that ends in a
+/// backslash ends at its own quote. One with `#` marks ends at the quote
+/// its marks follow, whatever quotes and brackets it holds. A raw byte
+/// string follows the same delimiter rule. An `r` behind an identifier byte
+/// opens an ordinary string at its quote.
+#[test]
+fn a_raw_string_is_one_literal() {
+    for (text, literals, closed) in [
+        (r#"(r"a\", "b")"#, vec![(1, 5), (8, 10)], 11),
+        (r##"f(r#"a ")" b"#, c)"##, vec![(2, 13)], 17),
+        (r##"[br#"a"b"#, 0]"##, vec![(1, 9)], 13),
+        (r#"(bar"\"", "z")"#, vec![(4, 7), (10, 12)], 13),
+    ] {
+        assert_eq!(passed(text), literals, "{text}");
+        let open = text.find(['(', '[', '{']).unwrap();
+        assert_eq!(close(text, open), closed, "{text}");
+    }
 }
 
 /// A file a `#[path]` attribute declares is its declarer's child module,
