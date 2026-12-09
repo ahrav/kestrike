@@ -549,6 +549,51 @@ fn each_admission_input_runs_its_checks() {
     assert_eq!(outside, []);
 }
 
+/// A path at or under `crates/kestrike-tools/src/tla_check/` or
+/// `crates/kestrike-tools/src/judge_quint/` selects `Check::SelectTests` and `Check::Admit`: the
+/// receipt admission takes its TLC control texts and its model rule from `tla_check` and its blocked
+/// Quint cases from `judge_quint`, both of its own image. Each path then selects `Check::Links`, and
+/// a path at or under `tla_check/` selects `Check::TlaCheck` as well.
+#[test]
+fn each_module_the_admission_reads_in_its_own_process_runs_the_admission() {
+    let none = Members::default();
+    let tlc = [
+        Check::SelectTests,
+        Check::Admit,
+        Check::Links,
+        Check::TlaCheck,
+    ];
+    let quint = [Check::SelectTests, Check::Admit, Check::Links];
+    for (path, expected) in [
+        ("crates/kestrike-tools/src/tla_check/lifecycle.rs", &tlc[..]),
+        ("crates/kestrike-tools/src/tla_check", &tlc[..]),
+        (
+            "crates/kestrike-tools/src/judge_quint/registry.rs",
+            &quint[..],
+        ),
+        ("crates/kestrike-tools/src/judge_quint", &quint[..]),
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(checks, expected, "{path:?}");
+    }
+}
+
+/// Each of the four paths holds the name `tla_check` or `judge_quint` with further characters ahead
+/// of the next `/` or `.`, so each path belongs to the tools library outside both modules.
+#[test]
+fn a_path_beside_a_module_the_admission_reads_selects_the_links_check_alone() {
+    let none = Members::default();
+    for path in [
+        "crates/kestrike-tools/src/tla_check_tests.rs",
+        "crates/kestrike-tools/src/judge_quint_tests.rs",
+        "crates/kestrike-tools/src/tla_checks/lifecycle.rs",
+        "crates/kestrike-tools/src/judge_quintet/registry.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(checks, [Check::Links], "{path:?}");
+    }
+}
+
 /// The suite tool's cases read the inventory, the registry and the catalog at the selector's own paths,
 /// so those paths are suite inputs.
 #[test]

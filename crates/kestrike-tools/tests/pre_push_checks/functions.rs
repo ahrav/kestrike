@@ -361,13 +361,22 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     for path in &inputs {
         assert!(!selected(path, unheld).contains(&Check::TlaCheck), "{path}");
     }
-    // A source of the tools crate also selects the links check, which reads the crate's library.
+    // A source of the tools crate also selects the links check, which reads the crate's library, and
+    // a source of the TLC runner's library the test selection and the receipt admission, which
+    // reads that library's cases.
     for path in own {
-        assert_eq!(
-            selected(path, unheld),
-            [Check::Links, Check::TlaCheck],
-            "{path}"
-        );
+        let runner = path.starts_with("crates/kestrike-tools/src/tla_check");
+        let expected: &[Check] = if runner {
+            &[
+                Check::SelectTests,
+                Check::Admit,
+                Check::Links,
+                Check::TlaCheck,
+            ]
+        } else {
+            &[Check::Links, Check::TlaCheck]
+        };
+        assert_eq!(selected(path, unheld), expected, "{path}");
     }
     for path in [
         "crates/kestrike-tools/src/tools/judge_tlc.rs",

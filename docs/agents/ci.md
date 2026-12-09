@@ -3093,16 +3093,24 @@ require:
 
 - `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit` for a change to the test inventory
-  or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
-  (`scripts/judge-*.py`, and the Kani judge's library under
-  `crates/kestrike-tools/src/kani/`), the obligation catalog and
+  or registry, the test selector (`crates/kestrike-tools/src/selector/`), the judge scripts
+  (`scripts/judge-*.py`), the receipt verifier's sources (under
+  `crates/kestrike-tools/src/verify_receipts/` and
+  `crates/kestrike-tools/src/control_text/`, and its two tool roots,
+  `crates/kestrike-tools/src/tools/verify_receipts.rs` and
+  `crates/kestrike-tools/src/tools/verify_receipts_child.rs`), the three libraries the
+  admission takes rules from in its own image (at or under
+  `crates/kestrike-tools/src/kani/`, `crates/kestrike-tools/src/tla_check/` and
+  `crates/kestrike-tools/src/judge_quint/`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census, the census tool's sources (at or
   under `crates/kestrike-tools/src/classify_atomics/` and
   `crates/kestrike-tools/src/control_text/`, and the files
   `crates/kestrike-tools/src/tools/classify_atomics.rs`,
-  `crates/kestrike-tools/src/production_text.rs` and
-  `crates/kestrike-tools/src/rust_text.rs`), the TLC and
+  `crates/kestrike-tools/src/production_text.rs`,
+  `crates/kestrike-tools/src/rust_text.rs`,
+  `crates/kestrike-tools/src/bounded_start.rs` and
+  `crates/kestrike-tools/src/tools/bounded_start.rs`), the TLC and
   Quint runners, a file at or under the Quint runner's library
   `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the

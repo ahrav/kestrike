@@ -255,8 +255,8 @@ impl Check {
 pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
-/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`QUINT_CHECK_PREFIX`] and
-/// [`VERIFIER_PREFIXES`].
+/// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`QUINT_CHECK_PREFIX`],
+/// [`VERIFIER_PREFIXES`] and [`ADMISSION_MODULES`].
 const SELECTION_INPUTS: [&str; 10] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
@@ -298,6 +298,17 @@ const VERIFIER_PREFIXES: [&str; 3] = [
     "crates/kestrike-tools/src/verify_receipts/",
     "crates/kestrike-tools/src/control_text/",
     "crates/kestrike-tools/src/tools/verify_receipts",
+];
+
+/// The directories of the crate's modules outside [`VERIFIER_PREFIXES`] whose rules the receipt
+/// admission takes from its own image: the Kani judge's library, whose `profiles` the admission
+/// reads from a start of `judge-kani`; the TLC runner's library, whose cases and model readers
+/// give the admission each TLC control text and the intake register's model rule; and the Quint
+/// judge's library, whose `blocked_cases` gives it the blocked Quint cases.
+const ADMISSION_MODULES: [&str; 3] = [
+    "crates/kestrike-tools/src/kani/",
+    "crates/kestrike-tools/src/tla_check/",
+    "crates/kestrike-tools/src/judge_quint/",
 ];
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and
@@ -481,7 +492,7 @@ pub(super) fn selection_input(path: &str) -> bool {
         || at_or_under(&CENSUS_DIRS, path)
         || CENSUS_READS.contains(&path)
         || SELECTION_PATTERN.is_match(path)
-        || path.starts_with("crates/kestrike-tools/src/kani/")
+        || at_or_under(&ADMISSION_MODULES, path)
         || path.starts_with(INTAKE_PREFIX)
         || path.starts_with(SELECTOR_PREFIX)
         || at_or_under(&[QUINT_CHECK_PREFIX], path)
