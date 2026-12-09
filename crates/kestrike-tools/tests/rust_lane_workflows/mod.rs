@@ -426,7 +426,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             .all(|step| step.contains(guard)),
         "{steps:?}"
     );
-    let [install, reconcile] = [steps[6], steps[7]];
+    let [install, reconcile] = [steps[7], steps[8]];
     for step in [install, reconcile] {
         assert_in(
             &format!("\n        if: >-\n          {guard}\n        run:"),
