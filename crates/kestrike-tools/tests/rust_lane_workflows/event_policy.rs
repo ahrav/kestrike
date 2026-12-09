@@ -277,8 +277,9 @@ fn assert_job_if(body: &str, condition: &str, name: &str) {
 fn hardware_admission_rows(gate: &str) {
     use std::{path::Path, time::Duration};
 
-    use crate::rust_lane::Lane;
+    use crate::{pre_push_checks::push::which, rust_lane::Lane};
 
+    let python = which("python3");
     let (_, tail) = gate
         .split_once("python3 - <<'PY'\n")
         .expect("hardware gate has an admission program");
@@ -337,7 +338,7 @@ fn hardware_admission_rows(gate: &str) {
                 json::text(&Value::Object(fixture)).as_bytes(),
             )
             .expect("write an exclusive admission fixture");
-        let mut command = lane.command("/usr/bin/python3");
+        let mut command = lane.command(&python);
         command
             .args(["-I", "-B", "-c", &script])
             .current_dir(lane.dir())
