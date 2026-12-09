@@ -480,8 +480,11 @@ fn pinned(
 ) -> Result<Done, Error> {
     let revision = revision(top, given, environ)?;
     let view = loaded(top, ServedView::start(top, environ))?;
-    let cases = loaded(top, roster(top))?;
-    let runner = Runner::new(&cases, view.runner_constants());
+    let listed = roster(top).map_err(|error| unloaded(top, error));
+    let runner = match &listed {
+        Ok(cases) => Runner::new(cases, view.runner_constants()),
+        Err(refusal) => Runner::unlisted(refusal, view.runner_constants()),
+    };
     let found = pins(
         &view,
         top,
@@ -536,7 +539,7 @@ fn report_of(
             }
             Err(error) => {
                 let refusal = unloaded(top, error);
-                let runner = Runner::unloaded(&refusal);
+                let runner = Runner::unlisted(&refusal, view.runner_constants());
                 judged_by(&view, top, evidence, revision, runner, environ)?
             }
         },

@@ -61,35 +61,40 @@ const ASSUMPTIONS: [&str; 12] = [
 
 #[derive(Clone, Copy, Debug)]
 pub struct Runner<'a> {
-    cases: &'a [Case],
-    constants: &'a Value,
-    unloaded: Option<&'a Refusal>,
+    cases: Result<&'a [Case], &'a Refusal>,
+    constants: Result<&'a Value, &'a Refusal>,
 }
-
-static NO_CONSTANTS: Value = Value::Null;
 
 impl<'a> Runner<'a> {
     pub fn new(cases: &'a [Case], constants: &'a Value) -> Self {
         Self {
-            cases,
-            constants,
-            unloaded: None,
+            cases: Ok(cases),
+            constants: Ok(constants),
         }
     }
 
-    /// `unloaded` is the runner whose load or listing ended in `refusal`: both turns end in it
-    /// where the script's runner raised, the first before it judges a case and the second before
+    /// `unloaded` is the runner whose load ended in `refusal`: both turns end in it where the
+    /// script's runner raised, the first where it reads the runner's cases and the second before
     /// it takes the constants, which stay null.
     pub fn unloaded(refusal: &'a Refusal) -> Self {
         Self {
-            cases: &[],
-            constants: &NO_CONSTANTS,
-            unloaded: Some(refusal),
+            cases: Err(refusal),
+            constants: Err(refusal),
+        }
+    }
+
+    /// `unlisted` is the runner that loaded with `constants` and whose listing of cases ended in
+    /// `refusal`: the first turn ends in it where it reads the runner's cases, and the second turn
+    /// takes the constants.
+    pub fn unlisted(refusal: &'a Refusal, constants: &'a Value) -> Self {
+        Self {
+            cases: Err(refusal),
+            constants: Ok(constants),
         }
     }
 
     pub fn cases(&self) -> &'a [Case] {
-        self.cases
+        self.cases.unwrap_or_default()
     }
 }
 
@@ -221,9 +226,6 @@ fn first_turn(
             };
             let run = judged.run.insert(run);
             let models = bound.digests();
-            if let Some(refusal) = runner.unloaded {
-                return Err(Error::Refusal(refusal.clone()));
-            }
             judge_shards(
                 view,
                 (&registry.0, &registry.1),
@@ -242,16 +244,16 @@ fn first_turn(
             let (record, read) = read_json(evidence, below)?;
             reads.record(below, &read);
             let models = bound.digests();
-            if let Some(refusal) = runner.unloaded {
-                return Err(Error::Refusal(refusal.clone()));
-            }
+            let cases = runner
+                .cases
+                .map_err(|refusal| Error::Refusal(refusal.clone()))?;
             judge(
                 view,
                 (&registry.0, &registry.1),
                 evidence,
                 &record,
                 revision,
-                runner.cases,
+                cases,
                 pinned,
                 &models,
                 directory,
@@ -379,10 +381,10 @@ fn second_turn(
             }
         }
     }
-    if let Some(refusal) = runner.unloaded {
-        return Err(Error::Refusal(refusal.clone()));
-    }
-    taken.constants = runner.constants.clone();
+    taken.constants = runner
+        .constants
+        .map_err(|refusal| Error::Refusal(refusal.clone()))?
+        .clone();
     Ok(())
 }
 
@@ -629,7 +631,7 @@ pub fn pins(
     let mut lines = Vec::new();
     for (name, bounds) in named {
         let case = runner
-            .cases
+            .cases()
             .iter()
             .find(|case| name.to_str() == Some(case.fields().name.as_str()))
             .ok_or_else(|| Error::Key(name.repr()))?;

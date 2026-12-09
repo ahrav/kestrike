@@ -91,7 +91,8 @@ pub(super) type Selection<'s> =
 /// 1. The incomplete refusal `Quint needs precisely this attempt's shard artifacts: <names>`
 ///    where `evidence/shards` is a link or its entry names differ from the two names
 ///    [`shard_name`] gives for `run`; [`Error::Os`] for a listing that fails.
-/// 2. An error of [`declared_cases`].
+/// 2. The refusal `cases` holds in place of the runner's cases, then an error of
+///    [`declared_cases`].
 /// 3. For shard 0, then shard 1: the tool failure `Quint shard <index> is not an artifact
 ///    directory` for an entry that is a link or no directory; `Quint shard <index> contains a
 ///    symbolic link` where one of [`SHARD_INPUTS`] is a link; a refusal of [`read_json`] for
@@ -107,7 +108,7 @@ pub fn judge_shards(
     registry: (&Object, &str),
     evidence: &Path,
     revision: Option<&Text>,
-    cases: &[Case],
+    cases: Result<&[Case], &Refusal>,
     pinned: Pinned,
     run: &Run,
     models: &Result<Object, Error>,
@@ -138,7 +139,7 @@ pub(super) fn joined_by(
     registry: (&Object, &str),
     evidence: &Path,
     revision: Option<&Text>,
-    cases: &[Case],
+    cases: Result<&[Case], &Refusal>,
     pinned: Pinned,
     run: &Run,
     models: &Result<Object, Error>,
@@ -171,6 +172,7 @@ pub(super) fn joined_by(
             repr(&listed)
         )));
     }
+    let cases = cases.map_err(|refusal| Error::Refusal(refusal.clone()))?;
     let declared = declared_cases(registry.0, cases, pinned)?;
     let mut outcomes = Object::new();
     for (index, name) in SHARDS.iter().zip(&names) {

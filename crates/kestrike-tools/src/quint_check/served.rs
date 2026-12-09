@@ -49,19 +49,25 @@ class Unreadable(Exception):
     pass
 
 KINDS = (Unloaded, OSError, KeyError, IndexError, ValueError, RuntimeError, TypeError, AttributeError)
-cases = None
+loaded, cases = False, None
 
-def answer(request):
+def table():
     global cases
     if cases is None:
-        try:
-            spec.loader.exec_module(runner)
-        except Exception as error:
-            raise Unloaded(f"{sys.argv[1]} fails to load: {error!r}") from error
         listed = {}
         for case in runner.cases():
             listed.setdefault(case.name, case)
         cases = listed
+    return cases
+
+def answer(request):
+    global loaded
+    if not loaded:
+        try:
+            spec.loader.exec_module(runner)
+        except Exception as error:
+            raise Unloaded(f"{sys.argv[1]} fails to load: {error!r}") from error
+        loaded = True
     word = request["word"]
     if word == "properties":
         try:
@@ -72,7 +78,7 @@ def answer(request):
         return {"CONSTANTS": runner.CONSTANTS, "REPLAY_TRACES": runner.REPLAY_TRACES,
                 "REPLAY_ACTIONS": list(runner.REPLAY_ACTIONS), "SAMPLES": runner.SAMPLES,
                 "WITNESSES": list(runner.WITNESSES)}
-    case = cases[request["case"]]
+    case = table()[request["case"]]
     if word == "command":
         return runner.command(case, request["quint"], pathlib.Path(request["directory"]), request["port"])
     if word == "case":

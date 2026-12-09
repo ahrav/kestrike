@@ -506,9 +506,26 @@ fn a_runner_that_fails_to_load_is_a_refusal_of_exit_2_and_a_runner_that_loads_is
 /// cases of the run table's families from the models under `quint/` and checks the names of a
 /// family's committed traces, so a runner that loads is judged with its constants where both stand.
 #[test]
-fn a_runner_that_fails_to_load_is_judged_into_a_report_of_code_2_and_its_receipt() {
+fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_its_receipt() {
     let scratch = Scratch::new();
-    for directory in ["quint", "verification/quint", "loads", "fails"] {
+    let run = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
+    let shards: Vec<String> = ["0", "1"]
+        .iter()
+        .map(|index| {
+            let named = ran(&["artifact", "--shard", index], &run);
+            assert_eq!((named.code, named.err.as_str()), (Some(0), ""));
+            format!("joined/shards/{}", named.out.trim_end())
+        })
+        .collect();
+    for directory in [
+        "quint",
+        "verification/quint",
+        "loads",
+        "fails",
+        "lacks/shards/other",
+        shards[0].as_str(),
+        shards[1].as_str(),
+    ] {
         fs::create_dir_all(scratch.0.join(directory)).expect("the directory is made");
     }
     let mut models = 0;
@@ -571,15 +588,28 @@ fn a_runner_that_fails_to_load_is_judged_into_a_report_of_code_2_and_its_receipt
          'a_module_no_checkout_holds'\")",
         scratch.0.display()
     );
+    let raises = loads.replace("    return []\n", "    raise ValueError(\"no cases\")\n");
+    assert_ne!(raises, loads);
+    let unlisted = format!(
+        "the runner {}/quint/check.py gives no cases: ",
+        scratch.0.display()
+    );
     for (text, evidence) in [
         ("import a_module_no_checkout_holds\n", "fails"),
         (loads, "loads"),
+        (raises.as_str(), "lacks"),
+        (raises.as_str(), "joined"),
     ] {
         fs::write(&runner, text).expect("the runner is written");
         git(&["add", "-A"]);
+        let joined = evidence != "fails" && evidence != "loads";
         let evidence = scratch.0.join(evidence);
         let path = evidence.to_str().expect("a UTF-8 path");
-        let ended = ran_at(&scratch.0, &["judge", "--evidence", path], &[]);
+        let ended = ran_at(
+            &scratch.0,
+            &["judge", "--evidence", path],
+            if joined { &run } else { &[] },
+        );
         let read = |name: &str| {
             let text = fs::read_to_string(evidence.join(name)).expect("the file is written");
             match json::parse_unique(&text) {
@@ -595,15 +625,26 @@ fn a_runner_that_fails_to_load_is_judged_into_a_report_of_code_2_and_its_receipt
             Some(Value::String(reason)) => reason.to_string(),
             other => panic!("{other:?} is no reason"),
         };
-        assert_eq!(ended.code, Some(2), "{text}");
-        assert_eq!(ended.err, format!("judge-quint: {reason}\n"), "{text}");
-        assert_eq!(member(&report, "verdict"), "\"tool failure\"");
-        assert_eq!(member(&receipt, "completion"), "\"tool failure\"");
-        assert_eq!(member(&receipt, "executions"), "0");
         let Some(Value::Object(bounds)) = receipt.get("bounds") else {
             panic!("the receipt holds no bounds");
         };
-        if text == loads {
+        assert_eq!(ended.err, format!("judge-quint: {reason}\n"), "{text}");
+        assert_eq!(member(&receipt, "executions"), "0");
+        if evidence.ends_with("lacks") {
+            assert_eq!(ended.code, Some(3), "{reason}");
+            assert_eq!(member(&report, "code"), "3");
+            let lead = "Quint needs precisely this attempt's shard artifacts: ";
+            assert!(reason.starts_with(lead), "{reason}");
+            assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
+            continue;
+        }
+        assert_eq!(ended.code, Some(2), "{text}");
+        assert_eq!(member(&report, "verdict"), "\"tool failure\"");
+        assert_eq!(member(&receipt, "completion"), "\"tool failure\"");
+        if joined {
+            assert!(reason.starts_with(&unlisted), "{reason}");
+            assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
+        } else if text == loads {
             let unread = format!("unreadable {}/identity.json: ", evidence.display());
             assert!(reason.starts_with(&unread), "{reason}");
             assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
