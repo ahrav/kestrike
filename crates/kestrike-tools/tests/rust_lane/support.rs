@@ -118,7 +118,7 @@ fn a_dropped_lane_panics_where_its_directory_is_gone_unless_its_case_unwinds() {
 }
 
 #[test]
-fn removed_holds_for_the_stub_controls_exported_functions_and_target_runners() {
+fn removed_holds_for_the_stub_controls_git_names_exported_functions_and_target_runners() {
     for (name, held) in [
         ("STUB_EXIT", true),
         ("STUB_ENV_DUMP", true),

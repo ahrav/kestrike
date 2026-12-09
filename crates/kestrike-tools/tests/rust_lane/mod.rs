@@ -19,6 +19,7 @@
 //! lane's Bash starts with its default options and the functions its script defines, and a
 //! stand-in reads the `STUB_` values of [`Lane::new`] and of the case alone.
 //! Clearing `COPY_PID` restricts the lane's stop handler to a copier the lane itself starts.
+//! Clearing `CDPATH` makes a `cd` to a relative name resolve against the shell's working directory.
 
 #![cfg(target_os = "linux")]
 
@@ -626,6 +627,8 @@ pub(crate) fn own_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
 }
 
+/// `removed` returns true for a name of the form `CARGO_TARGET_<TRIPLE>_RUNNER` with a triple of at
+/// least one byte, and for a name that starts with `STUB_`, `BASH_FUNC_` or `GIT_`.
 fn removed(name: &OsStr) -> bool {
     let name = name.as_encoded_bytes();
     let runner = name

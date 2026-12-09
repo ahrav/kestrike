@@ -279,8 +279,10 @@ end half a second behind the signal; under an older `bash` that stand-in suite d
 cases fail at their limit of 120 seconds.
 The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_lane_*` beside it run
 `scripts/rust-lane.sh` over stand-ins. The lane script starts the `python3` of the host's `PATH` for its
-inline programs, so a case that reaches one fails on a host without the interpreter. The inventory
-helper below and the GenMC case list in `crates/kestrike-tools/tests/rust_lane_checkers/genmc.rs`
+inline programs, so a case that reaches one fails on a host without the interpreter. The GenMC case
+list in `crates/kestrike-tools/tests/rust_lane_checkers/genmc.rs`, the hardware gate's admission rows
+in `crates/kestrike-tools/tests/rust_lane_workflows/event_policy.rs` and the inventory helper that
+`rust_lane_summary.rs` and `rust_lane_tsan.rs` use, described below,
 start the interpreter directly. The ASan, QEMU, workspace and qualified cases replay the workflow's
 `Obligation receipt and credit` step against the lane's evidence. The receipt verifier's port removes
 that step's interpreter start. The lane's lines also start the tool `peak-rss` through the launcher, which the cases
