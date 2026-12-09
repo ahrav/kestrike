@@ -764,21 +764,32 @@ asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
 
-The chaos tools run on Linux, and each replay row of `crates/kestrike-tools/tests/chaos_recorded/`
-holds on Linux alone; a verdict, a receipt or a claim that enters the contract comes from a run on
-Linux. The harness and the fence probe (`chaos-run-scenario`, `chaos-reach-probe`) run on Linux
-alone: on another target each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
+The chaos tools are held to the frozen scripts on Linux, the one target the campaign's hosts and the
+replay under `crates/kestrike-tools/tests/chaos_recorded/` run on (`#![cfg(target_os = "linux")]`);
+a verdict, a receipt or a claim that enters the contract comes from a run on Linux. The harness and
+the fence probe (`chaos-run-scenario`, `chaos-reach-probe`) run on Linux alone: on another target
+each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
 (`chaos-run-scenario: the harness runs on Linux alone`,
 `chaos-reach-probe: the probe runs on Linux alone`), and their cases, the recorded whole runs
 included, are compiled for Linux alone. The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
-error and exits 1 on another target. The six judge tools list an evidence directory on Linux,
-macOS, iOS and FreeBSD, and on any other target each refuses every evidence directory.
-`chaos-validate-contract` starts on every target. Off Linux it reads each standard descriptor as
-open at its start, where on Linux it finds a descriptor that was closed and routes the stream's
-lines as the script's interpreter does, and it keeps UTF-8 for names, arguments and output whatever
-the locale, where on Linux it takes the codec of the locale's codeset.
+error and exits 1 on another target.
+
+Two rules of the tools hold on Linux alone and are stated here as the tools' coverage. A judge lists
+its evidence directory through the held descriptor on Linux, macOS, iOS and FreeBSD, the targets on
+which `clear_errno` of `crates/kestrike-tools/src/chaos_judges/core/read.rs` can tell a failed
+`readdir` from the end of a directory; on any other target `Evidence::open` refuses every directory
+with `the evidence directory is unreadable: OSError`, where the script lists it. The tools binary
+records which of the descriptors 0, 1 and 2 the process started without during `.init_array`
+processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`);
+on another target each standard descriptor reads as open, and a tool writes to the null device the
+Rust runtime opened where the script's interpreter holds `None`. `chaos-validate-contract` starts on
+every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
+where on Linux it takes the codec of the locale's codeset
+(`chaos_contract::locale::of_environment`). A judge's results under an address space limit rest on
+the host's locale archive, which the C library maps for the interpreter and for the judge tool
+alike; `crates/kestrike-tools/tests/chaos_recorded/limits.rs` states which rows rest on it.
 
 ## The bounded start
 
