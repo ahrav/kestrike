@@ -1072,3 +1072,34 @@ fn a_failed_close_of_the_raw_trace_is_reported_unless_its_read_fails() {
         read_trace(&file, &seeded("t", 0), &mut close).unwrap_or_else(|error| panic!("{error}"));
     assert!(data.iter().next().is_none());
 }
+
+#[test]
+fn a_sequential_rewrite_cannot_change_the_trace_length() {
+    fn shorten(data: &mut crate::json::Object, _: &Trace) -> Result<(), String> {
+        let Some(Value::Array(states)) = data.get_mut("states") else {
+            panic!("expected states")
+        };
+        states.pop();
+        Ok(())
+    }
+    let scratch = Scratch::new("quint-rewrite-length");
+    let exe = scratch.0.join("quint");
+    script(&exe, &writer("", ""));
+    let output = scratch.0.join("out");
+    let result = generate(
+        &tools::gate_fixtures::MODEL,
+        &checkout(),
+        exe.as_os_str(),
+        &output,
+        &[seeded("first", 0)],
+        shorten,
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        "first: the trace stopped before its final action"
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("first.itf.json")).unwrap(),
+        ONE_STATE
+    );
+}

@@ -32,10 +32,10 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 34] = [
+const MAKERS: &[(&str, &str)] = &[
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
-    ("src/fixtures/quint.rs", "run"),
+    ("src/fixtures/quint.rs", "start"),
     ("src/fis_controller/aws.rs", "child"),
     ("src/guest_binder/check.rs", "version"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
@@ -53,7 +53,7 @@ const MAKERS: [(&str, &str); 34] = [
     ("src/quint_check/bridge.rs", "run"),
     ("src/quint_check/bridge_case.rs", "exchange"),
     ("src/red_green/legs.rs", "run_leg"),
-    ("src/test_run/supervise.rs", "start_opened"),
+    ("src/test_run/supervise.rs", "start_session"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -65,6 +65,14 @@ const MAKERS: [(&str, &str); 34] = [
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
     ("src/host_stop/launch.rs", "command"),
+    (
+        "src/quint_check/bridge.rs",
+        "the_roster_refuses_auto_reaping_before_starting_python",
+    ),
+    (
+        "src/quint_check/bridge_case.rs",
+        "a_reply_must_be_a_bounded_regular_file",
+    ),
     (
         "src/restart/guard.rs",
         "a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry",
@@ -226,7 +234,7 @@ fn refusals(sources: &[(String, String)]) -> Vec<String> {
 /// `stale` names each row of [`MAKERS`] whose function names no `Command::new` in `sources`.
 fn stale(sources: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
-    for (file, name) in MAKERS {
+    for &(file, name) in MAKERS {
         let held = sources.iter().any(|(path, text)| {
             if path != file {
                 return false;
