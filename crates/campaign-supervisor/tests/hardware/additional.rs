@@ -671,6 +671,32 @@ fn fis_episode_argv_uses_mapped_profile_default_grace_and_quoted_lane() {
 }
 
 #[test]
+fn fis_episode_argv_names_no_lane_where_the_operator_gave_none() {
+    let case = Case::new("argv-fis-no-lane");
+    let fis_manifest = case.root.join("fis.json");
+    fs::write(
+        &fis_manifest,
+        r#"{"profiles":{"fis":{"lane":{"profile":"profile"}}}}"#,
+    )
+    .unwrap();
+    let output = case
+        .options(&[("--profile", Some("fis")), ("--lane", None)])
+        .arg("--operator")
+        .arg(case.root.join("operator.json"))
+        .arg("--fis-manifest")
+        .arg(&fis_manifest)
+        .arg("--fis")
+        .arg(&case.fis)
+        .output()
+        .unwrap();
+    assert_eq!(result(&output, 0)["kind"], "episode");
+    let argv = recorded(&case.dir(1));
+    assert_eq!(argv[..2], ["fis-controller", "episode"]);
+    assert_eq!(argv[argv.len() - 2..], ["--kill-grace-seconds", "0.2"]);
+    assert!(!argv.iter().any(|word| word == "--lane"), "{argv:?}");
+}
+
+#[test]
 fn hardware_lock_is_independent_parent_startup_preserves_subtree_and_census_counts_it() {
     let case = Case::alone("independent");
     let parent = Store::open(&case.state).unwrap();
