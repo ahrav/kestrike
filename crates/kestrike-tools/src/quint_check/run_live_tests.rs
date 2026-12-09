@@ -211,6 +211,7 @@ fn actual(
     (
         end,
         Evidence {
+            status: recorded_status(runner.child_status()),
             stdout: mask(std::str::from_utf8(&stdout).unwrap()),
             stderr: String::new(),
             made,
@@ -219,7 +220,7 @@ fn actual(
     )
 }
 
-pub(super) fn compare(row: &Object, end: &End) -> Result<(), String> {
+pub(super) fn compare(row: &Object, end: &End, status: &Value) -> Result<(), String> {
     let label = text(row.get("label").unwrap());
     let expected_native = match label {
         "occupied" => "{scratch}/out/typecheck: File exists (os error 17)",
@@ -239,7 +240,7 @@ pub(super) fn compare(row: &Object, end: &End) -> Result<(), String> {
             "create_then_replay: fixture is malformed: the trace holds no #meta object"
         }
         "lasso-missing-state" => "the trace holds no state 2",
-        _ => return compare_end(row, end.clone()),
+        _ => return compare_end(row, end.clone(), status),
     };
     let End::Failed(observed) = end else {
         return Err("expected a failed end".into());
@@ -254,7 +255,7 @@ pub(super) fn compare(row: &Object, end: &End) -> Result<(), String> {
     if !matches {
         return Err(format!("expected native failure {expected_native:?}"));
     }
-    compare_end(row, End::Failed(refusal(row).1.into()))
+    compare_end(row, End::Failed(refusal(row).1.into()), status)
 }
 
 #[test]
@@ -268,7 +269,7 @@ fn live_case_replay() {
     for row in &read_rows(DOCUMENT).unwrap() {
         let row = object(row);
         let (end, evidence) = actual(row, object(&parsed), &top, &loaded);
-        let end_result = compare(row, &end);
+        let end_result = compare(row, &end, &evidence.status);
         let files_result = compare_evidence(row, evidence);
         if end_result.is_err() || files_result.is_err() {
             let label = text(row.get("label").unwrap());
@@ -289,17 +290,27 @@ fn live_case_replay() {
 }
 
 #[test]
-fn live_case_replay_rejects_a_changed_expected_status() {
+fn live_case_replay_rejects_a_changed_child_status() {
     let top = top().canonicalize().unwrap();
     check_provenance(DOCUMENT, &top).unwrap();
     let loaded = DISPATCH.load_cases(&top.join("quint")).unwrap();
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let mut row = object(&read_rows(DOCUMENT).unwrap()[0]).clone();
     assert_eq!(row.get("label").map(text), Some("typecheck"));
+    let (end, actual) = actual(&row, object(&parsed), &top, &loaded);
+    compare(&row, &end, &actual.status).unwrap();
+    row.insert("status", Value::Integer(1u64.into()));
+    assert_eq!(
+        compare(&row, &end, &actual.status),
+        Err("child status differs: recorded 1, observed 0".into())
+    );
+    row.insert("status", Value::Integer(0u64.into()));
     let mut result = object(row.get("result").unwrap()).clone();
     result.insert("returncode", Value::Integer(1u64.into()));
     row.insert("result", Value::Object(result));
-    let (end, actual) = actual(&row, object(&parsed), &top, &loaded);
+    assert_eq!(
+        compare(&row, &end, &actual.status),
+        Err("result differs".into())
+    );
     compare_evidence(&row, actual).unwrap();
-    assert_eq!(compare(&row, &end), Err("result differs".into()));
 }
