@@ -271,12 +271,26 @@ fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
         .lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
         .collect();
-    assert!(
-        entries
-            .iter()
-            .any(|line| line.last() == Some(&"usr/lib/kestrike/kestrike-tests")),
-        "{listed:?}"
-    );
+    let installed = "usr/lib/kestrike/kestrike-tests";
+    let matches: Vec<_> = entries
+        .iter()
+        .filter(|line| line.last() == Some(&installed))
+        .collect();
+    assert_eq!(matches.len(), 1, "{listed:?}");
+    assert_eq!(matches[0].first(), Some(&"-rwxr-xr-x"), "{listed:?}");
+    let mut extract = fx.lane.command("bash");
+    extract
+        .args([
+            "-c",
+            "exec cpio -i --to-stdout --quiet -- \"$2\" < \"$1\"",
+            "bash",
+        ])
+        .arg(fx.lane.path("appended.cpio"))
+        .arg(installed);
+    let extracted = crate::restart::bounded(extract, LIMIT);
+    assert!(extracted.status.success(), "{extracted:?}");
+    let executable = fx.lane.bytes(&fx.lane.path(EXE));
+    assert_eq!(extracted.stdout, executable, "installed executable bytes");
     assert!(
         entries
             .iter()
@@ -285,7 +299,7 @@ fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
     );
     assert_eq!(
         string(member(envelope, "executable"), "sha256"),
-        hexdigest(&fx.lane.bytes(&fx.lane.path(EXE)))
+        hexdigest(&executable)
     );
     let initrd = string(member(envelope, "initrd"), "sha256");
     assert_eq!(initrd, hexdigest(&combined));
