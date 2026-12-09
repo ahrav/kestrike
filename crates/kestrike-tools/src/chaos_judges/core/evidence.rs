@@ -174,7 +174,7 @@ impl Evidence {
     /// directory open fails for a reason other than `NotFound`, listing fails, or `run.json` is listed
     /// as nonregular, is unreadable, or fails to parse as a JSON object. A relative `directory` under a
     /// working directory that fails to resolve, and a listing that ends with an error of kind
-    /// `OutOfMemory`, give the `INVALID` verdict of a judge fault.
+    /// `OutOfMemory` and no system error number, give the `INVALID` verdict of a judge fault.
     ///
     /// The evidence reads each file as deep as `chaos/judges/core/validity.py` does ([`FRAMES`])
     /// until [`Evidence::read_as`] installs the depths of another family.
