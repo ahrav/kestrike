@@ -83,7 +83,7 @@ macro_rules! fixtures {
     };
 }
 
-/// The traces `quint/tenure_fixtures.py` writes, one for each of its `RECIPES`.
+/// The replay consumes traces that `tenure_fixtures` regenerates.
 const FIXTURES: [(&str, &str); 22] = fixtures![
     "arm_preempt_fails",
     "arm_register_fails",
@@ -109,8 +109,7 @@ const FIXTURES: [(&str, &str); 22] = fixtures![
     "takeover_wins_the_race",
 ];
 
-/// The actions `quint/tenure_fixtures.py` admits in a recipe, its `ACTIONS`: the recipes the committed traces record
-/// must name every one.
+/// Action vocabulary for recipes from `tenure_fixtures`.
 const ACTIONS: [&str; 24] = [
     "start",
     "decideAny",
@@ -1429,7 +1428,7 @@ fn committed_tenure_traces_replay_and_reach_every_mapped_action() {
 #[test]
 #[ignore = "generated tenure traces; the quint lane runs it with Quint on PATH"]
 fn generated_tenure_traces_replay() {
-    let traces = ReplayScratch::run("tenure", "tenure_fixtures.py", &["--timeout", "0"]);
+    let traces = ReplayScratch::tool("tenure", "tenure_fixtures", &["--timeout", "0"]);
     let mut actions = 0;
     for (name, committed) in FIXTURES {
         let generated = traces.trace(name);

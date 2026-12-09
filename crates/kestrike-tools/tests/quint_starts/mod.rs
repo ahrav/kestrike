@@ -138,7 +138,9 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_claims_row() {
 }
 
 /// `NAMED` maps families to explicit command-level replay filenames in `tests/`.
-const NAMED: [(&str, &str); 2] = [
+const NAMED: [(&str, &str); 4] = [
+    ("detect", "quint_detect_route_cli.rs"),
+    ("route", "quint_detect_route_cli.rs"),
     ("standbys", "standbys_replay.rs"),
     ("suffix", "quint_suffix.rs"),
 ];
