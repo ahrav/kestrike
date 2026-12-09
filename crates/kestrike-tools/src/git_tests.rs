@@ -1859,11 +1859,10 @@ mod communicate {
     }
 
     /// The case holds a process descriptor of its own on the stand-in and asks `waitid` through
-    /// it whether the stand-in is still a child of this process. The stop by id leaves the
-    /// action of SIGCHLD as it found it.
+    /// it whether the stand-in is still a child of this process.
     #[test]
     #[cfg(target_os = "linux")]
-    fn a_stop_by_id_kills_and_reaps_a_child_under_each_action_of_sigchld() {
+    fn a_stop_by_id_kills_a_child_the_kernel_keeps_and_leaves_one_the_kernel_reaps() {
         let reaps = kernel_reaps();
         let began = Instant::now();
         let mut child = shell(SLEEPER);
@@ -1872,9 +1871,17 @@ mod communicate {
             panic!("the stand-in has a process descriptor");
         };
         stopped(&mut child, &Identity::Unheld).expect("the stop by id returns");
+        if reaps {
+            let left = awaited(descriptor, libc::WNOHANG).expect("the kernel answers");
+            assert_eq!(
+                left,
+                Held::Running,
+                "the stop by id leaves the stand-in running"
+            );
+            stopped(&mut child, &held).expect("the stop through the descriptor");
+        }
         let left = awaited(descriptor, libc::WNOHANG).expect("the kernel answers");
         assert_eq!(left, Held::Gone, "the stand-in is reaped");
-        assert_eq!(unkept().expect("the action of SIGCHLD reads"), reaps);
         assert!(began.elapsed() < Duration::from_secs(10));
     }
 
@@ -1889,7 +1896,7 @@ mod communicate {
         let flagged = format!("{IGNORED}=nocldwait");
         for name in [
             "a_refused_reservation_kills_and_reaps_the_child",
-            "a_stop_by_id_kills_and_reaps_a_child_under_each_action_of_sigchld",
+            "a_stop_by_id_kills_a_child_the_kernel_keeps_and_leaves_one_the_kernel_reaps",
         ] {
             let options = ["--ignore-signal=CHLD", ignored.as_str()];
             crate::restart::passes_under(module_path!(), name, &options);

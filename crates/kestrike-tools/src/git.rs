@@ -485,142 +485,6 @@ type Reserve<'a> = &'a mut dyn FnMut(&mut dyn FnMut() -> Result<(), TryReserveEr
 /// `Pieces` stores one buffer per read from a single stream, in read order.
 type Pieces = Vec<Vec<u8>>;
 
-/// The C library's locale archive, which it maps for a locale other than `C` and `POSIX`.
-#[cfg(target_os = "linux")]
-const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
-
-/// The kibibytes of address space the frozen validator's interpreter held where its first Git
-/// child started: the `VmSize` of Python 3.9.25 under `LC_ALL=C` with the ledger and the
-/// project file of the recorded rows, read on the recorder's host, aarch64 Linux with 4 KiB
-/// pages.
-const INTERPRETER_KIB: u64 = 26_136;
-
-/// The kibibytes by which that `VmSize` stood higher under `C.UTF-8` than under `C`, above the
-/// size of the locale archive's mapping.
-const BESIDE_ARCHIVE_KIB: u64 = 340;
-
-/// The kibibytes the interpreter took while it collected, beyond the objects [`Room`] counts.
-/// The figure is fit to the two output sizes at which the script's result changed on the
-/// recorder's host: between 142,213,120 and 142,278,656 bytes under 524,288 KiB and `C.UTF-8`,
-/// and between 120,127,488 and 120,193,024 bytes under 262,144 KiB and `C`.
-const COLLECTING_KIB: u64 = 1_024;
-
-/// The bytes the script's list of chunks holds for one chunk: one pointer.
-const SLOT: u64 = 8;
-
-/// `Room` holds the bytes of address space the script's interpreter has left for a Git child's
-/// output under this process's address space limit, and `None` in a process without such a
-/// limit. [`communicated_by`] takes from it what the script's `subprocess` allocates for the
-/// same reads: the buffer of each read, one `bytes` object and one list slot for each chunk,
-/// and the joined copy of each stream. A request the room cannot hold is the reservation the
-/// interpreter's allocator refused under the same limit, so the tool gives the script's
-/// `MemoryError` at the output size the script gave it, whatever this process's own mappings
-/// hold.
-struct Room(Option<u64>);
-
-impl Room {
-    /// `measured` reads the soft address space limit and subtracts the interpreter's share:
-    /// [`INTERPRETER_KIB`] and [`COLLECTING_KIB`], and under a mapped locale archive the
-    /// mapping's size and [`BESIDE_ARCHIVE_KIB`]. The archive's size is the sum of the mappings
-    /// of [`ARCHIVE`] in this process, which maps it for the locale the interpreter maps it for.
-    ///
-    /// # Errors
-    ///
-    /// Under an address space limit, `measured` returns the error of reading `/proc/self/maps`.
-    fn measured() -> io::Result<Self> {
-        let mut held = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `held` for
-        // the length of the call.
-        let read = unsafe { libc::getrlimit(libc::RLIMIT_AS, &raw mut held) };
-        if read != 0 || held.rlim_cur == libc::RLIM_INFINITY {
-            return Ok(Self(None));
-        }
-        let mut share = (INTERPRETER_KIB + COLLECTING_KIB) << 10;
-        let archive = archive_mapped()?;
-        if archive > 0 {
-            share = share
-                .saturating_add(archive)
-                .saturating_add(BESIDE_ARCHIVE_KIB << 10);
-        }
-        Ok(Self(Some(held.rlim_cur.saturating_sub(share))))
-    }
-
-    /// `holds` returns whether the room has `bytes` left.
-    fn holds(&self, bytes: u64) -> bool {
-        self.0.is_none_or(|left| bytes <= left)
-    }
-
-    /// `take` removes `bytes` from the room and returns whether the room held them.
-    fn take(&mut self, bytes: u64) -> bool {
-        let Some(left) = self.0 else {
-            return true;
-        };
-        let rest = left.checked_sub(bytes);
-        self.0 = Some(rest.unwrap_or(0));
-        rest.is_some()
-    }
-}
-
-/// `archive_mapped` sums the sizes in bytes of the mappings of [`ARCHIVE`] that
-/// `/proc/self/maps` lists for this process.
-///
-/// # Errors
-///
-/// `archive_mapped` returns the error of reading `/proc/self/maps`, and `InvalidData` for a
-/// line of the archive whose address range does not parse.
-#[cfg(target_os = "linux")]
-fn archive_mapped() -> io::Result<u64> {
-    let maps = std::fs::read_to_string("/proc/self/maps")?;
-    let mut mapped = 0_u64;
-    for line in maps.lines().filter(|line| line.ends_with(ARCHIVE)) {
-        let span = line.split_once(' ').and_then(|(range, _)| {
-            let (start, end) = range.split_once('-')?;
-            let start = u64::from_str_radix(start, 16).ok()?;
-            u64::from_str_radix(end, 16).ok()?.checked_sub(start)
-        });
-        let span = span.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "/proc/self/maps: a mapping's address range does not parse",
-            )
-        })?;
-        mapped = mapped.saturating_add(span);
-    }
-    Ok(mapped)
-}
-
-/// On a target other than Linux the C library maps no locale archive.
-#[cfg(not(target_os = "linux"))]
-fn archive_mapped() -> io::Result<u64> {
-    Ok(0)
-}
-
-/// `wide` is `count` as a `u64`, saturated.
-fn wide(count: usize) -> u64 {
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
-
-/// `object` gives the bytes the C library's allocator takes for a `bytes` object of `length`
-/// bytes: the object's header and terminator, 33 bytes, and the allocator's 8, rounded up to
-/// a multiple of 16.
-fn object(length: u64) -> u64 {
-    length.saturating_add(33 + 8 + 15) & !15
-}
-
-/// `copy` gives the bytes the script's `b''.join` takes for a stream of `count` chunks and
-/// `total` bytes: nothing for fewer than two chunks, where the join returns the one chunk or
-/// the empty object, and otherwise the [`object`] of the joined copy with the 8 bytes a mapped
-/// request adds, rounded up to a 4 KiB page.
-fn copy(count: usize, total: u64) -> u64 {
-    if count < 2 {
-        return 0;
-    }
-    object(total).saturating_add(8 + 4095) & !4095
-}
-
 /// `communicated` collects the standard output and the standard error of `child`, each to its
 /// end where it is piped, waits for the child and then joins each stream, as `Popen.communicate`
 /// does under `subprocess.run`. It opens the child's process descriptor by [`identified`] and
@@ -641,12 +505,12 @@ fn copy(count: usize, total: u64) -> u64 {
 /// # Errors
 ///
 /// `communicated` retries interrupted polls. If any other poll error, read error, or
-/// reservation failure occurs while reading the pipes, or [`Room`] cannot be measured or
-/// cannot hold a read, `communicated` calls [`stopped`] and returns that failure, or the error
-/// of [`stopped`]. [`stopped`] kills and reaps the child under every action of SIGCHLD.
-/// `communicated` returns the error of the wait
+/// reservation failure occurs while reading the pipes, `communicated` calls [`stopped`] and
+/// returns that failure, or the error of [`stopped`]. [`stopped`] kills and reaps the child,
+/// except under [`Identity::Unheld`] with SIGCHLD ignored or `SA_NOCLDWAIT` set, where it sends
+/// no signal and the child can outlive the call. `communicated` returns the error of the wait
 /// other than `ECHILD`, and [`Uncommunicated::Memory`] for a joined copy the allocator refuses
-/// or [`Room`] cannot hold behind the wait, where the child is reaped already.
+/// behind the wait, where the child is reaped already.
 pub(crate) fn communicated(child: Child) -> Result<Communicated, Uncommunicated> {
     communicated_by(child, &mut |reservation| fallible(reservation).is_ok())
 }
@@ -655,10 +519,7 @@ pub(crate) fn communicated(child: Child) -> Result<Communicated, Uncommunicated>
 fn communicated_by(mut child: Child, reserve: Reserve<'_>) -> Result<Communicated, Uncommunicated> {
     let identity = identified(&child);
     drop(child.stdin.take());
-    let read = Room::measured()
-        .map_err(Uncommunicated::Io)
-        .and_then(|mut room| Ok((gathered(&mut child, reserve, &mut room)?, room)));
-    let ((out, err), mut room) = match read {
+    let (out, err) = match gathered(&mut child, reserve) {
         Ok(held) => held,
         Err(failed) => {
             stopped(&mut child, &identity).map_err(Uncommunicated::Io)?;
@@ -666,8 +527,8 @@ fn communicated_by(mut child: Child, reserve: Reserve<'_>) -> Result<Communicate
         }
     };
     let status = ended(&mut child, &identity).map_err(Uncommunicated::Io)?;
-    let stdout = joined(&out, reserve, &mut room)?;
-    let stderr = joined(&err, reserve, &mut room)?;
+    let stdout = joined(&out, reserve)?;
+    let stderr = joined(&err, reserve)?;
     Ok(Communicated {
         status,
         stdout,
@@ -713,11 +574,7 @@ pub(crate) fn collected(mut child: Child) -> io::Result<Output> {
 
 /// `gathered` takes both output pipes from `child` and reads each to its end. It returns the
 /// buffers of each stream in the order of the reads.
-fn gathered(
-    child: &mut Child,
-    reserve: Reserve<'_>,
-    room: &mut Room,
-) -> Result<(Pieces, Pieces), Uncommunicated> {
+fn gathered(child: &mut Child, reserve: Reserve<'_>) -> Result<(Pieces, Pieces), Uncommunicated> {
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -742,12 +599,12 @@ fn gathered(
             return Err(Uncommunicated::Io(error));
         }
         if let Some(pipe) = out.as_mut().filter(|_| fds[0].revents != 0)
-            && took(pipe, &mut chunk, &mut stdout, reserve, room)?
+            && took(pipe, &mut chunk, &mut stdout, reserve)?
         {
             out = None;
         }
         if let Some(pipe) = err.as_mut().filter(|_| fds[1].revents != 0)
-            && took(pipe, &mut chunk, &mut stderr, reserve, room)?
+            && took(pipe, &mut chunk, &mut stderr, reserve)?
         {
             err = None;
         }
@@ -757,26 +614,19 @@ fn gathered(
 
 /// `took` reads `pipe` once into `chunk`, copies the bytes into a buffer of their length and
 /// appends that buffer to `held`. It returns `Ok(true)` at the pipe's end; a read that a signal
-/// interrupts takes no bytes. Ahead of the read, `room` must hold the [`object`] of a full
-/// `chunk`, the buffer the script's `os.read` allocates; behind it, `took` takes from `room`
-/// the [`object`] of the bytes read and one [`SLOT`].
+/// interrupts takes no bytes.
 fn took(
     pipe: &mut dyn Read,
     chunk: &mut [u8],
     held: &mut Pieces,
     reserve: Reserve<'_>,
-    room: &mut Room,
 ) -> Result<bool, Uncommunicated> {
-    if !room.holds(object(wide(chunk.len()))) {
-        return Err(Uncommunicated::Memory);
-    }
     match pipe.read(chunk) {
         Ok(0) => Ok(true),
         Ok(count) => {
             let mut piece = Vec::new();
             if !reserve(&mut || piece.try_reserve_exact(count))
                 || !reserve(&mut || held.try_reserve(1))
-                || !room.take(object(wide(count)).saturating_add(SLOT))
             {
                 return Err(Uncommunicated::Memory);
             }
@@ -791,12 +641,8 @@ fn took(
 
 /// `joined` copies `pieces` in order into one buffer of their summed length, as the script's
 /// `b''.join` makes one `bytes` object of a stream's chunks. `pieces` stays held across the
-/// copy. Ahead of the copy, `joined` takes from `room` the [`copy`] of the stream.
-fn joined(
-    pieces: &[Vec<u8>],
-    reserve: Reserve<'_>,
-    room: &mut Room,
-) -> Result<Vec<u8>, Uncommunicated> {
+/// copy.
+fn joined(pieces: &[Vec<u8>], reserve: Reserve<'_>) -> Result<Vec<u8>, Uncommunicated> {
     let mut total = 0_usize;
     for piece in pieces {
         total = total
@@ -804,9 +650,7 @@ fn joined(
             .ok_or(Uncommunicated::Memory)?;
     }
     let mut whole = Vec::new();
-    if !room.take(copy(pieces.len(), wide(total)))
-        || !reserve(&mut || whole.try_reserve_exact(total))
-    {
+    if !reserve(&mut || whole.try_reserve_exact(total)) {
         return Err(Uncommunicated::Memory);
     }
     for piece in pieces {
@@ -956,16 +800,19 @@ fn ended(child: &mut Child, identity: &Identity) -> io::Result<Option<ExitStatus
 /// `Held::Ended`, `stopped` calls [`ended`] and propagates any reaping error. If cleanup yields
 /// no reaping error, `stopped` returns the send error. Under [`Identity::Gone`], `stopped`
 /// returns `Ok(())` immediately.
-/// Under [`Identity::Unheld`], `stopped` calls [`kept`] first, so that from then on the kernel
-/// keeps an ended child for a wait whatever the action of SIGCHLD was, then [`stopped_by_id`],
-/// which kills a running child by its id and reaps it, and then [`restored`], which puts the
-/// replaced action back. While the default action stands, another child of this process that
-/// ends stays for a wait of the process. The caller must be the sole waiter for `child`.
+/// Under [`Identity::Unheld`], `stopped` calls [`unkept`] first. It returns `Ok(())` if `unkept`
+/// returns `true`: the kernel reaps the child at its exit and can give its id to another
+/// process, so signaling that id could kill the other process. A still-running child continues
+/// with its pipes closed until it exits and the kernel reaps it. Otherwise `stopped` calls
+/// `child.try_wait()`. Where `child.try_wait()` returns `Ok(None)`, the child runs and keeps its
+/// id until a wait of the caller reaps it, so `stopped` sends SIGKILL to that id and reaps the
+/// child by [`ended`]. The caller must be the sole waiter for `child` and keep the SIGCHLD
+/// disposition stable throughout cleanup.
 ///
 /// # Errors
 ///
-/// `stopped` returns the error of [`kept`], of [`stopped_by_id`] and of [`restored`], in that
-/// order, of the signal through a descriptor other than `ESRCH`, and of [`ended`].
+/// `stopped` returns the error of [`unkept`], of `child.try_wait()` other than `ECHILD`, of the
+/// signal other than `ESRCH`, and of [`ended`].
 fn stopped(child: &mut Child, identity: &Identity) -> io::Result<()> {
     let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
     match identity {
@@ -987,86 +834,23 @@ fn stopped(child: &mut Child, identity: &Identity) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         Identity::Gone => return Ok(()),
         Identity::Unheld => {
-            let replaced = kept()?;
-            let stop = stopped_by_id(child);
-            return stop.and(restored(replaced));
+            if unkept()? {
+                return Ok(());
+            }
+            match child.try_wait() {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => {}
+                Err(error) if gone(&error, libc::ECHILD) => return Ok(()),
+                Err(error) => return Err(error),
+            }
+            match child.kill() {
+                Ok(()) => {}
+                Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+                Err(error) => return Err(error),
+            }
         }
     }
     ended(child, identity).map(drop)
-}
-
-/// `stopped_by_id` stops `child` by its process id under an action of SIGCHLD that keeps an
-/// ended child for a wait, which [`kept`] installs. A `child.try_wait()` that returns
-/// `Ok(None)` finds the child running: it keeps its id until a wait of the caller reaps it, so
-/// SIGKILL to that id reaches it, and [`ended`] reaps it. A child that ended since [`kept`]
-/// is reaped by the look, and a child the kernel reaped ahead of [`kept`] gives `ECHILD`.
-///
-/// # Errors
-///
-/// `stopped_by_id` returns the error of `child.try_wait()` other than `ECHILD`, of the signal
-/// other than `ESRCH`, and of [`ended`].
-fn stopped_by_id(child: &mut Child) -> io::Result<()> {
-    let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
-    match child.try_wait() {
-        Ok(Some(_)) => return Ok(()),
-        Ok(None) => {}
-        Err(error) if gone(&error, libc::ECHILD) => return Ok(()),
-        Err(error) => return Err(error),
-    }
-    match child.kill() {
-        Ok(()) => {}
-        Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
-        Err(error) => return Err(error),
-    }
-    ended(child, &Identity::Unheld).map(drop)
-}
-
-/// `kept` makes the kernel keep an ended child of this process for a wait. Where [`unkept`]
-/// holds, it installs the default action of SIGCHLD and returns the action it replaced;
-/// otherwise it returns `None` and changes nothing. The caller passes the result to
-/// [`restored`].
-///
-/// # Errors
-///
-/// `kept` returns the error of [`unkept`] and of `sigaction`.
-fn kept() -> io::Result<Option<libc::sigaction>> {
-    if !unkept()? {
-        return Ok(None);
-    }
-    // SAFETY: all-zero bytes are a valid `sigaction`, whose handler is `SIG_DFL`.
-    let mut default: libc::sigaction = unsafe { std::mem::zeroed() };
-    default.sa_sigaction = libc::SIG_DFL;
-    let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
-    // SAFETY: `sigemptyset` writes the mask of `default`, a live local. `sigaction` reads
-    // `default`, whose handler is `SIG_DFL`, so the kernel calls no function of this process,
-    // and writes the replaced action into `found`, writable storage for one `sigaction`.
-    let set = unsafe {
-        libc::sigemptyset(&raw mut default.sa_mask);
-        libc::sigaction(libc::SIGCHLD, &raw const default, found.as_mut_ptr())
-    };
-    if set != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the successful call filled `found`.
-    Ok(Some(unsafe { found.assume_init() }))
-}
-
-/// `restored` installs the action of SIGCHLD that [`kept`] replaced, and does nothing for
-/// `None`.
-///
-/// # Errors
-///
-/// `restored` returns the error of `sigaction`.
-fn restored(replaced: Option<libc::sigaction>) -> io::Result<()> {
-    let Some(action) = replaced else {
-        return Ok(());
-    };
-    // SAFETY: `action` is the action a call of `sigaction` reported for SIGCHLD in this
-    // process, so installing it again restores a handler the process already ran under.
-    if unsafe { libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 /// `collected` drops the standard input handle of `child`, reads its standard output on a thread of
