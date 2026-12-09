@@ -116,7 +116,7 @@ fn action_removed_from_next_keeps_its_definition() {
     assert_eq!(
         tree.check(),
         lines(&[
-            "tla/Lifecycle.tla: coverage name CAbandon in tla/check.py is no action of Next",
+            "tla/Lifecycle.tla: coverage name CAbandon in the TLC runner is no action of Next",
             "tla/Lifecycle.tla action CAbandon: the row names no action of tla/Lifecycle.tla",
         ])
     );
@@ -282,7 +282,7 @@ fn runner_coverage_that_omits_an_action() {
         "omits",
         "runner-omits",
         &[
-            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in tla/check.py",
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in the TLC runner",
         ],
     );
 }
@@ -292,7 +292,7 @@ fn runner_coverage_that_names_no_action() {
     runner_case(
         "ghost",
         "runner-ghost",
-        &["tla/Lifecycle.tla: coverage name Ghost in tla/check.py is no action of Next"],
+        &["tla/Lifecycle.tla: coverage name Ghost in the TLC runner is no action of Next"],
     );
 }
 
@@ -308,7 +308,7 @@ fn a_case_with_no_exit_status_ends_the_check_at_the_cases_line() {
     assert_eq!(
         tree.check(),
         ended(
-            "tla/check.py cannot list its cases: no exit status opens the outcome 'unrecognized outcome'"
+            "the TLC runner cannot list its cases: no exit status opens the outcome 'unrecognized outcome'"
         )
     );
 }
@@ -323,9 +323,41 @@ fn coverage_of_a_violation_case_is_outside_the_union() {
             case.expected = kestrike_tools::tla_check::violation("Planted");
         }
         tree.runner_cases.push(case);
-        let extra = ["tla/Lifecycle.tla: coverage name Ghost in tla/check.py is no action of Next"];
+        let extra =
+            ["tla/Lifecycle.tla: coverage name Ghost in the TLC runner is no action of Next"];
         assert_eq!(tree.check(), lines(if completes { &extra } else { &[] }));
     }
+}
+
+#[test]
+fn only_a_completing_unmodified_case_covers_an_action() {
+    let mut tree = Tree::new("mutated-coverage");
+    tree.cases("runner-omits", "Lifecycle.tla");
+    let mut case = tree
+        .runner_cases
+        .iter()
+        .find(|case| case.target == "Lifecycle.tla")
+        .unwrap()
+        .clone();
+    case.coverage = vec!["CNicReturn".into()];
+    let at = tree.runner_cases.len();
+    tree.runner_cases.push(case);
+    assert_eq!(tree.check(), lines(&[]));
+
+    tree.runner_cases[at].mutation = Some(("TRUE".into(), "FALSE".into()));
+    assert_eq!(
+        tree.check(),
+        lines(&[
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in the TLC runner",
+        ])
+    );
+    tree.runner_cases[at].expected = "unknown mutation outcome".into();
+    assert_eq!(
+        tree.check(),
+        ended(
+            "the TLC runner cannot list its cases: no exit status opens the outcome 'unknown mutation outcome'"
+        )
+    );
 }
 
 #[test]
@@ -351,7 +383,7 @@ fn coverage_filters_by_target_before_reading_status_in_case_order() {
     assert_eq!(
         matching("status-order").check(),
         ended(
-            "tla/check.py cannot list its cases: no exit status opens the outcome 'first unknown status'"
+            "the TLC runner cannot list its cases: no exit status opens the outcome 'first unknown status'"
         )
     );
     let mut probes = 0;
@@ -376,7 +408,7 @@ fn a_definition_refusal_can_be_preempted_and_missing_next_skips_two_probes() {
             Outcome::Stopped
         } else {
             ended(
-                "the definition reader of tla/check.py refuses the model: module line 'Next == A' precedes the module header",
+                "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
             )
         };
         assert_eq!(outcome, expected);
@@ -519,8 +551,8 @@ fn refusals_of_several_models_and_names_come_sorted() {
         "sorted-coverage",
         "runner-omits-two",
         &[
-            "tla/Lifecycle.tla: action CAbandon of Next is in no completing case's coverage in tla/check.py",
-            "tla/Lifecycle.tla: action CExpire of Next is in no completing case's coverage in tla/check.py",
+            "tla/Lifecycle.tla: action CAbandon of Next is in no completing case's coverage in the TLC runner",
+            "tla/Lifecycle.tla: action CExpire of Next is in no completing case's coverage in the TLC runner",
         ],
     );
 }
@@ -645,8 +677,8 @@ fn refusals_of_one_model_come_in_the_order_of_its_rules_and_the_rows_follow() {
     assert_eq!(
         tree.check(),
         lines(&[
-            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in tla/check.py",
-            "tla/Lifecycle.tla: coverage name CAbandon in tla/check.py is no action of Next",
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in the TLC runner",
+            "tla/Lifecycle.tla: coverage name CAbandon in the TLC runner is no action of Next",
             "tla/Lifecycle.tla action CAbandon: the row names no action of tla/Lifecycle.tla",
             "tla/Lifecycle.tla action CClose: the action has no row",
         ])

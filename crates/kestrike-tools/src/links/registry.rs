@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::json::{Object, UniqueError, Value};
 use crate::text::{Text, is_space, newlines, text};
 
-const REGISTRY: &str = "verification/models/links.json";
+pub(crate) const REGISTRY: &str = "verification/models/links.json";
 const KINDS: [&str; 1] = [ACTION];
 pub(super) const ACTION: &str = "action";
 const REQUIRED: [&str; 1] = ["tla/Lifecycle.tla"];
@@ -28,7 +28,13 @@ pub(super) struct Registry {
 }
 
 pub(super) fn read(root: &Path) -> Result<Registry, Text> {
-    let data = parsed(root).map_err(|reason| text!("unreadable ", REGISTRY, ": ", reason))?;
+    let bytes = std::fs::read(root.join(REGISTRY))
+        .map_err(|error| text!("unreadable ", REGISTRY, ": ", error.to_string()))?;
+    from_bytes(&bytes)
+}
+
+pub(super) fn from_bytes(bytes: &[u8]) -> Result<Registry, Text> {
+    let data = parsed(bytes).map_err(|reason| text!("unreadable ", REGISTRY, ": ", reason))?;
     let mut data = shaped(
         data,
         &["models", "rows"],
@@ -65,8 +71,9 @@ pub(super) fn read(root: &Path) -> Result<Registry, Text> {
 /// `parsed` normalizes `\r\n` and `\r` to `\n` in UTF-8 input before parsing JSON, and a repeated
 /// object key is a parse error whose reason lists that object's repeated keys, sorted, as Python's
 /// `repr` of a list.
-fn parsed(root: &Path) -> Result<Value, String> {
-    let read = utf8(&root.join(REGISTRY))?;
+fn parsed(bytes: &[u8]) -> Result<Value, String> {
+    let read = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let read = newlines(read.to_owned());
     match crate::json::parse_unique(&read) {
         Ok(value) => Ok(value),
         Err(UniqueError::Syntax(error)) => Err(error.to_string()),
@@ -84,6 +91,26 @@ fn parsed(root: &Path) -> Result<Value, String> {
             Err(format!("an object repeats {names}"))
         }
     }
+}
+
+/// Returns the file paths named in a validated registry, including the registry itself.
+pub(crate) fn input_paths(bytes: &[u8]) -> Result<impl Iterator<Item = Text>, Text> {
+    let registry = from_bytes(bytes)?;
+    let models = registry.models.into_iter().map(|model| model.path);
+    let anchors = registry
+        .rows
+        .into_iter()
+        .filter_map(|row| row.anchors)
+        .flatten()
+        .map(|mut anchor| {
+            let Some(Value::String(path)) = anchor.remove("path") else {
+                unreachable!("a validated anchor has a path text");
+            };
+            path
+        });
+    Ok(std::iter::once(REGISTRY.into())
+        .chain(models)
+        .chain(anchors))
 }
 
 fn enrolled(models: Vec<Value>) -> Result<Vec<Model>, Text> {

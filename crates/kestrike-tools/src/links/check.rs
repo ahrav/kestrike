@@ -39,7 +39,7 @@ pub(super) enum End {
 /// its `r`; a `b` or `c` prefix stays. In every other file, `check` counts each occurrence of the
 /// quote.
 ///
-/// `check` combines coverage from `cases` whose expected exit status is zero.
+/// `check` combines coverage from unmodified cases whose expected exit status is zero.
 ///
 /// `check` asks `stop` once after the registry's read, once ahead of each of a model's three
 /// library steps, once ahead of the read of each cited Rust file, and at each retry of a cited
@@ -72,7 +72,7 @@ fn judge(
             refusals.push(text!(
                 path,
                 ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
-                 tla/check.py reads its models"
+                 the TLC runner reads its models"
             ));
             continue;
         };
@@ -113,7 +113,7 @@ fn judge(
                 path,
                 ": action ",
                 action,
-                " of Next is in no completing case's coverage in tla/check.py"
+                " of Next is in no completing case's coverage in the TLC runner"
             ));
         }
         for action in covered.difference(&defined) {
@@ -121,7 +121,7 @@ fn judge(
                 path,
                 ": coverage name ",
                 action,
-                " in tla/check.py is no action of Next"
+                " in the TLC runner is no action of Next"
             ));
         }
         known.insert(path.clone(), defined);
@@ -210,7 +210,7 @@ type NextBody = (Vec<u32>, BTreeSet<Text>);
 fn actions(module: &str) -> Result<Option<NextBody>, End> {
     let parsed = definitions(module).map_err(|error| {
         End::Line(text!(
-            "the definition reader of tla/check.py refuses the model: ",
+            "the TLC runner refuses the model: ",
             error.to_string()
         ))
     })?;
@@ -252,11 +252,11 @@ fn coverage(name: &Text, cases: &[Case]) -> Result<BTreeSet<Text>, End> {
     for case in cases.iter().filter(|case| *name == case.target.as_str()) {
         let completes = completes(case).map_err(|error| {
             End::Line(text!(
-                "tla/check.py cannot list its cases: ",
+                "the TLC runner cannot list its cases: ",
                 error.to_string()
             ))
         })?;
-        if completes {
+        if completes && case.mutation.is_none() {
             covered.extend(
                 case.coverage
                     .iter()

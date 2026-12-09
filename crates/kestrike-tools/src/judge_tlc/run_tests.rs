@@ -173,8 +173,9 @@ fn on_the_host_a_jar_spelled_by_the_escapes_of_its_utf_8_bytes_is_another_jar() 
     let jar = scratch.0.join("tla2tools-\u{e9}.jar");
     fs::write(&jar, b"").expect("the jar is written");
     let argv: Vec<Text> = [
-        "python3",
-        "tla/check.py",
+        "bash",
+        "scripts/tool.sh",
+        "tla-check",
         "--jar",
         &jar.to_string_lossy(),
         "--workers",

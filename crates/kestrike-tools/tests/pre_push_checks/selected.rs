@@ -420,7 +420,6 @@ fn links(fx: &Fixture) -> String {
         (REGISTRY, registry.as_str()),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
-        ("tla/check.py", STUB),
         ("scripts/judge-rc11.py", STUB),
     ]);
     fx.commit(&files)
@@ -466,7 +465,7 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     assert!(
         run.stderr.contains(
             "\nmodel-links: tla/Lifecycle.tla: action Planted of Next is in no completing case's \
-             coverage in tla/check.py\n"
+             coverage in the TLC runner\n"
         ),
         "{}",
         run.stderr
@@ -484,12 +483,11 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::admitting();
     let base = links(&fx);
-    let cases: [(&str, bool, Vec<String>, bool); 11] = [
+    let cases: [(&str, bool, Vec<String>, bool); 10] = [
         (REGISTRY, false, vec![], true),
         ("tla/Lifecycle.tla", false, vec![], true),
         ("tla/Other.tla", false, vec![], false),
         ("crates/plain.rs", false, vec![], false),
-        ("tla/check.py", true, vec![], true),
         ("scripts/judge-verus.py", true, vec![], true),
         ("scripts/judge-rc11.py", true, vec![], true),
         (
@@ -742,8 +740,7 @@ fn a_judge_script_change_runs_selection_checks() {
 fn each_admission_input_runs_its_checks() {
     let fx = Fixture::admitting();
     let respelled = format!("{}\n", verus_inventory(b"v\n"));
-    let cases: [(&str, &str, bool); 5] = [
-        ("tla/check.py", "x = 1\n", false),
+    let cases: [(&str, &str, bool); 4] = [
         ("quint/check.py", "x = 1\n", false),
         (
             "verification/atomics/census.json",

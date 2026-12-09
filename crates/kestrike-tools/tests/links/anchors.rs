@@ -1,5 +1,7 @@
 use std::fs;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::symlink;
 use std::process::{Command, Stdio};
 
@@ -183,6 +185,42 @@ fn first_path(tree: &Tree, path: &str) {
     tree.change_row("CAbandon", |rows, at| {
         object(&mut anchors(object(&mut rows[at]))[0]).insert("path", string(path));
     });
+}
+
+fn anchor_target_directories(extension: &str, text: &str, quote: &str) {
+    let tree = Tree::new("anchor-missing-component");
+    let real = format!("real.{extension}");
+    let cited = format!("docs/link.{extension}");
+    fs::File::create_new(tree.path(&format!("docs/{real}")))
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    symlink(format!("missing/../{real}"), tree.path(&cited)).unwrap();
+    let label = add_anchor(&tree, &cited, quote, None);
+    assert_eq!(
+        fs::read(tree.path(&cited)).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    holds(
+        &tree,
+        &[&format!("{label}: {cited} is no file of the tree")],
+    );
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(tree.path("docs/missing"))
+        .unwrap();
+    assert_eq!(fs::read(tree.path(&cited)).unwrap(), text.as_bytes());
+    holds(&tree, &[]);
+}
+
+#[test]
+fn a_rust_anchor_requires_every_directory_in_its_link_target() {
+    anchor_target_directories("rs", "fn cited() {}\n", "fn cited()");
+}
+
+#[test]
+fn a_text_anchor_requires_every_directory_in_its_link_target() {
+    anchor_target_directories("txt", "cited text\n", "cited text");
 }
 
 #[test]

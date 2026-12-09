@@ -76,6 +76,12 @@ pub(super) fn anchor(
     let Some(resolved) = resolved_under(root, cited) else {
         return no_file();
     };
+    let Some(joined) = cited.to_os().map(|path| root.join(path)) else {
+        return no_file();
+    };
+    if joined.canonicalize().ok().as_ref() != Some(&resolved) {
+        return no_file();
+    }
     let rust = cited.ends_with(&Text::from(".rs"));
     let read: Vec<u32>;
     let (code, masked) = if rust {

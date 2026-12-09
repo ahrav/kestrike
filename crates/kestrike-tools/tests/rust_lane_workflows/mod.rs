@@ -399,6 +399,149 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tlc_startup_failure_clears_the_previous_run() {
+    for fail_lock in [false, true] {
+        tlc_startup_failure(fail_lock);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_tlc_start_keeps_the_previous_evidence() {
+    use std::{fs, os::unix::fs::symlink, time::Duration};
+
+    use crate::{
+        judge_tlc::fixture::top, restart::executable, rust_lane::Lane, verify_tlc::capture,
+    };
+
+    for (kind, expected) in [
+        ("profile", "usage:"),
+        ("extra", "usage:"),
+        ("pin", "tlc needs the pinned toolchain"),
+        ("link", "not a plain directory"),
+        ("directory", "not a regular file"),
+        ("mount", "is a mount point"),
+    ] {
+        let lane = Lane::new();
+        let root = lane.path("evidence");
+        fs::create_dir_all(root.join("tlc")).unwrap();
+        fs::write(root.join("tlc/results.json"), b"previous").unwrap();
+        fs::write(root.join("report.json"), b"previous").unwrap();
+        let top = top();
+        let words: &[&str] = match kind {
+            "profile" => &["tlc"],
+            "extra" => &["tlc", "pr", "extra"],
+            _ => &["tlc", "pr"],
+        };
+        let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), words);
+        if kind == "link" {
+            let link = lane.path("link");
+            symlink(&root, &link).unwrap();
+            command.env("EVIDENCE", link.join("./"));
+        } else if kind == "directory" {
+            fs::create_dir(root.join("receipt.json")).unwrap();
+            fs::write(root.join("receipt.json/kept"), b"previous").unwrap();
+        } else if kind == "pin" {
+            command.env_remove("STABLE");
+        } else if kind == "mount" {
+            executable(
+                &lane.bin().join("mountpoint"),
+                "#!/bin/sh\n[ \"$1\" = -q ] && [ \"$2\" = -- ] && [ -d \"$3\" ]",
+            );
+        }
+        let run = capture(command, Duration::from_secs(10));
+        assert_ne!(run.code, Some(0), "{kind}: {run}");
+        assert!(run.err().contains(expected), "{kind}: {run}");
+        for name in ["tlc/results.json", "report.json"] {
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                b"previous",
+                "{kind}: {name}"
+            );
+        }
+        if kind == "directory" {
+            assert_eq!(
+                fs::read(root.join("receipt.json/kept")).unwrap(),
+                b"previous"
+            );
+        }
+        assert!(!root.join("failure.txt").exists(), "{kind}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn tlc_startup_failure(fail_lock: bool) {
+    use std::fs;
+    use std::time::Duration;
+
+    use crate::judge_tlc::fixture::{member, parsed, top};
+    use crate::restart::executable;
+    use crate::rust_lane::Lane;
+    use crate::verify_tlc::capture;
+
+    let lane = Lane::new();
+    let top = top();
+    let declared = parsed(&fs::read(top.join("verification/tlc/expected.json")).unwrap());
+    let [java, jar] = ["java", "jar"].map(|item| {
+        kestrike_tools::python::str_of(member(member(&declared, item), "sha256")).to_string()
+    });
+    let home = lane.path("home");
+    let cache = home
+        .join(".cache/kestrike-tlc")
+        .join(format!("{}-{}", &java[..16], &jar[..16]));
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("tla2tools.jar"), b"unused jar").unwrap();
+    let evidence = lane.path("evidence");
+    fs::create_dir_all(evidence.join("tlc")).unwrap();
+    let old = [
+        "tlc/results.json",
+        "results.json",
+        "tlc.argv",
+        "tlc.exit",
+        "tlc.txt",
+        "identity.json",
+        "pins.txt",
+        "report.json",
+        "receipt.json",
+        "credit.json",
+        "exit.txt",
+        "failure.txt",
+        "tlctools.txt",
+        "identity.txt",
+    ];
+    for name in old {
+        fs::write(evidence.join(name), b"previous run\n").unwrap();
+    }
+    let expected = if fail_lock {
+        executable(&lane.bin().join("sha256sum"), "#!/bin/sh\nexit 19\n");
+        "sha256sum cannot read Cargo.lock"
+    } else {
+        executable(
+            &lane.bin().join("bash"),
+            "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n",
+        );
+        "identity reached"
+    };
+    let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), &["tlc", "pr"]);
+    command.env("HOME", home);
+    let run = capture(command, Duration::from_secs(15));
+    assert_ne!(run.code, Some(0), "{run}");
+    assert!(run.out().contains(expected), "{run}");
+    for name in old {
+        let path = evidence.join(name);
+        if name == "failure.txt" || (!fail_lock && matches!(name, "tlctools.txt" | "identity.txt"))
+        {
+            if path.exists() {
+                assert_ne!(fs::read(path).unwrap(), b"previous run\n", "{name}");
+            }
+        } else {
+            assert!(!path.exists(), "{name} from the previous run");
+        }
+    }
+}
+
 #[test]
 fn the_gate_aggregates_this_attempts_lane_evidence() {
     let jobs = workflow_jobs(&read(WORKFLOW));

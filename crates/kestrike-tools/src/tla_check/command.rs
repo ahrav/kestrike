@@ -9,6 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt}
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::documents::emitted;
 use super::run::{
     Java, LIMITS, Paths, at, check_interrupt, new_file, normalized, progress, read_limited,
     run_with, string, strings,
@@ -301,18 +302,6 @@ fn execute(
     progress(out, &format!("All {count} expected outcomes verified."))
 }
 
-fn emitted(stream: &mut dyn Write, bytes: &[u8], code: u8) -> u8 {
-    if stream
-        .write_all(bytes)
-        .and_then(|()| stream.flush())
-        .is_ok()
-    {
-        code
-    } else {
-        120
-    }
-}
-
 fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
     let path = format!("/proc/thread-self/fd/{}", fd.as_raw_fd());
     let named = fs::metadata(&path)?;
@@ -330,11 +319,24 @@ fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
     }
     let pipe = OpenOptions::new()
         .write(true)
-        .custom_flags(libc::O_NONBLOCK | (flags & libc::O_DIRECT))
+        .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
     let opened = pipe.metadata()?;
     if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
         return Err(io::Error::other("the output pipe changed"));
+    }
+    if flags & libc::O_DIRECT != 0 {
+        // SAFETY: The pipe owns the open descriptor, and F_SETFL takes an integer flag mask.
+        let set = unsafe {
+            libc::fcntl(
+                pipe.as_raw_fd(),
+                libc::F_SETFL,
+                libc::O_NONBLOCK | libc::O_DIRECT,
+            )
+        };
+        if set == -1 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(Some(pipe))
 }

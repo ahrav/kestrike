@@ -993,11 +993,117 @@ fn record() {
     .expect("the document is written");
 }
 
+/// Translate the frozen runner's command and source pins while retaining the recorded verdicts.
+fn native_runner(case: &Case, runner: &str, sources: &[(String, String)]) -> Case {
+    const SCRIPT_DIGEST: &[u8] =
+        b"b41841928e2e371ae679c3b9077cfcf5585c085513b2b4fb1f85569e7aa8c017";
+    let mut case = case.clone();
+    let identity = |bytes: &[u8]| {
+        let bytes = replaced(bytes, b"\"check.py\":", b"\"tla_check\":");
+        replaced(&bytes, SCRIPT_DIGEST, runner.as_bytes())
+    };
+    if let Some(Entry::File(_, bytes)) = case.tree.get_mut("evidence/tlc.argv") {
+        let legacy = b"/usr/bin/python3\ntla/check.py\n";
+        if let Some(args) = bytes.strip_prefix(legacy) {
+            *bytes = [b"/usr/bin/bash\nscripts/tool.sh\ntla-check\n", args]
+                .concat()
+                .into();
+        }
+    }
+    let identity_pin =
+        if let Some(Entry::File(_, bytes)) = case.tree.get_mut("evidence/identity.json") {
+            *bytes = identity(bytes).into();
+            if bytes
+                .windows(b"{root}".len())
+                .any(|piece| piece == b"{root}")
+            {
+                Some("{sha256 evidence/identity.json}".to_owned())
+            } else {
+                Some(hexdigest(bytes))
+            }
+        } else {
+            None
+        };
+    let command_words = |bytes: &[u8]| {
+        let bytes = replaced(
+            bytes,
+            b"'/usr/bin/python3', 'tla/check.py'",
+            b"'/usr/bin/bash', 'scripts/tool.sh', 'tla-check'",
+        );
+        replaced(
+            &bytes,
+            b"not python3 tla/check.py --jar",
+            b"not bash scripts/tool.sh tla-check --jar",
+        )
+    };
+    let outcome = case.recorded.as_mut().expect("the outcome is recorded");
+    outcome.stdout = command_words(&outcome.stdout);
+    outcome.stderr = command_words(&outcome.stderr);
+    for (path, entry) in &mut outcome.written {
+        let Some(Entry::File(_, bytes)) = entry else {
+            continue;
+        };
+        if path.ends_with("/identity.json") {
+            *bytes = identity(bytes).into();
+        } else if path.ends_with("/pins.txt") && case.words[0] == "identity" {
+            let pins = replaced(
+                bytes,
+                b"- tla/check.py sha256 ",
+                b"- crates/kestrike-tools/src/tla_check sha256 ",
+            );
+            *bytes = replaced(&pins, SCRIPT_DIGEST, runner.as_bytes()).into();
+        } else if path.ends_with("/report.json") {
+            *bytes = command_words(bytes).into();
+        } else if path.ends_with("/receipt.json") {
+            let translated = command_words(bytes);
+            let Value::Object(mut receipt) =
+                json::parse(std::str::from_utf8(&translated).expect("the receipt is UTF-8"))
+                    .expect("the recorded receipt is JSON")
+            else {
+                panic!("the receipt is an object")
+            };
+            let Some(Value::Object(inputs)) = receipt.get_mut("inputs") else {
+                panic!("the receipt has inputs")
+            };
+            if inputs.remove("tla/check.py").is_some() {
+                for (path, digest) in sources {
+                    inputs.insert(path.as_str(), Value::String(digest.as_str().into()));
+                }
+            }
+            if inputs.get("identity.json").is_some() {
+                let digest = identity_pin
+                    .as_deref()
+                    .expect("the receipt binds an identity");
+                inputs.insert("identity.json", Value::String(digest.into()));
+            }
+            *bytes = (json::indented_by_nonfinite(&Value::Object(receipt), 2) + "\n")
+                .into_bytes()
+                .into();
+        }
+    }
+    case
+}
+
+fn runner_sources(top: &Path) -> Vec<(String, String)> {
+    kestrike_tools::judges::files("tla_check")
+        .expect("the runner has sources")
+        .iter()
+        .map(|path| {
+            let path = format!("crates/kestrike-tools/{path}");
+            let digest = hexdigest(&fs::read(top.join(&path)).expect("the source reads"));
+            (path, digest)
+        })
+        .collect()
+}
+
 fn replayed(program: Program, cases: &[Case]) -> (Vec<String>, usize) {
     let top = &checkout().top;
+    let runner = kestrike_tools::judges::digest("tla_check").expect("the runner is enrolled");
+    let sources = runner_sources(top);
     let mut differing = Vec::new();
     for case in cases {
-        if let Some(line) = compared(case, &run(program, top, case)) {
+        let case = native_runner(case, runner, &sources);
+        if let Some(line) = compared(&case, &run(program, top, &case)) {
             differing.push(line);
         }
     }
@@ -1050,10 +1156,12 @@ fn a_changed_verdict_or_a_removed_refusal_fails_the_replay() {
         .iter()
         .find(|case| code(case) == Some(1) && case.difference.is_none())
         .expect("a refusing case");
+    let runner = kestrike_tools::judges::digest("tla_check").expect("the runner is enrolled");
+    let sources = runner_sources(top);
     for case in [credited, refusing] {
-        let got = run(Program::Tool, top, case);
-        assert_eq!(compared(case, &got), None, "{}", case.name);
-        let mut changed = case.clone();
+        let mut changed = native_runner(case, runner, &sources);
+        let got = run(Program::Tool, top, &changed);
+        assert_eq!(compared(&changed, &got), None, "{}", case.name);
         let outcome = changed.recorded.as_mut().expect("recorded");
         if outcome.code == Some(0) {
             outcome.code = Some(1);

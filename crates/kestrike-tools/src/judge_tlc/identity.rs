@@ -221,8 +221,13 @@ pub fn identity(
     );
     if let Value::Object(models) = &models {
         for (name, digest) in models.iter() {
-            pins.push_str("\n- tla/");
-            pins.push_text(name);
+            pins.push_str("\n- ");
+            if *name == "tla_check" {
+                pins.push_str(super::registry::RUNNER_DIR);
+            } else {
+                pins.push_str("tla/");
+                pins.push_text(name);
+            }
             pins.push_str(" sha256 ");
             pins.push_text(&crate::python::str_of(digest));
         }

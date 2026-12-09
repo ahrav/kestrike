@@ -280,30 +280,25 @@ fn a_malformed_verus_inventory_reads_as_none_for_each_shape() {
     assert_eq!(verus_sources(b"{\"sources\": {\"\xff\": 1}}"), None);
 }
 
-/// The registry names its models' and its anchors' paths; each shape a reader of Python's typing refuses
-/// reads as `None`, and an empty object or string iterates as nothing. The values are the interpreter's.
 #[test]
 fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
-    let base = [
-        "verification/models/links.json",
-        "tla/check.py",
-        "scripts/judge-verus.py",
-        "scripts/judge-rc11.py",
-    ];
-    let with = |extra: &[&str]| -> Members { base.iter().chain(extra).collect() };
+    let valid = r#"{"models":[{"path":"tla/Lifecycle.tla","kinds":["action"]}],"rows":[{"model":"tla/Lifecycle.tla","kind":"action","name":"A","note":"fixture","anchors":[{"path":"c","quote":"text"}]}]}"#;
+    assert_eq!(
+        link_inputs(valid.as_bytes()),
+        Some(members(&[
+            "verification/models/links.json",
+            "tla/Lifecycle.tla",
+            "c",
+            "scripts/judge-verus.py",
+            "scripts/judge-rc11.py",
+        ]))
+    );
     for (text, expected) in [
-        (r#"{"models": [], "rows": []}"#, Some(with(&[]))),
-        (
-            r#"{"models": [{"path": "m"}], "rows": [{"anchors": [{"path": "c"}]}]}"#,
-            Some(with(&["m", "c"])),
-        ),
-        (r#"{"models": {}, "rows": ""}"#, Some(with(&[]))),
-        (r#"{"models": "", "rows": {}}"#, Some(with(&[]))),
-        (r#"{"models": [], "rows": [{}]}"#, Some(with(&[]))),
-        (
-            r#"{"models": [], "rows": [{"anchors": ""}]}"#,
-            Some(with(&[])),
-        ),
+        (r#"{"models": [], "rows": []}"#, None),
+        (r#"{"models": {}, "rows": ""}"#, None),
+        (r#"{"models": "", "rows": {}}"#, None),
+        (r#"{"models": [], "rows": [{}]}"#, None),
+        (r#"{"models": [], "rows": [{"anchors": ""}]}"#, None),
         (r#"{"models": "x", "rows": []}"#, None),
         (r#"{"models": {"k": 1}, "rows": []}"#, None),
         (r#"{"models": [{}], "rows": []}"#, None),
@@ -319,9 +314,31 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
     ] {
         assert_eq!(link_inputs(text.as_bytes()), expected, "{text}");
     }
-    let numbered =
-        link_inputs(br#"{"models": [{"path": 1}], "rows": []}"#).expect("a number reads");
-    assert!(!numbered.holds("1") && numbered.holds("tla/check.py"));
+    assert_eq!(
+        link_inputs(br#"{"models": [{"path": 1}], "rows": []}"#),
+        None
+    );
+}
+
+#[test]
+fn a_repeated_link_path_runs_the_links_check() {
+    let valid = r#"{"models":[{"path":"tla/Lifecycle.tla","kinds":["action"]}],"rows":[]}"#;
+    let duplicate = valid.replacen(
+        r#""path":"tla/Lifecycle.tla""#,
+        r#""path":"tla/Other.tla","path":"tla/Lifecycle.tla""#,
+        1,
+    );
+    assert_ne!(duplicate, valid);
+    let none = Members::default();
+    let path = ["crates/uncited.rs"];
+    let inputs = link_inputs(valid.as_bytes()).expect("valid registry");
+    assert!(selected(&path, Some(&none), Some(&inputs)).is_empty());
+    let inputs = link_inputs(duplicate.as_bytes());
+    assert!(inputs.is_none());
+    assert_eq!(
+        selected(&path, Some(&none), inputs.as_ref()),
+        [Check::Links]
+    );
 }
 
 /// The two samples a chaos test keeps, a run of 12 digits between spaces and three groups of four, match.
@@ -486,7 +503,14 @@ fn each_admission_input_runs_its_checks() {
         inventory,
         [Check::SelectTests, Check::Admit, Check::Reconcile]
     );
-    assert!(selected(&["tla/check.py"], Some(&none), Some(&none)).starts_with(&both));
+    assert!(
+        selected(
+            &["crates/kestrike-tools/src/tla_check/mod.rs"],
+            Some(&none),
+            Some(&none)
+        )
+        .starts_with(&both)
+    );
     for path in [
         "crates/kestrike-tools/src/selector/mod.rs",
         "crates/kestrike-tools/src/selector/samples.json",
@@ -603,20 +627,15 @@ fn a_verus_source_change_runs_reconciliation() {
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
-    let links = members(&["tla/M.tla", "tla/check.py"]);
+    let links = members(&["tla/M.tla", "scripts/judge-rc11.py"]);
     assert_eq!(
         selected(&["tla/M.tla"], Some(&none), Some(&links)),
         [Check::Links]
     );
     assert_eq!(selected(&["tla/Other.tla"], Some(&none), Some(&links)), []);
     assert_eq!(
-        selected(&["tla/check.py"], Some(&none), Some(&links)),
-        [
-            Check::SelectTests,
-            Check::Admit,
-            Check::Links,
-            Check::TlaCheck
-        ]
+        selected(&["scripts/judge-rc11.py"], Some(&none), Some(&links)),
+        [Check::SelectTests, Check::Admit, Check::Links]
     );
     assert_eq!(
         selected(&["scripts/judge-rc11.py"], Some(&none), Some(&none)),

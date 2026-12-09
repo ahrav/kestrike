@@ -3,14 +3,8 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use super::*;
-use crate::json;
 use crate::paths::tests::Scratch;
-use crate::tla_check::recorded_support::{
-    self, SCRIPT, case_of, member, named, object_of, text_of, top,
-};
-
-const NAME: &str = "run_recorded.json";
-const DOCUMENT: &str = include_str!("run_recorded.json");
+use crate::tla_check::recorded_support::{case_of, object_of, rows, text_of};
 
 pub(in crate::tla_check) fn directory(path: &Path) {
     DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -76,54 +70,23 @@ fn failure(error: &RunFailure, output: &Path) -> Object {
     result
 }
 
-fn private_top(root: &Path, label: &str) -> Scratch {
-    let private = Scratch::new(label);
-    directory(&private.0.join("tla"));
-    let document = json::parse_unique(DOCUMENT).unwrap();
-    let head = object_of(member(object_of(&document), "recorded"));
-    let inputs = object_of(member(head, "inputs"));
-    for path in inputs
-        .iter()
-        .map(|(path, _)| path.to_str().unwrap())
-        .chain([SCRIPT])
-    {
-        assert_eq!(
-            Path::new(path).parent(),
-            Some(Path::new("tla")),
-            "{NAME}: {path}"
-        );
-        let bytes =
-            fs::read(root.join(path)).unwrap_or_else(|error| panic!("{NAME}: {path}: {error}"));
-        new_file(&private.0.join(path), &bytes).unwrap();
-    }
-    private
-}
-
-fn replayed(root: &Path) {
-    let private = private_top(root, "tlc-run-recording");
-    let recording = recorded_support::read(NAME, DOCUMENT, &private.0)
-        .unwrap_or_else(|refusal| panic!("{refusal}"));
-    let tree = private.0.join("tla");
-    assert!(!recording.is_empty());
+#[test]
+fn each_recorded_run_matches_its_result_progress_and_retained_files() {
+    let recording = rows("run_recorded.json", include_str!("run_recorded.json"));
+    assert_eq!(recording.len(), 8);
     for row in recording {
         assert_eq!(row.function, "run_case");
-        let [name, replaced, script, Value::Integer(workers), files @ ..] = &row.arguments[..]
+        let [Value::Null, fields, script, Value::Integer(workers), files] = &row.arguments[..]
         else {
-            panic!("a case run holds the case, stand-in, workers and optional source files");
+            panic!("a case run holds a made case, stand-in, workers and source files");
         };
         let scratch = Scratch::new("tlc-run");
         let output = scratch.0.join("output");
         directory(&output);
-        let (case, source) = match files {
-            [files] => {
-                let source = scratch.0.join("source");
-                directory(&source);
-                plant_sources(&source, object_of(files));
-                (case_of(object_of(replaced)), source)
-            }
-            [] => (named(&[name.clone(), replaced.clone()]), tree.clone()),
-            _ => panic!("a case run has at most one source map"),
-        };
+        let source = scratch.0.join("source");
+        directory(&source);
+        plant_sources(&source, object_of(files));
+        let case = case_of(object_of(fields));
         let mut out = Vec::new();
         let result = run_case(
             &case,
@@ -182,21 +145,215 @@ fn replayed(root: &Path) {
 }
 
 #[test]
-fn each_recorded_run_matches_its_result_progress_and_retained_files() {
-    replayed(&top());
+fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
+    for (mode, actions, status, trailer, bad_byte, refusal) in [
+        ("both", &["Act"][..], 12_u64, "", false, None),
+        (
+            "both",
+            &["Other"],
+            12,
+            "",
+            false,
+            Some("the counterexample takes no step of ['Act']"),
+        ),
+        (
+            "both",
+            &["Act", "Other"],
+            12,
+            "",
+            false,
+            Some("the counterexample does not end with a step of ['Act']"),
+        ),
+        (
+            "both",
+            &["Act"],
+            1,
+            "",
+            false,
+            Some("unexpected TLC outcome or exit 1"),
+        ),
+        (
+            "both",
+            &["Act"],
+            12,
+            "Error: a second outcome\n",
+            false,
+            Some("unexpected TLC outcome or exit 12"),
+        ),
+        ("both", &["Act"], 12, "", true, Some("tlc.log is not UTF-8")),
+        ("mutation", &["Later"], 12, "", false, None),
+        (
+            "mutation",
+            &["Other"],
+            12,
+            "",
+            false,
+            Some("the counterexample takes no step of ['Act', 'Later']"),
+        ),
+        ("ends", &["Other", "Act"], 13, "", false, None),
+        (
+            "ends",
+            &["Act", "Other"],
+            13,
+            "",
+            false,
+            Some("the counterexample does not end with a step of ['Act']"),
+        ),
+    ] {
+        let scratch = Scratch::new("tlc-run-trace");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(
+            &source.join("Small.cfg"),
+            b"SPECIFICATION Spec\nINVARIANT Safe\n",
+        )
+        .unwrap();
+        let model = "---- MODULE Small ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\nAct == x' = 1\nNext == Act\nSpec == Init /\\ [][Next]_vars\nSafe == x <= 1\n====\n";
+        let model = if mode == "mutation" {
+            model.replace("Next == Act", "Later == Act\nNext == Act \\/ Later")
+        } else {
+            model.to_owned()
+        };
+        new_file(&source.join("Small.tla"), model.as_bytes()).unwrap();
+        let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+        case.expected = if mode == "ends" {
+            "Error: Action property Safe is violated.".into()
+        } else {
+            super::super::violation("Safe")
+        };
+        if mode != "ends" {
+            case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
+        }
+        if mode != "mutation" {
+            case.ends = vec!["Act".into()];
+        }
+        let mut log = format!(
+            "{}\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n",
+            case.expected
+        );
+        for (at, action) in actions.iter().enumerate() {
+            use std::fmt::Write;
+            writeln!(
+                log,
+                "State {}: <{action} line 1, col 1 to line 1, col 2 of module Small>",
+                at + 2
+            )
+            .unwrap();
+        }
+        log.push_str(trailer);
+        let extra = if bad_byte { "printf '\\377'" } else { ":" };
+        let program = format!(
+            "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small' ;;\n  tlc2.TLC) /usr/bin/cat <<'LOG'\n{log}LOG\n  {extra}; exit {status} ;;\nesac\n"
+        );
+        let mut progress = Vec::new();
+        let result = run_case(
+            &case,
+            &source,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &java(&scratch.0, &program),
+            &mut progress,
+        );
+        let retained = output.join("made/tlc.log");
+        let mut expected_bytes = log.into_bytes();
+        let reason = refusal.map(|reason| {
+            if bad_byte {
+                let at = expected_bytes.len();
+                expected_bytes.push(0xff);
+                format!("{reason} (invalid utf-8 sequence of 1 bytes from index {at})")
+            } else {
+                reason.to_owned()
+            }
+        });
+        assert_eq!(fs::read(&retained).unwrap(), expected_bytes);
+        if let Some(reason) = reason {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!("made: {reason}; see {}", retained.display())
+            );
+            assert_eq!(progress, b"RUN  made\n");
+        } else {
+            let record = result.unwrap();
+            assert_eq!(
+                record.get("returncode"),
+                Some(&Value::Integer(Integer::from(status)))
+            );
+            assert_eq!(
+                record.get("expected"),
+                Some(&string(case.expected.as_str()))
+            );
+            assert!(
+                std::str::from_utf8(&progress)
+                    .unwrap()
+                    .starts_with("RUN  made\nPASS made")
+            );
+        }
+    }
 }
 
 #[test]
-fn a_registered_run_reads_only_the_recorded_inputs() {
-    let made = private_top(&top(), "tlc-run-top");
-    let tree = made.0.join("tla");
-    new_file(
-        &tree.join("LifecycleMC_TTrace_1.tla"),
-        b"---- MODULE LifecycleMC_TTrace_1 ----\n====\n",
-    )
-    .unwrap();
-    std::os::unix::fs::symlink("absent", tree.join(".#Device.tla")).unwrap();
-    replayed(&made.0);
+fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
+    let model = "---- MODULE Small ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\nAct == x' = 1\nIdle == x = x\nNext == Act\nSpec == Init /\\ [][Next]_vars\nSafe == x <= 1\n====\n";
+    let bad = "Error: Invariant Safe is violated by the initial state:";
+    for (expected, next, refusal) in [
+        (
+            bad.to_owned(),
+            "Act",
+            Some(format!(
+                "made: the kill rules read no violated property in the outcome '{bad}'"
+            )),
+        ),
+        (
+            super::super::violation("Safe"),
+            "Idle",
+            Some("made: no action of Next reaches the definition the mutation edits".to_owned()),
+        ),
+        (super::super::violation("Safe"), "Act", None),
+    ] {
+        let scratch = Scratch::new("tlc-kill-input");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        new_file(
+            &source.join("Small.cfg"),
+            b"SPECIFICATION Spec\nINVARIANT Safe\n",
+        )
+        .unwrap();
+        new_file(
+            &source.join("Small.tla"),
+            model
+                .replace("Next == Act", &format!("Next == {next}"))
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut case = Case::new("made", "Small.cfg", "Small", "Small.tla", &[]);
+        case.expected = expected;
+        case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
+        let mut progress = Vec::new();
+        let result = run_case(
+            &case,
+            &source,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &java(&scratch.0, "#!/bin/sh\n: > java-started\nexit 9\n"),
+            &mut progress,
+        );
+        let made = output.join("made");
+        if let Some(reason) = refusal {
+            assert_eq!(result.unwrap_err().to_string(), reason);
+            assert!(!made.join("model.cfg").exists());
+            assert!(!made.join("java-started").exists());
+        } else {
+            assert!(result.unwrap_err().to_string().contains("SANY"));
+            assert!(made.join("model.cfg").is_file());
+            assert!(made.join("java-started").is_file());
+        }
+    }
 }
 
 #[test]
@@ -287,8 +444,6 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
     }
 }
 
-/// A signal recorded while SANY or TLC runs ends the run with that signal once the runner has killed
-/// and reaped the child; a signal recorded ahead of the run ends it before the case directory exists.
 #[test]
 fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
@@ -575,7 +730,7 @@ fn a_changed_case_is_validated_before_creating_evidence() {
 
 #[test]
 fn the_retained_tlc_log_decides_the_verdict_and_digest() {
-    for invalid in [true, false] {
+    for replaced in [false, true] {
         let scratch = Scratch::new("tlc-retained-log");
         let source = scratch.0.join("source");
         let output = scratch.0.join("output");
@@ -583,10 +738,14 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
         directory(&output);
         new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
         let case = Case::new("kept", "M.cfg", "M", "M.tla", &[]);
-        let good = super::super::COMPLETED;
-        let content = if invalid { "Error: TLC failed." } else { good };
+        let content = super::super::COMPLETED;
+        let replace = if replaced {
+            " && /usr/bin/mv tlc.log original.log && /usr/bin/cp original.log tlc.log"
+        } else {
+            ""
+        };
         let script = format!(
-            "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' 'previous open stream'; /usr/bin/mv tlc.log original.log; printf '%s\\n' '{content}' > tlc.log;; *) exit 98;; esac\n"
+            "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{content}'{replace};; *) exit 98;; esac\n"
         );
         let mut written = Vec::new();
         let result = run_case(
@@ -601,17 +760,15 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
         let path = output.join("kept/tlc.log");
         let kept = format!("{content}\n");
         assert_eq!(fs::read(&path).unwrap(), kept.as_bytes());
-        assert_eq!(
-            fs::read(output.join("kept/original.log")).unwrap(),
-            b"previous open stream\n"
-        );
-        if invalid {
+        if replaced {
             assert_eq!(
-                result.unwrap_err().to_string(),
-                format!(
-                    "kept: unexpected TLC outcome or exit 0; see {}",
-                    path.display()
-                )
+                fs::read(output.join("kept/original.log")).unwrap(),
+                kept.as_bytes()
+            );
+            let expected = format!("{} is not the created TLC log", path.display());
+            assert!(
+                matches!(&result, Err(RunFailure::Invalid(reason)) if *reason == expected),
+                "{result:?}"
             );
             assert_eq!(written, b"RUN  kept\n");
         } else {
@@ -624,6 +781,73 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
             assert!(String::from_utf8(written).unwrap().contains("PASS kept ("));
         }
     }
+}
+
+#[test]
+fn a_traced_tlc_stop_is_not_a_terminal_status() {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = std::process::Command::new("/usr/bin/sleep");
+    command.arg("30").env_clear();
+    // SAFETY: try_trace_me must use only async-signal-safe operations between fork and exec, including on error paths.
+    unsafe { command.pre_exec(crate::restart::try_trace_me) };
+    let mut child = command.spawn().unwrap();
+    let pin = crate::process_support::Pinned::child(&child);
+    let pid = pin.pid;
+    let id = child.id();
+    process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+        // SAFETY: info provides writable storage for the signal record throughout the waitid call.
+        let (found, code) = unsafe {
+            let mut info = std::mem::zeroed::<libc::siginfo_t>();
+            let found = libc::waitid(
+                libc::P_PID,
+                id,
+                &mut info,
+                libc::WSTOPPED | libc::WNOWAIT | libc::WNOHANG,
+            );
+            (found, info.si_code)
+        };
+        if found == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((code == libc::CLD_TRAPPED).then_some(()))
+    })
+    .unwrap()
+    .expect("exec traps the stand-in before the Java wait");
+
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_millis(250),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let result = job.supervise(&mut child, || Ok(()));
+    let reaped = pin.reaped();
+    if !reaped {
+        pin.signal(libc::SIGKILL).unwrap();
+        process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+            let mut status = 0;
+            // SAFETY: status is live writable storage for the wait status.
+            let found = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+            if found < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(
+                (found == pid && (libc::WIFEXITED(status) || libc::WIFSIGNALED(status)))
+                    .then_some(()),
+            )
+        })
+        .unwrap()
+        .expect("the test reaps its stand-in during cleanup");
+    }
+    pin.released();
+    assert!(
+        matches!(&result, Err(RunFailure::Limit(reason)) if reason == "TLC deadline"),
+        "{result:?}"
+    );
+    assert!(reaped, "the Java wait reaps the stopped child");
 }
 
 #[test]

@@ -252,12 +252,12 @@ impl Check {
 }
 
 /// The links registry, which the links check reads at the tip.
-pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
+pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`QUINT_CHECK_PREFIX`] and
 /// [`VERIFIER_PREFIXES`].
-const SELECTION_INPUTS: [&str; 10] = [
+const SELECTION_INPUTS: [&str; 9] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -265,7 +265,6 @@ const SELECTION_INPUTS: [&str; 10] = [
     "verification/control-less.json",
     ".github/workflows/agent-checks.yml",
     "verification/atomics/census.json",
-    "tla/check.py",
     "quint/check.py",
     "verification/verus/inventory.json",
 ];
@@ -308,12 +307,8 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// Three Python files whose change selects the links check, beside the files its registry names.
-pub(super) const LINKS_SCRIPTS: [&str; 3] = [
-    "tla/check.py",
-    "scripts/judge-verus.py",
-    "scripts/judge-rc11.py",
-];
+/// A change to either script selects the links check.
+pub(super) const LINKS_SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
 /// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].
@@ -427,22 +422,23 @@ const SUITE_READS: [&str; 3] = [
     "verification/obligations.json",
 ];
 
-const TLA_CHECK_OWN: [&str; 7] = [
+const TLA_RUNNER: &str = "crates/kestrike-tools/src/tla_check/";
+
+/// A change to a TLC library, tool root or case selects the runner, judge and verifier tests.
+const TLA_CHECK_OWN: [&str; 9] = [
     "crates/kestrike-tools/src/judge_tlc/",
-    "crates/kestrike-tools/src/tla_check/",
+    TLA_RUNNER,
     "crates/kestrike-tools/src/tools/judge_tlc.rs",
+    "crates/kestrike-tools/src/tools/tla_check.rs",
     "crates/kestrike-tools/tests/judge_tlc/",
+    "crates/kestrike-tools/tests/tla_check.rs",
     RESTART_CASES,
     RESTART_CORE,
     "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
-/// `TLA_CHECK_READS` holds the runner script `tla/check.py`, the models and configurations under
-/// `tla/`, the catalog, the registry `verification/tlc/expected.json`, and the launcher
-/// (`scripts/tool.sh`), which the receipt verifier's cases start. Those cases also start the
-/// receipt verifier, whose sources [`VERIFIER_PREFIXES`] names.
-const TLA_CHECK_READS: [&str; 16] = [
-    "tla/check.py",
+/// The TLC tests read these declarations, modules and configurations from the working tree.
+const TLA_CHECK_READS: [&str; 15] = [
     "tla/Device.cfg",
     "tla/Device.tla",
     "tla/DeviceMC.tla",
@@ -478,6 +474,7 @@ pub(super) fn tla_check_input(path: &str) -> bool {
 /// `selection_input` holds for a path whose change selects the test selection and the receipt admission.
 pub(super) fn selection_input(path: &str) -> bool {
     SELECTION_INPUTS.contains(&path)
+        || path.starts_with(TLA_RUNNER)
         || at_or_under(&CENSUS_DIRS, path)
         || CENSUS_READS.contains(&path)
         || SELECTION_PATTERN.is_match(path)
@@ -485,8 +482,6 @@ pub(super) fn selection_input(path: &str) -> bool {
         || path.starts_with(INTAKE_PREFIX)
         || path.starts_with(SELECTOR_PREFIX)
         || at_or_under(&[QUINT_CHECK_PREFIX], path)
-        || at_or_under(&CENSUS_DIRS, path)
-        || CENSUS_READS.contains(&path)
         || VERIFIER_PREFIXES
             .iter()
             .any(|prefix| path.starts_with(prefix))

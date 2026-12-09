@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 
 use super::{definitions, identifiers, names, reached, safety, unquoted};
 use crate::json::{self, Value};
-use crate::red_green::tree::blob_id;
 use crate::text;
 use crate::tla_check::Error;
 use crate::tla_check::recorded_support::{
@@ -16,22 +15,6 @@ use crate::tla_check::recorded_support::{
 const DOCUMENT: &str = include_str!("definitions_recorded.json");
 const NAME: &str = "definitions_recorded.json";
 static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| rows(NAME, DOCUMENT));
-static MODULES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    LazyLock::force(&ROWS);
-    let document = json::parse_unique(DOCUMENT).unwrap();
-    let head = object_of(member(object_of(&document), "recorded"));
-    object_of(member(head, "inputs"))
-        .iter()
-        .map(|(path, id)| {
-            let path = path.to_str().unwrap();
-            let bytes = fs::read(top().join(path)).unwrap();
-            assert_eq!(blob_id::<sha1::Sha1>(&bytes), text_of(id), "{NAME}: {path}");
-            let name = path.strip_prefix("tla/").unwrap().to_owned();
-            (name, text::newlines(String::from_utf8(bytes).unwrap()))
-        })
-        .collect()
-});
-
 fn expected(row: &Row) -> Result<Value, Raised> {
     row.result.clone().map_err(|mut error| {
         if let Some(sentence) = &mut error.sentence {
@@ -42,9 +25,7 @@ fn expected(row: &Row) -> Result<Value, Raised> {
 }
 
 fn call(function: &str, args: &[Value]) -> Result<Value, Error> {
-    let name = text_of(&args[1]);
-    let file = MODULES.get(name);
-    let input = file.map_or(name, String::as_str);
+    let input = text_of(&args[1]);
     match function {
         "unquoted" => Ok(value(&unquoted(input))),
         "identifiers" => Ok(values(&identifiers(input).collect::<Vec<_>>())),
@@ -68,15 +49,13 @@ fn call(function: &str, args: &[Value]) -> Result<Value, Error> {
                             def.name
                         );
                         let digest = crate::python::hexdigest(def.body.as_bytes());
-                        let mut fields = vec![
+                        let fields = vec![
                             value(&def.name),
                             Value::Integer(def.start.into()),
                             Value::Integer(def.end.into()),
                             value(&digest),
+                            value(&def.body),
                         ];
-                        if file.is_none() || name == "DeviceMC.tla" {
-                            fields.push(value(&def.body));
-                        }
                         Value::Array(fields)
                     })
                     .collect(),
@@ -95,28 +74,16 @@ fn each_function_matches_its_rows() {
     let mut total = 0;
     for (function, count) in [
         ("unquoted", 5),
-        ("definitions", 156),
+        ("definitions", 148),
         ("identifiers", 9),
         ("names", 9),
-        ("reached", 11),
-        ("safety", 22),
+        ("reached", 10),
+        ("safety", 14),
     ] {
         assert_eq!(check_rows(&ROWS, function), count, "{function}");
         total += count;
     }
     assert_eq!(total, ROWS.len());
-    for f in ["definitions", "safety"] {
-        let recorded: Vec<_> = ROWS
-            .iter()
-            .filter(|r| r.function == f && text_of(&r.arguments[0]) == "tracked")
-            .map(|r| text_of(&r.arguments[1]))
-            .collect();
-        assert_eq!(
-            recorded,
-            MODULES.keys().collect::<Vec<_>>(),
-            "{f}: tracked modules"
-        );
-    }
 }
 
 fn group(label: &str, function: &str, count: usize) {
@@ -150,7 +117,7 @@ fn references_follow_every_identifier_through_definitions() {
 
 #[test]
 fn a_subscript_names_its_definition() {
-    group("subscripts", "reached", 7);
+    group("subscripts", "reached", 6);
 }
 
 #[test]
@@ -187,7 +154,8 @@ fn safety_matches_each_registered_model() {
     assert!(models.iter().next().is_some());
     for (name, conjuncts) in models.iter() {
         let name = name.to_str().unwrap();
-        let found = safety(&MODULES[name]).unwrap().unwrap();
+        let model = fs::read_to_string(top().join("tla").join(name)).unwrap();
+        let found = safety(&text::newlines(model)).unwrap().unwrap();
         assert_eq!(values(&found), *conjuncts, "Safety of {name}");
     }
 }

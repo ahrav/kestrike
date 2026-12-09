@@ -52,7 +52,21 @@ fn the_identity_record_is_held_to_the_registry_and_the_committed_models() {
         let models = member_mut(&mut fixture.identity, "models");
         put(models, "Lifecycle.tla", text(ZEROS));
     };
-    let rows: [Row<'_>; 5] = [
+    let runner = |fixture: &mut Fixture| {
+        put(
+            member_mut(&mut fixture.identity, "models"),
+            "tla_check",
+            text(ZEROS),
+        );
+    };
+    let legacy = |fixture: &mut Fixture| {
+        put(
+            member_mut(&mut fixture.identity, "models"),
+            "check.py",
+            text(ZEROS),
+        );
+    };
+    let rows: [Row<'_>; 7] = [
         ("another jar", &sha, 2, "the jar".into()),
         ("another jar version", &version, 2, "the jar".into()),
         ("another Java", &java, 2, "java reports".into()),
@@ -65,6 +79,18 @@ fn the_identity_record_is_held_to_the_registry_and_the_committed_models() {
         (
             "a model changed since the identity",
             &models,
+            2,
+            "the models changed since the identity was taken".into(),
+        ),
+        (
+            "another runner source digest",
+            &runner,
+            2,
+            "the models changed since the identity was taken".into(),
+        ),
+        (
+            "an identity binding the retired script",
+            &legacy,
             2,
             "the models changed since the identity was taken".into(),
         ),
@@ -82,11 +108,24 @@ fn the_recorded_command_is_held_to_the_lane_s_command() {
         let argv = fixture.argv.as_mut().expect("a command");
         argv.retain(|word| word != "--tier" && word != "pr");
     };
-    let python2 = |fixture: &mut Fixture| {
-        fixture.argv.as_mut().expect("a command")[0] = "/usr/bin/python2".to_owned();
+    let shell = |fixture: &mut Fixture| {
+        fixture.argv.as_mut().expect("a command")[0] = "sh".to_owned();
+    };
+    let old = |fixture: &mut Fixture| {
+        let argv = fixture.argv.as_mut().expect("a command");
+        argv.splice(
+            ..3,
+            ["/usr/bin/python3".to_owned(), "tla/check.py".to_owned()],
+        );
+    };
+    let tool = |fixture: &mut Fixture| {
+        fixture.argv.as_mut().expect("a command")[2] = "judge-tlc".to_owned();
+    };
+    let launcher = |fixture: &mut Fixture| {
+        fixture.argv.as_mut().expect("a command")[1] = "tool.sh".to_owned();
     };
     let missing = |fixture: &mut Fixture| fixture.argv = None;
-    let rows: [Row<'_>; 4] = [
+    let rows: [Row<'_>; 7] = [
         ("another worker count", &workers, 2, "the lane ran".into()),
         (
             "a command without its tier",
@@ -94,7 +133,10 @@ fn the_recorded_command_is_held_to_the_lane_s_command() {
             2,
             "the lane ran".into(),
         ),
-        ("another interpreter", &python2, 2, "the lane ran".into()),
+        ("another interpreter", &shell, 2, "the lane ran".into()),
+        ("the retired command", &old, 2, "the lane ran".into()),
+        ("another tool", &tool, 2, "the lane ran".into()),
+        ("another launcher", &launcher, 2, "the lane ran".into()),
         (
             "no tlc.argv",
             &missing,

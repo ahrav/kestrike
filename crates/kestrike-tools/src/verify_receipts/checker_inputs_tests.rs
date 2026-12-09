@@ -120,20 +120,26 @@ fn a_tag_comparison_lane_binds_its_declaration_alone_with_no_start() {
 }
 
 #[test]
-fn a_tlc_lane_binds_its_declaration_and_the_model_files_under_tla_with_no_start() {
+fn a_tlc_lane_binds_its_declaration_models_and_runner_sources_with_no_start() {
     let checkout = Checkout::new("inputs-tlc", "");
     for name in ["tla/Board.tla", "tla/Board.cfg", "tla/notes.txt"] {
         checkout.file(name, "");
     }
-    assert_eq!(
-        checkout.inputs("tlc"),
-        owned(&[
-            "verification/tlc/expected.json",
-            "tla/Board.cfg",
-            "tla/Board.tla",
-            "tla/check.py",
-        ])
-    );
+    let expected = [
+        "verification/tlc/expected.json",
+        "tla/Board.cfg",
+        "tla/Board.tla",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(
+        crate::judges::files("tla_check")
+            .expect("the runner is enrolled in the image")
+            .iter()
+            .map(|path| format!("crates/kestrike-tools/{path}")),
+    )
+    .collect::<Vec<_>>();
+    assert_eq!(checkout.inputs("tlc"), Ok(expected));
     assert_eq!(checkout.started(), "");
 }
 

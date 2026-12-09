@@ -268,7 +268,11 @@ pub fn safety(module: &str) -> Result<Option<Vec<String>>, Error> {
     let Some(def) = found.get("Safety") else {
         return Ok(None);
     };
-    let mut parts = def.body.split("/\\").map(text::strip_str).peekable();
+    safety_conjuncts(&def.body).map(Some)
+}
+
+pub(super) fn safety_conjuncts(body: &str) -> Result<Vec<String>, Error> {
+    let mut parts = body.split("/\\").map(text::strip_str).peekable();
     parts.next_if_eq(&"");
     parts
         .map(|part| {
@@ -281,8 +285,7 @@ pub fn safety(module: &str) -> Result<Option<Vec<String>>, Error> {
                 )))
             }
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+        .collect()
 }
 
 #[cfg(test)]

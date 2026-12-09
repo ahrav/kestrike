@@ -410,8 +410,9 @@ impl Fixture {
             .to_owned();
         self.argv = Some(
             [
-                "/usr/bin/python3",
-                "tla/check.py",
+                "/usr/bin/bash",
+                "scripts/tool.sh",
+                "tla-check",
                 "--jar",
                 JAR,
                 "--workers",
@@ -542,7 +543,7 @@ impl Fixture {
         let output = self
             .argv
             .as_ref()
-            .and_then(|argv| argv.get(9))
+            .and_then(|argv| argv.get(10))
             .map_or("", String::as_str);
         let printed = format!("Evidence: {output}\nAll expected outcomes verified.\n");
         file("tlc.txt", printed.as_bytes());

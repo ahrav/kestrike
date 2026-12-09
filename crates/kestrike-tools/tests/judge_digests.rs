@@ -991,7 +991,7 @@ fn each_digest_is_derived_again_from_the_checkout() {
 }
 
 #[test]
-fn the_table_names_the_ten_judges_with_ordered_paths_under_each() {
+fn the_table_names_each_judge_with_ordered_paths() {
     assert_eq!(
         NAMES,
         [
@@ -1007,6 +1007,7 @@ fn the_table_names_the_ten_judges_with_ordered_paths_under_each() {
             "scan_tag_compare",
             "selector",
             "sizing_worksheet",
+            "tla_check",
             "verify_receipts",
         ]
     );
@@ -1325,6 +1326,18 @@ const ROWS: &[Row] = &[
         files: &[("mod.rs", b"#[cfg(test)]\nmod a;\n"), ("a.rs", b"")],
         outcome: Ok(&["mod.rs"]),
         control: None,
+    },
+    Row {
+        name: "a Linux module belongs to the production set",
+        files: &[("mod.rs", b"#[cfg(target_os = \"linux\")]\npub mod a;\n"), ("a.rs", b"")],
+        outcome: Ok(&["mod.rs", "a.rs"]),
+        control: None,
+    },
+    Row {
+        name: "a module under a different target_os",
+        files: &[("mod.rs", b"#[cfg(target_os = \"macos\")]\npub mod a;\n"), ("a.rs", b"")],
+        outcome: Err(("mod.rs", 2, Form::Cfg)),
+        control: Some("a Linux module belongs to the production set"),
     },
     Row {
         name: "a module under another cfg",

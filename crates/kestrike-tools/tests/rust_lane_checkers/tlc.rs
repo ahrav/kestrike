@@ -1,8 +1,7 @@
 //! These cases check the TLC lane's run limit and reported durations. Each case runs the `pr`
-//! profile of `tlc` from the checkout's top over a cached tool entry, with a stand-in `bash` whose
-//! `scripts/tool.sh judge-tlc identity` and `judge` sleep for a given count of seconds, a stand-in
-//! `python3` whose `tla/check.py` runs a given shell text, and a stand-in `sleep` that records the
-//! limit the lane gives its timer and the second its clock read at the timer's start.
+//! profile of `tlc` over a cached tool entry. A stand-in launcher delays `judge-tlc` identity and
+//! judgment and runs a shell command in place of `tla-check`. A stand-in `sleep` records the timer's
+//! limit and start second.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -54,20 +53,15 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
     made(&entry);
     written(&entry.join("tla2tools.jar"), "");
     let sleep = tool("sleep");
-    let python = format!(
-        "#!/usr/bin/env bash\ncase \"${{1:-}} ${{2:-}}\" in\n  tla/check.py\\ *) {run} ;;\nesac\nexec {} \"$@\"\n",
-        tool("python3")
-    );
-    let bash = format!(
-        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  \"scripts/tool.sh judge-tlc identity\") exec {sleep} {identity} ;;\n  \"scripts/tool.sh judge-tlc judge\") exec {sleep} {judgment} ;;\nesac\nexec {0} \"$@\"\n",
+    let launcher = format!(
+        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\nesac\nexec {} \"$@\"\n",
         tool("bash")
     );
     let timer = format!(
         "#!/usr/bin/env bash\n{} +%s >> \"$STUB_TIMER\"\nprintf \"%s\\n\" \"$1\" >> \"$STUB_LIMITS\"\nexec {sleep} \"$@\"\n",
         tool("date")
     );
-    executable(&lane.bin().join("python3"), &python);
-    executable(&lane.bin().join("bash"), &bash);
+    executable(&lane.bin().join("bash"), &launcher);
     executable(&lane.bin().join("sleep"), &timer);
     written(&lane.path("timer"), "");
     let began = fs::metadata(lane.path("timer"))

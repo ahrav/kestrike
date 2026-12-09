@@ -1367,7 +1367,7 @@ fn released_task(stat: &[u8]) -> bool {
 ///
 /// A `limit` that the monotonic clock cannot add to its reading, such as `Duration::MAX`, is no limit:
 /// `polled` then returns a value or an error of `step`, or `Ok(None)` once `ended` holds.
-fn polled<T>(
+pub(crate) fn polled<T>(
     limit: Duration,
     cap: Duration,
     ended: &dyn Fn() -> bool,

@@ -151,7 +151,11 @@ fn credit(fixture: &Fixture, label: &str) -> Ran {
         .arg("--evidence")
         .arg(&fixture.evidence)
         .args(["--revision", REVISION]);
-    let output = bounded(command, VERIFIER_WITHIN);
+    capture(command, VERIFIER_WITHIN)
+}
+
+pub(crate) fn capture(command: Command, limit: Duration) -> Ran {
+    let output = bounded(command, limit);
     Ran {
         code: output.status.code(),
         stdout: output.stdout,
@@ -199,6 +203,49 @@ fn a_scheduled_tlc_receipt_credits_every_record_its_run_judges() {
         "{}",
         json::line(&printed)
     );
+}
+
+#[test]
+fn credit_refuses_a_missing_or_changed_runner_source_digest() {
+    let fixture = judged_scheduled();
+    let path = fixture.evidence.join("receipt.json");
+    let pristine = fs::read(&path).expect("the receipt reads");
+    let control = credit(&fixture, "source-control");
+    assert_eq!(control.code, Some(0), "{control}");
+    let name = "crates/kestrike-tools/src/tla_check/command.rs";
+    for (label, reason) in [
+        ("missing", format!("the receipt binds no digest for {name}")),
+        (
+            "changed",
+            format!("{name} changed since the receipt or is missing"),
+        ),
+    ] {
+        let mut receipt = parsed(&pristine);
+        let Value::Object(outer) = &mut receipt else {
+            panic!("a receipt object")
+        };
+        let Some(Value::Object(inputs)) = outer.get_mut("inputs") else {
+            panic!("receipt inputs")
+        };
+        assert!(inputs.remove(name).is_some());
+        if label == "changed" {
+            inputs.insert(name, text(&"0".repeat(64)));
+        }
+        fs::write(&path, json::line(&receipt)).expect("the altered receipt is written");
+        let run = credit(&fixture, label);
+        assert_eq!(run.code, Some(1), "{run}");
+        let printed = parsed(&run.stdout);
+        let Value::Array(refusals) = member(&printed, "refusals") else {
+            panic!("{run}");
+        };
+        assert!(
+            refusals.iter().any(|refusal| {
+                member(refusal, "code") == &text("unbound-input")
+                    && member(refusal, "reason") == &text(&reason)
+            }),
+            "{run}"
+        );
+    }
 }
 
 #[test]
