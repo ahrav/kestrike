@@ -1886,11 +1886,11 @@ fn a_family_with_a_mutant_without_a_recipe_holds_two_more_refusing_rows_on_it() 
 /// Families whose command-level replay runs in another integration test module.
 const BESIDE: &[&str] = &[
     "allowance",
+    "binder",
     "board",
     "burst",
     "capture",
     "claims",
-    "binder",
     "coverage",
     "detect",
     "episode",
