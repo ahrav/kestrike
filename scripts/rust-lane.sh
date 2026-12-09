@@ -2044,11 +2044,12 @@ quint() {
   fi
   if [ -n "$refusal" ]; then
     echo "::error::$refusal" >&2
-    held=$(cd "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
-    summary=$(cd "${GITHUB_STEP_SUMMARY%/*}" 2>/dev/null && pwd -P && printf x) || exit 1
-    held=${held%$'\nx'} summary=${summary%$'\nx'}
-    [ -L "$GITHUB_STEP_SUMMARY" ] || [[ $summary/ == "${held%/}"/* ]] \
-      || printf -- '- red: %s\n' "$refusal" >> "$GITHUB_STEP_SUMMARY" || true
+    summary=.
+    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
+    held=$(cd -P -- "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
+    summary=$(cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
+    held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
+    [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
     exit 1
   fi
   if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then

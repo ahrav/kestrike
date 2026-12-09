@@ -487,6 +487,37 @@ fn a_refused_evidence_directory_that_holds_the_step_summary_gains_no_file() {
 }
 
 #[test]
+fn a_refusal_appends_no_summary_through_a_link_and_a_parent_step_into_the_refused_directory() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let held = root.join("held");
+    earlier(&held);
+    git(&lane, &root, &["add", "held/quint.argv"]);
+    directory(&held.join("below"), 0o700);
+    symlink(held.join("below"), lane.path("link")).expect("the link is made");
+    let before = entries(&held);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("EVIDENCE", &held)
+        .env("GITHUB_STEP_SUMMARY", lane.path("link/../summary.md"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and Git tracks held/quint.argv under {}\n",
+            held.display()
+        )
+    );
+    assert_eq!(entries(&held), before);
+    assert!(absent(&lane.path("summary.md")));
+    kept(
+        &held,
+        "the summary is named through a link and a parent step",
+    );
+}
+
+#[test]
 fn a_run_ends_at_tracked_records_whose_directory_name_ends_in_a_line_feed() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
