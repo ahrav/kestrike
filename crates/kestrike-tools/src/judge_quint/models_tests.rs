@@ -650,7 +650,6 @@ fn the_recorded_blobs_of_the_script_and_its_loaded_judges_are_the_blobs_in_the_t
         named,
         [
             "scripts/judge-quint.py",
-            "scripts/judge-kani.py",
             "scripts/judge-verus.py",
             "scripts/judge-rc11.py"
         ]
