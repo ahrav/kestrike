@@ -273,10 +273,10 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
     // before.
     let lane = Lane::new();
     provision(&lane);
-    let controls = lane
-        .tree()
+    lane.tree()
         .make_directory(OsStr::new("control-output"))
         .unwrap();
+    let controls = lane.tree().directory(Path::new("control-output")).unwrap();
     let count = corpus.controls.len();
     let own: Vec<_> = corpus
         .controls
