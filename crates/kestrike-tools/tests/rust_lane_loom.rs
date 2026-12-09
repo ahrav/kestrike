@@ -220,12 +220,23 @@ fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_coun
     let script = read(SCRIPT);
     let units = declared_units(&script);
     let pins = "crates/kestrike-tools/src/tools/weaken_orderings/pins.rs";
-    let declared: Vec<String> =
-        compiled(r#"(?m)^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$"#)
-            .captures_iter(&read(pins))
+    let tag_compare = "crates/kestrike-tools/src/scan_tag_compare/run.rs";
+    for (path, pattern) in [
+        (
+            pins,
+            r#"(?m)^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$"#,
+        ),
+        (
+            tag_compare,
+            r#"(?m)^pub const CODEGEN_UNITS: &str = "(\d+)";$"#,
+        ),
+    ] {
+        let declared: Vec<String> = compiled(pattern)
+            .captures_iter(&read(path))
             .map(|row| row[1].to_owned())
             .collect();
-    assert_eq!(declared, [units.as_str()], "the unit count of {pins}");
+        assert_eq!(declared, [units.as_str()], "the unit count of {path}");
+    }
     let path = "scripts/reproduce-test.py";
     assert_eq!(
         python_units(path, "LIBRARY_TEST_UNITS"),
