@@ -177,7 +177,12 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
         ("GITHUB_RUN_ID", "70".into()),
     ];
     let mut command = fx.command(&["asan"]);
-    command.envs(env.iter().cloned());
+    // The workspace lane exports both profile values to this test's process. The command removes
+    // the inherited pair, so the values the stand-in Cargo dumps are the lane's own export.
+    command
+        .env_remove("CARGO_PROFILE_DEV_OPT_LEVEL")
+        .env_remove("CARGO_PROFILE_DEV_DEBUG")
+        .envs(env.iter().cloned());
     let lane = fx.lane.run_within(command, TWO_MINUTES);
     let credit = fx.credit("asan", i32::from(case != Case::Pass), &env);
     (lane, credit)

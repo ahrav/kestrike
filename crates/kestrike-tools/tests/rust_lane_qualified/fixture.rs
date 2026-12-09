@@ -192,9 +192,14 @@ impl<'a> Fixture<'a> {
             new_file(&path, contents.as_bytes());
             command.env(name, path);
         }
+        // The workspace lane exports both profile values to this test's process. The command
+        // removes the inherited pair, so the values the stand-in Cargo dumps are the lane's own
+        // export.
         command
             .env("HOME", &self.home)
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env_remove("CARGO_PROFILE_DEV_OPT_LEVEL")
+            .env_remove("CARGO_PROFILE_DEV_DEBUG")
             .env("STUB_RUN_EXIT", exit.to_string())
             .env("STUB_ENV", lane.path("cargo-calls.txt"))
             .env("STUB_ENV_DUMP", lane.path("cargo-env.txt"));
