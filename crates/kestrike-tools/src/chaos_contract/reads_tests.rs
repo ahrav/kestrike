@@ -3,7 +3,9 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{Files, Refusal, blob_document, git, load, load_under, read_text};
+use super::{
+    BLOB_DEPTH, FROZEN_DEPTH, Files, Refusal, blob_document, git, load, load_under, read_text,
+};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::json::{Text, Value};
@@ -328,11 +330,14 @@ fn each_read_takes_the_nesting_the_recursion_limit_leaves_at_its_call() {
     let path = written(&scratch, "deep-record", &nested(990), 0o644);
     assert_eq!(read(&path), None);
     let given = Text::from(path.to_str().expect("a UTF-8 path"));
-    assert!(load_under(&given, 991).is_ok());
+    assert!(load_under(&given, FROZEN_DEPTH).is_ok());
+    let path = written(&scratch, "saved-at", &nested(991), 0o644);
+    let given = Text::from(path.to_str().expect("a UTF-8 path"));
+    assert!(load_under(&given, FROZEN_DEPTH).is_ok());
     let path = written(&scratch, "saved", &nested(992), 0o644);
     let given = Text::from(path.to_str().expect("a UTF-8 path"));
     assert_eq!(
-        line(&load_under(&given, 991).expect_err("992 levels")),
+        line(&load_under(&given, FROZEN_DEPTH).expect_err("992 levels")),
         format!("validate_contract: cannot read {given}: {DEEP}")
     );
     let path = written(&scratch, "repeated", br#"{"a": 1, "b": 2, "a": 3}"#, 0o644);
@@ -359,9 +364,55 @@ fn each_read_takes_the_nesting_the_recursion_limit_leaves_at_its_call() {
 }
 
 #[test]
+fn a_decode_error_near_the_ledger_s_limit_is_the_script_s_recursion_error() {
+    let scratch = Scratch::new("chaos-contract-reads");
+    let words = |data: String| {
+        let path = written(&scratch, "near", data.as_bytes(), 0o644);
+        let given = Text::from(path.to_str().expect("a UTF-8 path"));
+        let refused = line(&load(&given).expect_err("no JSON"));
+        let lead = format!("validate_contract: cannot read {given}: ");
+        refused.strip_prefix(&lead).expect("the lead").to_owned()
+    };
+    let arrays = |count: usize| "[".repeat(count);
+    let kinds: [(&str, fn(usize) -> String); 7] = [
+        ("delimiter", |open| format!("{}1 2", "[".repeat(open))),
+        ("key", |open| format!("{}{{x", "[".repeat(open - 1))),
+        ("colon", |open| format!("{}{{\"a\" 1", "[".repeat(open - 1))),
+        ("control", |open| format!("{}\"a\tb\"", "[".repeat(open))),
+        ("escape", |open| format!("{}\"\\q\"", "[".repeat(open))),
+        ("uescape", |open| format!("{}\"\\u12G4\"", "[".repeat(open))),
+        ("open", |open| format!("{}\"abc", "[".repeat(open))),
+    ];
+    let called = "RecursionError: maximum recursion depth exceeded while calling a Python object";
+    let bare = "RecursionError: maximum recursion depth exceeded";
+    for (name, document) in kinds {
+        assert!(
+            words(document(990)).starts_with("JSONDecodeError: "),
+            "{name}"
+        );
+        assert_eq!(words(document(991)), called, "{name}");
+        assert_eq!(words(document(992)), bare, "{name}");
+        assert_eq!(words(document(993)), called, "{name}");
+    }
+    assert_eq!(
+        words(format!("{}1 2", arrays(990))),
+        "JSONDecodeError: Expecting ',' delimiter: line 1 column 993 (char 992)"
+    );
+    for open in [991, 992, 993] {
+        assert_eq!(
+            words(format!("{}x", arrays(open))),
+            format!(
+                "JSONDecodeError: Expecting value: line 1 column {} (char {open})",
+                open + 1
+            )
+        );
+    }
+}
+
+#[test]
 fn a_blob_keeps_a_byte_outside_utf_8_apart_from_an_escape_ahead_of_it() {
     let member = |blob: &[u8]| {
-        let read = blob_document(blob, 992).expect("the reader has room");
+        let read = blob_document(blob, BLOB_DEPTH).expect("the reader has room");
         let Ok(Value::Object(object)) = read else {
             panic!("an object");
         };
@@ -386,7 +437,7 @@ fn a_blob_keeps_a_byte_outside_utf_8_apart_from_an_escape_ahead_of_it() {
 
 #[test]
 fn a_blob_reads_a_byte_outside_utf_8_as_its_surrogate() {
-    let read = |blob: &[u8]| blob_document(blob, 992).expect("the reader has room");
+    let read = |blob: &[u8]| blob_document(blob, BLOB_DEPTH).expect("the reader has room");
     let Ok(Value::Object(object)) = read(b"{\"a\": \"b\xffc\"}") else {
         panic!("an object");
     };

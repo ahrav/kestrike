@@ -101,12 +101,12 @@ fn a_history_identity_sorts_keys_and_cuts_lines_where_python_cuts_them() {
         hexdigest(b"{\"op\":1}\n{\"a\":null,\"b\":[2,1.5]}\n{\"y\":{\"c\":1,\"d\":0},\"z\":1}");
     assert_eq!(identity(data.as_bytes()), Some(Text::from(canonical)));
     assert_eq!(identity(b" \n\t\n"), Some(Text::from(hexdigest(b""))));
-    let deep = nested(300);
+    let deep = nested(989);
     assert_eq!(
         identity(deep.as_bytes()),
         Some(Text::from(hexdigest(deep.as_bytes())))
     );
-    assert_eq!(identity(nested(1100).as_bytes()), None);
+    assert_eq!(identity(nested(990).as_bytes()), None);
     assert_eq!(identity(b"{\"a\": 1}\n{bad\n"), None);
     assert_eq!(identity(&[0xff, b'\n']), None);
     std::fs::remove_file(&path).expect("the history leaves");

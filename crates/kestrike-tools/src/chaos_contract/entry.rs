@@ -1,7 +1,7 @@
 //! The validator checks its arguments and runs the contract checks in order. It writes findings, a
 //! claim, or a refusal and returns the corresponding exit status.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
@@ -405,19 +405,45 @@ fn written(
     Ok(reported(err, ignored.as_bytes(), 120))
 }
 
-/// `escapes` checks `environ` for the first nonempty value among `LC_ALL`, `LC_CTYPE`,
-/// and `LANG`, in that order. It returns `true` if all three are unset or empty, or if the value
-/// is `C`, `POSIX`, `C.UTF-8`, `C.utf8`, or `UTF-8`.
+/// `installed` holds where the C library builds a locale object for `name`. The query leaves the
+/// process's own locale as it is.
+fn installed(name: &OsStr) -> bool {
+    let Ok(name) = CString::new(name.as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `newlocale` reads the NUL-terminated `name`, which lives through the call, and takes
+    // a null base. A locale object it returns is freed once, here, and used nowhere else.
+    unsafe {
+        let locale = libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut());
+        if locale.is_null() {
+            return false;
+        }
+        libc::freelocale(locale);
+    }
+    true
+}
+
+/// `settled` is Python 3.9's choice for standard output under the locale `name`: `true`, the
+/// `surrogateescape` handler, with no name, with `C`, `POSIX`, `C.UTF-8`, `C.utf8` or `UTF-8`, and
+/// with a name the host has no locale for, under which Python stays in the C locale; `false`, the
+/// strict handler, for every other installed name. An installed locale of another codeset than
+/// UTF-8 also changes Python's output encoding, and this validator writes UTF-8 under it.
+fn settled(name: Option<&OsStr>, installed: impl Fn(&OsStr) -> bool) -> bool {
+    name.is_none_or(|name| {
+        let known = ["C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8"];
+        known
+            .iter()
+            .any(|known| name.as_bytes() == known.as_bytes())
+            || !installed(name)
+    })
+}
+
 fn escapes(environ: &Environ) -> bool {
     let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
         .filter_map(|name| get(environ, name))
         .find(|value| !value.is_empty());
-    locale.is_none_or(|name| {
-        ["C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8"]
-            .iter()
-            .any(|known| name.as_bytes() == known.as_bytes())
-    })
+    settled(locale.map(OsString::as_os_str), installed)
 }
 
 /// `encoded` gives `claim` as UTF-8. With `escapes`, each surrogate that belongs to the leading

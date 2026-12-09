@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 
-use super::{BUFFERED, encoded, escapes, written};
+use super::{BUFFERED, encoded, escapes, installed, settled, written};
 use crate::chaos_contract::run;
 use crate::json::Text;
 
@@ -263,9 +263,8 @@ fn a_claim_with_a_surrogate_is_written_or_refused_by_the_locale() {
         (&[("LC_ALL", "C.UTF-8")][..], true),
         (&[("LC_ALL", "C")][..], true),
         (&[("LC_ALL", "POSIX")][..], true),
-        (&[("LC_ALL", "en_US.UTF-8")][..], false),
-        (&[("LANG", "en_US.UTF-8")][..], false),
-        (&[("LC_CTYPE", "en_US.UTF-8")][..], false),
+        (&[("LC_ALL", "xx_YY.UTF-8")][..], true),
+        (&[("LANG", "xx_YY.UTF-8")][..], true),
         (&[("LC_ALL", "C"), ("LANG", "en_US.UTF-8")][..], true),
         (
             &[("LC_ALL", ""), ("LC_CTYPE", "C"), ("LANG", "en_US.UTF-8")][..],
@@ -274,6 +273,18 @@ fn a_claim_with_a_surrogate_is_written_or_refused_by_the_locale() {
     ] {
         assert_eq!(escapes(&environ(pairs)), escaping, "{pairs:?}");
     }
+    let named =
+        |name: &str, installed: bool| settled(Some(std::ffi::OsStr::new(name)), |_| installed);
+    for name in ["en_US.UTF-8", "C.UTF8", "en_US.ISO-8859-1"] {
+        assert!(!named(name, true), "{name}");
+        assert!(named(name, false), "{name}");
+    }
+    for name in ["C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8"] {
+        assert!(named(name, true), "{name}");
+    }
+    assert!(settled(None, |_| true));
+    assert!(!installed(std::ffi::OsStr::new("xx_YY.UTF-8")));
+    assert!(installed(std::ffi::OsStr::new("C")));
 }
 
 #[test]
