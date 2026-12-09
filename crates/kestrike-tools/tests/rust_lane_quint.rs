@@ -229,7 +229,11 @@ fn git(lane: &Lane, root: &Path, words: &[&str]) {
 }
 
 fn rooted(lane: &Lane, installed: bool) -> PathBuf {
-    let root = lane.path("root");
+    rooted_at(lane, "root", installed)
+}
+
+fn rooted_at(lane: &Lane, name: &str, installed: bool) -> PathBuf {
+    let root = lane.path(name);
     directory(&root.join("verification/quint"), 0o700);
     fs::write(root.join("verification/quint/expected.json"), DECLARATION).expect("the declaration");
     fs::write(root.join("Cargo.lock"), "# tracked\n").expect("the lock file");
@@ -515,6 +519,40 @@ fn a_refusal_appends_no_summary_through_a_link_and_a_parent_step_into_the_refuse
         &held,
         "the summary is named through a link and a parent step",
     );
+}
+
+#[test]
+fn a_shard_writes_its_records_into_an_evidence_directory_whose_name_ends_in_a_line_feed() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let evidence = lane.path("held\n");
+    directory(&evidence, 0o700);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &evidence);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(read(&evidence.join("quint.exit")), "0\n");
+    assert!(absent(&lane.path("held")));
+}
+
+#[test]
+fn the_tools_build_stands_under_a_starting_directory_whose_name_ends_in_a_line_feed() {
+    let lane = Lane::new();
+    let root = rooted_at(&lane, "root\n", true);
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    let runner = lane.read("evidence/quint.txt");
+    let target = fs::canonicalize(&root)
+        .expect("the starting directory resolves")
+        .join("target");
+    let lead = format!("replay tools: {}/quint-tools.", target.display());
+    assert!(runner.starts_with(&lead), "{runner:?}");
+    assert!(
+        runner.ends_with("/stub-host/debug/kestrike-tools\nexecutable\n"),
+        "{runner:?}"
+    );
+    assert!(absent(&lane.path("root")));
 }
 
 #[test]
