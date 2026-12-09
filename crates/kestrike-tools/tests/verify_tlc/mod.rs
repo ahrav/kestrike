@@ -16,6 +16,7 @@ use crate::judge_tlc::fixture::{
     BINARY, Fixture, REVISION, Ran, checkout, int, member, parsed, ran, text, texts,
 };
 use crate::restart::{bounded, executable, shell_word};
+use crate::scratch_support::executable_on;
 
 /// The bytes a planted link's target holds before `judge` runs.
 const PLANTED: &[u8] = b"bytes the link's target holds\n";
@@ -125,14 +126,21 @@ fn made(path: &Path) {
 }
 
 /// `builder` makes `<root>/<label>` and writes to it, through the writer child, a stand-in `bash`
-/// with `body` below its `#!/bin/sh` line. If the caller supplies `tool`, `builder` writes `tool` to
-/// `<root>/<label>/tool`, and `bash` first links `$3/host/debug/kestrike-tools` to that file, `$3`
-/// being the directory the launcher's `--fresh-build` names. `builder` returns `<root>/<label>`,
-/// which belongs first on the verifier's `PATH`.
+/// that stands in for the verifier's build of the tools binary alone: a start whose second word is
+/// `--fresh-build` runs `body`, and every other start, the verifier's census start among them, runs
+/// the `bash` this process's `PATH` names, by its whole path, with the same words. If the caller
+/// supplies `tool`, `builder` writes `tool` to `<root>/<label>/tool`, and the build first links
+/// `$3/host/debug/kestrike-tools` to that file, `$3` being the directory the launcher's
+/// `--fresh-build` names. `builder` returns `<root>/<label>`, which belongs first on the verifier's
+/// `PATH`.
 fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> PathBuf {
     let dir = fixture.scratch(label);
     made(&dir);
-    let mut script = String::from("#!/bin/sh\n");
+    let bash = executable_on("bash", &env::var_os("PATH").expect("PATH is set"));
+    let mut script = format!(
+        "#!/bin/sh\n[ \"$2\" = --fresh-build ] || exec {} \"$@\"\n",
+        shell_word(&bash)
+    );
     if let Some(tool) = tool {
         let path = dir.join("tool");
         executable(&path, &format!("#!/bin/sh\n{tool}\n"));
