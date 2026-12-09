@@ -8,9 +8,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
+use kestrike_tools::kani::judge::judge_sources;
 
 use super::super::{
-    SCRIPT, borrowed, checkout, cleared, items, member, object, parsed, string, text, written,
+    SCRIPT, borrowed, checkout, cleared, items, made, member, object, parsed, string, text, written,
 };
 use super::{KANI, kani_toolchain};
 use crate::pre_push_checks::push::Run;
@@ -139,9 +140,17 @@ pub(super) struct BatchLane {
     env: Vec<(&'static str, OsString)>,
 }
 impl BatchLane {
+    /// `new` gives the lane a private top whose `scripts/tool.sh` starts this package's binary on
+    /// that top, with the judge's hashed sources copied to their checkout paths, so each
+    /// `judge-kani` command of the lane reads and hashes the top's own committed files.
     pub(super) fn new() -> Self {
         let lane = Lane::new();
-        let top = super::super::private_top(&lane);
+        let top = super::tools_in(super::super::private_top(&lane));
+        for path in judge_sources() {
+            let to = top.join(&path);
+            made(to.parent().expect("a judge source has a directory"));
+            fs::copy(checkout(&path), &to).unwrap_or_else(|error| panic!("{path}: {error}"));
+        }
         let declaration = parsed(&checkout("verification/kani/expected.json"));
         let harnesses = harnesses(&declaration);
         let pr = planned(
