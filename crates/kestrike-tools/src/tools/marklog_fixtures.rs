@@ -83,7 +83,7 @@ fn calls(data: &mut Object, trace: &Trace) -> Result<(), String> {
                 at + 1
             ));
         };
-        let value = call(state, trace.recipe().map(|recipe| recipe[at]))?;
+        let value = call(state, trace.recipe().map(|recipe| recipe[at].as_str()))?;
         state.insert("call", value);
     }
     Ok(())
