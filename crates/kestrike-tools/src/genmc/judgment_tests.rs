@@ -11,8 +11,7 @@ use crate::environ::Environ;
 use crate::genmc::command::command;
 use crate::genmc::identity::tests::{
     Ended, Places, RECORDED_RC11, RECORDED_SCRIPT, argument, at, bytes, denies, ended, entry_blob,
-    environ_of,
-    items, members, one_line, overlaid, panic_words, place, relative, separable, utf8,
+    environ_of, items, members, one_line, overlaid, panic_words, place, relative, separable, utf8,
 };
 use crate::genmc::refusal::Error;
 use crate::json::{self, Object, Value};
