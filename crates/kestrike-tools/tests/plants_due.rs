@@ -1706,6 +1706,24 @@ fn a_roots_reply_that_is_no_object_ends_the_run_where_it_is_truthy() {
     }
 }
 
+/// A roots reply of JSON `null` on exit 0 is no answer: each plant with a target is due for a
+/// change that touches no library file, as it is where the launcher fails. The control arm answers
+/// with an empty object, which leaves the target with no root and the change `not due`.
+#[test]
+fn a_roots_reply_of_null_leaves_each_target_undecided() {
+    let answering = |reply: &str| {
+        Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let launcher = format!("#!/bin/sh\n{}echo '{reply}'\n", forwarded());
+            write(&checkout.path("scripts/tool.sh"), launcher);
+        })
+    };
+    assert_eq!(
+        answering("null").due(note),
+        due_plant("p-target", "docs/note.md")
+    );
+    assert_eq!(answering("{}").due(note), not_due());
+}
+
 /// A changed path whose name is no UTF-8 gives the verdict `not due` where it reaches no plant,
 /// and ends the run with exit 1 under the store, where its line would be printed.
 #[test]

@@ -134,7 +134,7 @@ fn store(top: &Path) -> Result<Vec<Plant>, String> {
 /// prints, started in the checkout `top`: each
 /// target's name with its root and whether the walk starts there. The command reads the null
 /// device and writes its diagnostics to this process's standard error. `named` returns
-/// `Ok(None)` where the command exits other than 0.
+/// `Ok(None)`, no answer, where the command exits other than 0 and where it prints JSON `null`.
 ///
 /// # Errors
 ///
@@ -158,7 +158,7 @@ fn named(top: &Path, tree: &Path, cargo: &str) -> Result<Option<Value>, String> 
     let text = String::from_utf8(run.stdout)
         .map_err(|error| format!("plant-runner roots printed no UTF-8: {error}"))?;
     json::parse(&text)
-        .map(Some)
+        .map(|reply| Some(reply).filter(|reply| *reply != Value::Null))
         .map_err(|error| format!("plant-runner roots printed no JSON value: {error}"))
 }
 
