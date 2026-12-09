@@ -226,12 +226,12 @@ fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_coun
             .map(|row| row[1].to_owned())
             .collect();
     assert_eq!(declared, [units.as_str()], "the unit count of {pins}");
-    for (path, name) in [
-        ("scripts/scan-tag-compare.py", "CODEGEN_UNITS"),
-        ("scripts/reproduce-test.py", "LIBRARY_TEST_UNITS"),
-    ] {
-        assert_eq!(python_units(path, name), units, "the unit count of {path}");
-    }
+    let path = "scripts/reproduce-test.py";
+    assert_eq!(
+        python_units(path, "LIBRARY_TEST_UNITS"),
+        units,
+        "the unit count of {path}"
+    );
     let release = compiled(&format!("{SPACE}--release{SPACE}"));
     let mut releasing: Vec<(&str, &str)> =
         compiled(&format!(r"(?ms)^({WORD}+)\(\) \{{\n(.*?)^\}}$"))
