@@ -1,6 +1,10 @@
 //! `Evidence::open` opens the run directory once with `O_NOFOLLOW` and lists it once.
 //! `Evidence::read` opens each file relative to the directory and retains the SHA-256 digest of its
 //! first successful read. Each read observes the file at the time of that call.
+//!
+//! The evidence holds each listed name as the process's codec decodes it
+//! ([`locale::decode`]), as the script's interpreter decodes a listed name with the codec of its
+//! locale, and opens a file by the bytes [`locale::encode`] gives for its name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -12,12 +16,14 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::chaos_contract::locale;
 use crate::json::{Object, Text, Value};
 use crate::paths::{join, normalize, pure_os, split};
 use crate::python::hexdigest;
 use crate::text::text;
 use crate::tools::chaos_validate_contract::fallible;
 
+use super::interpreter::{self, Point};
 use super::read::{Kind, class_of, listed_under, words_of};
 use super::values::{cut, fault, quoted};
 use super::{
@@ -79,7 +85,8 @@ impl Frames {
 pub const FRAMES: Frames = Frames::under(STATUS_FRAME - 1);
 
 pub(super) enum Unread {
-    /// `read` returns `Absent` if `name.to_os()` returns `None` or the regular-file listing omits `name`.
+    /// `read` returns `Absent` if [`locale::encode`] gives no bytes for `name` or the regular-file
+    /// listing omits `name`.
     Absent,
     Refused(ReadError),
 }
@@ -146,7 +153,7 @@ fn listed(directory: &File) -> io::Result<Vec<(Text, Option<Kind>)>> {
         .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
     entries.extend(
         read.into_iter()
-            .map(|(name, kind)| (Text::from_os(&name), kind)),
+            .map(|(name, kind)| (locale::decode(&name), kind)),
     );
     entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     Ok(entries)
@@ -290,13 +297,22 @@ impl Evidence {
     }
 
     /// A `read_regular` error other than [`ReadError::Memory`] marks `name` as refused. The first
-    /// successful read fixes its digest.
+    /// successful read fixes its digest. Where [`interpreter::refused`] holds for the read, at
+    /// [`Point::First`] until a read has succeeded and at [`Point::Later`] from then on, `read`
+    /// returns `Err(Unread::Refused(ReadError::Memory))` before opening the file.
     pub(super) fn read(&mut self, name: &Text) -> Result<Vec<u8>, Unread> {
         let listed = |_: &_| self.regular.binary_search(name).is_ok();
-        let path = name.to_os().filter(listed);
+        let path = locale::encode(name).ok().filter(listed);
         let Some(path) = path else {
             return Err(Unread::Absent);
         };
+        let point = match self.digests.is_empty() {
+            true => Point::First,
+            false => Point::Later,
+        };
+        if interpreter::refused(point) {
+            return Err(Unread::Refused(ReadError::Memory));
+        }
         match read_regular(
             Some(self.directory.as_fd()),
             Path::new(&path),

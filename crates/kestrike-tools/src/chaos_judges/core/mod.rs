@@ -6,6 +6,7 @@ pub mod evidence;
 #[cfg(test)]
 pub(crate) mod evidence_support;
 pub mod forms;
+pub mod interpreter;
 pub mod invariant;
 pub mod judge;
 pub mod listing;

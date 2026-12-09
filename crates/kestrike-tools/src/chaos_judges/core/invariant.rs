@@ -199,6 +199,10 @@ impl Family for Invariant {
         Frames::under(5)
     }
 
+    fn footprint(&self) -> crate::chaos_judges::core::interpreter::Footprint {
+        crate::chaos_judges::core::interpreter::INVARIANT
+    }
+
     fn decide(
         &mut self,
         row: &Object,

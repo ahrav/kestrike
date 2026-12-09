@@ -57,7 +57,10 @@ const CONDITIONAL: usize = 14;
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
 
 fn unhex(digits: &str) -> Vec<u8> {
-    assert!(digits.len().is_multiple_of(2), "{digits:?} holds whole bytes");
+    assert!(
+        digits.len().is_multiple_of(2),
+        "{digits:?} holds whole bytes"
+    );
     let pair = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).expect("two digits");
     (0..digits.len()).step_by(2).map(pair).collect()
 }
