@@ -677,12 +677,12 @@ fn committed_creation_traces_replay_and_reach_every_step_choice() {
     );
 }
 
-/// Quint regenerates each trace `quint/creation_fixtures.py` declares; the committed fixture must equal the model's
+/// Quint regenerates each trace the tool `creation_fixtures` declares; the committed fixture must equal the model's
 /// states, so the workspace replay of the committed fixtures replays the model's traces.
 #[test]
 #[ignore = "generated creation traces; the quint lane runs it with Quint on PATH"]
 fn generated_creation_traces_replay() {
-    let traces = ReplayScratch::run("creation", "creation_fixtures.py", &[]);
+    let traces = ReplayScratch::tool("creation", "creation_fixtures", &[]);
     let states = |text: &str| serde_json::from_str::<Value>(text).unwrap()["states"].take();
     let mut actions = 0;
     for (name, committed) in FIXTURES {
