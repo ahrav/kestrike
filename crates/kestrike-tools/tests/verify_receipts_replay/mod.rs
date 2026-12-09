@@ -21,7 +21,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 mod runner;
-use runner::{Seam, control, document, refusing, replayed};
+use runner::{Seam, control, document, planting, refusing, replayed};
 
 /// Removes its directory on drop.
 struct Removed(PathBuf);
@@ -118,4 +118,9 @@ fn an_altered_aggregate_verdict_fails_the_command_line_replay() {
 #[test]
 fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_starts_the_tool() {
     refusing(&CommandLine, "aggregate", CHILDREN);
+}
+
+#[test]
+fn the_runner_plants_no_member_through_a_symbolic_link() {
+    planting(&CommandLine, "aggregate", CHILDREN);
 }
