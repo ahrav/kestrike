@@ -1157,7 +1157,8 @@ fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_d
     // after the decision, the script wrote `<row>: cannot report the verdict: MemoryError` on
     // standard error, no verdict line and no receipt, and exited 2.
     let (exit, out, err, filed, calls) = judged(&[Err("MemoryError")], "f.json");
-    assert_eq!((exit, out.as_str(), err.as_str()), (1, "", "MemoryError\n"));
+    let traceback = "Traceback (most recent call last):\nMemoryError\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (1, "", traceback));
     assert_eq!((filed, calls), (None, 1));
     let (exit, out, err, filed, _) = judged(&[Ok(compiled), Err("MemoryError")], "g.json");
     let line = "i-one: cannot report the verdict: MemoryError\n";
@@ -1193,11 +1194,12 @@ fn a_refused_reservation_of_the_source_hasher_ends_the_start_as_the_script_s_tra
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
         (exit, text(out), text(err), family.decided)
     };
-    let refused = (1, String::new(), "MemoryError\n".to_owned(), 0);
+    let traceback = "Traceback (most recent call last):\nMemoryError\n";
+    let refused = (1, String::new(), traceback.to_owned(), 0);
     assert_eq!(judged(1 << 22), refused);
     assert!(!tree.receipt("refused.json").exists());
     let (exit, out, err, _) = judged((1 << 22) + 1);
-    assert_ne!((exit, err.as_str()), (1, "MemoryError\n"), "{out}");
+    assert_ne!((exit, err.as_str()), (1, traceback), "{out}");
     let plain = crate::heap::limited(1 << 22, || crate::judges::tree_digest("chaos_judges", &top));
     let compiled = crate::judges::digest("chaos_judges").expect("the build's digest");
     assert_eq!(plain.ok().as_deref(), Some(compiled));
@@ -1301,7 +1303,7 @@ fn an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none(
             .collect();
         (exit, scope_first, stages)
     };
-    let uncaught = "fault 2 1 \"MemoryError\\n\"".to_owned();
+    let uncaught = "fault 2 1 \"Traceback (most recent call last):\\nMemoryError\\n\"".to_owned();
     let cannot = "2 2 \"i-one: cannot report the verdict: MemoryError\\n\"";
     let faulted = "fault 1 2 \"i-one: invalid: judge fault: MemoryError: ; the scope\\n\"";
     let decide = "decide".to_owned();
@@ -1477,13 +1479,30 @@ fn a_refused_reservation_for_a_read_ends_the_judge_as_the_script_ends() {
     }
 
     let mut lines = Vec::new();
-    let mut warn = |line: Text| lines.push(line.to_string());
     let large = super::ReadError::Large(Text::from("extra.bin"), 1);
-    assert_eq!(super::traced(None, &mut warn), None);
-    assert_eq!(super::traced(Some(&large), &mut warn), None);
+    assert_eq!(super::traced(None, &mut lines), None);
+    assert_eq!(super::traced(Some(&large), &mut lines), None);
     let memory = super::ReadError::Memory;
-    assert_eq!(super::traced(Some(&memory), &mut warn), Some(1));
-    assert_eq!(lines, ["MemoryError"]);
+    assert_eq!(super::traced(Some(&memory), &mut lines), Some(1));
+    assert_eq!(lines, b"Traceback (most recent call last):\nMemoryError\n");
+
+    /// A standard error whose every write fails with the error number it holds.
+    struct Failing(i32);
+    impl std::io::Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(self.0))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    // Under Python 3.9.25 the script's traceback from the digest pass ended with exit 120 on a
+    // standard error that was `/dev/full` or a pipe with no reader, and with exit 1 on a
+    // standard error closed at the start.
+    for (number, exit) in [(libc::ENOSPC, 120), (libc::EPIPE, 120), (libc::EBADF, 1)] {
+        let traced = super::traced(Some(&memory), &mut Failing(number));
+        assert_eq!(traced, Some(exit), "{number}");
+    }
 }
 
 /// `nested` returns an empty array for `levels` 0 or 1; each additional level wraps it in a

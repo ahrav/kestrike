@@ -148,7 +148,24 @@ fn arm(stage: Stage<'_>, prepared: &Cell<Option<Prepared>>) {
 
 /// The last line of the traceback the script's interpreter prints for a `MemoryError` that
 /// ends its start.
-const UNSTARTED: &str = "MemoryError\n";
+const UNSTARTED: &str = "Traceback (most recent call last):\nMemoryError\n";
+
+/// The room, in kibibytes, at which the recorder's interpreter ended its start in the `site`
+/// module with [`SITE`] under a mapped locale archive: limits of 227,750 to 228,249 KiB with
+/// the recorder's archive, measured in steps of 250 KiB on each of the six scripts.
+const SITE_ROOM: std::ops::Range<u64> = 9_001..9_501;
+
+/// The standard error of the recorder's interpreter in [`SITE_ROOM`], with the frame lines of
+/// its two tracebacks taken out.
+const SITE: &str = "Error processing line 1 of \
+    /usr/lib/python3.9/site-packages/ruamel.yaml-0.16.6-py3.9-nspkg.pth:\n\n\
+    Fatal Python error: init_import_site: Failed to import the site module\n\
+    Python runtime state: initialized\n\
+    Traceback (most recent call last):\n\
+    OSError: [Errno 12] Cannot allocate memory: '/usr/lib64/python3.9/importlib'\n\n\
+    During handling of the above exception, another exception occurred:\n\n\
+    Traceback (most recent call last):\n\
+    MemoryError\n";
 
 /// The line the script writes where a `MemoryError` ends the load of the modules beside it.
 const UNLOADED: &str = "cannot load the judge: MemoryError: \n";
@@ -250,16 +267,23 @@ pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -
             cannot: None,
         });
         let archive = asked.then(archive).flatten();
-        interpreter::install(family.footprint(), interpreter::room(limit, archive));
+        let room = interpreter::room(limit, archive);
+        interpreter::install(family.footprint(), room);
         let refusals = [
             (Point::Start, UNSTARTED, 1),
             (Point::Load, UNLOADED, INVALID.exit()),
         ];
         for (point, line, exit) in refusals {
             if interpreter::refused(point) {
-                let _ = err.write(line.as_bytes());
+                let line = match point {
+                    Point::Start if room != limit && SITE_ROOM.contains(&room) => SITE,
+                    _ => line,
+                };
+                let written = err.write_all(line.as_bytes()).and_then(|()| err.flush());
                 disarm();
-                return exit;
+                let unflushed =
+                    written.is_err_and(|error| error.raw_os_error() != Some(libc::EBADF));
+                return if exit == 1 && unflushed { 120 } else { exit };
             }
         }
     }
