@@ -2,6 +2,9 @@
 //! stand-in `cargo` and a tree whose `scripts/tool.sh` starts this package's built binary on that
 //! tree, so the lane runs the case's own build whenever it invokes `judge-kani`.
 
+mod batches;
+mod fixture;
+
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::symlink;

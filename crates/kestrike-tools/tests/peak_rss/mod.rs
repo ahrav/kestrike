@@ -32,7 +32,7 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(60);
 const PLACE: &str = "KESTRIKE_PEAK_CASE";
 
-fn files() -> Scratch {
+pub(crate) fn files() -> Scratch {
     let root = Scratch::new("peak");
     for role in ["runner", "memory", "prober", "changer"] {
         let script = format!(
