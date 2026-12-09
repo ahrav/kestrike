@@ -23,6 +23,10 @@ fn encoded(codeset: &str, codes: &[u32], handler: Handler) -> String {
     }
 }
 
+fn encoded_by(codeset: &str, codes: &[u32]) -> String {
+    encoded(codeset, codes, Handler::Strict)
+}
+
 #[test]
 fn a_one_byte_codeset_decodes_each_byte_by_its_table() {
     let koi8 = codec("KOI8-R");
@@ -40,8 +44,94 @@ fn a_one_byte_codeset_decodes_each_byte_by_its_table() {
     assert_eq!(codes(&codec("CP1255").decode(b"\xe0")), [0x5d0]);
     let thai = codec("TIS-620");
     assert_eq!(codes(&thai.decode(b"\xa1")), [0xe01]);
-    // The C library assigns no character to the bytes 0x80 to 0x9F of TIS-620.
-    assert_eq!(codes(&thai.decode(b"\x80\x9f")), [0xdc80, 0xdc9f]);
+}
+
+/// Python 3.9.25 supplies the expected results. The two codecs differ on these mappings: the
+/// bytes 0x80 to 0x9F of TIS-620, the byte 0x80 and U+20AC of GBK, the exchanged pairs of
+/// GB18030, and the bytes 0x80 to 0x9F, 8F A2 B7 and U+FF5E of EUC-JP.
+#[test]
+fn a_name_reads_and_writes_by_python_s_codec_where_the_c_library_s_tables_differ() {
+    let decoded: [(&str, &[u8], &[u32]); 6] = [
+        ("TIS-620", b"\x80\x9f\xa1\xdb", &[0x80, 0x9f, 0xe01, 0xdcdb]),
+        (
+            "GBK",
+            b"\x80a\x81\x80\xa7\x80\xd6\xd0\x80",
+            &[0xdc80, 0x61, 0x4e90, 0xdca7, 0xdc80, 0x4e2d, 0xdc80],
+        ),
+        ("GBK", b"\xa2\xe3", &[0xdca2, 0xdce3]),
+        (
+            "GB18030",
+            b"\xa8\xbc\x81\x35\xf4\x37\xa6\xd9\x84\x31\x82\x36\xd6\xd0",
+            &[0xe7c7, 0x1e3f, 0xe78d, 0xfe10, 0x4e2d],
+        ),
+        (
+            "EUC-JP",
+            b"\x80\x85\x8f\xa2\xb7\xa4\xa2\x8e\xb1\x9f",
+            &[0xdc80, 0xdc85, 0x7e, 0x3042, 0xff71, 0xdc9f],
+        ),
+        ("EUC-JP", b"\xa1\xc1", &[0x301c]),
+    ];
+    for (codeset, bytes, wanted) in decoded {
+        assert_eq!(
+            codes(&codec(codeset).decode(bytes)),
+            wanted,
+            "{codeset} {bytes:x?}"
+        );
+    }
+    let encoded: [(&str, &[u32], &str); 7] = [
+        ("TIS-620", &[0x80, 0x9f, 0xe01], "809fa1"),
+        (
+            "GBK",
+            &[0x20ac],
+            "'gbk' codec can't encode character '\\u20ac' in position 0: illegal multibyte sequence",
+        ),
+        ("GBK", &[0x4e2d], "d6d0"),
+        (
+            "GB18030",
+            &[0x1e3f, 0xe7c7, 0xfe10, 0xe78d, 0x4e2d],
+            "8135f437a8bc84318236a6d9d6d0",
+        ),
+        (
+            "EUC-JP",
+            &[0x85],
+            "'euc_jp' codec can't encode character '\\x85' in position 0: illegal multibyte sequence",
+        ),
+        (
+            "EUC-JP",
+            &[0xff5e],
+            "'euc_jp' codec can't encode character '\\uff5e' in position 0: illegal multibyte sequence",
+        ),
+        ("EUC-JP", &[0x7e, 0x3042], "7ea4a2"),
+    ];
+    for (codeset, codes, wanted) in encoded {
+        assert_eq!(encoded_by(codeset, codes), wanted, "{codeset} {codes:x?}");
+    }
+}
+
+/// Python 3.9.25's `sys.argv` under a locale of the codeset supplies the expected results: the
+/// C library's own decoding, which composes a CP1255 letter with its point and keeps its
+/// tables where Python's codec of the name differs.
+#[test]
+fn an_argument_reads_by_the_c_library_s_tables() {
+    let rows: [(&str, &[u8], &[u32]); 8] = [
+        ("CP1255", b"\xe0\xc7\x81", &[0xfb2e, 0xdc81]),
+        ("CP1255", b"\xe0", &[0x5d0]),
+        ("TIS-620", b"\x80\xa1", &[0xdc80, 0xe01]),
+        ("GBK", b"\x80\xd6\xd0", &[0x20ac, 0x4e2d]),
+        ("EUC-JP", b"\x85\x8f\xa2\xb7", &[0x85, 0xff5e]),
+        ("GB18030", b"\xa8\xbc", &[0x1e3f]),
+        ("GB2312", b"m\xc3\xa0", &[0x6d, 0xdcc3, 0xdca0]),
+        ("KOI8-R", b"plain", &[0x70, 0x6c, 0x61, 0x69, 0x6e]),
+    ];
+    for (codeset, bytes, wanted) in rows {
+        assert_eq!(
+            codes(&codec(codeset).argument(bytes)),
+            wanted,
+            "{codeset} {bytes:x?}"
+        );
+    }
+    // A name of the same CP1255 bytes keeps its two code points.
+    assert_eq!(codes(&codec("CP1255").decode(b"\xe0\xc7")), [0x5d0, 0x5b7]);
 }
 
 #[test]
