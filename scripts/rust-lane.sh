@@ -1989,24 +1989,13 @@ quint_judge() {
   [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
 
-quint_refuse() {
-  local held summary
-  echo "::error::$1" >&2
-  held=$(cd "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
-  summary=$(cd "${GITHUB_STEP_SUMMARY%/*}" 2>/dev/null && pwd -P && printf x) || exit 1
-  held=${held%$'\nx'} summary=${summary%$'\nx'}
-  [ -L "$GITHUB_STEP_SUMMARY" ] || [[ $summary/ == "${held%/}"/* ]] \
-    || printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY" || true
-  exit 1
-}
-
 # The Quint models' cases under the pinned tools, judged by scripts/judge-quint.py. With a shard's index it runs
 # that shard's cases under the run the environment names, GitHub's run and attempt or a host run's name, and
 # leaves the judgment to the join. With `join` it runs no case: EVIDENCE/shards holds a copy of each shard's
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS=
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS= refusal= held summary
   local -a argv identity=() artifact=() built
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
@@ -2017,20 +2006,42 @@ quint() {
     quint_judge
     return
   fi
-  [ ! -L "$EVIDENCE" ] || quint_refuse "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
-  [[ /$EVIDENCE/ != */../* ]] || quint_refuse "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
-  [ ! "$EVIDENCE" -ef . ] || quint_refuse "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
-  resolved=$(cd "$EVIDENCE" && pwd -P && printf x) || quint_refuse "EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
-  resolved=${resolved%$'\nx'}
-  above=$resolved
-  while [ -n "$above" ] && [ ! -e "$above/.git" ] && [ ! -L "$above/.git" ]; do above=${above%/*}; done
-  if [ -e "$above/.git" ] || [ -L "$above/.git" ]; then
-    tracked=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$resolved" ls-files --full-name -- .) \
-      || quint_refuse "git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
-    [ -z "$tracked" ] || quint_refuse "a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+  if [ -L "$EVIDENCE" ]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  elif [[ /$EVIDENCE/ == */../* ]]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+  elif [ "$EVIDENCE" -ef . ]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
+  elif ! resolved=$(cd "$EVIDENCE" && pwd -P && printf x); then
+    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+  else
+    resolved=${resolved%$'\nx'}
+    above=$resolved
+    while [ -n "$above" ] && [ ! -e "$above/.git" ] && [ ! -L "$above/.git" ]; do above=${above%/*}; done
+    if [ -e "$above/.git" ] || [ -L "$above/.git" ]; then
+      if ! tracked=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -C "$resolved" ls-files --full-name -- .); then
+        refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+      elif [ -n "$tracked" ]; then
+        refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+      fi
+    fi
+    if [ -z "$refusal" ]; then
+      if ! nested=$(find "$resolved" -name .git -print -quit); then
+        refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
+      elif [ -n "$nested" ]; then
+        refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
+      fi
+    fi
   fi
-  nested=$(find "$resolved" -name .git -print -quit) || quint_refuse "find could not search $EVIDENCE, whose earlier records a Quint run removes"
-  [ -z "$nested" ] || quint_refuse "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
+  if [ -n "$refusal" ]; then
+    echo "::error::$refusal" >&2
+    held=$(cd "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
+    summary=$(cd "${GITHUB_STEP_SUMMARY%/*}" 2>/dev/null && pwd -P && printf x) || exit 1
+    held=${held%$'\nx'} summary=${summary%$'\nx'}
+    [ -L "$GITHUB_STEP_SUMMARY" ] || [[ $summary/ == "${held%/}"/* ]] \
+      || printf -- '- red: %s\n' "$refusal" >> "$GITHUB_STEP_SUMMARY" || true
+    exit 1
+  fi
   if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
     [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
     fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
