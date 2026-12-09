@@ -12,7 +12,7 @@ use regex::Regex;
 
 use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
-use super::records::records_of;
+use super::records::{records_of, unlisted};
 use super::report::Refusal;
 use super::shapes::check_shape;
 use super::shared::nonblank;
@@ -532,7 +532,14 @@ impl Catalog<'_> {
             }
         }
         let mut marks = Marks::default();
-        for (index, record) in records_of(catalog)?.iter().enumerate() {
+        let records = records_of(catalog)?;
+        if let Some(problem) = check_shape(&Value::String(Text::default()), self.fuzz) {
+            for index in 0..unlisted(catalog) {
+                let named = Value::Integer(Integer::from(index));
+                refusals.push(refusal("malformed-record", named, problem));
+            }
+        }
+        for (index, record) in records.iter().enumerate() {
             if let Some(problem) = check_shape(record, self.fuzz) {
                 let named = match record {
                     Value::Object(record) => record.get("id").cloned().unwrap_or(Value::Null),

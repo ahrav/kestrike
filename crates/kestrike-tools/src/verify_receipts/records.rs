@@ -4,36 +4,61 @@
 
 use super::fault::Fault;
 use super::values::members;
-use std::borrow::Cow;
 
 use crate::json::Value;
 use crate::python;
-use crate::text::Text;
 
-/// `records_of` returns the items iteration over the `records` member of `catalog` yields: the
-/// items of an array, the keys of an object and the code points of a text, each key and code point
-/// as a [`Value::String`]. A catalog with no `records` gives an empty list.
+/// `records_of` returns the items of the `records` array of `catalog`, borrowed from it. A catalog
+/// with no `records` lends an empty list, and so does a `records` object or text: iteration over
+/// those yields keys and code points, which [`unlisted`] counts and which hold no member.
 ///
 /// # Errors
 ///
 /// `records_of` returns an `AttributeError` [`Fault`] from [`members`] for a `catalog` that is no
 /// object, and a `TypeError` [`Fault`] that names the value's type for a `records` that is null, a
 /// boolean or a number.
-pub(super) fn records_of(catalog: &Value) -> Result<Cow<'_, [Value]>, Fault> {
+pub(super) fn records_of(catalog: &Value) -> Result<&[Value], Fault> {
     match members(catalog)?.get("records") {
-        Some(Value::Array(records)) => Ok(Cow::Borrowed(records)),
-        None => Ok(Cow::Borrowed(&[])),
-        Some(Value::Object(records)) => Ok(records
-            .iter()
-            .map(|(key, _)| Value::String(key.clone()))
-            .collect()),
-        Some(Value::String(records)) => Ok(records
-            .code_points()
-            .filter_map(|code| Text::from_code_points([code]).map(Value::String))
-            .collect()),
+        Some(Value::Array(records)) => Ok(records),
+        None | Some(Value::Object(_) | Value::String(_)) => Ok(&[]),
         Some(other) => Err(Fault::new(
             "TypeError",
             format!("'{}' object is not iterable", python::type_name(other)),
         )),
+    }
+}
+
+/// `unlisted` is the count of items iteration over a `records` object or text yields: the
+/// object's keys or the text's code points. It is 0 for every other catalog.
+pub(super) fn unlisted(catalog: &Value) -> usize {
+    match catalog {
+        Value::Object(catalog) => match catalog.get("records") {
+            Some(Value::Object(records)) => records.len(),
+            Some(Value::String(records)) => records.len(),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{records_of, unlisted};
+    use crate::json;
+
+    /// The judgments that read each record's members pass over a key and a code point, so a
+    /// `records` object or text lends them no item, whatever its size, and counts its keys or
+    /// code points for the admission's refusals.
+    #[test]
+    fn a_records_object_or_text_lends_no_record() {
+        for records in [r#"{"x": 1, "y": 2}"#, r#""two code points: é𝄞""#] {
+            let catalog = json::parse(&format!(r#"{{"records": {records}}}"#)).unwrap();
+            let lent = records_of(&catalog).unwrap();
+            assert!(lent.is_empty(), "{records}: {} items", lent.len());
+            assert_eq!(
+                unlisted(&catalog),
+                if records.starts_with('{') { 2 } else { 19 }
+            );
+        }
     }
 }
