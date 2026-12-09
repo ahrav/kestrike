@@ -1886,8 +1886,11 @@ fn a_family_with_a_mutant_without_a_recipe_holds_two_more_refusing_rows_on_it() 
 /// The families of `tests/quint_replay/`, `tests/quint_replay_1555/`, `tests/quint_replay_reclaim/`,
 /// `tests/quint_replay_report/` and `tests/quint_starts/`, which stand beside this module, then the
 /// families whose replay is a file of `tests/` named `quint_<family>_replay.rs` or
-/// `quint_<family>_cli.rs`.
-const BESIDE: [&str; 33] = [
+/// `quint_<family>_cli.rs`. Two more files compare the native CLI's runs with a recording:
+/// `crates/kestrike-tools/tests/standbys_replay.rs` for standbys, against
+/// `standbys/native_recorded.json`, and `crates/kestrike-tools/tests/quint_suffix.rs` for suffix,
+/// against `suffix_run_recorded.json`.
+const BESIDE: [&str; 35] = [
     "burst",
     "gate",
     "grace",
@@ -1921,6 +1924,8 @@ const BESIDE: [&str; 33] = [
     "read",
     "tenure",
     "visit",
+    "standbys",
+    "suffix",
 ];
 
 #[test]

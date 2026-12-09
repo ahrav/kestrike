@@ -137,10 +137,17 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_claims_row() {
     whole("claims");
 }
 
+/// `NAMED` maps families to explicit command-level replay filenames in `tests/`.
+const NAMED: [(&str, &str); 2] = [
+    ("standbys", "standbys_replay.rs"),
+    ("suffix", "quint_suffix.rs"),
+];
+
 /// A family of `RUN_TABLE` runs through the native runner alone, so a command-level replay holds
 /// it: this module's for a family of [`FAMILIES`], and for each other one exactly one of the run
 /// document of a directory `tests/quint_replay*/`, whose cases that directory's module runs, and
-/// the family's own test file `tests/quint_<family>_replay.rs` or `tests/quint_<family>_cli.rs`.
+/// the family's own test file `tests/quint_<family>_replay.rs` or `tests/quint_<family>_cli.rs`,
+/// or the file [`NAMED`] gives it.
 #[test]
 fn each_family_of_the_run_table_has_one_command_level_replay() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -172,6 +179,11 @@ fn each_family_of_the_run_table_has_one_command_level_replay() {
             let own = format!("quint_{family}_{form}.rs");
             if file(&tests.join(&own)) {
                 holders.push(own);
+            }
+        }
+        for (_, own) in NAMED.iter().filter(|(name, _)| name == family) {
+            if file(&tests.join(own)) {
+                holders.push((*own).into());
             }
         }
         let own = FAMILIES.iter().any(|own| own.name == *family);
