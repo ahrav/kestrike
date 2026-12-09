@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use super::copy::COPYING;
 use super::receipt::{self, Failed, Judging, LIMITS, Ledger, Top, Unheld, exposed, owned_by};
-use super::replay::{replay_within, unopened};
+use super::replay::{replay_within, sources, unopened};
 use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
+use crate::judges;
 use crate::paths::tests::{Scratch, held_beneath, names_in};
 use crate::process::{Interrupt, Interrupted};
 use crate::process_support::{Stat, marker, records};
@@ -66,6 +67,7 @@ impl Tree {
             &format!("chaos/runs/{RUN}/run.json"),
             &format!(r#"{{"system_build": "{BUILD}"}}"#),
         );
+        sourced(&tree.root());
         tree
     }
 
@@ -1461,6 +1463,60 @@ fn the_tree_under_judgment_is_left_as_it_was() {
 fn rooted() -> bool {
     // SAFETY: `geteuid` takes no argument and cannot fail.
     unsafe { libc::geteuid() == 0 }
+}
+
+fn sourced(root: &Path) {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in judges::files("chaos_judges").expect("the build hashes the judges") {
+        let target = root.join(judges::PACKAGE).join(file);
+        fs::create_dir_all(target.parent().expect("a parent")).expect("the parent is made");
+        fs::copy(package.join(file), &target).expect("the source is copied");
+    }
+}
+
+#[test]
+fn the_scratch_tree_s_copies_of_the_judges_sources_give_the_build_s_digest() {
+    let tree = Tree::new("replay-sources");
+    let scratch = tree.path("scratch");
+    fs::create_dir(&scratch).expect("the scratch is made");
+    let before = judges::tree_digest("chaos_judges", &scratch);
+    assert!(before.is_err(), "an empty tree has no digest: {before:?}");
+    sources(&tree.root(), &scratch).expect("the sources are copied");
+    let digest = judges::tree_digest("chaos_judges", &scratch).expect("the copies are read");
+    assert_eq!(Some(digest.as_str()), judges::digest("chaos_judges"));
+    let package = scratch.join(judges::PACKAGE);
+    for directory in [scratch.join("crates"), package.clone(), package.join("src")] {
+        let status = fs::symlink_metadata(&directory).expect("the directory stands");
+        assert!(status.is_dir(), "{}", directory.display());
+        assert_eq!(status.mode() & 0o777, 0o700, "{}", directory.display());
+    }
+}
+
+#[test]
+fn a_missing_source_of_the_judges_ends_the_replay_before_any_judge_starts() {
+    for missing in [false, true] {
+        let tree = Tree::new("replay-missing-source");
+        tree.stored(&held());
+        tree.judge(COPY);
+        let first = judges::files("chaos_judges").expect("the build hashes the judges")[0];
+        let path = tree.root().join(judges::PACKAGE).join(first);
+        if missing {
+            fs::remove_file(&path).expect("the source is removed");
+        }
+        let lines = lines_of(&tree);
+        if missing {
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].starts_with("cannot copy the judges' sources: ")
+                    && lines[0].contains(first),
+                "{lines:?}"
+            );
+            assert_eq!(tree.calls(), 0);
+        } else {
+            assert_eq!(lines, Vec::<String>::new());
+            assert_eq!(tree.calls(), 1);
+        }
+    }
 }
 
 #[test]

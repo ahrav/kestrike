@@ -1,15 +1,17 @@
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
-use super::copy::copy;
+use super::copy::{copy, copy_file};
 use super::listing::{self, run_of};
 use super::receipt::{
     self, Failed, Judging, Ledger, Top, Unheld, effective_user, exposed, foreign, own, read_json,
 };
+use crate::judges;
+use crate::ownership::PathError;
 use crate::process::{Interrupt, Interrupted};
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, is_space, newlines, text};
@@ -162,7 +164,8 @@ fn with_runs(root: &Path, mut lines: Vec<Text>) -> Vec<Text> {
     lines
 }
 
-/// `judged` reads `chaos/project.yaml` and `chaos/ledger.json`, copies `chaos` to `scratch`, and
+/// `judged` reads `chaos/project.yaml` and `chaos/ledger.json`, copies `chaos` and the files that the
+/// digest of `chaos_judges` hashes to `scratch`, and
 /// replays the receipts whose `run_of` value differs from `"fences"`. A `ledger` error replaces all
 /// accumulated refusals with one diagnostic. `Ok(Err)` carries the receipt-listing error.
 fn judged(
@@ -184,6 +187,12 @@ fn judged(
             )]));
         }
     };
+    if let Err(error) = sources(root, scratch) {
+        return Ok(Ok(vec![text!(
+            "cannot copy the judges' sources: ",
+            error.to_string()
+        )]));
+    }
     let receipts = match listing::receipts(root) {
         Ok(receipts) => receipts,
         Err(error) => return Ok(Err(unlisted(&error))),
@@ -234,6 +243,26 @@ fn ledger(root: &Path, scratch: &Path, refusals: &mut Vec<Text>) -> Result<Ledge
     copy(&root.join("chaos"), &scratch.join("chaos"))
         .map_err(|error| Text::from(error.to_string()))?;
     Ok(ledger)
+}
+
+/// `sources` copies each path of `judges::files("chaos_judges")` from `root` to the same path under
+/// `scratch`, below [`judges::PACKAGE`], and makes the directories above each copy at mode 0700. A judge
+/// started in `scratch` then computes `judges::tree_digest` over the same bytes as over `root`.
+pub(super) fn sources(root: &Path, scratch: &Path) -> Result<(), PathError> {
+    let files = judges::files("chaos_judges").expect("the build hashes the judges' directory");
+    for file in files {
+        let relative = Path::new(judges::PACKAGE).join(file);
+        let target = scratch.join(&relative);
+        if let Some(parent) = target.parent() {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(|error| PathError::new(parent, error))?;
+        }
+        copy_file(&root.join(&relative), &target)?;
+    }
+    Ok(())
 }
 
 /// `listed` accepts an unindented `out_of_scope:` header with optional trailing spaces or tabs when the

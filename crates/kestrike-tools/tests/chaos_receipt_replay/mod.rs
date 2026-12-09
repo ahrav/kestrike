@@ -147,7 +147,18 @@ impl Tree {
             "chaos/runs/run-a/run.json",
             &format!("{{\"system_build\": \"{BUILD}\"}}\n"),
         );
+        tree.sourced();
         tree
+    }
+
+    fn sourced(&self) {
+        use kestrike_tools::judges;
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for file in judges::files("chaos_judges").expect("the build hashes the judges") {
+            let target = self.root.join(judges::PACKAGE).join(file);
+            fs::create_dir_all(target.parent().expect("a parent")).expect("the parent is made");
+            fs::copy(package.join(file), &target).expect("the source is copied");
+        }
     }
 
     fn fixture(&self) -> String {
