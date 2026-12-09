@@ -417,7 +417,6 @@ fn each_admission_input_runs_its_checks() {
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
         "scripts/verify-receipts.py",
-        "scripts/classify-atomics.py",
         "verification/atomics/census.json",
         "quint/check.py",
         "verification/intake/dsw-4.json",
@@ -465,6 +464,28 @@ fn each_admission_input_runs_its_checks() {
     );
     assert!(!beside.contains(&Check::SelectTests), "{beside:?}");
     assert!(!beside.contains(&Check::Suite), "{beside:?}");
+    for path in [
+        "crates/kestrike-tools/src/classify_atomics",
+        "crates/kestrike-tools/src/classify_atomics/judge.rs",
+        "crates/kestrike-tools/src/control_text/reader.rs",
+        "crates/kestrike-tools/src/tools/classify_atomics.rs",
+        "crates/kestrike-tools/src/production_text.rs",
+        "crates/kestrike-tools/src/rust_text.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(
+            checks,
+            [Check::SelectTests, Check::Admit, Check::Links],
+            "{path:?}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/src/classify_atomics_x.rs",
+        "crates/kestrike-tools/src/classes.rs",
+    ] {
+        let checks = selected(&[path], Some(&none), Some(&none));
+        assert_eq!(checks, [Check::Links], "{path:?}");
+    }
     let outside = selected(
         &["verification/intake-old/dsw-4.json"],
         Some(&none),
@@ -512,8 +533,8 @@ fn a_verus_source_change_runs_reconciliation() {
     assert_eq!(selected(&[], None, None), []);
 }
 
-/// A path the registry names and a script the check loads select the links check, and a registry that
-/// could not be read selects it on any change. The TLC runner script, which the check loads, selects the
+/// A path the registry names and a file of `LINKS_SCRIPTS` select the links check, and a registry that
+/// could not be read selects it on any change. The TLC runner script, one of those files, selects the
 /// cases of its library module behind the links check at a tip that holds them.
 /// A change at or under the tools crate's library sources
 /// selects `Check::Links`, because that directory holds the check's own code and the crate modules it

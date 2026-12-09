@@ -372,7 +372,9 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
     );
 }
 
-/// The job deadline covers the lane's timed steps and leaves at least [`MARGIN_MINUTES`] for its untimed steps.
+/// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
+/// [`ADDED_STEPS`] and one per step that installs the pinned stable with `rustup`, and one `timeout-minutes`
+/// at least [`MARGIN_MINUTES`] above their sum.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
@@ -381,6 +383,9 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     for lane in LANES {
         let body = jobs.get(runner(lane));
         let budgets: Vec<i128> = groups(&budget, body).into_iter().map(number).collect();
+        let installs = body
+            .matches("rustup toolchain install \"$STABLE\" --profile minimal\n")
+            .count();
         let added: usize = ADDED_STEPS
             .iter()
             .filter(|(job, _)| *job == lane)
@@ -390,12 +395,7 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        let credit_toolchain = usize::from(lane == "rc11");
-        assert_eq!(
-            budgets.len(),
-            2 + added + credit_toolchain,
-            "lane {lane}: {body}"
-        );
+        assert_eq!(budgets.len(), 2 + added + installs, "lane {lane}: {body}");
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
@@ -422,6 +422,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
+            "name: Pinned toolchain",
             "name: Every selected lane credited its declared domain",
             "name: Pinned toolchain",
             "name: The Verus trust inventory matches its sources",
@@ -436,7 +437,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             .all(|step| step.contains(guard)),
         "{steps:?}"
     );
-    let [install, reconcile] = [steps[6], steps[7]];
+    let [install, reconcile] = [steps[7], steps[8]];
     for step in [install, reconcile] {
         assert_in(
             &format!("\n        if: >-\n          {guard}\n        run:"),
@@ -463,6 +464,10 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         gate,
     );
     assert_in("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", gate);
+    assert_in(
+        "exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal",
+        steps[5],
+    );
 }
 
 fn after<'a>(text: &'a str, separator: &str) -> &'a str {
