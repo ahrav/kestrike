@@ -1890,6 +1890,7 @@ const BESIDE: &[&str] = &[
     "burst",
     "capture",
     "claims",
+    "binder",
     "coverage",
     "detect",
     "episode",

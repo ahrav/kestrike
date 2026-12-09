@@ -5,6 +5,7 @@
 /// Each family of the run table, in name order.
 pub const RUN_TABLE: &[&str] = &[
     "allowance",
+    "binder",
     "board",
     "burst",
     "capture",

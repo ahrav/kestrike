@@ -1170,8 +1170,8 @@ fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
 
 /// Dedicated replay tests cover these `RUN_TABLE` families.
 const OWN_CASES: &[&str] = &[
-    "coverage", "detect", "extent", "fill", "join", "keyops", "loss", "mint", "overlap", "pool",
-    "prefix", "preserve", "put", "read", "route", "standbys", "suffix", "tenure", "visit",
+    "binder", "coverage", "detect", "extent", "fill", "join", "keyops", "loss", "mint", "overlap",
+    "pool", "prefix", "preserve", "put", "read", "route", "standbys", "suffix", "tenure", "visit",
 ];
 
 #[test]
