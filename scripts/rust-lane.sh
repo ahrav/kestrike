@@ -687,7 +687,7 @@ compiler_bound() {
 }
 
 workspace() {
-  local built record
+  local built record began status=0
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -700,6 +700,14 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
+  # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
+  # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
+  began=$SECONDS
+  deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+    || status=$?
+  echo "classify-atomics build took $((SECONDS - began)) s of its 4m deadline"
+  [ "$status" -eq 0 ] \
+    || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
   # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
@@ -798,9 +806,9 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
-  # The census self-test runs after judge writes the suite's evidence, so a census break fails the lane
+  # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
-  step census deadline 5m python3 scripts/test-classify-atomics.py
+  step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory

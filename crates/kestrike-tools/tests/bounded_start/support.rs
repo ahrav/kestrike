@@ -157,7 +157,7 @@ pub(super) fn bounds(seconds: u64, bytes: u64) -> Bounds {
 /// The variable that names the directory of a started role, which holds its request and its end.
 const PLACE: &str = "BOUNDED_START_PLACE";
 
-const PLANTED: &str = "exec 9</dev/null; exec \"$0\" \"$@\"";
+const PLANTED: &str = "trap '' ALRM; exec 9</dev/null; exec \"$0\" \"$@\"";
 
 pub(super) const SCRATCH: &str = "BOUNDED_START_SCRATCH";
 
@@ -168,6 +168,49 @@ pub(super) const SIGNALLED: &str = "signalled";
 pub(super) const PIDFD_REFUSED: &str = "pidfd-refused";
 
 pub(super) const WAIT_REFUSED: &str = "pidfd-wait-refused";
+
+pub(super) const WAIT_CHILDLESS: &str = "pidfd-wait-childless";
+
+pub(super) const WAIT_INTERRUPTED: &str = "pidfd-wait-interrupted";
+
+pub(super) const WAIT_RUNNING: &str = "pidfd-wait-running";
+
+pub(super) const WAITPID_REFUSED: &str = "waitpid-refused";
+
+pub(super) const THREADS_REFUSED: &str = "threads-refused";
+
+pub(super) const WAIT_BY_ID_REFUSED: &str = "wait-by-id-refused";
+
+/// `Some((mask, value))` matches a call when the low 32 bits of its first argument, ANDed with
+/// `mask`, equal `value`.
+type First = Option<(u32, u32)>;
+
+/// `waitid` on a process descriptor.
+const PIDFD: First = Some((u32::MAX, libc::P_PIDFD));
+
+const BY_ID: First = Some((u32::MAX, libc::P_PID));
+
+/// `clone` of a thread.
+const THREAD: First = Some((
+    libc::CLONE_THREAD.cast_unsigned(),
+    libc::CLONE_THREAD.cast_unsigned(),
+));
+
+/// Each entry specifies a setting, a system call, an optional first-argument match, and an
+/// `errno`. `None` matches every invocation of the specified system call. An `errno` of 0 returns
+/// success and skips the call. `waitpid` is the call `wait4`, and the C library starts a thread
+/// through `clone3` or `clone`.
+const FILTERS: [(&str, libc::c_long, First, libc::c_int); 9] = [
+    (PIDFD_REFUSED, libc::SYS_pidfd_open, None, libc::EPERM),
+    (WAIT_REFUSED, libc::SYS_waitid, PIDFD, libc::EPERM),
+    (WAIT_CHILDLESS, libc::SYS_waitid, PIDFD, libc::ECHILD),
+    (WAIT_INTERRUPTED, libc::SYS_waitid, PIDFD, libc::EINTR),
+    (WAIT_RUNNING, libc::SYS_waitid, PIDFD, 0),
+    (WAITPID_REFUSED, libc::SYS_wait4, None, libc::EPERM),
+    (THREADS_REFUSED, libc::SYS_clone3, None, libc::EAGAIN),
+    (THREADS_REFUSED, libc::SYS_clone, THREAD, libc::EAGAIN),
+    (WAIT_BY_ID_REFUSED, libc::SYS_waitid, BY_ID, libc::EPERM),
+];
 
 pub(super) const DESCRIPTORS_SPENT: &str = "descriptors-spent";
 
@@ -217,8 +260,8 @@ impl Isolated {
     }
 
     /// `with` is [`Isolated::new`] with `settings` for the role: [`SIGNALLED`] records SIGTERM in
-    /// the role's interrupt record ahead of the start, and [`PIDFD_REFUSED`] installs a seccomp
-    /// filter that fails `pidfd_open` with `EPERM` in the role's thread and its children.
+    /// the role's interrupt record ahead of the start, and each name of [`FILTERS`] installs that
+    /// row's seccomp filter in the role's thread and its children.
     pub(super) fn with(
         program: &Path,
         args: &[&str],
@@ -310,10 +353,20 @@ fn assert_childless() {
     );
 }
 
+/// `threads` counts the threads of this process as `/proc/self/task` lists them. A joined thread
+/// can stay listed until the kernel has released its task.
+fn threads() -> usize {
+    fs::read_dir("/proc/self/task")
+        .expect("the role's threads list")
+        .count()
+}
+
 /// `refused` installs a seccomp filter in the calling thread that fails the system call `call` with
-/// `EPERM` and allows every other call; where `pidfd` holds, it fails the call only where its first
-/// argument has `P_PIDFD` in its low 32 bits. The thread's children inherit the filter.
-fn refused(call: libc::c_long, pidfd: bool) {
+/// a positive `errno` or returns success for zero. The filter skips the matched call and allows
+/// all others. With `first` set to `Some((mask, value))`, the filter matches `call` only when the
+/// low 32 bits of its first argument, ANDed with `mask`, equal `value`. The thread's children
+/// inherit the filter.
+fn refused(call: libc::c_long, first: First, errno: libc::c_int) {
     let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a filter code fits u16"),
         jt,
@@ -321,20 +374,25 @@ fn refused(call: libc::c_long, pidfd: bool) {
         k,
     };
     let call = u32::try_from(call).expect("a call number fits u32");
-    let errno = u32::try_from(libc::EPERM).expect("an errno fits u32");
+    let errno = u32::try_from(errno).expect("an errno fits u32");
     let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
     let mut filter = vec![
         statement(load, 0, 0, 0),
-        statement(equal, 0, if pidfd { 3 } else { 1 }, call),
+        statement(equal, 0, if first.is_some() { 4 } else { 1 }, call),
     ];
-    if pidfd {
+    if let Some((mask, value)) = first {
         let low = if cfg!(target_endian = "big") { 4 } else { 0 };
-        let first = std::mem::offset_of!(libc::seccomp_data, args) + low;
-        let first = u32::try_from(first).expect("an offset fits u32");
-        let kind = libc::P_PIDFD;
-        filter.push(statement(load, 0, 0, first));
-        filter.push(statement(equal, 0, 1, kind));
+        let at = std::mem::offset_of!(libc::seccomp_data, args) + low;
+        let at = u32::try_from(at).expect("an offset fits u32");
+        filter.push(statement(load, 0, 0, at));
+        filter.push(statement(
+            libc::BPF_ALU | libc::BPF_AND | libc::BPF_K,
+            0,
+            0,
+            mask,
+        ));
+        filter.push(statement(equal, 0, 1, value));
     }
     filter.push(statement(
         libc::BPF_RET | libc::BPF_K,
@@ -393,6 +451,9 @@ pub(super) fn started(program: &Path, args: &[&str], seconds: u64, bytes: u64) -
 /// In a process started by [`Isolated::new`], the role reads its request, runs [`start`] with
 /// its own standard input as the requester's descriptor and writes the end; in every other process
 /// it returns at once.
+///
+/// After the start returns, the role asserts that the kernel holds no child of it and that it has
+/// as many threads as ahead of the start, which it reads again for up to [`PATIENCE`].
 #[test]
 fn a_started_role_supervises_the_start_its_request_names() {
     let Some(place) = started_again(PLACE) else {
@@ -419,13 +480,13 @@ fn a_started_role_supervises_the_start_its_request_names() {
     if settings.contains(&SIGNALLED) {
         interrupt.record(libc::SIGTERM);
     }
-    if settings.contains(&PIDFD_REFUSED) {
-        refused(libc::SYS_pidfd_open, false);
-    }
-    if settings.contains(&WAIT_REFUSED) {
-        refused(libc::SYS_waitid, true);
+    for (name, call, first, errno) in FILTERS {
+        if settings.contains(&name) {
+            refused(call, first, errno);
+        }
     }
     let stdin = io::stdin();
+    let threads = threads();
     let spent = settings.contains(&DESCRIPTORS_SPENT).then(spent);
     let begun = Instant::now();
     let ended = start(
@@ -438,6 +499,11 @@ fn a_started_role_supervises_the_start_its_request_names() {
     let elapsed = begun.elapsed().as_millis().to_string();
     drop(spent);
     assert_childless();
+    let joined = Instant::now();
+    while self::threads() != threads && joined.elapsed() < PATIENCE {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(self::threads(), threads, "the start left a thread");
     let (kind, reason, stdout, stderr) = match ended {
         Ended::Clean {
             code,
