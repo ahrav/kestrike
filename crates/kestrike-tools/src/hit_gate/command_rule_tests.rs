@@ -2,8 +2,8 @@
 
 use super::{REQUESTS, arranged_cells};
 use crate::hit_gate::command::tests::{
-    Value, as_object_mut, at_mut, depth_refusal, integer, json, judge_sha256, members,
-    nested_arrays, python, ran_at_tool_entry, text, utf8,
+    Value, as_object_mut, at_mut, integer, json, judge_sha256, members, nested_arrays, python,
+    ran_at_tool_entry, text, utf8,
 };
 use crate::hit_gate::run_support::at as node;
 use crate::hit_gate::test_support::replay_support::used;
@@ -46,12 +46,28 @@ const CASES: &[&str] = &[
     "publish-blocked",
 ];
 
+fn depth_case(variant: &str) -> Option<(&str, usize)> {
+    let (site, depth) = variant.split_once("-depth-")?;
+    Some((site, depth.parse().ok()?))
+}
+
+pub(super) fn changed_run(variant: &str) -> u64 {
+    u64::from(depth_case(variant).is_some())
+}
+
+pub(super) fn evidence_depth(variant: &str, site: &str) -> Option<usize> {
+    let (found, depth) = depth_case(variant)?;
+    (site == found).then_some(depth)
+}
+
 pub(super) fn receipt_change(variant: &str, role: &str, source: String) -> String {
     if role == "owner" {
+        if let Some(depth) = evidence_depth(variant, "receipt") {
+            return nested_arrays(depth);
+        }
         match variant {
             "receipt-json" => return "!".to_owned(),
             "receipt-depth-syntax" => return format!("!{}", nested_arrays(901)),
-            "receipt-depth" => return nested_arrays(901),
             _ => (),
         }
     }
@@ -149,9 +165,11 @@ pub(super) fn receipt_change(variant: &str, role: &str, source: String) -> Strin
 }
 
 pub(super) fn header_change(variant: &str, header: String) -> String {
+    if let Some(depth) = evidence_depth(variant, "header") {
+        return format!("{}\n", nested_arrays(depth));
+    }
     match variant {
         "header-json" => "!\n".into(),
-        "header-depth" => format!("{}\n", nested_arrays(901)),
         "header-keys" => header.replace("\"started_unix_ms\":0", "\"extra\":0"),
         "header-field" => header.replace("\"slots\":2", "\"slots\":false"),
         "header-workload" => header.replace(
@@ -189,21 +207,17 @@ fn arrangements(
     }
     arranged_cells(manifest, digest, &cells, variant)
 }
-fn judge_to_file(mut case: super::Arranged) -> Value {
+
+fn judge_to_file(mut case: super::Arranged) -> (super::super::Ran, String) {
     case.args.push("--output=receipt.json".into());
     let output = case.scratch.0.join("receipt.json");
     let before = case.after();
     super::file(&output, b"earlier receipt");
     let found = ran_at_tool_entry(&case);
-    assert_eq!(
-        (found.exit, found.out.as_str(), found.err.as_str()),
-        (1, "", "")
-    );
     let receipt = std::fs::read_to_string(&output).expect("the output reads");
-    let receipt = json::parse_unique(&receipt).expect("the earlier output was replaced");
     std::fs::remove_file(output).expect("the output was removed");
     assert_eq!(case.after(), before, "only the output was changed");
-    receipt
+    (found, receipt)
 }
 
 #[test]
@@ -223,7 +237,12 @@ fn syntax_errors_before_deep_run_evidence_publish_an_inconclusive_cell() {
             "Refusal: a sample is not JSON: text after the value at byte 2",
         ),
     ] {
-        let receipt = judge_to_file(super::arranged(&manifest, &digest, &idle, name));
+        let (found, receipt) = judge_to_file(super::arranged(&manifest, &digest, &idle, name));
+        assert_eq!(
+            (found.exit, found.out.as_str(), found.err.as_str()),
+            (1, "", "")
+        );
+        let receipt = json::parse_unique(&receipt).expect("the earlier output was replaced");
         let cell = node(node(&receipt, "cells"), "request-weighted/idle/0");
         assert_eq!(node(cell, "verdict"), &text("inconclusive"), "{name}");
         assert_eq!(
@@ -234,24 +253,99 @@ fn syntax_errors_before_deep_run_evidence_publish_an_inconclusive_cell() {
     }
 }
 
-#[test]
-fn excessive_nesting_in_run_evidence_refuses_the_command() {
-    let fixture =
+fn depth_cases() -> impl Iterator<Item = (String, &'static str, super::Arranged)> {
+    let credit =
         json::parse_unique(include_str!("command_credit_recorded.json")).expect("credit corpus");
-    let idle = utf8(node(&fixture, "schedule"));
+    let rules =
+        json::parse_unique(include_str!("command_rules_recorded.json")).expect("rule corpus");
+    let idle = utf8(node(&credit, "schedule"));
+    let alternate = utf8(node(&rules, "alternate"));
     let manifest = super::manifest();
     let digest = python::hexdigest(json::text(&manifest).as_bytes());
-    for (name, what) in [
-        ("receipt-depth", "receipt 0.owner.json"),
-        ("header-depth", "the samples header"),
-        ("sample-depth", "a sample"),
-    ] {
-        let mut case = super::arranged(&manifest, &digest, &idle, name);
-        case.args.push("--output=receipt.json".into());
-        super::file(&case.scratch.0.join("receipt.json"), b"earlier receipt");
-        let before = case.after();
-        assert_eq!(ran_at_tool_entry(&case), depth_refusal(what), "{name}");
-        assert_eq!(case.after(), before, "{name}: file effects");
+    [
+        ("receipt", "receipt 1.owner.json"),
+        ("header", "the samples header"),
+        ("sample", "a sample"),
+    ]
+    .into_iter()
+    .flat_map(|(site, what)| [901, 1001].map(|depth| (format!("{site}-depth-{depth}"), what)))
+    .map(move |(name, what)| {
+        let cells = [
+            ("request-weighted", idle.as_str()),
+            ("large-object", alternate.as_str()),
+        ];
+        let case = arranged_cells(&manifest, &digest, &cells, &name);
+        (name, what, case)
+    })
+}
+
+fn inputs_digest(case: &super::Arranged) -> String {
+    let mut written: Vec<_> = case.written.iter().collect();
+    written.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    let inputs: String = written
+        .iter()
+        .map(|(path, bytes)| format!("{}  ./{path}\n", python::hexdigest(bytes)))
+        .collect();
+    python::hexdigest(inputs.as_bytes())
+}
+
+#[test]
+fn an_over_nested_run_refuses_only_its_cell() {
+    let fixture = json::parse_unique(include_str!("command_evidence_depth_recorded.json"))
+        .expect("evidence depth corpus");
+    let rows = members(node(&fixture, "rows"));
+    assert_eq!(rows.len(), 6);
+    for (name, what, case) in depth_cases() {
+        let reference = rows.get(name.as_str()).expect("the reference row exists");
+        assert_eq!(
+            inputs_digest(&case),
+            utf8(node(reference, "inputs_sha256")),
+            "{name}"
+        );
+        let (found, written) = judge_to_file(case);
+        assert_eq!(found.exit, 1, "{name}");
+        assert_eq!(
+            integer(u64::from(found.exit)),
+            *node(reference, "exit"),
+            "{name}"
+        );
+        assert_eq!(found.out, utf8(node(reference, "stdout")), "{name}");
+        assert_eq!(found.err, utf8(node(reference, "stderr")), "{name}");
+        let receipt = json::parse_unique(&written).expect("the earlier output was replaced");
+        assert_eq!(
+            node(&receipt, "judge_sha256"),
+            &text(judge_sha256()),
+            "{name}"
+        );
+        let cells = node(&receipt, "cells");
+        let idle = node(cells, "request-weighted/idle/0");
+        assert_eq!(node(idle, "verdict"), &text("inconclusive"), "{name}");
+        let reason = text(&format!(
+            "Refusal: {what} is not JSON: nesting deeper than 900 levels"
+        ));
+        assert_eq!(
+            node(idle, "reasons"),
+            &Value::Array(vec![reason.clone()]),
+            "{name}"
+        );
+        let bound = ["i-client", "i-owner", "vol-1"].map(text).to_vec();
+        assert_eq!(node(idle, "bound"), &Value::Array(bound), "{name}");
+        let alternate = node(node(cells, "large-object/idle/0"), "verdict");
+        assert_eq!(alternate, &text("pass"), "{name}");
+        assert_eq!(alternate, node(reference, "alternate"), "{name}");
+        let identity = format!(r#""judge_sha256": "{}""#, judge_sha256());
+        let reason = json::text(&reason);
+        assert_eq!(written.matches(&identity).count(), 1, "{name}");
+        assert_eq!(written.matches(&reason).count(), 1, "{name}");
+        let normalized = written
+            .replacen(&identity, r#""judge_sha256": "{judge_sha256}""#, 1)
+            .replacen(&reason, &json::text(node(reference, "idle")), 1);
+        assert_eq!(
+            python::hexdigest(normalized.as_bytes()),
+            utf8(node(reference, "receipt_sha256")),
+            "{name}"
+        );
+        used("evidence depth through command", &name);
     }
 }
 
@@ -273,14 +367,8 @@ fn each_recorded_rule_reaches_the_tool_entry() {
     for name in CASES {
         let expected = super::super::at(rows, name);
         let case = arrangements(name, &manifest, &digest, &idle, &alternate);
-        let mut written: Vec<_> = case.written.iter().collect();
-        written.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        let inputs: String = written
-            .iter()
-            .map(|(path, bytes)| format!("{}  ./{path}\n", python::hexdigest(bytes)))
-            .collect();
         assert_eq!(
-            python::hexdigest(inputs.as_bytes()),
+            inputs_digest(&case),
             utf8(node(expected, "inputs_sha256")),
             "{name}: input files"
         );

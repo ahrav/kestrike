@@ -1834,10 +1834,18 @@ fn replaced_inputs(template: &Object, replacements: &[(&str, &str)]) -> Arranged
 }
 
 #[test]
-fn manifest_and_catalog_depth_are_bounded_at_the_tool_entry() {
+fn over_nested_documents_refuse_without_replacing_the_output() {
     let template = row("a campaign nested 995 levels");
-    for (filename, subject) in [("manifest.json", "manifest"), ("catalog.json", "catalog")] {
-        let command = replaced_inputs(template, &[(filename, &nested_arrays(901))]);
+    for (filename, subject) in [
+        ("manifest.json", "manifest"),
+        ("catalog.json", "catalog"),
+        ("campaign.json", "campaign"),
+    ] {
+        let mut command = replaced_inputs(template, &[(filename, &nested_arrays(901))]);
+        let path = command.scratch.0.join("receipt.json");
+        command.args.push("--output".into());
+        command.args.push(path.clone().into_os_string());
+        file(&path, b"earlier receipt");
         let before = command.after();
         assert_eq!(
             ran_at_tool_entry(&command),

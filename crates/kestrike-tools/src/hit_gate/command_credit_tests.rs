@@ -84,7 +84,7 @@ fn samples(
 ) -> (String, u64) {
     let b = !null && arm == "B";
     let a = !null && arm == "A";
-    let first = index == 0;
+    let first = index == rules::changed_run(variant);
     let (rate, slots) = (
         2000 + u64::from(variant == "rate" && first),
         2 + u64::from(variant == "plan" && first),
@@ -123,6 +123,10 @@ fn samples(
     };
     for i in 0..REQUESTS - u64::from(variant == "file-count" && first) {
         if first && i == 1 {
+            if let Some(depth) = rules::evidence_depth(variant, "sample") {
+                writeln!(samples, "{}", super::nested_arrays(depth)).expect("write sample");
+                continue;
+            }
             match variant {
                 "sample-json" => {
                     samples.push_str("!\n");
@@ -134,10 +138,6 @@ fn samples(
                 }
                 "sample-depth-syntax" => {
                     writeln!(samples, "{{}}{}", super::nested_arrays(901)).expect("write sample");
-                    continue;
-                }
-                "sample-depth" => {
-                    writeln!(samples, "{}", super::nested_arrays(901)).expect("write sample");
                     continue;
                 }
                 _ => (),
@@ -232,7 +232,7 @@ fn arranged_cells(
                 let name = format!("{index}.{role}.json");
                 if !(variant == "receipt-missing" && index == 0 && role == "owner") {
                     let mut source = receipt(role, &episode, revision, digest, (&previous, misses));
-                    if (index == 0 && variant != "cross-cell-host")
+                    if (index == rules::changed_run(variant) && variant != "cross-cell-host")
                         || (variant == "cross-cell-host" && workload == "large-object")
                     {
                         source = rules::receipt_change(variant, role, source);

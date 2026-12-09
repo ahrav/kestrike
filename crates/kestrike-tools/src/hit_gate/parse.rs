@@ -36,13 +36,14 @@ pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
 ///
 /// # Errors
 ///
-/// As in [`parse`], with a command-ending refusal on entry to a container past `COMMAND_DEPTH`.
+/// Returns the errors of [`parse`]. Attempting to enter a container past `COMMAND_DEPTH` returns
+/// a depth refusal.
 pub(super) fn parse_command(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     let (skipped, decoded) = decoded(data, what)?;
     if let Some(at) = excess_opening(decoded.as_bytes())
         && reaches_value(decoded, at, at)?
     {
-        return Err(Refusal::excess_nesting(text!(
+        return Err(Refusal::refused(text!(
             what,
             " is not JSON: nesting deeper than ",
             COMMAND_DEPTH,
@@ -72,6 +73,7 @@ fn reaches_value(decoded: &str, start: usize, through: usize) -> Result<bool, js
     })
 }
 
+// Count containers outside quoted strings, including those in values of repeated members.
 fn excess_opening(bytes: &[u8]) -> Option<usize> {
     if bytes.len() <= COMMAND_DEPTH {
         return None;

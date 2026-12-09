@@ -33,7 +33,6 @@ pub struct Refusal {
 enum Disposition {
     Ordinary,
     Unfit,
-    EndCommand,
 }
 
 impl Refusal {
@@ -44,17 +43,6 @@ impl Refusal {
             kind: Kind::Refused,
             disposition: Disposition::Ordinary,
         }
-    }
-
-    pub(super) fn excess_nesting(sentence: Text) -> Self {
-        Self {
-            disposition: Disposition::EndCommand,
-            ..Self::refused(sentence)
-        }
-    }
-
-    pub(super) fn ends_command(&self) -> bool {
-        self.disposition == Disposition::EndCommand
     }
 
     /// A refusal of kind [`Kind::Fault`] holding `sentence`.

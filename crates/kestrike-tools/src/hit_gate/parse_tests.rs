@@ -144,7 +144,6 @@ fn the_command_counts_containers_in_the_input_before_duplicate_keys_are_replaced
     );
     let refusal =
         parse_command(hidden.as_bytes(), &what).expect_err("the earlier value reaches depth 901");
-    assert!(refusal.ends_command());
     assert_eq!(refusal.kind(), Kind::Refused);
     assert_eq!(
         refusal.to_string(),

@@ -828,7 +828,6 @@ fn judge_runs(
             result.insert("identity", admitted.identity);
             result
         }
-        Err(refusal) if refusal.ends_command() => return Err(refusal),
         Err(refusal) => unjudged(vec![reason(&refusal)]),
     };
     result.insert(
