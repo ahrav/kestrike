@@ -94,7 +94,10 @@ impl Tracer {
             }
             let pid: libc::pid_t = id.parse().expect("a process id");
             // SAFETY: `PTRACE_ATTACH` takes the process id and reads no memory of the caller.
-            let attached = unsafe { libc::ptrace(libc::PTRACE_ATTACH, pid, 0, 0) };
+            let attached = unsafe {
+                let unused = std::ptr::null_mut::<libc::c_void>();
+                libc::ptrace(libc::PTRACE_ATTACH, pid, unused, unused)
+            };
             assert_eq!(attached, 0, "{}", io::Error::last_os_error());
             let _ = held.recv();
             id

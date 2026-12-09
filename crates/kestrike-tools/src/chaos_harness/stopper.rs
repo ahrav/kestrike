@@ -141,6 +141,11 @@ pub(super) enum Reach {
 /// SIGCHLD once the child has ended, the id can name another process, and `signalled` returns
 /// `Ok(false)` with zero signals sent.
 ///
+/// The question and the signal are two calls by the child's id. With SIGCHLD at its default
+/// action and this process as the child's one waiter, the child stays held between them. Under
+/// an ignored SIGCHLD, `SA_NOCLDWAIT` or a second waiter, the kernel can release the id between
+/// the two calls, and another child of this process that took the id reads as held.
+///
 /// # Errors
 ///
 /// `signalled` propagates errors from `id_of` and `process::held`. If `kill` or `killpg` fails,
