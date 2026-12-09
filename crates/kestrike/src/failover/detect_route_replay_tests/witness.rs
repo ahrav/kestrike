@@ -1,8 +1,8 @@
 //! Replay of one detect trace per replayable reach recipe, and of an exhausted-then-observed recipe, against
 //! the detector and arbiter cores.
 //!
-//! Each trace under `detect_witness_fixtures` runs one legal recipe of `quint/detect.qnt`, recorded by
-//! `quint/detect_witness_fixtures.py`, and replays through [`replay_detect`]. The driver checks the model
+//! Each trace under `detect_witness_fixtures` runs one legal recipe of `quint/detect.qnt`, recorded by the tool
+//! `detect_witness_fixtures`, and replays through [`replay_detect`]. The driver checks the model
 //! digest and the recipe length, checks every recorded action against its declared recipe entry, requires `init`
 //! at the first state and at no later one, and after every action compares its result (`Alive` for `init`, a
 //! heartbeat or a duplicate, the window reading, a probe's vote, which is `Dead` only after a dead reading, the
@@ -272,7 +272,7 @@ fn committed_detect_witness_traces_replay() {
 #[test]
 #[ignore = "generated detect witness traces; the quint lane runs it with Quint on PATH"]
 fn generated_detect_witness_traces_replay() {
-    let traces = ReplayScratch::run("detect-witness", "detect_witness_fixtures.py", &[]);
+    let traces = ReplayScratch::tool("detect-witness", "detect_witness_fixtures", &[]);
     generated_traces_replay(traces, &WITNESSES, replay_detect);
 }
 

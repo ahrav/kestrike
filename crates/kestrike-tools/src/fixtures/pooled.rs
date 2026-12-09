@@ -50,7 +50,7 @@ pub fn write_pooled(
 ) -> u8 {
     let model = pool.model;
     let opts = match write::options(
-        model,
+        model.tool,
         parse_pooled(model.tool, model.about, args, model.limit),
     ) {
         Ok(options) => options,
@@ -58,7 +58,7 @@ pub fn write_pooled(
     };
     match generate(pool, top, &opts, build, validate) {
         Ok(()) => 0,
-        Err(error) => write::fail(model, &error, 1),
+        Err(error) => write::fail(model.tool, &error, 1),
     }
 }
 

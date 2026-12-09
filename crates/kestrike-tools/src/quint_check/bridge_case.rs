@@ -1,21 +1,24 @@
 //! An interpreter invocation gets a fresh directory for its reply, separate from the case evidence.
+//! The case shares the interpreter's process group so Rust retains the group identity through stop.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use super::super::dispatch::{ORDER, read_model};
-use super::super::run::{CASE_SECONDS, KILL_GRACE, Runner, WORKING_INPUT_LIMIT, WORKING_LOG_LIMIT};
+use super::super::run::{
+    CASE_SECONDS, KILL_GRACE, Runner, WORKING_INPUT_LIMIT, WORKING_LOG_LIMIT, clean_apalache,
+};
 use super::super::{Case, CaseFields, Depth, End, Expected, SessionModel, judge};
 use super::{IMPORT, LISTING, LookupError, response, unlisted};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::judge_quint::read_bounded;
-use crate::process::{self, GroupStop, Leader, POLL, exit_code};
+use crate::process::{self, GroupStop, GroupStopped, Leader, POLL, exit_code};
 use crate::quint_check as declaration;
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, newlines};
@@ -162,10 +165,12 @@ fn declared(row: Value) -> Result<LegacyCase, String> {
     fields.depth = optional_integer(depth)?.map(Depth::from);
     fields.after = optional_integer(after)?;
     let deadline = optional_integer(deadline)?;
-    let seconds = deadline
-        .as_ref()
-        .map_or(Ok(0u64), |n| n.to_string().parse())
-        .map_err(|_| unlisted())?;
+    let zero = Integer::from(0u64);
+    let seconds = match deadline.as_ref() {
+        Some(value) if value < &zero => 0,
+        Some(value) if value > &zero => value.to_string().parse().map_err(|_| unlisted())?,
+        _ => CASE_SECONDS,
+    };
     fields.deadline = deadline;
     let replay = match replay {
         Value::Null => None,
@@ -179,7 +184,7 @@ fn declared(row: Value) -> Result<LegacyCase, String> {
     };
     Ok(LegacyCase {
         case: Case::try_from(fields).map_err(|error| error.to_string())?,
-        seconds: if seconds == 0 { CASE_SECONDS } else { seconds },
+        seconds,
         constants: constants.clone(),
         replay,
         argv: words(argv)?,
@@ -187,8 +192,20 @@ fn declared(row: Value) -> Result<LegacyCase, String> {
 }
 
 const ONE: &str = "\
+import subprocess
 output, quint, workers, name, reply = sys.argv[2:]
 case, = (case for case in check.cases() if case.name == name)
+def attached_run(argv, cwd, environment, log_file, seconds):
+    reason = f'{name}: incomplete command exit 124'
+    if seconds <= 0:
+        raise check.Incomplete(reason)
+    child = subprocess.Popen(argv, cwd=cwd, env=environment, stdout=log_file,
+                             stderr=subprocess.STDOUT, start_new_session=False)
+    try:
+        return child.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        raise check.Incomplete(reason) from None
+check.run_bounded = attached_run
 try:
     result = {'passed': check.run_case(case, source, pathlib.Path(output), quint, int(workers))}
 except check.Incomplete as error:
@@ -293,8 +310,7 @@ impl LegacyCase {
                 POLL,
             )
             .with_full_grace();
-            process::stop_group(&mut child, &stop)
-                .map_err(|e| format!("python3 could not be stopped: {e}"))?;
+            stopped_group(&mut child, &stop)?;
             waited.map_err(|e| format!("python3 could not be watched: {e}"))?;
             return Ok(match runner.interrupt.recorded() {
                 Some(signal) => End::Stopped(signal_exit(signal)),
@@ -305,16 +321,19 @@ impl LegacyCase {
                 )),
             });
         }
-        let status = child
-            .wait()
-            .map_err(|e| format!("python3 could not be reaped: {e}"))?;
+        let stop = GroupStop::new(Duration::ZERO, None, Some(KILL_GRACE), POLL);
+        let status = stopped_group(&mut child, &stop)?;
+        if let Some(signal) = runner.interrupt.recorded() {
+            return Ok(End::Stopped(signal_exit(signal)));
+        }
         if !status.success() {
-            if let Some(signal) = runner.interrupt.recorded() {
-                return Ok(End::Stopped(signal_exit(signal)));
-            }
             return Err(format!("python3 ended with exit {}", exit_code(status)));
         }
-        self.checked_reply(reply, source, output, workers)
+        let end = self.checked_reply(reply, source, output, workers)?;
+        if matches!(end, End::Incomplete(_)) {
+            clean_apalache(&output.join(self.key().0))?;
+        }
+        Ok(end)
     }
 
     fn checked_reply(
@@ -506,6 +525,16 @@ impl LegacyCase {
     }
 }
 
+fn stopped_group(child: &mut Child, stop: &GroupStop<'_>) -> Result<ExitStatus, String> {
+    match process::stop_group(child, stop)
+        .map_err(|error| format!("python3 could not be stopped: {error}"))?
+    {
+        GroupStopped::Reaped(status) => Ok(status),
+        GroupStopped::ReapedElsewhere => Err("another waiter reaped python3".into()),
+        GroupStopped::Running => Err("python3 outlived the stop".into()),
+    }
+}
+
 pub(in crate::quint_check) fn signal_exit(signal: i32) -> u8 {
     u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
 }
@@ -518,6 +547,130 @@ mod tests {
     use super::*;
     use crate::paths::tests::Scratch;
     use crate::process::Interrupt;
+
+    #[test]
+    fn a_negative_legacy_deadline_loads_and_expires_without_starting_the_command() {
+        let row = json::parse_unique(r#"["probe","session",-1,"ok","typecheck",null,null,[],[],false,null,null,null,{},null,["typecheck","session.qnt"]]"#).unwrap();
+        let listed = listed("cases", Value::Array(vec![row])).unwrap();
+        assert_eq!(listed[0].seconds, 0);
+        let scratch = Scratch::new("quint-bridge-negative-deadline");
+        let out = scratch.0.join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(
+            scratch.0.join("check.py"),
+            r#"
+import sys
+from types import SimpleNamespace
+class Incomplete(Exception): pass
+def cases(): return [SimpleNamespace(name='probe')]
+def run_case(case, source, output, quint, workers):
+    return run_bounded(['/a-command-that-does-not-exist'], source, None, sys.stderr, -1)
+"#,
+        )
+        .unwrap();
+        let env = std::env::vars_os().collect();
+        let interrupt = Interrupt::new();
+        let mut progress = io::sink();
+        let runner = Runner::new(&env, &interrupt, &mut progress);
+        assert_eq!(
+            listed[0].run(&runner, &scratch.0, &out, OsStr::new("quint"), &2u64.into()),
+            End::Incomplete("probe: incomplete command exit 124".into())
+        );
+    }
+
+    fn case_stamp(pid: u32) -> Option<(String, String)> {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(text) => {
+                let (_, fields) = text.rsplit_once(") ").unwrap();
+                let mut fields = fields.split_whitespace();
+                let state = fields.next().unwrap().to_owned();
+                let start = fields.nth(18).unwrap().to_owned();
+                Some((state, start))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("cannot observe the case process: {error}"),
+        }
+    }
+
+    #[test]
+    fn a_bridged_interrupt_stops_the_case_even_if_python_does_not_forward_it() {
+        let scratch = Scratch::new("quint-bridge-group");
+        let out = scratch.0.join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(
+            scratch.0.join("check.py"),
+            r#"
+import signal, subprocess, sys
+from types import SimpleNamespace
+class Incomplete(Exception): pass
+def cases(): return [SimpleNamespace(name='probe')]
+def run_bounded(argv, cwd, environment, log_file, seconds):
+    return subprocess.Popen(argv, cwd=cwd, env=environment, stdout=log_file,
+                            stderr=subprocess.STDOUT, start_new_session=True).wait()
+def run_case(case, source, output, quint, workers):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    program = '''import os, pathlib, sys, time
+pathlib.Path(sys.argv[1]).write_text(f'{os.getpid()} {os.getpgrp()} {os.getppid()}\\n')
+time.sleep(30)
+'''
+    return run_bounded([sys.executable, '-I', '-c', program, str(source / 'ready')],
+                       source, None, sys.stderr, 30)
+"#,
+        )
+        .unwrap();
+        let env = std::env::vars_os().collect();
+        let interrupt = Interrupt::new();
+        std::thread::scope(|scope| {
+            let ready = scratch.0.join("ready");
+            let recorded = &interrupt;
+            let stop = scope.spawn(move || {
+                let until = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if let Ok(text) = fs::read_to_string(&ready)
+                        && text.ends_with('\n')
+                    {
+                        let ids: Vec<u32> = text
+                            .split_whitespace()
+                            .map(|part| part.parse().unwrap())
+                            .collect();
+                        let [pid, group, parent] = ids[..] else {
+                            panic!("the case records its three identities");
+                        };
+                        let (_, stamp) = case_stamp(pid).expect("the ready case is live");
+                        recorded.record(libc::SIGTERM);
+                        return (pid, group, parent, stamp);
+                    }
+                    assert!(Instant::now() < until, "the case signals readiness");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            let mut progress = io::sink();
+            let runner = Runner::new(&env, &interrupt, &mut progress);
+            let actual = LegacyCase::planted("probe", "session").run(
+                &runner,
+                &scratch.0,
+                &out,
+                OsStr::new("quint"),
+                &2u64.into(),
+            );
+            assert_eq!(actual, End::Stopped(143));
+            let (pid, group, parent, stamp) = stop.join().unwrap();
+            let until = Instant::now() + Duration::from_secs(2);
+            while case_stamp(pid)
+                .is_some_and(|(state, same)| same == stamp && !matches!(state.as_str(), "Z" | "X"))
+            {
+                assert!(
+                    Instant::now() < until,
+                    "the interrupted case process has stopped"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                group, parent,
+                "the case inherits the held interpreter's group"
+            );
+        });
+    }
 
     #[test]
     fn a_bridged_stop_keeps_the_grace_after_python_exits() {

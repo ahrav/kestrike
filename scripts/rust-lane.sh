@@ -24,6 +24,7 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
@@ -2001,16 +2002,73 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name
-  local -a argv identity=() artifact=()
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested refusal= held summary made
+  local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
+  export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    rm -f "$EVIDENCE/failure.txt"
     quint_judge
     return
   fi
+  if [[ $EVIDENCE == *$'\n'* ]]; then
+    refusal="a Quint run writes its records under EVIDENCE, and the name of $EVIDENCE holds a line feed"
+  elif [ -L "$EVIDENCE" ]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  elif [[ /$EVIDENCE/ == */../* ]]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+  elif [ "$EVIDENCE" -ef . ]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
+  elif ! resolved=$(cd "$EVIDENCE" && pwd -P && printf x); then
+    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+  else
+    resolved=${resolved%$'\nx'}
+    above=$resolved
+    while [ -z "$refusal" ]; do
+      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
+        if ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "$resolved"); then
+          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+        elif [ -n "$tracked" ]; then
+          refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+        fi
+      fi
+      [ -n "$above" ] || break
+      above=${above%/*}
+    done
+    if [ -z "$refusal" ]; then
+      if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+        [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+        fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+      fi
+      if ! nested=$(find "$resolved" -name .git -print -quit); then
+        refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
+      elif [ -n "$nested" ]; then
+        refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
+      fi
+    fi
+    if [ -z "$refusal" ]; then
+      for name in "${records[@]}"; do
+        [ ! -d "$resolved/$name" ] || [ -L "$resolved/$name" ] \
+          || refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE/$name is a directory"
+      done
+    fi
+  fi
+  if [ -n "$refusal" ]; then
+    echo "::error::$refusal" >&2
+    summary=.
+    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
+    held=$(CDPATH= cd -P -- "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
+    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
+    held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
+    [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
+    exit 1
+  fi
+  for name in "${records[@]}"; do rm -f "$resolved/$name"; done
+  rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
@@ -2023,8 +2081,9 @@ quint() {
   prefix=$(quint_prefix)
   step quinttools quint_tools
   if [ -n "$shard" ]; then
-    prefix=$(cd "$prefix" && pwd -P)
-    EVIDENCE=$(cd "$EVIDENCE" && pwd -P)
+    prefix=$(cd "$prefix" && pwd -P && printf x)
+    prefix=${prefix%$'\nx'}
+    EVIDENCE=$resolved
   fi
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/quint/expected.json)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
@@ -2034,7 +2093,23 @@ quint() {
   step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"
+  [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+  changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- crates/kestrike-tools \
+    crates/kept-threads crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
+  [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
+  hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
+    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
+  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+  unset -v QUINT_TOOLS
+  trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
+  mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
+  QUINT_TOOLS=$(mktemp -d target/quint-tools.XXXXXX) || fail "mktemp could not make the Quint lane's tools directory under target"
+  made=$(cd "$QUINT_TOOLS" && pwd -P && printf x) || fail "the Quint lane's tools directory $QUINT_TOOLS cannot be entered"
+  QUINT_TOOLS=${made%$'\nx'}
+  step quint-tools deadline 30m bash scripts/tool.sh --fresh-build "$QUINT_TOOLS" binder_fixtures --help
+  built=("$QUINT_TOOLS"/*/debug/kestrike-tools)
+  [ "${#built[@]}" -eq 1 ] && [ -x "${built[0]}" ] || fail "the tools' build left no one binary under $QUINT_TOOLS"
+  export KESTRIKE_REPLAY_TOOLS=${built[0]}
   argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
@@ -2042,6 +2117,8 @@ quint() {
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  rm -rf "$QUINT_TOOLS"
+  trap - EXIT
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
