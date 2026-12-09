@@ -68,6 +68,8 @@ mod window;
 #[cfg(test)]
 mod case_tests;
 #[cfg(test)]
+mod detect_witness_recorded_tests;
+#[cfg(test)]
 mod forms_tests;
 #[cfg(test)]
 mod names_tests;
