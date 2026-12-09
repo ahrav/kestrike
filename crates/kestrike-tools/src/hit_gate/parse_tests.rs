@@ -101,6 +101,33 @@ fn bytes_that_are_no_utf8_are_refused_as_no_json() {
 }
 
 #[test]
+fn the_syntax_error_precedes_a_bracket_the_reader_cannot_enter() {
+    let what = Text::from("input");
+    let open = "[".repeat(901);
+    for (input, reason) in [
+        (format!("\u{feff}!{open}"), "expected a value at byte 3"),
+        (format!("{{}}{open}"), "text after the value at byte 2"),
+        (
+            format!("{}0[", "[".repeat(900)),
+            "expected ',' or ']' at byte 901",
+        ),
+    ] {
+        let refusal = parse_command(input.as_bytes(), &what).expect_err("syntax error");
+        assert_eq!(refusal.to_string(), format!("input is not JSON: {reason}"));
+    }
+}
+
+#[test]
+fn the_command_bounds_the_prefix_of_an_unfinished_deep_value() {
+    let refusal = parse_command(&vec![b'['; 100_000], &Text::from("input"))
+        .expect_err("too many open containers");
+    assert_eq!(
+        refusal.to_string(),
+        "input is not JSON: nesting deeper than 900 levels"
+    );
+}
+
+#[test]
 fn the_command_counts_containers_in_the_input_before_duplicate_keys_are_replaced() {
     let what = Text::from("input");
     let literal = json::Value::String(Text::from("\\\"{[".repeat(950)));

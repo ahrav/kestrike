@@ -50,6 +50,7 @@ pub(super) fn receipt_change(variant: &str, role: &str, source: String) -> Strin
     if role == "owner" {
         match variant {
             "receipt-json" => return "!".to_owned(),
+            "receipt-depth-syntax" => return format!("!{}", nested_arrays(901)),
             "receipt-depth" => return nested_arrays(901),
             _ => (),
         }
@@ -188,6 +189,51 @@ fn arrangements(
     }
     arranged_cells(manifest, digest, &cells, variant)
 }
+fn judge_to_file(mut case: super::Arranged) -> Value {
+    case.args.push("--output=receipt.json".into());
+    let output = case.scratch.0.join("receipt.json");
+    let before = case.after();
+    super::file(&output, b"earlier receipt");
+    let found = ran_at_tool_entry(&case);
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (1, "", "")
+    );
+    let receipt = std::fs::read_to_string(&output).expect("the output reads");
+    let receipt = json::parse_unique(&receipt).expect("the earlier output was replaced");
+    std::fs::remove_file(output).expect("the output was removed");
+    assert_eq!(case.after(), before, "only the output was changed");
+    receipt
+}
+
+#[test]
+fn syntax_errors_before_deep_run_evidence_publish_an_inconclusive_cell() {
+    let fixture =
+        json::parse_unique(include_str!("command_credit_recorded.json")).expect("credit corpus");
+    let idle = utf8(node(&fixture, "schedule"));
+    let manifest = super::manifest();
+    let digest = python::hexdigest(json::text(&manifest).as_bytes());
+    for (name, reason) in [
+        (
+            "receipt-depth-syntax",
+            "Refusal: receipt 0.owner.json is not JSON: expected a value at byte 0",
+        ),
+        (
+            "sample-depth-syntax",
+            "Refusal: a sample is not JSON: text after the value at byte 2",
+        ),
+    ] {
+        let receipt = judge_to_file(super::arranged(&manifest, &digest, &idle, name));
+        let cell = node(node(&receipt, "cells"), "request-weighted/idle/0");
+        assert_eq!(node(cell, "verdict"), &text("inconclusive"), "{name}");
+        assert_eq!(
+            node(cell, "reasons"),
+            &Value::Array(vec![text(reason)]),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn excessive_nesting_in_run_evidence_refuses_the_command() {
     let fixture =

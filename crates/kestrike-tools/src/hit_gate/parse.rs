@@ -31,9 +31,17 @@ pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     parse_text(skipped, decoded, what)
 }
 
+/// Decode a command input with at most `COMMAND_DEPTH` open containers. The reader's syntax error
+/// takes precedence if it stops at or before the bracket that would exceed the limit.
+///
+/// # Errors
+///
+/// As in [`parse`], with a command-ending refusal on entry to a container past `COMMAND_DEPTH`.
 pub(super) fn parse_command(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     let (skipped, decoded) = decoded(data, what)?;
-    if exceeds_command_depth(decoded.as_bytes()) {
+    if let Some(at) = excess_opening(decoded.as_bytes())
+        && reaches_value(decoded, at, at)?
+    {
         return Err(Refusal::excess_nesting(text!(
             what,
             " is not JSON: nesting deeper than ",
@@ -56,14 +64,22 @@ fn parse_text(skipped: usize, decoded: &str, what: &Text) -> Result<Value, Refus
     })
 }
 
-fn exceeds_command_depth(bytes: &[u8]) -> bool {
+// A syntax error at or before `start` stops the reader before it enters the value.
+fn reaches_value(decoded: &str, start: usize, through: usize) -> Result<bool, json::Unfit> {
+    Ok(match json::try_parse(&decoded[..=through])? {
+        Ok(_) => true,
+        Err(error) => error.offset() > start,
+    })
+}
+
+fn excess_opening(bytes: &[u8]) -> Option<usize> {
     if bytes.len() <= COMMAND_DEPTH {
-        return false;
+        return None;
     }
     let mut depth = 0_usize;
     let mut string = false;
-    let mut bytes = bytes.iter().copied();
-    while let Some(byte) = bytes.next() {
+    let mut bytes = bytes.iter().copied().enumerate();
+    while let Some((at, byte)) = bytes.next() {
         if string {
             match byte {
                 b'\\' => {
@@ -79,14 +95,14 @@ fn exceeds_command_depth(bytes: &[u8]) -> bool {
                 b'{' | b'[' => {
                     depth += 1;
                     if depth > COMMAND_DEPTH {
-                        return true;
+                        return Some(at);
                     }
                 }
                 _ => (),
             }
         }
     }
-    false
+    None
 }
 
 /// `decoded` drops one UTF-8 byte order mark from `data` and returns the count of bytes dropped, 3 or 0,
