@@ -1000,7 +1000,9 @@ fn an_altered_keyops_trace_fails_the_history_oracle_by_its_rule() {
 #[test]
 #[ignore = "generated keyops traces; the quint lane runs it with Quint on PATH"]
 fn generated_keyops_traces_replay() {
-    let traces = crate::failover::ReplayScratch::tool("keyops", "keyops_fixtures", &[]);
+    use crate::bind::fixture::ReplayScratch;
+
+    let traces = ReplayScratch::tool("keyops", "keyops_fixtures", &[]);
     let states = |text: &str| serde_json::from_str::<Value>(text).unwrap()["states"].take();
     let mut actions = 0;
     for (name, committed) in FIXTURES {

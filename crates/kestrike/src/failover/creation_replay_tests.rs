@@ -74,7 +74,7 @@ use serde_json::Value;
 
 use super::replay_driver::{Message, Op, Reply, states};
 use super::{commits, empty, fence_page, vol};
-use crate::failover::detect_route_replay_tests::ReplayScratch;
+use crate::bind::fixture::ReplayScratch;
 use crate::failover::reconcile::{ReconcileError, Reconciler};
 use crate::failover::records::{
     CoveragePage, CreationSource, ERA, EventKind, Layout, Lineage, Record, ShardRecord, VolumeId,

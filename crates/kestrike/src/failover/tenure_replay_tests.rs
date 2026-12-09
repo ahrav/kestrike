@@ -46,8 +46,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use serde_json::Value;
 
-use super::detect_route_replay_tests::ReplayScratch;
 use super::reconcile_tests::replay_driver::{Asked, Message, Op, Proxy, Reply, Shown, states};
+use crate::bind::fixture::ReplayScratch;
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::{self, Activated, Refusals};

@@ -15,6 +15,7 @@ macro_rules! unit_test {
 }
 
 use super::{arbiter::*, detect::*, identity::Exhid, route::*};
+use crate::bind::fixture::{ReplayScratch, replay_tool};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration, Tenure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -451,12 +452,12 @@ fn generated_traces_replay(
 #[test]
 #[ignore = "generated detect traces; the quint lane runs it with Quint on PATH"]
 fn generated_detect_traces_replay() {
-    generated_traces_replay(ReplayScratch::generate("detect"), &DETECT, replay_detect);
+    generated_traces_replay(generate_detect_route("detect"), &DETECT, replay_detect);
 }
 #[test]
 #[ignore = "generated route traces; the quint lane runs it with Quint on PATH"]
 fn generated_route_traces_replay() {
-    generated_traces_replay(ReplayScratch::generate("route"), &ROUTE, replay_route);
+    generated_traces_replay(generate_detect_route("route"), &ROUTE, replay_route);
 }
 #[test]
 fn altered_route_and_nomination_results_fail_at_their_action() {
@@ -575,48 +576,10 @@ fn a_trace_off_its_declared_recipe_fails_at_that_action() {
     }
 }
 
-pub(crate) struct ReplayScratch(std::path::PathBuf);
-impl ReplayScratch {
-    fn create(base: &std::path::Path, name: &str) -> ReplayScratch {
-        ReplayScratch(crate::scratch::own_dir(
-            base,
-            &format!("{name}-replay"),
-            0o700,
-        ))
-    }
-
-    fn generate(family: &str) -> Self {
-        Self::tool(family, "detect_route_fixtures", &["--family", family])
-    }
-
-    fn start(&self, tool: &str, args: &[&str]) -> std::process::Command {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut command = crate::bind::fixture::tools(tool);
-        command
-            .current_dir(root)
-            .args(args)
-            .args(["--quint", "quint"])
-            .arg("--output")
-            .arg(std::path::absolute(&self.0).unwrap());
-        command
-    }
-
-    pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
-        let scratch = Self::create(&std::env::temp_dir(), name);
-        let status = crate::bind::fixture::status_quiet(&mut scratch.start(tool, args)).unwrap();
-        assert!(status.success(), "trace generation completed");
-        scratch
-    }
-
-    pub(crate) fn trace(&self, name: &str) -> String {
-        std::fs::read_to_string(self.0.join(format!("{name}.itf.json"))).unwrap()
-    }
+fn generate_detect_route(family: &str) -> ReplayScratch {
+    ReplayScratch::tool(family, "detect_route_fixtures", &["--family", family])
 }
-impl Drop for ReplayScratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+
 /// A run's scratch directory is new and empty while an earlier run's
 /// directory of the same name keeps its contents, and dropping the scratch
 /// removes its directory.
@@ -653,24 +616,27 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
         "creation in the private test directory preserves all permission bits"
     );
     let earlier = ReplayScratch::create(&base, "detect-route-own");
-    std::fs::create_dir(earlier.0.join("kept")).unwrap();
+    std::fs::create_dir(earlier.path().join("kept")).unwrap();
     let scratch = ReplayScratch::create(&base, "detect-route-own");
-    assert_ne!(scratch.0, earlier.0);
+    assert_ne!(scratch.path(), earlier.path());
     assert!(
-        std::fs::read_dir(&scratch.0).unwrap().next().is_none(),
+        std::fs::read_dir(scratch.path()).unwrap().next().is_none(),
         "the run's directory starts empty"
     );
     assert!(
-        earlier.0.join("kept").exists(),
+        earlier.path().join("kept").exists(),
         "the earlier run's contents stay"
     );
-    let mode = std::fs::metadata(&scratch.0).unwrap().permissions().mode();
+    let mode = std::fs::metadata(scratch.path())
+        .unwrap()
+        .permissions()
+        .mode();
     assert_eq!(
         mode & 0o777,
         0o700,
         "the scratch directory is created with mode 0700 under umask 000"
     );
-    let out = scratch.0.clone();
+    let out = scratch.path().to_owned();
     drop(scratch);
     assert!(!out.exists(), "the scratch directory is removed on drop");
 }
@@ -796,8 +762,11 @@ fn held(recorded: &[u8]) {
 
 #[test]
 fn a_tool_starts_from_the_checkout_s_top_with_an_absolute_output() {
-    let scratch = std::mem::ManuallyDrop::new(ReplayScratch("relative/detect-replay".into()));
-    let command = scratch.start("detect_route_fixtures", &["--family", "detect"]);
+    let command = replay_tool(
+        "detect_route_fixtures",
+        &["--family", "detect"],
+        std::path::Path::new("relative/detect-replay"),
+    );
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert_eq!(
         std::fs::canonicalize(command.get_current_dir().unwrap()).unwrap(),

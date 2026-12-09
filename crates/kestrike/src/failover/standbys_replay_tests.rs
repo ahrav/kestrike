@@ -66,7 +66,7 @@ use serde_json::Value;
 
 use super::replay_driver::{Message, Op, Reply, states};
 use super::{capped, commits};
-use crate::failover::detect_route_replay_tests::ReplayScratch;
+use crate::bind::fixture::ReplayScratch;
 use crate::failover::evidence::Pair;
 use crate::failover::evidence_tests::exhid;
 use crate::failover::poll::Holder;

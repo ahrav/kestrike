@@ -38,7 +38,7 @@ use serde_json::Value;
 use super::Provisioner;
 use super::commits;
 use super::replay_driver::{Message, Op, Reply, states};
-use crate::failover::detect_route_replay_tests::ReplayScratch;
+use crate::bind::fixture::ReplayScratch;
 use crate::failover::loss::{CreateError, Health, Phase, Provider, Receipt, Request};
 use crate::failover::reconcile::{Flip, OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
