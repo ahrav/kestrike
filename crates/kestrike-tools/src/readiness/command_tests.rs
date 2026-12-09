@@ -1807,8 +1807,8 @@ const UNOWNED: [&str; 4] = [
 ];
 
 /// Each judge module of the build outside [`UNOWNED`] stands in [`OWNING`] under its tool's name, the
-/// module's name with each `_` as `-`, the selector's being `select-tests`; a new judge owes a key in
-/// `OWNING.judges` or a place in [`UNOWNED`].
+/// module's name with each `_` as `-`, the selector's being `select-tests` and the test run's
+/// `reproduce-test`; a new judge owes a key in `OWNING.judges` or a place in [`UNOWNED`].
 #[test]
 fn the_owning_judges_are_the_build_s_judges_but_readiness() {
     let modules: Vec<&str> = OWNING.judges.iter().map(|(_, module)| *module).collect();
@@ -1826,6 +1826,7 @@ fn the_owning_judges_are_the_build_s_judges_but_readiness() {
     for (key, module) in OWNING.judges {
         let tool = match module {
             "selector" => "select-tests".to_owned(),
+            "test_run" => "reproduce-test".to_owned(),
             module => module.replace('_', "-"),
         };
         assert_eq!(key, tool, "{module}");
@@ -1835,10 +1836,7 @@ fn the_owning_judges_are_the_build_s_judges_but_readiness() {
     for script in OWNING.scripts {
         assert!(top().join("scripts").join(script).is_file(), "{script}");
     }
-    assert_eq!(
-        OWNING.scripts,
-        ["verify-receipts.py", "reproduce-test.py", "select-tests.py"]
-    );
+    assert_eq!(OWNING.scripts, ["verify-receipts.py", "select-tests.py"]);
     assert_eq!(OWNING.tool, gameday_judge::NAME);
 }
 
@@ -1937,10 +1935,9 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     assert!(out.starts_with(b"usage: readiness [-h]"));
 }
 
-/// `TWIN_SCRIPTS` holds the owning scripts and the scripts whose judges are build modules.
-const TWIN_SCRIPTS: [&str; 9] = [
+/// `TWIN_SCRIPTS` holds the two owning scripts and the six scripts whose judges are build modules.
+const TWIN_SCRIPTS: [&str; 8] = [
     "verify-receipts.py",
-    "reproduce-test.py",
     "select-tests.py",
     "acceptance.py",
     "hit-gate.py",
@@ -2598,7 +2595,7 @@ fn each_result_of_the_registry_check_reaches_the_receipt() {
 /// empty. With the script unchanged, the judge writes the receipt and exits 1.
 #[test]
 fn an_owning_script_changed_or_removed_while_the_judge_runs_is_refused() {
-    let key = OWNING.scripts[1];
+    let [.., key] = OWNING.scripts;
     for (edit, refused) in [
         (":", None),
         (
@@ -2764,7 +2761,8 @@ fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
     assert_eq!(code, 2);
     assert!(err.contains("names evidence this run read"), "{err}");
     assert_eq!(fs::read(&pinned).expect("the pinned file reads"), kept);
-    let owning = judging.root().join("scripts").join(OWNING.scripts[1]);
+    let [.., key] = OWNING.scripts;
+    let owning = judging.root().join("scripts").join(key);
     let kept = fs::read(&owning).expect("the owning script reads");
     let given = owning.to_str().expect("UTF-8");
     let (code, _, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", given]);

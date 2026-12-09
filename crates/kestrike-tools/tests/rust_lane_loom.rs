@@ -36,34 +36,6 @@ fn declared_units(script: &str) -> String {
     units.into_iter().next().unwrap()
 }
 
-/// The binding check takes indented, annotated and augmented assignments to `name` as bindings.
-///
-/// # Panics
-///
-/// `path` must hold exactly one line that binds `name`, and that line must bind a quoted count.
-fn python_units(path: &str, name: &str) -> String {
-    let text = read(path);
-    let binding = compiled(&format!(
-        r"^[ \t]*{name}[ \t]*(?::[^=]*)?(?:\*\*|//|>>|<<|[-+*/%@&|^])?=(?:[^=]|$)"
-    ));
-    let literal = compiled(&format!(
-        r#"^{name}[ \t]*=[ \t]*(?:"(\d+)"|'(\d+)')[ \t]*(?:#.*)?$"#
-    ));
-    let bound: Vec<&str> = text.lines().filter(|line| binding.is_match(line)).collect();
-    let [line] = bound[..] else {
-        panic!("{path} binds {name} on one line: {bound:?}");
-    };
-    let count = literal
-        .captures(line)
-        .unwrap_or_else(|| panic!("{path} binds {name} to a quoted count: {line}"));
-    count
-        .get(1)
-        .or_else(|| count.get(2))
-        .unwrap()
-        .as_str()
-        .to_owned()
-}
-
 pub(super) fn record_lines(text: String) -> Vec<String> {
     Text::from(text)
         .splitlines()
@@ -234,12 +206,6 @@ fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_coun
             .collect();
         assert_eq!(declared, [units.as_str()], "the unit count of {path}");
     }
-    let path = "scripts/reproduce-test.py";
-    assert_eq!(
-        python_units(path, "LIBRARY_TEST_UNITS"),
-        units,
-        "the unit count of {path}"
-    );
     assert_eq!(
         kestrike_tools::test_run::LIBRARY_TEST_UNITS,
         units,
