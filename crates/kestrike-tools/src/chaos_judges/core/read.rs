@@ -150,8 +150,8 @@ fn clear_errno() -> bool {
 /// # Errors
 ///
 /// `listed_under` returns the error of the copy, of `fdopendir`, of `readdir` or of a status call
-/// other than `ENOENT`. Where [`clear_errno`] returns `false`, a null answer of `readdir` ends the
-/// listing.
+/// other than `ENOENT`. When [`clear_errno`] returns `false`, a null return from `readdir` ends
+/// the listing.
 pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsString, Option<Kind>)>> {
     // SAFETY: `directory` is an open descriptor, and `F_DUPFD_CLOEXEC` takes an integer minimum
     // descriptor as its third argument.
@@ -193,8 +193,17 @@ pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsStrin
             libc::DT_UNKNOWN => kind(mode_under(directory, name)),
             _ => Ok(Some(Kind::Other)),
         };
-        match named {
-            Ok(named) => entries.push((OsString::from_vec(name.to_bytes().to_vec()), named)),
+        let unreserved = |_| io::Error::from(io::ErrorKind::OutOfMemory);
+        let copied = named.and_then(|named| {
+            let bytes = name.to_bytes();
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(bytes.len()).map_err(unreserved)?;
+            copy.extend_from_slice(bytes);
+            entries.try_reserve(1).map_err(unreserved)?;
+            Ok((OsString::from_vec(copy), named))
+        });
+        match copied {
+            Ok(entry) => entries.push(entry),
             Err(error) => break Err(error),
         }
     };

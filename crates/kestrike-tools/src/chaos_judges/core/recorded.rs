@@ -19,13 +19,14 @@ use crate::python::less;
 use crate::text::text;
 
 use super::evidence::Evidence;
+use super::forms::same_within;
 use super::record::recorded_exit;
 use super::rows::{distinct, is_count_key, is_decimal, scenario_counts, scenario_profiles};
 use super::values::{
     Count, Sum, count, counted, cut, equals, fault, held, member, natural, object, quoted, shown,
     string, total, whole,
 };
-use super::{INVALID, Verdict, finite, identity, nesting, same};
+use super::{INVALID, Verdict, finite, identity, same};
 
 const SINGLES: [&str; 7] = [
     "--root",
@@ -107,10 +108,9 @@ pub fn sweep_options(argv: &Value) -> Result<(BTreeMap<&'static str, Text>, Sets
 /// `swept_setup` returns the verdict of [`scenario_counts`], [`scenario_profiles`] or
 /// [`sweep_options`] where one fails. Otherwise `INVALID` names the first field that fails its
 /// comparison, in the order `workers`, `batch_s`, `for_s`, `deadline_s`, `counts`, `profiles`,
-/// `campaign`, `root`, `archive`. A compared value nested past what the script's `same` encodes at
-/// its depth is the `INVALID` verdict of a judge fault, ahead of the fields: `load.workers`,
-/// `load.batch_s` and `load.for_s` beside a whole number of the record, then `deadline_s` of the
-/// record and of the row, then the record's `counts`.
+/// `campaign`, `root`, `archive`. A compared value that the script's `same` cannot encode at its
+/// depth ([`same_within`]) causes `swept_setup` to return an `INVALID` judge fault before
+/// reporting any field mismatch.
 pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict> {
     let run = evidence.run();
     let load = held(scenario, "load");
@@ -120,27 +120,16 @@ pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict
     // The script's `swept_setup` runs one call below `recorded`, its `agrees` one below that, and
     // `same` encodes 995 nested arrays and objects less the depth of its caller.
     let levels = 994usize.saturating_sub(evidence.frames.recorded);
-    let loaded = ["workers", "batch_s", "for_s"]
-        .into_iter()
-        .filter(|key| whole(held(run, key)).is_some())
-        .map(|key| (member(load, key), levels.saturating_sub(1)));
-    let compared = [
-        (held(run, "deadline_s"), levels),
-        (held(scenario, "deadline_s"), levels),
-        (held(run, "counts"), levels),
-    ];
-    if loaded
-        .chain(compared)
-        .any(|(value, levels)| nesting(value) > levels)
-    {
-        let words = "RecursionError: maximum recursion depth exceeded while encoding a JSON object";
-        return Err(fault(words));
-    }
+    let alike = |left: &Value, right: &Value, levels: usize| {
+        same_within(left, right, levels).map_err(|words| fault(&format!("RecursionError: {words}")))
+    };
     let option = |flag: &str| options.get(flag);
-    let agrees = |key: &str, flag: &str| {
+    let agrees = |key: &str, flag: &str| -> Result<bool, Verdict> {
         let value = held(run, key);
         let written = whole(value).map(|number| Text::from(number.to_string()));
-        written.is_some() && same(value, member(load, key)) && option(flag) == written.as_ref()
+        Ok(written.is_some()
+            && alike(value, member(load, key), levels.saturating_sub(1))?
+            && option(flag) == written.as_ref())
     };
     let names = |key: &str, flag: &str| {
         let value = string(held(run, key)).filter(|value| !value.is_empty());
@@ -160,14 +149,21 @@ pub fn swept_setup(scenario: &Object, evidence: &Evidence) -> Result<(), Verdict
     let allowed = named && (swept == profiles || (!evidence.live() && swept == with_defect));
     let joined = Text::from(swept.join(","));
     let fields = [
-        ("workers", agrees("workers", "--workers")),
-        ("batch_s", agrees("batch_s", "--batch")),
-        ("for_s", agrees("for_s", "--for")),
+        ("workers", agrees("workers", "--workers")?),
+        ("batch_s", agrees("batch_s", "--batch")?),
+        ("for_s", agrees("for_s", "--for")?),
         (
             "deadline_s",
-            same(held(run, "deadline_s"), held(scenario, "deadline_s")),
+            alike(
+                held(run, "deadline_s"),
+                held(scenario, "deadline_s"),
+                levels,
+            )?,
         ),
-        ("counts", same(held(run, "counts"), &counts) && set_alike),
+        (
+            "counts",
+            alike(held(run, "counts"), &counts, levels)? && set_alike,
+        ),
         ("profiles", allowed && option("--profiles") == Some(&joined)),
         (
             "campaign",
