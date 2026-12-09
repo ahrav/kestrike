@@ -16,7 +16,7 @@ use crate::text::Text;
 static RECORDED: LazyLock<Recorded> = LazyLock::new(|| {
     recorded(
         include_str!("preserve_recorded.json"),
-        include_bytes!("../../../../quint/preserve_check.py"),
+        crate::quint_check::sweep_tests::frozen_blob("quint/preserve_check.py"),
         &["preserve.qnt"],
     )
 });

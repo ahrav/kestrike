@@ -9,7 +9,6 @@ use super::super::{Case, CaseFields, Command, DISPATCH, Depth, forms, recorded_t
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("fill_put_recorded.json");
 
@@ -29,7 +28,7 @@ fn the_recorded_family_files_hold_the_trees_blobs() {
     let head = object(object(&document).get("recorded").unwrap());
     assert_eq!(
         text(head.get("blob").unwrap()),
-        blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/fill_check.py")),
+        crate::quint_check::sweep_tests::frozen_blob("quint/fill_check.py"),
         "quint/fill_check.py"
     );
     let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
@@ -49,8 +48,8 @@ fn the_recorded_family_files_hold_the_trees_blobs() {
         .into_iter()
         .filter(|(path, _)| path != "quint/check.py")
     {
-        let bytes = fs::read(top().join(&path)).unwrap();
-        assert_eq!(blob_id::<sha1::Sha1>(&bytes), blob, "{path}");
+        let found = crate::quint_check::sweep_tests::source_blob(&top(), &path).unwrap();
+        assert_eq!(found, blob, "{path}");
     }
 }
 

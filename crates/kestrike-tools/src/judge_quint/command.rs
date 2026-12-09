@@ -29,7 +29,7 @@ use super::result::RunnerView;
 use super::roster::roster;
 use super::run::{CI_RUN, HOST_RUN, host_run_name, shard_name, shard_run};
 use super::shards::shard_manifest;
-use super::view::ServedView;
+use super::view::NativeView;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, unrecognized};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error, Refusal, tool_failure};
@@ -37,7 +37,6 @@ use crate::git::git_spawned;
 use crate::json::{self, Integer, Object, Value};
 use crate::process::{Interrupt, captured_within};
 use crate::python::hexdigest;
-use crate::quint_check::served::Served;
 use crate::quint_check::{Case, Expected};
 use crate::stream::Unbuffered;
 use crate::text::Text;
@@ -202,7 +201,7 @@ pub(crate) fn command(
         b"model-files" => model_files(top, environ),
         b"blocked-cases" => blocked(top),
         b"outcomes" => outcomes(top),
-        b"properties" => properties(top, &model, environ),
+        b"properties" => properties(top, &model),
         _ => unreachable!("parse admits the twelve words of WORDS alone"),
     };
     match done {
@@ -417,13 +416,13 @@ fn unloaded(top: &Path, error: Error) -> Refusal {
             Code::ToolFailure,
             format!(
                 "the runner {} gives no cases: {other}",
-                top.join("quint/check.py").display()
+                top.join("quint").display()
             ),
         ),
     }
 }
 
-/// `report_of` uses `Unloaded` where `ServedView::start` fails. [`Runner::unloaded`] ends each
+/// `report_of` uses `Unloaded` where `NativeView::load` fails. [`Runner::unloaded`] ends each
 /// turn before the turn queries the view; the fallible methods return the stored refusal and the
 /// others zero or empty values.
 struct Unloaded<'a>(&'a Refusal);
@@ -479,8 +478,8 @@ fn pinned(
     environ: &Environ,
 ) -> Result<Done, Error> {
     let revision = revision(top, given, environ)?;
-    let view = loaded(top, ServedView::start(top, environ))?;
-    let listed = roster(top).map_err(|error| unloaded(top, error));
+    let view = loaded(top, NativeView::load(top))?;
+    let listed = view.cases().map_err(|error| unloaded(top, error));
     let runner = match &listed {
         Ok(cases) => Runner::new(cases, view.runner_constants()),
         Err(refusal) => Runner::unlisted(refusal, view.runner_constants()),
@@ -531,18 +530,15 @@ fn report_of(
     revision: Option<&Text>,
     environ: &Environ,
 ) -> Result<(Object, Object), Error> {
-    let pair = match ServedView::start(top, environ) {
-        Ok(view) => match roster(top) {
-            Ok(cases) => {
-                let runner = Runner::new(&cases, view.runner_constants());
-                judged_by(&view, top, evidence, revision, runner, environ)?
-            }
-            Err(error) => {
-                let refusal = unloaded(top, error);
-                let runner = Runner::unlisted(&refusal, view.runner_constants());
-                judged_by(&view, top, evidence, revision, runner, environ)?
-            }
-        },
+    let pair = match NativeView::load(top) {
+        Ok(view) => {
+            let listed = view.cases().map_err(|error| unloaded(top, error));
+            let runner = match &listed {
+                Ok(cases) => Runner::new(cases, view.runner_constants()),
+                Err(refusal) => Runner::unlisted(refusal, view.runner_constants()),
+            };
+            judged_by(&view, top, evidence, revision, runner, environ)?
+        }
         Err(error) => {
             let refusal = unloaded(top, error);
             let runner = Runner::unloaded(&refusal);
@@ -690,8 +686,8 @@ fn outcomes(top: &Path) -> Result<Done, Error> {
     )))))
 }
 
-fn properties(top: &Path, model: &str, environ: &Environ) -> Result<Done, Error> {
-    let answer = loaded(top, Served::start(top, environ)?.properties(model))?;
+fn properties(top: &Path, model: &str) -> Result<Done, Error> {
+    let answer = loaded(top, super::properties::read(top, model))?;
     Ok(Done::Printed(line_of(json::line_sorted(&answer))))
 }
 

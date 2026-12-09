@@ -105,7 +105,9 @@ frozen_paths:
   - crates/kestrike-tools/Cargo.toml
   - crates/kestrike-tools/build.rs
   - crates/kestrike-tools/src/args.rs
+  - crates/kestrike-tools/src/bounded_start.rs
   - crates/kestrike-tools/src/classes.rs
+  - crates/kestrike-tools/src/cpuinfo.rs
   - crates/kestrike-tools/src/decimal.rs
   - crates/kestrike-tools/src/environ.rs
   - crates/kestrike-tools/src/fixtures/args.rs
@@ -134,6 +136,8 @@ frozen_paths:
   - crates/kestrike-tools/src/gameday/version_rules.rs
   - crates/kestrike-tools/src/gameday/window.rs
   - crates/kestrike-tools/src/git.rs
+  - crates/kestrike-tools/src/hardware_lane/constants.rs
+  - crates/kestrike-tools/src/hardware_lane/mod.rs
   - crates/kestrike-tools/src/hook/failure.rs
   - crates/kestrike-tools/src/hook/guard.rs
   - crates/kestrike-tools/src/hook/members.rs

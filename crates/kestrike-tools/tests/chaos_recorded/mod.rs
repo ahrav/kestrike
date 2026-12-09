@@ -32,6 +32,7 @@ mod judges;
 mod limits;
 mod locale_host;
 mod named;
+mod panel_cases;
 mod provenance;
 mod roots;
 mod stopper;
