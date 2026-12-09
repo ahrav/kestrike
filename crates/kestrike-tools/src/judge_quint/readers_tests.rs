@@ -729,14 +729,7 @@ fn the_recorded_head_names_its_commit_release_command_and_blobs() {
         .iter()
         .map(|(path, _)| path.to_string())
         .collect();
-    assert_eq!(
-        blobs,
-        [
-            "scripts/judge-quint.py",
-            "scripts/hit-gate.py",
-            "scripts/test-judge-quint.py"
-        ]
-    );
+    assert_eq!(blobs, ["scripts/judge-quint.py", "scripts/hit-gate.py"]);
 }
 
 fn held_open(path: &Path) -> File {
