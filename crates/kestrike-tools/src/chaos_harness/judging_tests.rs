@@ -294,6 +294,7 @@ impl Bench {
             top: &top,
             program: &self.program,
             table: &table,
+            sources: crate::chaos_harness::tests::built,
             environ: &self.environ,
             wait,
         };
@@ -515,6 +516,7 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
     for name in ["row", "command", "evidence", "judge", "rows"] {
         binding.remove(name);
     }
+    let unread = std::cell::Cell::new(false);
     let judged = |receipts: [String; 2], exit: &str| {
         for name in [
             "receipts/ks-upload.json",
@@ -537,10 +539,21 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
             bench.at("receipts"),
             bench.at("scratch"),
         );
+        fn unreadable(_: &Path, judge: &Judge<'_>) -> Result<String, Text> {
+            match judge.tool {
+                "chaos-judge-invariant" => Err(Text::from("src/chaos_judges/x.rs: a link")),
+                _ => Ok(judge.digest.to_owned()),
+            }
+        }
+        let sources = match unread.get() {
+            true => unreadable,
+            false => crate::chaos_harness::tests::built,
+        };
         let judges = Judges {
             top: &top,
             program: &bench.program,
             table: &table,
+            sources,
             environ: &bench.environ,
             wait: JUDGE_WAIT,
         };
@@ -555,7 +568,15 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
             .expect("the judges run");
         assert!(!staging.exists(), "the staging directory is removed");
         fs::create_dir(&staging).expect("the directory");
-        assert_eq!(said.len(), 4, "each judge's two streams are relayed");
+        if unread.get() {
+            let line =
+                "run_scenario: cannot read the judge of ks-one: src/chaos_judges/x.rs: a link";
+            assert_eq!(said.len(), 3, "the judge that started is relayed");
+            assert_eq!((said[2].0, said[2].1.to_string().as_str()), (2, line));
+            assert_eq!(bench.file("scratch/judge-ks-one.out"), "<absent>");
+        } else {
+            assert_eq!(said.len(), 4, "each judge's two streams are relayed");
+        }
         codes
     };
     let codes = |upload: Option<u8>, one: Option<u8>| {
@@ -592,4 +613,7 @@ fn judge_all_binds_each_row_to_the_evidence_its_command_its_judge_and_the_rows_d
     ];
     assert_eq!(judged(other, "0"), codes(Some(0), None));
     refused("a receipt of another judge's digest stays off the receipts");
+    unread.set(true);
+    assert_eq!(judged(good("held"), "0"), codes(Some(0), None));
+    refused("a judge whose sources cannot be read starts no judge and keeps no receipt");
 }

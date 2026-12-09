@@ -19,7 +19,7 @@
 //! Each command leads a session of its own with standard input on the null device. The probe reads
 //! both output streams to their end before it waits for the command, so the command stays unreaped
 //! and its PID identifies its process group until the probe reaps the command or sends SIGKILL to
-//! the group.
+//! the group. A wait that fails with `ECHILD` counts as the command's exit 0.
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -31,9 +31,12 @@ use std::time::{Duration, Instant};
 
 use crate::environ::{self, Environ};
 use crate::host_stop_controller::os_error_class;
-use crate::process::{self, Environment};
+use crate::process;
 use crate::python::is_word;
+use crate::python_errors::os_error_text;
 use crate::text::{is_space, strip_str};
+
+use super::stopper::{reaped_elsewhere, started};
 
 /// All commands of one probe share this time, counted from the call of [`probe`]. The probe's
 /// caller ends the probe after 120 seconds.
@@ -232,7 +235,8 @@ fn stopped(error: &io::Error) -> String {
 ///
 /// The group signal's error, behind a SIGKILL to `child` alone and its reap. When that signal
 /// fails too, `ended` returns its error and leaves `child` unreaped. `ended` retries interrupted
-/// waits and returns any other `waitpid` error.
+/// waits, takes a `waitpid` that fails with `ECHILD` as the child's end, and returns any other
+/// `waitpid` error.
 fn ended(child: &Child) -> io::Result<()> {
     let id = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
     let sent = |sent: libc::c_int| match sent {
@@ -253,6 +257,9 @@ fn ended(child: &Child) -> io::Result<()> {
             return group;
         }
         let error = io::Error::last_os_error();
+        if reaped < 0 && reaped_elsewhere(&error) {
+            return group;
+        }
         if reaped < 0 && error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
@@ -295,8 +302,8 @@ impl Probe {
         }
     }
 
-    /// `run` returns the command's exit, negative for a signal, with its standard output and
-    /// standard error.
+    /// `run` returns the command's exit, negative for a signal and 0 for a wait that fails with
+    /// `ECHILD`, with its standard output and standard error.
     ///
     /// # Errors
     ///
@@ -318,11 +325,7 @@ impl Probe {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         environ::check(&self.environ).map_err(|_| String::from("stopped by ValueError"))?;
-        environ::give(&mut command, &self.environ);
-        process::session(&mut command);
-        super::stopper::close_inherited(&mut command);
-        let mut child = process::exec_last(&mut command, Environment::Cleared)
-            .and_then(|()| command.spawn())
+        let mut child = started(command, &self.environ, true)
             .map_err(|error| format!("cannot run {program}: {}", class(&error)))?;
         let (sender, receiver) = mpsc::channel();
         let streams: [Option<Box<dyn Read + Send>>; 2] = [
@@ -356,15 +359,15 @@ impl Probe {
             };
             return Err(cut(&child, cause));
         }
-        let status = match process::exited_by(&mut child, Some(cutoff)) {
-            Ok(Some(status)) => status,
+        let code = match process::exited_by(&mut child, Some(cutoff)) {
+            Ok(Some(status)) => status
+                .code()
+                .or_else(|| status.signal().map(|signal| -signal)),
             Ok(None) => return Err(cut(&child, late())),
+            Err(error) if reaped_elsewhere(&error) => Some(0),
             Err(error) => return Err(stopped(&error)),
         };
-        let Some(code) = status
-            .code()
-            .or_else(|| status.signal().map(|signal| -signal))
-        else {
+        let Some(code) = code else {
             let cause = format!("{program} stopped under a tracer with no exit");
             return Err(cut(&child, cause));
         };
@@ -508,14 +511,18 @@ fn unlisted() -> String {
     )
 }
 
+/// When the shutdown flush of UTF-8 standard output fails and standard error is writable, the
+/// interpreter writes `UNFLUSHED` to standard error; the second line gives the error class and
+/// message.
+const UNFLUSHED: &str =
+    "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>";
+
 /// `probe` runs the probe `args` name, as `tool` started with the variables of `environ`, and returns
 /// its exit. The answer line goes to `out` and a cause line to `err`.
 ///
-/// The caller must be the sole waiter of the probe's commands, and SIGCHLD must keep its default
-/// disposition or a handler, with `SA_NOCLDWAIT` clear, while `probe` runs: `probe` refuses a start
-/// under any other SIGCHLD disposition with exit 2. A write to `out` or `err` past the soft file size
-/// limit can return `EFBIG`, and so exit 120 for `out`, if the writing thread blocks `SIGXFSZ` or the
-/// process ignores the signal or handles it and resumes.
+/// The caller must be the sole waiter of the probe's commands. A write to `out` or `err` past
+/// the soft file size limit can return `EFBIG`, and so exit 120 for `out`, if the writing thread
+/// blocks `SIGXFSZ` or the process ignores the signal or handles it and resumes.
 pub fn probe(
     tool: &str,
     args: &[OsString],
@@ -535,13 +542,12 @@ fn probe_within(
     err: &mut dyn Write,
 ) -> u8 {
     let probe = Probe::new(environ, deadline);
-    let answered = match (process::refuse_ignored_sigchld(), args) {
-        (Err(sentence), _) => Err(sentence),
-        (Ok(()), [command]) if command == "identity" => probe.identity(),
-        (Ok(()), [command, arguments @ ..]) if command == "aws" && !arguments.is_empty() => {
+    let answered = match args {
+        [command] if command == "identity" => probe.identity(),
+        [command, arguments @ ..] if command == "aws" && !arguments.is_empty() => {
             probe.aws(arguments)
         }
-        (Ok(()), [command, scope]) if command == "token-scope" => probe.token_scope(scope),
+        [command, scope] if command == "token-scope" => probe.token_scope(scope),
         _ => Err(format!(
             "usage: {tool} identity | aws PROBE-ARGUMENTS | token-scope workflow; see the file's \
              docstring"
@@ -561,7 +567,13 @@ fn probe_within(
             match written.and_then(|()| out.flush()) {
                 Ok(()) => code,
                 Err(error) => {
-                    failed(err, &format!("cannot write the answer: {}", class(&error)));
+                    let words = match error.raw_os_error() {
+                        Some(code) => os_error_text(code, None),
+                        None => error.to_string(),
+                    };
+                    let lines = format!("{UNFLUSHED}\n{}: {words}\n", class(&error));
+                    let _ = err.write_all(lines.as_bytes());
+                    let _ = err.flush();
                     120
                 }
             }

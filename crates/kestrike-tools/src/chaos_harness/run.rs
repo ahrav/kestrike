@@ -29,7 +29,7 @@ use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
 use super::files::{at, quoted, replace_file, sha256};
-use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, result};
+use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, Sources, result, tree_sources};
 use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
 use super::sweep::{CHECKPOINT_BYTES, Fault, LINE_BYTES, OUTPUT_BYTES, Plan, Sweep, Swept};
@@ -371,7 +371,7 @@ fn written(record: &Object) -> String {
 /// judge reports broken, else the largest judge code.
 ///
 /// A process calls `run_scenario` once, from its only thread, with SIGXFSZ ignored
-/// (`process::ignore_file_size_signal`) and SIGCHLD at its default action. `run_scenario` records
+/// (`process::ignore_file_size_signal`). `run_scenario` records
 /// stop signals in `process::INTERRUPT` and leaves SIGINT, SIGTERM and SIGHUP at their default
 /// action once the last record is on file.
 pub fn run_scenario(
@@ -381,20 +381,22 @@ pub fn run_scenario(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    run_under(start, args, environ, Root::open, out, err)
+    run_under(start, args, environ, Root::open, tree_sources, out, err)
 }
 
 /// `run_under` is [`run_scenario`] with `open` opening the delegated cgroup root a name gives, for
-/// which [`run_scenario`] passes [`Root::open`].
+/// which [`run_scenario`] passes [`Root::open`], and with `sources` reading each judge's sources
+/// under the top, for which [`run_scenario`] passes [`tree_sources`].
 pub fn run_under(
     start: &Start<'_>,
     args: &[OsString],
     environ: &Environ,
     open: fn(&OsStr) -> Result<Root, Text>,
+    sources: Sources,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    match harness(start, args, environ, open, out, err) {
+    match harness(start, args, environ, open, sources, out, err) {
         Ok(code) => code,
         Err(Refused(line)) => {
             say(err, &text!("run_scenario: ", line));
@@ -408,6 +410,7 @@ fn harness(
     args: &[OsString],
     environ: &Environ,
     open: fn(&OsStr) -> Result<Root, Text>,
+    sources: Sources,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, Refused> {
@@ -518,7 +521,6 @@ fn harness(
         let head = "cannot read the archive, the campaign binary or the harness: ";
         Refused(text!(head, error.words()))
     })?;
-    process::refuse_ignored_sigchld().map_err(|sentence| Refused(Text::from(sentence)))?;
     let plan = Plan {
         run_id,
         defect,
@@ -537,6 +539,7 @@ fn harness(
         environ,
         plan: &plan,
         cgroup: &cgroup,
+        sources,
         receipts: &receipts,
         staging: &staging,
     };
@@ -549,6 +552,7 @@ struct Run<'a> {
     environ: &'a Environ,
     plan: &'a Plan,
     cgroup: &'a Root,
+    sources: Sources,
     receipts: &'a Path,
     staging: &'a Path,
 }
@@ -674,6 +678,7 @@ impl Run<'_> {
             top: self.top,
             program: self.start.program,
             table: self.start.judges,
+            sources: self.sources,
             environ: self.environ,
             wait: JUDGE_WAIT,
         };
