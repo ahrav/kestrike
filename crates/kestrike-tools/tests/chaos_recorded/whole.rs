@@ -244,7 +244,7 @@ impl Owed<'_> {
     ) -> Result<String, String> {
         let recorded = self.places.fill(self.tree, recorded);
         match part {
-            Part::Stdout | Part::Stderr => Ok(named(row, &recorded, gave)),
+            Part::Stdout | Part::Stderr => Ok(named(row, &recorded)),
             Part::File(_) => self.file(&recorded, gave),
         }
     }

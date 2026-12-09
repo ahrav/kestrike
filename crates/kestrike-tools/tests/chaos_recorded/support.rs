@@ -107,7 +107,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "contract_command_recorded.json",
         include_str!("contract_command_recorded.json"),
-        13,
+        148,
     ),
     (
         "harness_reach_recorded.json",
@@ -117,7 +117,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "harness_reach_command_recorded.json",
         include_str!("harness_reach_command_recorded.json"),
-        12,
+        102,
     ),
     (
         "harness_run_recorded.json",
@@ -127,7 +127,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "harness_run_command_recorded.json",
         include_str!("harness_run_command_recorded.json"),
-        7,
+        100,
     ),
     (
         "harness_stop_command_recorded.json",
@@ -167,7 +167,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "judges_command_recorded.json",
         include_str!("judges_command_recorded.json"),
-        33,
+        528,
     ),
 ];
 

@@ -134,7 +134,7 @@ fn help(columns: Option<&str>) -> Command {
 /// first descriptor are the bytes written to the second, and gives both ends. Both descriptors are
 /// created with `O_CLOEXEC`, so a program another case starts meanwhile holds neither after its
 /// `exec`.
-fn terminal(columns: u16) -> (File, OwnedFd) {
+pub(super) fn terminal(columns: u16) -> (File, OwnedFd) {
     let size = libc::winsize {
         ws_row: 24,
         ws_col: columns,
@@ -184,12 +184,8 @@ fn terminal(columns: u16) -> (File, OwnedFd) {
     (master, slave)
 }
 
-/// `shown` starts the tool with standard output on a terminal of `width` columns and gives what the
-/// terminal's other end read, with the tool's standard error and exit status. The read ends at the
-/// first zero-byte read or `EIO`. `shown` retries interrupted polls and reads. It attempts to kill
-/// the tool and panics if the poll times out, the `LIMIT` budget expires, or the poll or the read
-/// fails after retries for `Interrupted`. A read returning `EIO` ends the loop; a poll returning
-/// `EIO` takes the failure path.
+/// `shown` starts the tool with standard output on a terminal of `width` columns and gives what
+/// [`drained`] read from the terminal's other end, with the tool's standard error and exit status.
 fn shown(width: u16, columns: Option<&str>) -> (Vec<u8>, String, Option<i32>) {
     let (mut master, slave) = terminal(width);
     let mut child = {
@@ -197,6 +193,17 @@ fn shown(width: u16, columns: Option<&str>) -> (Vec<u8>, String, Option<i32>) {
         command.stdout(slave);
         command.spawn().expect("the tool starts")
     };
+    let given = drained(&mut master, &mut child);
+    let output = child.wait_with_output().expect("the tool is reaped");
+    let said = String::from_utf8(output.stderr).expect("standard error is UTF-8");
+    (given, said, output.status.code())
+}
+
+/// `drained` gives what the terminal's end `master` read. The read ends at the first zero-byte
+/// read or `EIO`. `drained` retries interrupted polls and reads. It attempts to kill `child` and
+/// panics if the poll times out, the `LIMIT` budget expires, or the poll or the read fails after
+/// retries for `Interrupted`. A poll returning `EIO` takes the failure path.
+pub(super) fn drained(master: &mut File, child: &mut std::process::Child) -> Vec<u8> {
     let begun = Instant::now();
     let mut given = Vec::new();
     let mut buffer = [0; 4096];
@@ -220,25 +227,20 @@ fn shown(width: u16, columns: Option<&str>) -> (Vec<u8>, String, Option<i32>) {
             if error.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
-            stopped(&mut child, format!("the terminal is polled: {error}"));
+            stopped(child, format!("the terminal is polled: {error}"));
         }
         if polled == 0 || left.is_zero() {
-            stopped(
-                &mut child,
-                format!("the tool held its terminal past {LIMIT:?}"),
-            );
+            stopped(child, format!("the tool held its terminal past {LIMIT:?}"));
         }
         match master.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => given.extend_from_slice(&buffer[..count]),
             Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => stopped(&mut child, format!("the terminal reads: {error}")),
+            Err(error) => stopped(child, format!("the terminal reads: {error}")),
         }
     }
-    let output = child.wait_with_output().expect("the tool is reaped");
-    let said = String::from_utf8(output.stderr).expect("standard error is UTF-8");
-    (given, said, output.status.code())
+    given
 }
 
 #[test]
