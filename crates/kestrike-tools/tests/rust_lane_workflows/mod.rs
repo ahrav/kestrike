@@ -416,6 +416,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             "name: Pinned toolchain",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
+            "name: Pinned toolchain and the judge-tlc build",
             "name: Every selected lane credited its declared domain",
             "name: The Verus trust inventory matches its sources",
         ]
@@ -426,10 +427,24 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         [steps[2], steps[3]]
             .iter()
             .chain(&steps[5..])
+            .filter(|step| !step.starts_with("name: Pinned toolchain and the judge-tlc build"))
             .all(|step| step.contains(guard)),
         "{steps:?}"
     );
-    let [install, reconcile] = [steps[3], steps[7]];
+    let toolchain = "if: >-\n          always() && (github.event_name == 'schedule' ||\n          \
+                     github.event_name == 'workflow_dispatch')\n        run: |\n          \
+                     rustup toolchain install \"$STABLE\" --profile minimal\n          \
+                     bash scripts/tool.sh judge-tlc -h > /dev/null";
+    assert!(steps[6].ends_with(toolchain), "{}", steps[6]);
+    assert!(
+        steps[6].starts_with(
+            "name: Pinned toolchain and the judge-tlc build\n        timeout-minutes: 10\n"
+        ),
+        "{}",
+        steps[6]
+    );
+    assert_in("    timeout-minutes: 25\n    steps:", gate);
+    let [install, reconcile] = [steps[3], steps[8]];
     for step in [install, reconcile] {
         assert_in(
             &format!("\n        if: >-\n          {guard}\n        run:"),

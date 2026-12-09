@@ -287,23 +287,52 @@ fn the_cases_of_a_genmc_profile_come_from_the_declaration_with_no_start() {
 }
 
 #[test]
-fn the_cases_of_a_kani_or_tlc_profile_and_kani_s_evidence_files_are_the_judge_s_lines() {
+fn the_cases_of_a_kani_profile_and_kani_s_evidence_files_are_the_judge_s_lines() {
     let checkout = Checkout::new("answers-lines", "bind::proofs::one\nbind::proofs::two\n");
     let mut judges = CheckerJudges::new(&checkout.starts, BRIEF);
     let listed = Ok(r#"["bind::proofs::one", "bind::proofs::two"]"#.to_owned());
     let (unread, module) = (Value::Null, Text::from("scheduled"));
-    for (job, started) in [
-        ("kani", "[judge-kani][cases][--profile=scheduled]"),
-        ("tlc", "[judge-tlc][profile-cases][--profile=scheduled]"),
-    ] {
-        assert_eq!(names(judges.profile_cases(job, &unread, &module)), listed);
-        assert_eq!(checkout.started(), started);
-    }
+    assert_eq!(
+        names(judges.profile_cases("kani", &unread, &module)),
+        listed
+    );
+    assert_eq!(
+        checkout.started(),
+        "[judge-kani][cases][--profile=scheduled]"
+    );
     assert_eq!(names(judges.evidence_files(&module)), listed);
     assert_eq!(
         checkout.started(),
         "[judge-kani][evidence-files][--profile=scheduled]"
     );
+}
+
+/// The cases of a TLC profile are the one JSON array of strings `judge-tlc profile-cases` prints,
+/// started under the bounds of a `judge-tlc` start whatever the judges' own limit. Lines of
+/// names, an array with a member that is no string and an object are each a crash.
+#[test]
+fn the_cases_of_a_tlc_profile_are_the_array_its_judge_prints() {
+    let answer = |printed: &str| {
+        let checkout = Checkout::new("answers-tlc", printed);
+        let mut judges = CheckerJudges::new(&checkout.starts, BRIEF);
+        let cases = judges.profile_cases("tlc", &Value::Null, &Text::from("scheduled"));
+        (names(cases), checkout.started())
+    };
+    let started = "[judge-tlc][profile-cases][--profile=scheduled]".to_owned();
+    let listed = r#"["Device", "Lifecycle"]"#;
+    assert_eq!(
+        answer(&format!("{listed}\n")),
+        (Ok(listed.to_owned()), started.clone())
+    );
+    assert_eq!(answer("[]\n"), (Ok("[]".to_owned()), started.clone()));
+    let refused = Err("Crash: judge-tlc profile-cases printed no array of strings".to_owned());
+    for printed in ["Device\nLifecycle\n", "[\"Device\", 7]\n", "{}\n", ""] {
+        assert_eq!(
+            answer(printed),
+            (refused.clone(), started.clone()),
+            "{printed}"
+        );
+    }
 }
 
 #[test]

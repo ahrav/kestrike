@@ -97,6 +97,28 @@ fn the_judge_receives_the_evidence_the_revision_and_a_profiled_job_s_module() {
     }
 }
 
+/// The TLC judge starts under its own bounds of 60 seconds and 64 MiB whatever the caller's
+/// limit, and always takes a revision: the text `None` where the caller gives none.
+#[test]
+fn the_tlc_judge_starts_under_its_own_bounds_and_always_takes_a_revision() {
+    let lane = Lane::new("checker-tlc", PAIR, "{}");
+    let evidence = lane.scratch.0.join("evidence");
+    let tlc = Checker::of("tlc").expect("a checker job");
+    let module = Some(OsStr::new("pr"));
+    for (revision, word) in [(Some(OsStr::new("abc123")), "abc123"), (None, "None")] {
+        derive_checker_receipt(&lane.starts, BRIEF, tlc, module, &evidence, revision, None)
+            .expect("the judge derives");
+        assert_eq!(
+            lane.recorded("judge.words"),
+            format!(
+                "[bounded-start][--seconds][60][--bytes][67108864][--][judge-tlc][derive]\
+                 [--evidence={}][--revision={word}][--profile=pr]",
+                evidence.display()
+            )
+        );
+    }
+}
+
 #[test]
 fn a_lane_with_no_revision_and_no_module_names_neither_to_its_judge() {
     let lane = Lane::new("checker-bare", PAIR, "{}");

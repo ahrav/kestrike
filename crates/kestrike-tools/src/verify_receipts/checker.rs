@@ -6,6 +6,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
+use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -131,6 +132,9 @@ impl Derived {
     }
 }
 
+/// The bounds of one start of the tool `judge-tlc`: 60 seconds and a result of 64 MiB.
+pub const TLC: Limit = Limit::new(NonZeroU32::new(60).unwrap(), 64 << 20);
+
 fn option(name: &str, value: &OsStr) -> OsString {
     let mut word = OsString::from(name);
     word.push("=");
@@ -161,6 +165,8 @@ fn pair(printed: &[u8]) -> Result<(Value, Value), String> {
 /// `derive_checker_receipt` starts `<tool> derive --evidence=<evidence>` under `limit`, with
 /// `--revision=<revision>` for a given revision and `--profile=<module>` for a given module of a
 /// job in [`PROFILED`], and then reads `report.json` of `evidence` once. The judge of the job
+/// `tlc` starts under [`TLC`] and always takes a revision, the text `None` where none is given,
+/// since `judge-tlc derive` needs the option. The judge of the job
 /// `quint` started with a `run` has this process's environment changed by [`Run::variables`];
 /// with no `run`, and for every other job, the judge has this process's environment.
 ///
@@ -185,7 +191,10 @@ pub fn derive_checker_receipt(
         OsString::from("derive"),
         option("--evidence", evidence.as_os_str()),
     ];
+    let tlc = checker.job == "tlc";
+    let revision = revision.or_else(|| tlc.then_some(OsStr::new("None")));
     words.extend(revision.map(|revision| option("--revision", revision)));
+    let limit = if tlc { TLC } else { limit };
     let profile = module.filter(|_| checker.profiled());
     words.extend(profile.map(|module| option("--profile", module)));
     let variables = run.filter(|_| checker.job == QUINT).map(Run::variables);
@@ -461,6 +470,36 @@ impl<'a> CheckerJudges<'a> {
     /// `module` that holds a surrogate no path encodes, the crash of [`Starts::output`], and
     /// `<tool> <command> printed no lines of names: <reason>` for an output that is no UTF-8,
     /// whose last line has no line feed, or that holds an empty line or one line twice.
+    /// `names` starts `judge-tlc profile-cases --profile=<module>` under [`TLC`] and reads its
+    /// output as UTF-8 and as strict JSON: one array of strings, the names of the profile's cases.
+    ///
+    /// # Errors
+    ///
+    /// `names` returns a `Crash` fault: `profile <repr> is not declared` with no start for a
+    /// `module` that holds a surrogate no path encodes, the crash of [`Starts::output`], and
+    /// `judge-tlc profile-cases printed no array of strings` for any other output.
+    fn names(&self, module: &Text) -> Result<Vec<Value>, Fault> {
+        let Some(profile) = module.to_os() else {
+            let sentence = text!("profile ", module.repr(), " is not declared");
+            return Err(Crash::new(sentence).into());
+        };
+        let words = [
+            OsString::from("profile-cases"),
+            option("--profile", &profile),
+        ];
+        let printed = self.starts.output("judge-tlc", &words, TLC, &[])?;
+        match str::from_utf8(&printed).map(strict_json) {
+            Ok(Ok(Value::Array(names)))
+                if names.iter().all(|name| matches!(name, Value::String(_))) =>
+            {
+                Ok(names)
+            }
+            _ => {
+                Err(Crash::new("judge-tlc profile-cases printed no array of strings".into()).into())
+            }
+        }
+    }
+
     fn lines(&self, tool: &str, command: &str, module: &Text) -> Result<Vec<Value>, Fault> {
         let Some(profile) = module.to_os() else {
             let sentence = text!("profile ", module.repr(), " is not declared");
@@ -515,13 +554,14 @@ impl CheckerAnswers for CheckerJudges<'_> {
 
     /// For `genmc` the answer comes from calling [`genmc::profile::profile_cases`] in-process
     /// with `expected` and `module`. For `kani` the answer is the lines `judge-kani cases
-    /// --profile=<module>` prints, and for `tlc` the lines `judge-tlc profile-cases
+    /// --profile=<module>` prints, and for `tlc` the array `judge-tlc profile-cases
     /// --profile=<module>` prints; both tools read their own declaration.
     ///
     /// # Errors
     ///
     /// `profile_cases` returns a `KeyError` fault for any other `job`, the fault [`judge_fault`]
-    /// gives an error of the GenMC library, and the `Crash` faults of [`CheckerJudges::lines`].
+    /// gives an error of the GenMC library, and the `Crash` faults of [`CheckerJudges::lines`]
+    /// and [`CheckerJudges::names`].
     fn profile_cases(
         &mut self,
         job: &str,
@@ -534,7 +574,7 @@ impl CheckerAnswers for CheckerJudges<'_> {
                 genmc::profile::profile_cases(expected, &profile).map_err(judge_fault)
             }
             "kani" => self.lines("judge-kani", "cases", module),
-            "tlc" => self.lines("judge-tlc", "profile-cases", module),
+            "tlc" => self.names(module),
             _ => Err(unknown(job)),
         }
     }

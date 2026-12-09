@@ -1,8 +1,8 @@
 //! These tests start `bash scripts/rust-lane.sh plants-due` in a Git checkout of their own, which
 //! holds the lane script and the files its rule loads from this tree, a crate `kestrike` whose
 //! library root and test target's root each include a file that declares the module `a`, and a store
-//! of two plants: one whose record names that target and one whose record names none. The rule is
-//! Python text of the lane script, so each run starts `python3`. The checkout's `scripts/tool.sh` is a
+//! of two plants: one whose record names that target and one whose record names none. The lane
+//! starts the tool `plants-due`, which holds the rule. The checkout's `scripts/tool.sh` is a
 //! stand-in that starts this build's tool, and the tool starts `cargo` for each tree the rule asks
 //! about.
 #![cfg(target_os = "linux")]

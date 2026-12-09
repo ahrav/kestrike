@@ -220,9 +220,12 @@ pub const ORDER: [Row; 12] = [
             "--package",
             "kestrike-tools",
             "--lib",
+            "--test",
+            "tools",
             "--",
             "tla_check::",
             "judge_tlc::",
+            "verify_tlc::",
         ],
         held: Some(TLA_CHECK),
         tools_target: true,
@@ -420,20 +423,20 @@ const SUITE_READS: [&str; 3] = [
     "verification/obligations.json",
 ];
 
-/// The directories of the TLC runner's library module and of the TLC judge's, which hold their unit
-/// cases and the recorded documents they replay. A change at or under one runs the cases of both at any
-/// tip.
-const TLA_CHECK_OWN: [&str; 2] = [
+const TLA_CHECK_OWN: [&str; 6] = [
     "crates/kestrike-tools/src/judge_tlc/",
     "crates/kestrike-tools/src/tla_check/",
+    "crates/kestrike-tools/src/tools/judge_tlc.rs",
+    "crates/kestrike-tools/tests/judge_tlc/",
+    "crates/kestrike-tools/tests/restart/",
+    "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
-/// The files of the tree the cases of both modules read: the judge script and the runner script, whose
-/// blob ids the recorded documents name and the cases compare with the tree's, the four base
-/// configurations, the eight models named by the definitions recording, and the checker's declaration
-/// of its cases.
-const TLA_CHECK_READS: [&str; 15] = [
-    "scripts/judge-tlc.py",
+/// `TLA_CHECK_READS` holds the runner script `tla/check.py`, the models and configurations under
+/// `tla/`, the catalog, the registry `verification/tlc/expected.json`, and the launcher
+/// (`scripts/tool.sh`), which the receipt verifier's cases start. Those cases also start the
+/// receipt verifier, whose sources [`VERIFIER_PREFIXES`] names.
+const TLA_CHECK_READS: [&str; 16] = [
     "tla/check.py",
     "tla/Device.cfg",
     "tla/Device.tla",
@@ -447,7 +450,9 @@ const TLA_CHECK_READS: [&str; 15] = [
     "tla/Recovery.cfg",
     "tla/Recovery.tla",
     "tla/RecoveryMC.tla",
+    "verification/obligations.json",
     "verification/tlc/expected.json",
+    "scripts/tool.sh",
 ];
 
 /// `tla_check_own` holds for a path at or under a directory of [`TLA_CHECK_OWN`], a change to which
@@ -460,6 +465,9 @@ pub(super) fn tla_check_own(path: &str) -> bool {
 /// tip that holds them.
 pub(super) fn tla_check_input(path: &str) -> bool {
     TLA_CHECK_READS.contains(&path)
+        || VERIFIER_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
 }
 
 /// `selection_input` holds for a path whose change selects the test selection and the receipt admission.
