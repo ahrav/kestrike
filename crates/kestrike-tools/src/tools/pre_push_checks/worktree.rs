@@ -693,6 +693,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::SelectTests => {
             Some("the test selection's check runs on Linux alone, so this host does not run it")
         }
+        Check::Admit => Some(
+            "the admission runs on Linux alone, so this host does not run it; run bash scripts/tool.sh verify-receipts admit on a Linux host before the push",
+        ),
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
         ),
