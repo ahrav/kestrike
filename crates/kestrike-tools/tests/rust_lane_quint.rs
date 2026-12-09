@@ -170,6 +170,25 @@ fn a_tools_build_that_fails_or_leaves_no_binary_ends_the_lane_and_removes_its_di
 }
 
 #[test]
+fn a_tools_directory_that_cannot_be_made_ends_the_lane_and_leaves_an_inherited_one() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    written(&root.join("target"), "a file\n");
+    let inherited = lane.path("inherited");
+    written(&inherited.join("kept"), "kept\n");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("QUINT_TOOLS", &inherited);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the Quint lane could not make the directory target for its tools build\n"
+    );
+    assert_eq!(read(&inherited.join("kept")), "kept\n");
+}
+
+#[test]
 fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
     let lane = Lane::new();
     let root = rooted(&lane, true);

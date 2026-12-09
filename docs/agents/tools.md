@@ -146,7 +146,7 @@ revision, which [the CI guide](ci.md#hardware-and-fis) gives as
 `bash scripts/tool.sh --fresh-build DIR readiness judge`, the reruns of the tools `readiness`, in its
 `judge`, and `readiness-admission`, and the `quint` lane of `scripts/rust-lane.sh`. The lane builds into a
 new `target/quint-tools.XXXXXX` of the checkout ahead of its runner, exports that build's binary as
-`KESTRIKE_REPLAY_TOOLS`, and removes the directory when it exits; `tools` of
+`KESTRIKE_REPLAY_TOOLS`, and removes the directory behind the runner or at an earlier exit; `tools` of
 `crates/kestrike/src/bind/fixture.rs` starts that binary for the generated-traces tests of the binder, detect,
 route and detect-witness replays, and starts `bash scripts/tool.sh` where the variable is unset. Each rerun
 makes the directory inside a directory of its own under the

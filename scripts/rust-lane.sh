@@ -2006,7 +2006,7 @@ quint_refuse() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS=
   local -a argv identity=() artifact=() built
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
@@ -2066,9 +2066,9 @@ quint() {
   hidden=$(git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
     | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
   [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
-  trap 'rm -rf "${QUINT_TOOLS:-}"' EXIT
-  mkdir -p target
-  QUINT_TOOLS=$(mktemp -d "$(pwd -P)/target/quint-tools.XXXXXX")
+  trap '[ -z "$QUINT_TOOLS" ] || rm -rf "$QUINT_TOOLS"' EXIT
+  mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
+  QUINT_TOOLS=$(mktemp -d "$(pwd -P)/target/quint-tools.XXXXXX") || fail "mktemp could not make the Quint lane's tools directory under target"
   step quint-tools deadline 30m bash scripts/tool.sh --fresh-build "$QUINT_TOOLS" binder_fixtures --help
   built=("$QUINT_TOOLS"/*/debug/kestrike-tools)
   [ "${#built[@]}" -eq 1 ] && [ -x "${built[0]}" ] || fail "the tools' build left no one binary under $QUINT_TOOLS"
@@ -2080,6 +2080,8 @@ quint() {
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  rm -rf "$QUINT_TOOLS"
+  trap - EXIT
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
