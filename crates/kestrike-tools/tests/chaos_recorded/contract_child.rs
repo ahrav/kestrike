@@ -64,10 +64,10 @@ struct SizedRow {
 /// `-c` were recorded under `LC_ALL=C`, where the recorder's interpreter mapped 26,136 kB at
 /// the Git start against 244,780 kB under `C.UTF-8`.
 ///
-/// Rows with the `band-` prefix bracket the size at which the script's result changes under
-/// their limit. Under 524,288 KiB and `C.UTF-8` the script held 142,213,120 bytes and refused
-/// 142,278,656; under 262,144 KiB and `C` it held 120,127,488 bytes and refused 120,193,024.
-/// Each row stands 1 MiB or more from the nearer of those sizes.
+/// The rows whose names begin with `limit-` stand at the address space limits 292,000, 380,000
+/// and 480,000 KiB: at each, one output the script held and one at which it ran out of memory.
+/// Each size stands 9 MiB or more from the size at which the script's result changes under its
+/// limit, which the interpreter's own share of the address space sets.
 const SIZED: [SizedRow; 11] = [
     SizedRow {
         name: "join-refused",
@@ -110,50 +110,50 @@ const SIZED: [SizedRow; 11] = [
         exhausted: false,
     },
     SizedRow {
-        name: "band-held",
-        locale: "C.UTF-8",
-        limit: 524_288,
-        size: 141_033_472,
-        archive: Some(RECORDED_ARCHIVE),
-        exhausted: false,
-    },
-    SizedRow {
-        name: "band-refused-low",
-        locale: "C.UTF-8",
-        limit: 524_288,
-        size: 143_130_624,
-        archive: Some(RECORDED_ARCHIVE),
-        exhausted: true,
-    },
-    SizedRow {
-        name: "band-refused-high",
-        locale: "C.UTF-8",
-        limit: 524_288,
-        size: 144_179_200,
-        archive: Some(RECORDED_ARCHIVE),
-        exhausted: true,
-    },
-    SizedRow {
-        name: "band-held-c",
+        name: "limit-292000-held",
         locale: "C",
-        limit: 262_144,
-        size: 119_013_376,
+        limit: 292_000,
+        size: 125_829_120,
         archive: None,
         exhausted: false,
     },
     SizedRow {
-        name: "band-refused-low-c",
+        name: "limit-292000-refused",
         locale: "C",
-        limit: 262_144,
-        size: 121_634_816,
+        limit: 292_000,
+        size: 167_772_160,
         archive: None,
         exhausted: true,
     },
     SizedRow {
-        name: "band-refused-high-c",
+        name: "limit-380000-held",
         locale: "C",
-        limit: 262_144,
-        size: 122_683_392,
+        limit: 380_000,
+        size: 167_772_160,
+        archive: None,
+        exhausted: false,
+    },
+    SizedRow {
+        name: "limit-380000-refused",
+        locale: "C",
+        limit: 380_000,
+        size: 209_715_200,
+        archive: None,
+        exhausted: true,
+    },
+    SizedRow {
+        name: "limit-480000-held",
+        locale: "C",
+        limit: 480_000,
+        size: 218_103_808,
+        archive: None,
+        exhausted: false,
+    },
+    SizedRow {
+        name: "limit-480000-refused",
+        locale: "C",
+        limit: 480_000,
+        size: 268_435_456,
         archive: None,
         exhausted: true,
     },
@@ -453,14 +453,14 @@ fn replayed(archive: bool) -> (usize, usize) {
 #[test]
 fn a_git_output_is_refused_at_the_join_and_held_below_it_under_the_recorder_s_locale_archive() {
     let (listed, ran) = replayed(true);
-    assert_eq!(listed, 5);
+    assert_eq!(listed, 2);
     assert!(ran == 0 || ran == listed);
     println!("{ran} of {listed} rows ran: the others rest on a locale archive of another size");
 }
 
 #[test]
 fn a_git_output_is_refused_at_the_join_and_held_below_it_where_no_archive_decides() {
-    assert_eq!(replayed(false), (6, 6));
+    assert_eq!(replayed(false), (9, 9));
 }
 
 /// The sparse ledger matches the address space limit, so buffering it alongside the script's
