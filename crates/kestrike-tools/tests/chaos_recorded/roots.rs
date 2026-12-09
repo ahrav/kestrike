@@ -27,7 +27,7 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd as _;
 use std::path::Path;
@@ -40,6 +40,7 @@ use kestrike_tools::json::{Object, Value};
 use kestrike_tools::tools::chaos_validate_contract::{Refusing, arm_on, arm_reported};
 
 use super::command::{ENVIRONMENT, TOOLS};
+use super::contract_host::installed;
 use super::support::{
     Document, Outcome, Part, Tree, document, items_of, object, snapshot, string, text_of,
     with_exit, with_text,
@@ -71,21 +72,6 @@ fn end<'a>(row: &'a Object, name: &str) -> &'a str {
     }
 }
 
-/// `installed` holds where the C library builds a locale object for `name`.
-fn installed(name: &str) -> bool {
-    let name = CString::new(name).expect("a locale name holds no NUL");
-    // SAFETY: `newlocale` reads the NUL-terminated `name`, which lives through the call, and
-    // takes a null base. A locale object it returns is freed once, here, and used nowhere else.
-    unsafe {
-        let locale = libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut());
-        if locale.is_null() {
-            return false;
-        }
-        libc::freelocale(locale);
-    }
-    true
-}
-
 /// `environment` gives the recorder's variables with the row's, a row's value taking the place
 /// of the recorder's under the same name.
 fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
@@ -110,7 +96,9 @@ fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<std::path::Pat
         "broken" => {
             let (reader, writer) = std::io::pipe().expect("a pipe is made");
             drop(reader);
-            (File::from(std::os::fd::OwnedFd::from(writer)), None)
+            let writer = File::from(std::os::fd::OwnedFd::from(writer));
+            unread(&writer);
+            (writer, None)
         }
         "full" => {
             let full = File::options().write(true).open("/dev/full");
@@ -150,7 +138,8 @@ fn started(tree: &Tree, row: &Object) -> Outcome {
         }
     }
     let words = items_of(row, "args").iter();
-    let mut child = Command::new(executable_on("sh", &search))
+    let mut command = Command::new(executable_on("sh", &search));
+    command
         .args(["-c", &script, "sh", env!("CARGO_BIN_EXE_kestrike-tools")])
         .arg(&tree.root)
         .arg(tool_of(row))
@@ -160,9 +149,14 @@ fn started(tree: &Tree, row: &Object) -> Outcome {
         .envs(environment(row))
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(stderr)
-        .spawn()
-        .expect("the tool starts");
+        .stderr(stderr);
+    // The tool finds the locale where `installed` found it.
+    for name in ["LOCPATH", "GCONV_PATH"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    let mut child = command.spawn().expect("the tool starts");
     let begun = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().expect("the start is waited for") {
@@ -186,10 +180,36 @@ fn started(tree: &Tree, row: &Object) -> Outcome {
     }
 }
 
+/// `unread` returns once `poll` reports `POLLERR` for `writer`, the state of a pipe whose every
+/// reading end is closed. A child that another test thread forked holds a copy of the reading
+/// end until its `execve`. `unread` panics after ten seconds without that report.
+fn unread(writer: &File) {
+    let begun = Instant::now();
+    loop {
+        let mut state = libc::pollfd {
+            fd: writer.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&raw mut state, 1, 10) };
+        if polled >= 0 && state.revents & libc::POLLERR != 0 {
+            return;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(10),
+            "the pipe keeps a reader"
+        );
+    }
+}
+
 /// `threaded` replaces every `<thread>` in `recorded` with the sixteen characters behind the
-/// first `Current thread 0x` in `gave` if each matches `[0-9a-f]`. If that match fails,
-/// `threaded` returns `recorded` unchanged.
-fn threaded(recorded: String, gave: &[u8]) -> String {
+/// first `Current thread 0x` in `gave` if each matches `[0-9a-f]`.
+///
+/// # Errors
+///
+/// `threaded` returns an error if `recorded` holds `<thread>` and that match fails.
+fn threaded(recorded: String, gave: &[u8]) -> Result<String, String> {
     const MARK: &str = "Current thread 0x";
     let text = String::from_utf8_lossy(gave);
     let digits: Option<String> = text
@@ -198,9 +218,12 @@ fn threaded(recorded: String, gave: &[u8]) -> String {
     let hexadecimal = |digit: char| digit.is_ascii_digit() || ('a'..='f').contains(&digit);
     match digits {
         Some(digits) if digits.len() == 16 && digits.chars().all(hexadecimal) => {
-            recorded.replace("<thread>", &digits)
+            Ok(recorded.replace("<thread>", &digits))
         }
-        _ => recorded,
+        _ if recorded.contains("<thread>") => {
+            Err(String::from("owed a thread of sixteen hexadecimal digits"))
+        }
+        _ => Ok(recorded),
     }
 }
 
@@ -336,7 +359,7 @@ fn kind(row: &Object) -> &str {
 fn differences(document: &Document, row: &Object) -> Vec<String> {
     let tree = Tree::build(document, row);
     let adapt = |_: &Object, part: Part<'_>, recorded: String, gave: &[u8]| match part {
-        Part::Stderr => Ok(threaded(recorded, gave)),
+        Part::Stderr => threaded(recorded, gave),
         Part::Stdout | Part::File(_) => Ok(recorded),
     };
     if kind(row) == "codec" {
@@ -402,6 +425,33 @@ fn an_armed_judge_line_that_cannot_be_written_ends_as_the_script_s_stage_does() 
     assert_eq!(replay("armed"), 11);
 }
 
+/// What each row holds, in the file's order: its kind, the stage of an `armed.` row or the
+/// script and locale of a `codec.` row, the state of each output stream and the exit status.
+const SHAPES: [&str; 22] = [
+    "armed decision out=open err=open exit=2",
+    "armed decision out=broken err=open exit=2",
+    "armed decision out=full err=open exit=2",
+    "armed decision out=closed err=open exit=2",
+    "armed decision out=open err=broken exit=2",
+    "armed decision out=open err=full exit=2",
+    "armed decision out=full err=full exit=2",
+    "armed decision out=broken err=broken exit=2",
+    "armed digest out=open err=broken exit=120",
+    "armed digest out=open err=full exit=120",
+    "armed digest out=open err=closed exit=1",
+    "codec chaos/tools/validate_contract.py hy_AM.ARMSCII-8 out=open err=open exit=1",
+    "codec chaos/tools/validate_contract.py zh_TW.EUC-TW out=open err=open exit=1",
+    "codec chaos/tools/validate_contract.py ka_GE.GEORGIAN-PS out=open err=open exit=1",
+    "codec chaos/harness/run_scenario.py hy_AM.ARMSCII-8 out=open err=open exit=1",
+    "codec chaos/harness/run_scenario.py zh_TW.EUC-TW out=open err=open exit=1",
+    "codec chaos/harness/run_scenario.py ka_GE.GEORGIAN-PS out=open err=open exit=1",
+    "codec chaos/harness/reach.py hy_AM.ARMSCII-8 out=open err=open exit=1",
+    "codec chaos/harness/reach.py zh_TW.EUC-TW out=open err=open exit=1",
+    "codec chaos/harness/reach.py ka_GE.GEORGIAN-PS out=open err=open exit=1",
+    "codec chaos/harness/reach.py hy_AM.ARMSCII-8 out=open err=closed exit=1",
+    "codec chaos/harness/reach.py hy_AM.ARMSCII-8 out=open err=full exit=1",
+];
+
 #[test]
 fn the_rows_name_each_root_under_each_locale_and_each_stage_under_each_stream() {
     let (document, rows) = document(NAME);
@@ -410,31 +460,25 @@ fn the_rows_name_each_root_under_each_locale_and_each_stage_under_each_stream() 
         Some(Value::Integer(code)) => code.to_string(),
         other => panic!("a row's exit is an integer: {other:?}"),
     };
-    let mut roots = BTreeMap::new();
-    for row in document.rows().filter(|row| kind(row) == "codec") {
-        let locale = row.get("env").and_then(object).expect("a codec row's env");
-        let locale = locale.get("LC_ALL").and_then(string).expect("a locale");
-        assert!(LOCALES.contains(&locale), "{locale}");
-        assert_eq!(exit(row), "1", "{}", text_of(row, "id"));
-        let named: &mut Vec<&str> = roots.entry(text_of(row, "tool")).or_default();
-        if !named.contains(&locale) {
-            named.push(locale);
-        }
-    }
-    assert_eq!(roots.len(), 3, "{roots:?}");
-    assert!(roots.values().all(|named| named.len() == LOCALES.len()));
-    let mut shapes = BTreeMap::new();
-    for row in document.rows().filter(|row| kind(row) == "armed") {
-        let unwritable = |name: &str| matches!(end(row, name), "broken" | "full");
-        let shape = (unwritable("stdout"), unwritable("stderr"));
-        let seen: &mut Vec<String> = shapes.entry(text_of(row, "stage")).or_default();
-        seen.push(format!("{shape:?} {}", exit(row)));
-    }
-    let named: Vec<&str> = shapes.keys().copied().collect();
-    assert_eq!(named, ["decision", "digest"]);
-    let has = |stage: &str, shape: &str| shapes[stage].iter().any(|seen| seen == shape);
-    assert!(has("decision", "(true, false) 2") && has("decision", "(false, true) 2"));
-    assert!(has("digest", "(false, true) 120") && has("digest", "(false, false) 1"));
+    let shape = |row: &Object| {
+        let state = |name: &str| match end(row, name) {
+            "" => "open",
+            other => other,
+        };
+        let what = if kind(row) == "codec" {
+            let locale = row.get("env").and_then(object).expect("a codec row's env");
+            let locale = locale.get("LC_ALL").and_then(string).expect("a locale");
+            assert!(LOCALES.contains(&locale), "{locale}");
+            format!("{} {locale}", text_of(row, "tool"))
+        } else {
+            text_of(row, "stage").to_owned()
+        };
+        let (out, err) = (state("stdout"), state("stderr"));
+        let exit = exit(row);
+        format!("{} {what} out={out} err={err} exit={exit}", kind(row))
+    };
+    let held: Vec<String> = document.rows().map(shape).collect();
+    assert_eq!(held, SHAPES);
 }
 
 #[test]

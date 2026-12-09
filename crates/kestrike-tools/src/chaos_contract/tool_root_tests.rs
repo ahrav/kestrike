@@ -217,6 +217,7 @@ fn an_armed_allocator_whose_line_cannot_be_written_ends_120() {
 /// descriptor 2, calls `arming`, and asks a [`Refusing`] for a page. `judged` gives the child's
 /// exit status: the armed ending's, 97 if either `dup2` fails, 98 if the allocator returns
 /// null, or 99 if it returns a non-null pointer.
+#[cfg(target_os = "linux")]
 fn judged(
     out: &impl std::os::fd::AsRawFd,
     err: &impl std::os::fd::AsRawFd,
@@ -247,22 +248,79 @@ fn judged(
     exit_of(child)
 }
 
+/// `unread` returns once `poll` reports `POLLERR` for `writer`, the state of a pipe whose every
+/// reading end is closed. A child that another test thread forked holds a copy of the reading
+/// end until its `execve`. `unread` panics after ten seconds without that report.
+#[cfg(target_os = "linux")]
+fn unread(writer: &std::fs::File) {
+    use std::os::fd::AsRawFd as _;
+
+    let begun = std::time::Instant::now();
+    loop {
+        let mut state = libc::pollfd {
+            fd: writer.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&raw mut state, 1, 10) };
+        if polled >= 0 && state.revents & libc::POLLERR != 0 {
+            return;
+        }
+        let waited = begun.elapsed();
+        assert!(waited.as_secs() < 10, "the pipe keeps a reader");
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn unwritable() -> [(&'static str, std::fs::File); 2] {
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
     let broken = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+    unread(&broken);
     [("full", full.expect("/dev/full opens")), ("broken", broken)]
 }
 
+#[cfg(target_os = "linux")]
 fn null() -> std::fs::File {
     let null = std::fs::OpenOptions::new().write(true).open("/dev/null");
     null.expect("the null device opens")
 }
 
+#[cfg(target_os = "linux")]
 const VERDICT: &str = "i-one: invalid: judge fault: MemoryError: \n";
 
+#[cfg(target_os = "linux")]
 const CANNOT: &str = "i-one: cannot report the verdict: ";
+
+/// Under Python 3.9.25 and 102,400 KiB of address space, `chaos/judges/core/validity.py` with
+/// `--receipt` and both streams on `/dev/full` removed the receipt it had created and exited
+/// 2: it unlinks the receipt and then writes `cannot report the verdict` with `warn`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_committed_record_whose_line_cannot_be_written_removes_its_file_and_ends_2() {
+    use std::os::fd::AsFd as _;
+
+    use crate::chaos_judges::core::evidence_support::Run;
+
+    for (name, sink) in unwritable() {
+        let run = Run::new("r-one");
+        run.write("receipt.json", b"{}\n");
+        let folder = std::fs::File::open(run.directory()).expect("the scratch opens");
+        let line = "i-one: cannot report the verdict: MemoryError\n";
+        let exit = judged(&null(), &sink, || {
+            let folder = folder.as_fd();
+            match super::prepare_removing(libc::STDERR_FILENO, line, 2, folder, c"receipt.json") {
+                Ok(record) => record.commit(),
+                // SAFETY: `_exit` takes an integer and does not return.
+                Err(_) => unsafe { libc::_exit(97) },
+            }
+        });
+        assert_eq!(exit, Some(2), "{name}");
+        assert!(!run.directory().join("receipt.json").exists(), "{name}");
+    }
+}
 
 /// Under Python 3.9.25, `chaos/judges/core/validity.py` writes a start line and a
 /// `cannot report the verdict` line with `warn`, one `os.write` whose `OSError` it suppresses,
