@@ -15,7 +15,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{LazyLock, mpsc};
 use std::time::Duration;
 
 use super::{
@@ -24,10 +24,34 @@ use super::{
 };
 use crate::fixtures::close;
 use crate::genmc::case::tests::socket_at;
+use crate::hit_gate::run_support::as_object;
 use crate::hit_gate::test_support::plain_scratch;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
-use crate::paths::tests::Scratch;
+use crate::json;
+use crate::paths::tests::{Scratch, names_in};
 use crate::text::Text;
+
+static RECORDED_READ: LazyLock<json::Value> = LazyLock::new(|| {
+    json::parse_unique(include_str!("read_guard_recorded.json"))
+        .expect("the read recording has unique keys")
+});
+
+fn recorded_read(name: &str) -> &'static json::Object {
+    let rows = as_object(
+        as_object(&RECORDED_READ)
+            .get("rows")
+            .expect("the read rows stand"),
+    );
+    as_object(
+        rows.get(name)
+            .unwrap_or_else(|| panic!("missing read row {name}")),
+    )
+}
+
+fn fail_close(opened: File) -> io::Result<()> {
+    close(opened)?;
+    Err(io::Error::from_raw_os_error(libc::EIO))
+}
 
 fn file() -> Text {
     Text::from("file")
@@ -68,6 +92,127 @@ fn refused(outcome: Result<Vec<u8>, Refusal>) -> String {
         Err(refusal) if refusal.kind() == Kind::Refused => refusal.to_string(),
         other => panic!("a refusal, not {other:?}"),
     }
+}
+
+#[test]
+fn the_read_guards_return_the_recorded_bytes_or_named_refusal() {
+    let (scratch, regular) = sixty_four();
+    let top = &scratch.0;
+    let sparse_path = top.join("sparse");
+    let sparse = File::create_new(&sparse_path).expect("the sparse file is created");
+    crate::hit_gate::test_support::sparse(&sparse, READ_LIMIT + 1);
+    drop(sparse);
+    let fifo =
+        CString::new(top.join("fifo").as_os_str().as_bytes()).expect("the FIFO name encodes");
+    // SAFETY: The NUL-terminated name lives across the call, which reads it alone.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let before = names_in(top);
+    for (name, path, form, limit, open) in [
+        ("at limit", regular.clone(), Form::Path, Some(64), false),
+        ("over limit", regular.clone(), Form::Path, Some(63), false),
+        ("open at limit", regular.clone(), Form::Path, Some(64), true),
+        (
+            "open over limit",
+            regular.clone(),
+            Form::Path,
+            Some(63),
+            true,
+        ),
+        ("absent", top.join("absent"), Form::Text, None, false),
+        ("fifo", top.join("fifo"), Form::Text, None, false),
+        (
+            "default limit",
+            sparse_path.clone(),
+            Form::Text,
+            None,
+            false,
+        ),
+        ("directory", top.clone(), Form::Path, Some(0), false),
+        (
+            "growth",
+            PathBuf::from("/proc/self/status"),
+            Form::Text,
+            None,
+            false,
+        ),
+    ] {
+        let found = within(move || {
+            if open {
+                let opened = File::open(&path).expect("the fixture is open");
+                read_open(opened, &path, form, &file(), limit)
+            } else {
+                read_file(&path, form, &file(), limit)
+            }
+        });
+        let row = recorded_read(name);
+        let as_text = crate::hit_gate::run_support::as_text;
+        match (row.get("bytes"), row.get("refused")) {
+            (Some(bytes), None) => {
+                assert_eq!(found, Ok(as_text(bytes).as_bytes().to_vec()), "{name}")
+            }
+            (None, Some(sentence)) => {
+                let expected = as_text(sentence);
+                let expected = if name == "absent" {
+                    assert_eq!(
+                        expected,
+                        "file '{dir}/absent' is unreadable: [Errno 2] No such file or directory: '{dir}/absent'"
+                    );
+                    "file '{dir}/absent' is unreadable: No such file or directory"
+                } else {
+                    expected
+                };
+                let got =
+                    refused(found).replace(top.to_str().expect("a UTF-8 scratch path"), "{dir}");
+                assert_eq!(got, expected, "{name}");
+            }
+            _ => panic!("{name}: one outcome is required"),
+        }
+        crate::hit_gate::test_support::replay_support::used("read", name);
+    }
+    assert_eq!(names_in(top), before);
+    assert_eq!(fs::read(regular).expect("the bytes stay"), [b'x'; 64]);
+    assert_eq!(
+        fs::metadata(sparse_path)
+            .expect("the sparse file stays")
+            .len(),
+        READ_LIMIT + 1
+    );
+}
+
+#[test]
+fn a_failed_close_returns_reference_bytes_and_faults_in_rust() {
+    let name = "failed close";
+    let expected = recorded_read(name);
+    let bytes = crate::hit_gate::run_support::as_text(
+        expected.get("bytes").expect("the reference returned bytes"),
+    );
+    let (scratch, path) = sixty_four();
+    let read = |opened: &File, most, block| read_at_most(opened, most, block);
+    let reported = |closed: &dyn Fn(File) -> io::Result<()>| {
+        read_open_with(
+            File::open(&path).expect("the fixture is open"),
+            &path,
+            Form::Path,
+            &file(),
+            None,
+            &steps(&read, closed),
+        )
+    };
+    assert_eq!(reported(&close), Ok(bytes.as_bytes().to_vec()));
+    let fault = reported(&fail_close).expect_err("the Rust guard reports the failed close");
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert_eq!(
+        fault.to_string(),
+        format!(
+            "file PosixPath('{}/f') cannot be closed: Input/output error",
+            scratch.0.display()
+        )
+    );
+    assert_eq!(
+        fs::read(&path).expect("the input stays unchanged"),
+        bytes.as_bytes()
+    );
+    crate::hit_gate::test_support::replay_support::used("read", name);
 }
 
 /// The file reads whole at a limit of its size and is refused one byte below it, the path written as a
@@ -408,10 +553,6 @@ type CloseRow<'a> = (
 #[test]
 fn a_failed_close_replaces_every_outcome_after_the_open() {
     let (scratch, path) = sixty_four();
-    let failing = |opened: File| {
-        close(opened)?;
-        Err(std::io::Error::from_raw_os_error(libc::EIO))
-    };
     let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
     let longer =
         |_: &File, most: u64, _: usize| Ok(vec![b'x'; usize::try_from(most).expect("a size fits")]);
@@ -471,7 +612,7 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
             Form::Text,
             &file(),
             limit,
-            &steps(read, &failing),
+            &steps(read, &fail_close),
         )
         .expect_err("a failed close is a fault");
         assert_eq!(refusal.kind(), Kind::Fault);

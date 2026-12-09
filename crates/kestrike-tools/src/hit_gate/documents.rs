@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::parse::parse;
+use super::parse::{Decode, parse};
 use super::read::{Form, read_file, spelled};
 use super::refusal::Refusal;
 use crate::hardware_lane::check_manifest;
@@ -28,7 +28,15 @@ use crate::text::{Text, text};
 /// check's refusal as a [`Refusal::refused`] with its sentence, and a check error that holds no sentence as
 /// a [`Refusal::fault`].
 pub fn read_document(path: &Path, form: Form) -> Result<(Value, String), Refusal> {
-    read_document_with(path, form, &|path, form| {
+    read_document_using(path, form, parse)
+}
+
+pub(super) fn read_document_using(
+    path: &Path,
+    form: Form,
+    decode: Decode,
+) -> Result<(Value, String), Refusal> {
+    read_document_with(path, form, decode, &|path, form| {
         read_file(path, form, &Text::from("manifest"), None)
     })
 }
@@ -37,10 +45,15 @@ pub fn read_document(path: &Path, form: Form) -> Result<(Value, String), Refusal
 type Load<'l> = &'l dyn Fn(&Path, Form) -> Result<Vec<u8>, Refusal>;
 
 /// `read_document` over the bytes `load` gives for the path, called once.
-fn read_document_with(path: &Path, form: Form, load: Load<'_>) -> Result<(Value, String), Refusal> {
+fn read_document_with(
+    path: &Path,
+    form: Form,
+    decode: Decode,
+    load: Load<'_>,
+) -> Result<(Value, String), Refusal> {
     let data = load(path, form)?;
     let what = text!("manifest ", spelled(path, form));
-    let document = parse(&data, &what)?;
+    let document = decode(&data, &what)?;
     if let Err(error) = check_manifest(&document) {
         return Err(match error.sentence() {
             Some(sentence) => Refusal::refused(sentence.clone()),
@@ -133,9 +146,17 @@ impl ObligationIds {
 /// `records` that is a number, a boolean or null, a record that is no object, a record without `id`, and
 /// an `id` that is an array or an object.
 pub fn obligation_ids(path: &Path, form: Form) -> Result<ObligationIds, Refusal> {
+    obligation_ids_using(path, form, parse)
+}
+
+pub(super) fn obligation_ids_using(
+    path: &Path,
+    form: Form,
+    decode: Decode,
+) -> Result<ObligationIds, Refusal> {
     let data = read_file(path, form, &Text::from("catalog"), None)?;
     let what = text!("catalog ", spelled(path, form));
-    let document = parse(&data, &what)?;
+    let document = decode(&data, &what)?;
     let fault = |rest: Text| Refusal::fault(text!(what, rest));
     let Value::Object(top) = &document else {
         return Err(fault(text!(
