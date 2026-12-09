@@ -114,7 +114,7 @@ fn environment(tree: &Tree, row: &Object, places: &Places) -> Environ {
 }
 
 /// `digests` gives the digest of each row of the ledger at `path` under the row's id.
-fn digests(path: &Path) -> BTreeMap<String, String> {
+pub(super) fn digests(path: &Path) -> BTreeMap<String, String> {
     let text = fs::read_to_string(path).expect("the tree's ledger reads");
     let Ok(Value::Object(ledger)) = json::parse(&text) else {
         panic!("the tree's ledger is a JSON object");
@@ -627,7 +627,7 @@ fn differences(
         Arm::Process => None,
     };
     judges_named(&tree);
-    tree.sources();
+    tree.sources("chaos_judges");
     let tools = digests(&ledger);
     let rows = scripts
         .into_iter()

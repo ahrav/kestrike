@@ -33,6 +33,9 @@
 //! `file_size` holds the soft and hard file size limit of the start in blocks of 512 bytes, with
 //! both streams in regular files.
 //!
+//! For a row whose `judges` member says `tools`, the replay names the judge tools in the tree, as
+//! the `named` module describes.
+//!
 //! A row of `chaos/harness/run_scenario.py` starts on a ledger whose `judge` members name the judge
 //! tools where the recorded ledger names the judge scripts: the harness tool starts a judge by its
 //! tool name. The tree of a judge's row and of a harness row holds the judges' sources the build
@@ -56,6 +59,7 @@ use kestrike_tools::json::{Object, Value};
 use kestrike_tools::tools;
 
 use super::judges::{now, receipt};
+use super::named;
 use super::support::{
     Document, Outcome, Part, Tree, document, items_of, object, rules, snapshot, string, text_of,
     top, with_exit, with_text,
@@ -513,7 +517,10 @@ fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<S
         assert!(program.is_none_or(|program| program == tool_of(row)));
         match (part, program) {
             (Part::Stdout | Part::Stderr, Some(program)) => Ok(copied(row, program, &recorded)),
-            (Part::Stdout | Part::Stderr, None) => Ok(named(row, &recorded)),
+            (Part::Stdout | Part::Stderr, None) if named::named(row) => {
+                Ok(named::built(&self::named(row, &recorded)))
+            }
+            (Part::Stdout | Part::Stderr, None) => Ok(self::named(row, &recorded)),
             (Part::File(_), _) if text_of(row, "tool").starts_with("chaos/judges/") => {
                 receipt(row, tool_of(row), &recorded, gave, since)
             }
@@ -530,7 +537,10 @@ fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
         judges_named(&tree);
     }
     if script == HARNESS || script.starts_with("chaos/judges/") {
-        tree.sources();
+        tree.sources("chaos_judges");
+    }
+    if named::named(row) {
+        named::tools_named(&tree);
     }
     let before = snapshot(&tree.root);
     let ran = match (shape(row), &stand_ins) {
