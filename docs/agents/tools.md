@@ -18,9 +18,12 @@ the stems' form, lower-case words joined by hyphens, for what it judges.
 A trace writer that a family's module under `quint/` holds is named `<model>_fixtures`, after the model it runs. A caller that ran `python3 [-I] <path>/<stem>.py <arguments>`
 runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else. The second form builds the binary
 for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
-One caller starts the binary by its path in place of the launcher: the `workspace` lane names
+Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
-[The tool peak-rss](#the-tool-peak-rss) states.
+[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests of the binder, detect, route
+and detect-witness replays start the binary that `KESTRIKE_REPLAY_TOOLS` names, as
+`<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
+[fresh build](#a-fresh-build).
 
 ## The launcher
 
