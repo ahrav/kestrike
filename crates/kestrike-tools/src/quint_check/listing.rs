@@ -78,7 +78,24 @@ pub fn run(top: &Path) -> u8 {
     emit(io::stderr().as_fd(), &line).map_or(120, |()| code)
 }
 
+/// `listed` returns every case of the checkout at `top` in runner order, each with its `inputs`.
 pub(crate) fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
+    gathered(top, |case, source| DISPATCH.inputs(case, source))
+}
+
+/// `listed_fields` returns the cases of [`listed`] in the same order for a caller that reads a
+/// case's fields alone. A case of a [`RUN_TABLE`] family holds an empty `inputs`: the call computes
+/// no input text for it, so it returns no refusal of [`DISPATCH`]'s `inputs`.
+pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
+    gathered(top, |_, _| Ok(InputTexts::new()))
+}
+
+/// `gathered` merges the bridge's cases with the library's, taking each library case's `inputs`
+/// from `inputs`.
+fn gathered(
+    top: &Path,
+    inputs: impl Fn(&Case, &Path) -> Result<InputTexts, super::Refusal>,
+) -> Result<Vec<Value>, Unlisted> {
     let script = if super::run_table::all_native(RUN_TABLE) {
         Vec::new()
     } else {
@@ -100,7 +117,7 @@ pub(crate) fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
             .iter()
             .filter(|case| RUN_TABLE.contains(&case.fields().family.as_str()))
         {
-            let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
+            let inputs = inputs(case, &source).map_err(refused)?;
             library.push(case_value(case, &inputs).map_err(Unlisted::Failed)?);
         }
     }

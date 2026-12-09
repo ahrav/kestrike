@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::genmc::refusal::Error;
 use crate::json::{Integer, Object, Value};
-use crate::quint_check::listing::{Unlisted, listed};
+use crate::quint_check::listing::{Unlisted, listed_fields};
 use crate::quint_check::{Case, CaseFields, Command, Depth, Expected};
 
 fn shaped(name: &str, member: &str) -> Error {
@@ -120,13 +120,15 @@ pub(super) fn case_of(listed: &Value) -> Result<Case, Error> {
 }
 
 /// `roster` lists the cases of the checkout at `top` once and returns them in the listing's order.
+/// It reads each case's fields and no input text: the judge takes a judged case's inputs from its
+/// view.
 ///
 /// # Errors
 ///
 /// `roster` returns [`Error::Value`] with the runner's sentence for a listing the runner refuses,
 /// [`Error::Os`] for a listing that fails, and the errors of `case_of`.
 pub fn roster(top: &Path) -> Result<Vec<Case>, Error> {
-    let cases = listed(top).map_err(|unlisted| match unlisted {
+    let cases = listed_fields(top).map_err(|unlisted| match unlisted {
         Unlisted::Refused(sentence) => Error::Value(sentence),
         Unlisted::Failed(reason) => Error::Os(io::Error::other(reason)),
     })?;
