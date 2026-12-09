@@ -53,7 +53,7 @@ const MAKERS: [(&str, &str); 35] = [
     ("src/quint_check/bridge.rs", "run"),
     ("src/quint_check/bridge_case.rs", "exchange"),
     ("src/red_green/legs.rs", "run_leg"),
-    ("src/test_run/supervise.rs", "start_with_files"),
+    ("src/test_run/supervise.rs", "start_session"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -105,7 +105,7 @@ fn close(t: &[Token], open: usize) -> usize {
 
 /// The test rejects calls with these names inside the arguments of `spawned` and of
 /// `git_spawned`, regardless of the receiver.
-const BARRED: [&str; 13] = [
+const BARRED: [&str; 14] = [
     "spawn",
     "output",
     "status",
@@ -114,6 +114,7 @@ const BARRED: [&str; 13] = [
     "env_clear",
     "pre_exec",
     "session",
+    "closed_above_2",
     "before_exec",
     "uid",
     "gid",

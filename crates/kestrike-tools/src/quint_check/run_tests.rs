@@ -146,6 +146,11 @@ fn a_leader_ended_by_a_signal_gives_the_negated_number() {
 }
 
 #[test]
+fn the_case_stop_bounds_the_reap_after_sigkill() {
+    assert_eq!(case_stop(SHORT).reap(), Some(Duration::from_secs(10)));
+}
+
+#[test]
 fn the_deadline_stops_the_leader_and_its_child() {
     let run = ran(
         &leader_of("sleep 60"),
@@ -259,6 +264,35 @@ fn a_leader_that_exits_leaves_its_child_running() {
         lines(&run.scratch.0.join("ack"), 1),
         "the child acts on a request made behind the run's return"
     );
+}
+
+#[test]
+fn a_native_case_closes_inherited_descriptors_before_exec() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let scratch = Scratch::new("quint-inherited-fd");
+    let input = File::create_new(scratch.0.join("inherited")).unwrap();
+    // SAFETY: the file holds a valid descriptor, and a successful call returns a new descriptor.
+    let fd = unsafe { libc::fcntl(input.as_raw_fd(), libc::F_DUPFD, 64) };
+    assert!(fd >= 64);
+    // SAFETY: this scope takes ownership of the descriptor returned by F_DUPFD.
+    let inherited = unsafe { OwnedFd::from_raw_fd(fd) };
+    let body = format!("[ ! -e /proc/self/fd/{fd} ] || exit 7; printf closed");
+    let log_path = scratch.0.join("quint.log");
+    let log = File::create_new(&log_path).unwrap();
+    let argv = ["/bin/sh", "-c", body.as_str()].map(OsString::from);
+    let end = run_bounded(
+        &argv,
+        &scratch.0,
+        &Environ::new(),
+        &log,
+        LONG,
+        SHORT,
+        &Interrupt::new(),
+    );
+    assert_eq!(end.unwrap(), Bounded::Exited(0));
+    assert_eq!(fs::read_to_string(log_path).unwrap(), "closed");
+    drop(inherited);
 }
 
 #[test]

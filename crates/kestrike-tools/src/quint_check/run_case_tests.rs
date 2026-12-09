@@ -644,14 +644,14 @@ fn a_read_back_refuses_a_link_and_a_file_past_its_bound() {
     fs::write(&file, b"four").unwrap();
     let read = |name: &str, bound| read_bounded(&scratch.0, Path::new(name), bound, close);
     assert_eq!(read("file", 4).unwrap().into_bytes(), b"four");
-    let over = read("file", 3).err().expect("the read refuses the bound");
+    let over = read("file", 3).expect_err("the read refuses the bound");
     assert!(
         over.to_string().contains("file is larger than 3 bytes"),
         "{over}"
     );
     let link = scratch.0.join("link");
     std::os::unix::fs::symlink(&file, &link).unwrap();
-    let linked = read("link", 4).err().expect("the read refuses the link");
+    let linked = read("link", 4).expect_err("the read refuses the link");
     assert!(
         linked.to_string().contains("link is a symbolic link"),
         "{linked}"

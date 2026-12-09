@@ -112,9 +112,12 @@ pub(super) fn bounded(
         .map_or(Bounded::Deadline, Bounded::Stopped))
 }
 
+fn case_stop(grace: Duration) -> GroupStop<'static> {
+    GroupStop::new(grace, None, Some(KILL_GRACE), POLL)
+}
+
 fn stop_session(child: &mut Child, grace: Duration) -> Result<(), ProcessError> {
-    let stop = GroupStop::new(grace, None, None, POLL);
-    match process::stop_group(child, &stop).map_err(ProcessError::Stop)? {
+    match process::stop_group(child, &case_stop(grace)).map_err(ProcessError::Stop)? {
         GroupStopped::Reaped(_) => {}
         GroupStopped::ReapedElsewhere => return Err(ProcessError::ReapedElsewhere),
         GroupStopped::Running => return Err(ProcessError::StillRunning),
