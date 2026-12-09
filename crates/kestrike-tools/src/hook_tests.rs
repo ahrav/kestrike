@@ -290,7 +290,6 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
             "tla/Lifecycle.tla",
             "c",
             "scripts/judge-verus.py",
-            "scripts/judge-rc11.py",
         ]))
     );
     for (text, expected) in [
@@ -599,18 +598,18 @@ fn a_verus_source_change_runs_reconciliation() {
 #[test]
 fn each_links_input_runs_its_checks_by_the_selection() {
     let none = Members::default();
-    let links = members(&["tla/M.tla", "scripts/judge-rc11.py"]);
+    let links = members(&["tla/M.tla", "scripts/judge-cited.py"]);
     assert_eq!(
         selected(&["tla/M.tla"], Some(&none), Some(&links)),
         [Check::Links]
     );
     assert_eq!(selected(&["tla/Other.tla"], Some(&none), Some(&links)), []);
     assert_eq!(
-        selected(&["scripts/judge-rc11.py"], Some(&none), Some(&links)),
+        selected(&["scripts/judge-cited.py"], Some(&none), Some(&links)),
         [Check::SelectTests, Check::Admit, Check::Links]
     );
     assert_eq!(
-        selected(&["scripts/judge-rc11.py"], Some(&none), Some(&none)),
+        selected(&["scripts/judge-other.py"], Some(&none), Some(&none)),
         [Check::SelectTests, Check::Admit]
     );
     assert_eq!(

@@ -354,7 +354,6 @@ fn links(fx: &Fixture) -> String {
         (REGISTRY, registry.as_str()),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
-        ("scripts/judge-rc11.py", STUB),
     ]);
     fx.commit(&files)
 }
@@ -416,13 +415,12 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::new();
     let base = links(&fx);
-    let cases: [(&str, Vec<String>, bool); 10] = [
+    let cases: [(&str, Vec<String>, bool); 9] = [
         (REGISTRY, vec![], true),
         ("tla/Lifecycle.tla", vec![], true),
         ("tla/Other.tla", vec![], false),
         ("crates/plain.rs", vec![], false),
         ("scripts/judge-verus.py", strings(&SELECTION), true),
-        ("scripts/judge-rc11.py", strings(&SELECTION), true),
         (
             "crates/kestrike-tools/src/links/check.rs",
             strings(&[LINKS_RUN]),

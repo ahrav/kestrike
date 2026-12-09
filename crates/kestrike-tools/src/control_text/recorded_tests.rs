@@ -307,7 +307,7 @@ fn recorded_scopes_name_the_verifier_functions_they_exercise() {
     assert_eq!(string(field(provenance, "script")), verifier);
     let texts = field(provenance, "texts");
     assert_eq!(object(texts).len(), 3);
-    for (script, counts) in [(verifier, [16, 6, 2]), ("scripts/judge-rc11.py", [1, 2, 0])] {
+    for (script, counts) in [(verifier, [16, 6, 2])] {
         let source = fs::read_to_string(checkout().join(script)).unwrap();
         let pinned = field(texts, script);
         let kinds = [
