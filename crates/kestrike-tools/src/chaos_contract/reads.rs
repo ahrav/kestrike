@@ -20,7 +20,7 @@ use crate::environ::Environ;
 use crate::git;
 use crate::json::{self, Object, Text, Unfit, Value};
 use crate::paths::{self, pure_os};
-use crate::python::{hex, hexdigest};
+use crate::python::{hex, hexdigest, repr_3_9};
 use crate::red_green::tree;
 use crate::text::{newlines, text};
 
@@ -114,22 +114,47 @@ fn embedded_nul() -> Refusal {
 ///
 /// `resolved` returns a `decided nothing` refusal. It reports `ValueError` for an embedded NUL, the
 /// class of [`system`] for a resolver error with an OS error code, and `RuntimeError` for other
-/// resolver errors.
+/// resolver errors. For a `paths::Loop` without an OS error code, successful [`paths::realpath`]
+/// resolution gives the message `Symlink loop from ` followed by the `repr` of the resolved path,
+/// the words of Python's `Path.resolve`.
 pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(embedded_nul());
     }
     paths::resolve(path).map_err(|error: io::Error| {
         if error.raw_os_error().is_some() {
-            Refusal::raised_by(&system(&error, None))
-        } else {
-            Refusal::failed(text!("RuntimeError: ", error.to_string()))
+            return Refusal::raised_by(&system(&error, None));
+        }
+        let looped = error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<paths::Loop>());
+        match paths::realpath(&pure(path.as_os_str())) {
+            Ok(end) if looped => {
+                let end = Value::String(Text::from_os(end.as_os_str()));
+                Refusal::failed(text!("RuntimeError: Symlink loop from ", repr_3_9(&end)))
+            }
+            _ => Refusal::failed(text!("RuntimeError: ", error.to_string())),
         }
     })
 }
 
-pub(super) fn memory(unfit: Unfit) -> Refusal {
-    Refusal::failed(text!("MemoryError: ", unfit.to_string()))
+/// `memory` reports a failed reservation as Python's `MemoryError` with empty exception text.
+pub(super) fn memory(_unfit: Unfit) -> Refusal {
+    Refusal::raised_by(&exhausted())
+}
+
+fn exhausted() -> Raised {
+    Raised::new("MemoryError", "")
+}
+
+/// `unread` returns `Ok` with the `decided nothing` refusal for a `MemoryError`, which no handler
+/// of the script takes, and `Err` with `raised` for each other exception.
+pub(super) fn unread(raised: Raised) -> Result<Refusal, Raised> {
+    if raised.class == "MemoryError" {
+        Ok(Refusal::raised_by(&raised))
+    } else {
+        Err(raised)
+    }
 }
 
 fn pure(path: &OsStr) -> PathBuf {
@@ -141,8 +166,9 @@ fn pure(path: &OsStr) -> PathBuf {
 /// # Errors
 ///
 /// `bytes_of` gives the exception Python's `open` and `read` raise: `UnicodeEncodeError` for a name
-/// no file name encodes, `ValueError` for an embedded NUL, and the system's error, which names the
-/// pure path for a failed open and for a directory.
+/// no file name encodes, `ValueError` for an embedded NUL, the system's error, which names the
+/// pure path for a failed open and for a directory, and `MemoryError` for a read whose
+/// reservation fails.
 pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
     let Some(name) = path.to_os() else {
         let fallback = || Raised::new("UnicodeEncodeError", "surrogates not allowed");
@@ -159,8 +185,13 @@ pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
         return Err(python_text::directory(&shown));
     }
     let mut data = Vec::new();
-    file.read_to_end(&mut data)
-        .map_err(|error| system(&error, None))?;
+    file.read_to_end(&mut data).map_err(|error| {
+        if error.kind() == io::ErrorKind::OutOfMemory {
+            exhausted()
+        } else {
+            system(&error, None)
+        }
+    })?;
     Ok(data)
 }
 
@@ -192,12 +223,50 @@ pub(super) fn document(text: &str, depth: usize) -> Result<Result<Value, Raised>
     })
 }
 
+/// The private-use code point that opens each mark of [`blob_document`].
+const MARK: char = '\u{E000}';
+/// The two letters behind a [`MARK`] that stands for the code point itself.
+const KEPT: &str = "zz";
+
+/// `stuffed` appends `valid`, a run of a blob's UTF-8, to `marked`. It writes each raw [`MARK`],
+/// and each escape `\ue000` behind a string's backslash in either case of its `e`, as a raw
+/// [`MARK`] followed by [`KEPT`]. `quoted` and `escaped` carry the reader's place across runs:
+/// inside a string, and directly behind a string's backslash.
+fn stuffed(valid: &str, quoted: &mut bool, escaped: &mut bool, marked: &mut String) {
+    let mut rest = valid;
+    while let Some(letter) = rest.chars().next() {
+        rest = &rest[letter.len_utf8()..];
+        let behind = std::mem::take(escaped);
+        if letter == MARK {
+            marked.push(MARK);
+            marked.push_str(KEPT);
+        } else if behind {
+            let spelled = rest
+                .get(..4)
+                .is_some_and(|digits| digits.eq_ignore_ascii_case("e000"));
+            if letter == 'u' && spelled {
+                marked.pop();
+                marked.push(MARK);
+                marked.push_str(KEPT);
+                rest = &rest[4..];
+            } else {
+                marked.push(letter);
+            }
+        } else {
+            match letter {
+                '"' => *quoted = !*quoted,
+                '\\' if *quoted => *escaped = true,
+                _ => {}
+            }
+            marked.push(letter);
+        }
+    }
+}
+
 /// `blob_document` decodes `blob` as UTF-8 with `surrogateescape` and reads it as [`document`] reads
-/// a text. For invalid UTF-8, `blob_document` returns an inner `ValueError` if every marker in
-/// U+E000 to U+F8FF is occupied. Otherwise, it encodes each invalid byte for the JSON reader as a
-/// private-use code point that the blob holds neither raw nor as a `\u` escape, followed by the
-/// byte's two hexadecimal digits, and each string of the value read takes the byte's surrogate in
-/// their place.
+/// a text. For invalid UTF-8, it gives the JSON reader each invalid byte as [`MARK`] followed by
+/// the byte's two hexadecimal digits and each [`MARK`] of the blob as [`stuffed`] writes it, and
+/// each string of the value read takes the byte's surrogate or the code point in their place.
 ///
 /// # Errors
 ///
@@ -206,41 +275,28 @@ pub(super) fn blob_document(blob: &[u8], depth: usize) -> Result<Result<Value, R
     if let Ok(text) = std::str::from_utf8(blob) {
         return document(text, depth);
     }
-    let valid: String = blob.utf8_chunks().map(|chunk| chunk.valid()).collect();
-    let lowered = valid.to_ascii_lowercase();
-    let free = |candidate: &char| {
-        !valid.contains(*candidate)
-            && !lowered.contains(&format!("\\u{:04x}", u32::from(*candidate)))
-    };
-    let Some(marker) = ('\u{E000}'..='\u{F8FF}').find(free) else {
-        let words = "the blob holds every private-use code point";
-        return Ok(Err(Raised::new("ValueError", words)));
-    };
     let mut marked = String::new();
+    let (mut quoted, mut escaped) = (false, false);
     for chunk in blob.utf8_chunks() {
-        marked.push_str(chunk.valid());
+        stuffed(chunk.valid(), &mut quoted, &mut escaped, &mut marked);
         for byte in chunk.invalid() {
-            marked.push(marker);
+            escaped = false;
+            marked.push(MARK);
             marked.push_str(&format!("{byte:02x}"));
         }
     }
-    Ok(document(&marked, depth)?.map(|value| restored(value, marker)))
+    Ok(document(&marked, depth)?.map(restored))
 }
 
 /// `restored` gives `value` with [`unmarked`] applied to each string and each member's name.
-fn restored(value: Value, marker: char) -> Value {
+fn restored(value: Value) -> Value {
     match value {
-        Value::String(text) => Value::String(unmarked(&text, marker)),
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| restored(item, marker))
-                .collect(),
-        ),
+        Value::String(text) => Value::String(unmarked(&text)),
+        Value::Array(items) => Value::Array(items.into_iter().map(restored).collect()),
         Value::Object(object) => {
             let mut members = Object::new();
             for (name, member) in object.into_members() {
-                members.insert(unmarked(&name, marker), restored(member, marker));
+                members.insert(unmarked(&name), restored(member));
             }
             Value::Object(members)
         }
@@ -248,13 +304,14 @@ fn restored(value: Value, marker: char) -> Value {
     }
 }
 
-/// `unmarked` gives `text` with each `marker` and the two hexadecimal digits behind it read as the
-/// surrogate U+DC00 plus the byte the digits write.
-fn unmarked(text: &Text, marker: char) -> Text {
+/// `unmarked` gives `text` with each [`MARK`] and the two code points behind it read as the
+/// surrogate U+DC00 plus the byte they write as hexadecimal digits, or as [`MARK`] alone where
+/// they are no two hexadecimal digits.
+fn unmarked(text: &Text) -> Text {
     let mut codes = text.code_points();
     let mut restored = Vec::new();
     while let Some(code) = codes.next() {
-        if code != u32::from(marker) {
+        if code != u32::from(MARK) {
             restored.push(code);
             continue;
         }
@@ -401,8 +458,10 @@ impl Files {
         if !status.is_file() {
             return Ok(None);
         }
-        let Ok(data) = bytes_of(&Text::from_os(name.as_os_str())) else {
-            return Ok(None);
+        let data = match bytes_of(&Text::from_os(name.as_os_str())).map_err(unread) {
+            Ok(data) => data,
+            Err(Ok(refusal)) => return Err(refusal),
+            Err(Err(_)) => return Ok(None),
         };
         let Ok(decoded) = std::str::from_utf8(&data) else {
             return Ok(None);
@@ -433,7 +492,10 @@ pub fn load(path: &Text) -> Result<(Object, String), Refusal> {
 ///
 /// As [`load`].
 pub(super) fn load_under(path: &Text, depth: usize) -> Result<(Object, String), Refusal> {
-    let cannot = |raised: Raised| Refusal::fatal(text!("cannot read ", path, ": ", raised.line()));
+    let cannot = |raised: Raised| match unread(raised) {
+        Ok(refusal) => refusal,
+        Err(raised) => Refusal::fatal(text!("cannot read ", path, ": ", raised.line())),
+    };
     let data = bytes_of(path).map_err(cannot)?;
     let decoded = match std::str::from_utf8(&data) {
         Ok(decoded) => newlines(decoded.to_owned()),
@@ -458,7 +520,10 @@ pub(super) fn load_under(path: &Text, depth: usize) -> Result<(Object, String), 
 pub fn read_text(path: &Text) -> Result<Text, Refusal> {
     text_of(path)
         .map(Text::from)
-        .map_err(|raised| Refusal::fatal(text!("cannot read ", path, ": ", raised.words)))
+        .map_err(|raised| match unread(raised) {
+            Ok(refusal) => refusal,
+            Err(raised) => Refusal::fatal(text!("cannot read ", path, ": ", raised.words)),
+        })
 }
 
 /// After checking `root` and `arguments` for NUL bytes, `git` attempts to start
