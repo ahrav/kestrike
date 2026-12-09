@@ -136,7 +136,17 @@ pub fn main(top: &Path, args: &[OsString]) -> u8 {
         let line = format!("{TOOL}: signal handlers cannot be installed: {error}\n");
         return written(&mut err, line.as_bytes()).map_or(STREAM_FAILED, |()| 1);
     }
-    invoke(&setting, top, args, None, &mut out, &mut err)
+    invoke(
+        &setting,
+        top,
+        args,
+        Execution {
+            table: RUN_TABLE,
+            callback: None,
+        },
+        &mut out,
+        &mut err,
+    )
 }
 
 /// `command` returns 0 after help or after `All <n> expected outcomes verified.`, 2 for a usage fault
@@ -161,14 +171,29 @@ pub fn command(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    invoke(setting, top, args, Some(run_case), out, err)
+    invoke(
+        setting,
+        top,
+        args,
+        Execution {
+            table: RUN_TABLE,
+            callback: Some(run_case),
+        },
+        out,
+        err,
+    )
+}
+
+struct Execution<'a, 'r> {
+    table: &'a [&'a str],
+    callback: Option<&'a mut RunCase<'r>>,
 }
 
 fn invoke(
     setting: &Setting<'_>,
     top: &Path,
     args: &[OsString],
-    run_case: Option<&mut RunCase<'_>>,
+    execution: Execution<'_, '_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
@@ -186,7 +211,7 @@ fn invoke(
             return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
     };
-    match run(setting, top, &reader, &values, run_case, out, err) {
+    match run(setting, top, &reader, &values, execution, out, err) {
         Ok(code) => code,
         Err(Stop::Refused(code, refusal)) => {
             written(err, refusal.as_bytes()).map_or(STREAM_FAILED, |()| code)
@@ -230,7 +255,10 @@ fn run(
     top: &Path,
     reader: &Reader<'_>,
     values: &Values,
-    mut run_case: Option<&mut RunCase<'_>>,
+    Execution {
+        table,
+        mut callback,
+    }: Execution<'_, '_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, Stop> {
@@ -248,8 +276,8 @@ fn run(
         .load_cases(&source)
         .map_err(|refusal| Stop::Failed(Text::from(refusal.0)))?;
     let chosen = values.all("--case");
-    let roster = roster(&loaded, chosen, run_case.is_some(), RUN_TABLE, || {
-        bridge::roster(top, &process::INTERRUPT, RUN_TABLE)
+    let roster = roster(&loaded, chosen, callback.is_some(), table, || {
+        bridge::roster(top, &process::INTERRUPT, table)
     })?;
     let selected = selected(reader, chosen, roster)?;
     let made = match values.get("--output") {
@@ -270,17 +298,30 @@ fn run(
     let mut record = heading(setting, err, &quint, &source)?;
     let mut results = Vec::new();
     let mut ended = None;
+    let mut progress_fault = None;
     for plan in &selected {
         let name = plan.key().0;
-        let end = match plan {
-            Planned::Native(case) => match &mut run_case {
-                Some(callback) => callback(&loaded, case, &source, &output, &quint, &workers),
+        let outcome = match plan {
+            Planned::Native(case) => match &mut callback {
+                Some(callback) => Ok(callback(&loaded, case, &source, &output, &quint, &workers)),
                 None => Runner::new(setting.environ, &process::INTERRUPT, out)
-                    .run_case(&loaded, case, &source, &output, &quint, &workers),
+                    .cli_case(&loaded, case, &source, &output, &quint, &workers),
             },
             Planned::Legacy(case) => {
                 let runner = Runner::new(setting.environ, &process::INTERRUPT, out);
-                case.run(&runner, &source, &output, &quint, &workers)
+                Ok(case.run(&runner, &source, &output, &quint, &workers))
+            }
+        };
+        let end = match outcome {
+            Ok(end) => end,
+            Err(error) => {
+                ended = Some((
+                    name,
+                    format!("{name}: standard output: {error}"),
+                    Ok(STREAM_FAILED),
+                ));
+                progress_fault = Some(error);
+                break;
             }
         };
         let (reason, exit) = match end {
@@ -331,6 +372,9 @@ fn run(
         wrote.and(crate::fixtures::close(file))
     });
     stored.map_err(|error| failed(&path, &error))?;
+    if let Some(error) = progress_fault {
+        return Err(Stop::Output(error));
+    }
     match ended {
         None => {
             let last = format!("All {} expected outcomes verified.\n", selected.len());
