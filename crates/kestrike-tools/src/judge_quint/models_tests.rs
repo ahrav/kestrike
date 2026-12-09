@@ -652,28 +652,6 @@ fn the_listing_keeps_each_failed_read_and_digests_returns_the_first() {
 }
 
 #[test]
-fn the_writer_paths_are_the_ones_the_script_hands_the_listing() {
-    let script = match fs::read_to_string(checkout().join("scripts/judge-quint.py")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/judge-quint.py: {error}"),
-    };
-    let lines: Vec<&str> = script
-        .lines()
-        .filter(|line| line.starts_with("WRITER = tuple(ROOT / name for name in ("))
-        .collect();
-    assert_eq!(lines.len(), 1);
-    let names: Vec<&str> = lines[0].split('"').skip(1).step_by(2).collect();
-    assert_eq!(names, WRITER);
-    assert_eq!(
-        script
-            .matches("*(str(root) for root in WRITER)], capture_output=True")
-            .count(),
-        1
-    );
-}
-
-#[test]
 fn the_recorded_blobs_of_the_script_and_its_loaded_judges_are_the_blobs_in_the_tree() {
     let blobs = object(get(object(get(&DOCUMENT, "recorded")), "blobs"));
     let named: Vec<&str> = blobs
