@@ -116,6 +116,11 @@ Pull requests and pushes to `main` run, in dependency order:
    the rest of the selection in `build`, one of the four compilers at a
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's two test targets and the workspace's other units.
+   A host of `cargo test -p kestrike-tools --test tools` needs a user
+   service manager that gives `systemd-run --user --scope -p Delegate=yes`:
+   the case
+   `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+   fails with `systemd-run`'s reason where no delegated scope opens.
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the

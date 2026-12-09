@@ -860,7 +860,10 @@ the fence probe (`chaos-run-scenario`, `chaos-reach-probe`) run on Linux alone: 
 each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
 (`chaos-run-scenario: the harness runs on Linux alone`,
 `chaos-reach-probe: the probe runs on Linux alone`), and their cases, the recorded whole runs
-included, are compiled for Linux alone. The read of which standard streams stood closed at the start
+included, are compiled for Linux alone. A host of `cargo test -p kestrike-tools --test tools` needs a
+user service manager that gives `systemd-run --user --scope -p Delegate=yes`, since
+`chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+fails, with `systemd-run`'s reason, where no delegated scope opens. The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
 error and exits 1 on another target.
