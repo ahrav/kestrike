@@ -3219,7 +3219,7 @@ class CheckerRejudge(unittest.TestCase):
         flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
                  "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
                  "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
+        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint",
                        "scan-tag-compare"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):
@@ -3972,8 +3972,8 @@ class WorkspacePeak(WorkspaceCredit):
         self.assertEqual((code, report["refusals"]), (0, []), report)
         with (evidence / "peak-rss.txt").open("a") as out:
             out.write("soak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n")
-        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(evidence / "peak-rss.txt"), "kestrike-[0-9a-f]+", str(LIBRARY_PEAK_MIB)]
-        self.assertEqual(subprocess.run(check, capture_output=True, timeout=60, check=False).returncode, 0)
+        check = verify.verdict((evidence / "peak-rss.txt").read_bytes(), "peak-rss.txt", "kestrike-[0-9a-f]+", LIBRARY_PEAK_MIB)
+        self.assertEqual(check[0], 0, check[1])
         code, report = self.saved(evidence)
         self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
         self.assertIn("peak-rss.txt changed since the receipt or is missing", self.reasons(report, "unbound-input"))

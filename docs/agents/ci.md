@@ -32,7 +32,9 @@ Pull requests and pushes to `main` run, in dependency order:
    line there; the workspace receipt binds that file, and credit reads
    the line from it again, so a completed receipt whose `contract.txt`
    lacks the line is refused. Cargo starts each test binary of the suite
-   through `scripts/peak-rss.py`, which records the binary's peak resident
+   through the tool `peak-rss`, by the path of the tools' binary that
+   the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
+   and its `run` records the binary's peak resident
    memory in `peak-rss.txt` in the evidence. The workspace receipt binds
    that file as well, and credit holds the library's test process to the
    lane's bound again in the bytes it binds, so a completed receipt whose
@@ -45,7 +47,7 @@ Pull requests and pushes to `main` run, in dependency order:
    threads), or when the record holds no row of one of the three, and the
    message names that process's figure; credit refuses the same records.
    Where
-   `scripts/peak-rss.py holds "$EVIDENCE"` exits 0 inside 30 seconds,
+   `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
    in which no process opens a file under `EVIDENCE` to change it or
    changes a name there or on its path, and the summary says so. No
@@ -54,8 +56,8 @@ Pull requests and pushes to `main` run, in dependency order:
    so a test process adds to that file by printing and changes no line
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
-   the lane runs after it, `scripts/peak-rss.py` and
-   the tool `select-tests`. A held process mounts nothing, not in a
+   the lane runs after it and the tools' binary and sources, the tool
+   `select-tests` among them. A held process mounts nothing, not in a
    user namespace of its own either, so the one case of the kernel
    crate's suite that
    mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
@@ -114,7 +116,7 @@ Pull requests and pushes to `main` run, in dependency order:
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's two test targets and the workspace's other units.
    Each build
-   step's Cargo starts through `scripts/peak-rss.py`, which records the
+   step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
    lane's output and its summary state the five figures. On two Cargo
    workers, the workflow's
@@ -196,12 +198,22 @@ Pull requests and pushes to `main` run, in dependency order:
    five build steps
    200, 427, 200, 639 and 618 seconds: each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. The lane's
+   and clippy hold above four times theirs. The step `tool`, between
+   clippy and the build steps, runs
+   `bash scripts/tool.sh peak-rss run true` with its record at the null
+   device, so the launcher's build of the tools fails in a step of its
+   own and each later start of the tool finds the binary built; its
+   exit 0 says that the tool was built, registered and started and that
+   its child ended with 0. Three cold builds of the tools from an empty
+   build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
+   outside a runner service's cgroup, took 51, 52 and 54 seconds, and the
+   step's 2 minutes hold twice that; the lane's `tool took` line on the
+   runner class that runs the job is the figure to judge the deadline by. The lane's
    deadlines, the
    60 seconds of the unheld case's step and the 30 seconds of the probe
-   of the suite's hold among them, sum to 202.5 minutes, and the
-   workflow's step for the lane, 210 minutes, holds them with five
-   minutes of margin.
+   of the suite's hold among them, sum to 204.5 minutes, and the
+   workflow's step for the lane, 212 minutes, holds them with 7.5
+   minutes of margin, above the five minutes the lane's self-test asks.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -250,7 +262,7 @@ Pull requests and pushes to `main` run, in dependency order:
    this lane only `step` writes the line. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 202.5 minutes
+   job's log holds no line for those 60.5 of the lane's 204.5 minutes
    of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
@@ -303,7 +315,7 @@ not run yet is named as one, with the commands it takes.
 | Job | Judgment | Cover |
 | --- | --- | --- |
 | `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
-| `rust-gate` | the Verus trust inventory | every landing: `python3 scripts/judge-verus.py reconcile` |
+| `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
@@ -2545,7 +2557,8 @@ lines, and with exit 1 an input whose read ends before the input does. The tool
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
 at the end. The worktree checks run the pushed tip's own scripts, a fetched
 commit pushed under a new name included; the test selection's check, the receipt
-replay and the links check run the hook's own image on the tip's tree. A failed check blocks the push. The
+replay, the links check and the Verus reconciliation run the hook's own image on
+the tip's tree. A failed check blocks the push. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -3004,8 +3017,12 @@ require:
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`;
-- `python3 scripts/judge-verus.py reconcile` for a change under
-  `verification/verus/` or to a source its inventory names;
+- the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
+  change under `verification/verus/` or to a source its inventory names. The
+  row is the pushing checkout's tool on the tip's tree: it starts the image the
+  hook runs with the tip's worktree as the checkout, so a tip cut before the
+  tool is judged by the pushing checkout's tool as well. On a host that is not
+  Linux the hook prints the row's line and runs no reconcile;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, `tla/check.py` or the Verus or RC11 judge, and for a change at or
@@ -3673,11 +3690,12 @@ job runs them until then.
 
 The two checks above that start as `python3 -I` take their imports from the
 interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The receipt replay and the
-links check start as the hook's own image, as
-`/proc/self/exe <worktree> select-tests check`,
-`/proc/self/exe <worktree> chaos-receipt-replay` and
-`/proc/self/exe <worktree> model-links check`; the replay's judges and the
+the `PYTHON*` variables have no effect on them. The test selection's check,
+the receipt replay, the links check and the Verus reconciliation start as the
+hook's own image, as `/proc/self/exe <worktree> select-tests check`,
+`/proc/self/exe <worktree> chaos-receipt-replay`,
+`/proc/self/exe <worktree> model-links check` and
+`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges and the
 check's child start as `python3 -I -B`. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.

@@ -782,3 +782,62 @@ fn the_fleet_case_s_four_constants_are_the_cycle_set_judge_s() {
         assert_eq!(value, judge, "{name}");
     }
 }
+
+const HEAD: &str = "{\"commit\": \"9b4b27093594c736dec9849eda09630fd5558b7d\", \
+    \"interpreter\": \"CPython 3.9.25\", \"architecture\": \"aarch64\", \
+    \"command\": [\"python3\", \"-I\", \"-B\", \"-c\", \"<program>\", \
+    \"9b4b27093594c736dec9849eda09630fd5558b7d\"], \
+    \"loaded\": [{\"path\": \"crates/campaign-monitor/Cargo.toml\", \
+    \"blob\": \"a87b0810f10fd856863b73574fa9af2511d618f0\"}, \
+    {\"path\": \"crates/campaign-supervisor/Cargo.toml\", \
+    \"blob\": \"68c90230ecd46d48828b082526dbb46ce1913633\"}, \
+    {\"path\": \"crates/kept-threads/Cargo.toml\", \
+    \"blob\": \"af7cb8d77fae28c34fdce2ba9ff5a425fe6bfdfa\"}, \
+    {\"path\": \"crates/kestrike/Cargo.toml\", \
+    \"blob\": \"431880380b6ede6539ba10f70f1d0ce7f6684a92\"}, \
+    {\"path\": \"crates/kestrike-aws/Cargo.toml\", \
+    \"blob\": \"9e4a174667283978670d7c03331aa45ffef6ad8e\"}, \
+    {\"path\": \"crates/kestrike-reconciler/Cargo.toml\", \
+    \"blob\": \"66bdc31e412a1c04b48a7519a685a03af581b074\"}, \
+    {\"path\": \"crates/kestrike-tools/Cargo.toml\", \
+    \"blob\": \"fc9cb0d5cb09c1a8afb27675f8edf73d4ddd018d\"}, \
+    {\"path\": \"crates/sim-host/Cargo.toml\", \
+    \"blob\": \"737ab896341e43b632afe38e8a968c4f750b1bfa\"}, \
+    {\"path\": \"crates/source-anchors/Cargo.toml\", \
+    \"blob\": \"ad66871264a8cbc01da37a249ababebf29c6e2ce\"}, \
+    {\"path\": \"crates/spdk-sys/Cargo.toml\", \
+    \"blob\": \"8791e03073026c25b5820d42a670a44de1aec58e\"}, \
+    {\"path\": \"scripts/rust-lane.sh\", \
+    \"blob\": \"cd67ce16805aebbcb2146a3e300519ad49527f0e\"}, \
+    {\"path\": \"scripts/select-tests.py\", \
+    \"blob\": \"84629a5c5fe63e1706d18a49f043febe83d628e3\"}, \
+    {\"path\": \"scripts/test-inventory.json\", \
+    \"blob\": \"b584529387e636d55aaaa4bd55920a80e2777327\"}, \
+    {\"path\": \"scripts/test-registry.json\", \
+    \"blob\": \"ebb4c627ebae623cd59336bcc70fc7532ed17f5a\"}, \
+    {\"path\": \"scripts/test-select-tests.py\", \
+    \"blob\": \"cb822300ab9d02bd5229819e81ed814bbfcf04e1\"}, \
+    {\"path\": \"scripts/verify-receipts.py\", \
+    \"blob\": \"8fff930e2d2b78ac0d9b951514e846dfb4b4e927\"}, \
+    {\"path\": \"verification/obligations.json\", \
+    \"blob\": \"681bb4b3a4fdf4e0118c9a423050664ba70c7b17\"}], \
+    \"program\": \"ca6ce95929985938e825295f4b1e035cf3d983612394bb78ad18568b8c1d7fd6\", \
+    \"top\": \"a refusal s reason names the recorder s tree as <top>, \
+    and a row marked absolute joins its crate to that tree\", \
+    \"cases\": \"a row s case names the self-test case whose arrangement it records, \
+    at the commit above, or composed\"}";
+
+#[test]
+fn the_head_pins_the_commit_the_interpreter_the_machine_each_blob_and_the_program() {
+    use sha2::{Digest, Sha256};
+    let Value::Object(head) = at(&RECORDED, "recorded") else {
+        panic!("the head is a map");
+    };
+    let program = Sha256::digest(str_of(at(at(&RECORDED, "recorded"), "program")).as_bytes());
+    let mut pinned = head.clone();
+    pinned.insert(
+        "program",
+        Value::String(Text::from(crate::python::hex(&program))),
+    );
+    assert_eq!(json::line(&Value::Object(pinned)), HEAD);
+}

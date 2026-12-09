@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::chaos_checks::{HOST_STOP_CASES, HOST_STOP_RUN};
+use super::chaos_checks::{CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RAN, JUDGES_TEST};
 use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
@@ -340,11 +340,11 @@ fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
 #[test]
 fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout() {
     let fx = Fixture::new();
-    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
+    let held = fx.commit(&[(HOST_STOP_CASES, ""), (JUDGES_TEST, STUB)]);
     let head = fx.commit(&[
         (INPUT, "{}\n"),
         ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("crates/v.rs", "edited\n"),
+        (CONTROLS, "edited\n"),
         ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
     ]);
     fx.wrap_git_around(&format!(
@@ -354,11 +354,7 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(
         fx.ran(),
-        [
-            "verify-receipts.py admit",
-            "judge-verus.py reconcile",
-            HOST_STOP_RUN
-        ]
+        ["verify-receipts.py admit", JUDGES_RAN, HOST_STOP_RUN]
     );
     assert_eq!(
         fx.lines(".lock"),

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 
-use super::chaos_checks::contract;
+use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST, contract};
 use super::push::{
     Fixture, LIMIT, STUB, alive, executable, finished, group_ended, process_id, signal,
     signal_tool, spawn_with_input, top, waited, which,
@@ -156,15 +156,12 @@ fn invoked(fx: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// `hanging` commits a registry change and an edit of the Verus source, which select the admission and
-/// the reconciliation, with the admission script holding `first` and the reconciliation script holding
-/// `second`, each a marker line before the stub, and returns the commit.
-fn hanging(fx: &Fixture, first: &str, second: &str) -> String {
+/// `hanging` commits a registry change, which selects the admission, with the admission script holding
+/// `marker` in a line before the stub, and returns the commit.
+fn hanging(fx: &Fixture, marker: &str) -> String {
     fx.commit(&[
         ("scripts/test-registry.json", r#"{"rows": []}"#),
-        ("crates/v.rs", "edited\n"),
-        ("scripts/verify-receipts.py", &format!("{first}\n{STUB}")),
-        ("scripts/judge-verus.py", &format!("{second}\n{STUB}")),
+        ("scripts/verify-receipts.py", &format!("{marker}\n{STUB}")),
     ])
 }
 
@@ -215,7 +212,7 @@ fn a_signal_during_worktree_creation_leaves_no_worktree() {
 fn each_signal_while_a_check_and_its_child_run_ends_the_group_and_removes_the_worktree() {
     for sent in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         let fx = Fixture::new();
-        let head = hanging(&fx, "# hang", "");
+        let head = hanging(&fx, "# hang");
         let tool = fx.start(&Fixture::input(&[(&head, &fx.base)]));
         let child = process_id(&fx.logged(".child"));
         let leader = process_id(&fx.logged(".leader"));
@@ -241,7 +238,7 @@ fn each_signal_while_a_check_and_its_child_run_ends_the_group_and_removes_the_wo
 #[test]
 fn two_signals_in_a_row_remove_the_worktree_once() {
     let fx = Fixture::new();
-    let head = hanging(&fx, "# hang", "");
+    let head = hanging(&fx, "# hang");
     hold_removal(&fx);
     let tool = fx.start(&Fixture::input(&[(&head, &fx.base)]));
     let leader = process_id(&fx.logged(".leader"));
@@ -271,8 +268,13 @@ fn two_signals_in_a_row_remove_the_worktree_once() {
 #[test]
 fn a_leader_that_ended_before_the_signal_gets_none() {
     let fx = Fixture::new();
-    let head = hanging(&fx, "# linger", "# hang");
-    let tool = fx.start(&Fixture::input(&[(&head, &fx.base)]));
+    let held = fx.commit(&[(JUDGES_TEST, &format!("# hang\n{STUB}"))]);
+    let head = fx.commit(&[
+        ("scripts/test-registry.json", r#"{"rows": []}"#),
+        (CONTROLS, "edited\n"),
+        ("scripts/verify-receipts.py", &format!("# linger\n{STUB}")),
+    ]);
+    let tool = fx.start(&Fixture::input(&[(&head, &held)]));
     let lingering = process_id(&fx.logged(".lingering"));
     let leader = process_id(&fx.logged(".leader"));
     signal(tool.id(), libc::SIGTERM);
@@ -291,7 +293,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
         sampled
     };
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    let announced = announced(&head, "judge-verus.py reconcile");
+    let announced = format!("pre-push: {}: python3 -I {JUDGES_TEST}\n", &head[..12]);
     assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
@@ -304,10 +306,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
         survived,
         "the child of the reaped leader received no signal"
     );
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
@@ -317,7 +316,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
 #[test]
 fn an_ignored_signal_is_still_recorded() {
     let fx = Fixture::new();
-    let head = hanging(&fx, "# hang", "");
+    let head = hanging(&fx, "# hang");
     let mut command = fx.tool_at(top());
     // SAFETY: the closure runs in the child before `execve` and calls `signal`, which is
     // async-signal-safe; its error path reads `errno`.
@@ -444,7 +443,7 @@ fn a_signal_while_worktree_add_runs_stops_the_add() {
 #[test]
 fn a_signal_recorded_before_the_leader_s_reap_ends_what_the_leader_left() {
     let fx = Fixture::new();
-    let head = hanging(&fx, "# release", "");
+    let head = hanging(&fx, "# release");
     let tool = fx.start(&Fixture::input(&[(&head, &fx.base)]));
     let child = process_id(&fx.logged(".child"));
     let leader = process_id(&fx.logged(".leader"));
@@ -475,7 +474,7 @@ fn a_signal_recorded_before_the_leader_s_reap_ends_what_the_leader_left() {
 #[test]
 fn a_signal_blocked_at_the_tool_s_start_is_still_recorded() {
     let fx = Fixture::new();
-    let head = hanging(&fx, "# hang", "");
+    let head = hanging(&fx, "# hang");
     let mut command = fx.tool();
     // SAFETY: the closure runs in the child before `execve` and calls `sigemptyset`, `sigaddset` and
     // `sigprocmask`, which are async-signal-safe, on a set on its own stack.
@@ -512,7 +511,7 @@ fn a_signal_blocked_at_the_tool_s_start_is_still_recorded() {
 #[test]
 fn a_check_that_ignores_the_recorded_signals_still_ends() {
     let fx = Fixture::new();
-    let head = hanging(&fx, "# deaf", "");
+    let head = hanging(&fx, "# deaf");
     let tool = fx.start(&Fixture::input(&[(&head, &fx.base)]));
     let child = process_id(&fx.logged(".child"));
     let leader = process_id(&fx.logged(".leader"));
@@ -537,7 +536,7 @@ fn a_check_that_ignores_the_recorded_signals_still_ends() {
 #[test]
 fn a_signal_to_the_tool_s_group_during_the_removal_leaves_no_worktree_registered() {
     let fx = Fixture::new();
-    let head = hanging(&fx, "# hang", "");
+    let head = hanging(&fx, "# hang");
     hold_removal(&fx);
     let mut command = fx.tool();
     command.process_group(0);
@@ -655,7 +654,7 @@ fn a_signal_during_the_guard_s_read_of_pushed_records_exits_with_the_signal() {
 #[test]
 fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
     let fx = Fixture::new();
-    let head = hanging(&fx, "", "");
+    let head = hanging(&fx, "");
     fx.wrap_git_around(
         &format!(
             "if [ \"$1 $2\" = 'worktree remove' ]; then printf 'remove\\n' >> \"$STUB_LOG.git\"; {}; fi",
@@ -664,7 +663,7 @@ fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
     );
     let run = fx.push_signalled(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    let announced = announced(&head, "judge-verus.py reconcile");
+    let announced = announced(&head, "verify-receipts.py admit");
     assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
@@ -672,10 +671,7 @@ fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
         "{}",
         run.stderr
     );
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", "judge-verus.py reconcile"]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
     assert_eq!(invoked(&fx), ["remove"]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
