@@ -117,6 +117,11 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::read_fixtures::MODEL, Style::Record, Some(60)),
         (tools::binder_fixtures::MODEL, Style::Recipe, None),
         (
+            tools::keyops_fixtures::MODEL,
+            Style::RecipeWithTraceCount,
+            Some(60),
+        ),
+        (
             tools::detect_route_fixtures::model("detect"),
             KEPT,
             Some(60),
@@ -1132,7 +1137,9 @@ fn a_named_step_follows_step_for_a_seeded_trace_of_every_style() {
             at.map(|at| args[at + 1].clone())
         };
         let default = match model.style {
-            Style::Record | Style::Recipe | Style::Kept { .. } => Some(OsString::from("step")),
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
+                Some(OsString::from("step"))
+            }
             Style::Format | Style::FormatRecord => None,
         };
         assert_eq!(step(&seeded("t", 3)), default, "{}", model.tool);

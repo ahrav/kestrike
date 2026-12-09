@@ -21,6 +21,9 @@ use crate::process::Interrupt;
 use crate::quint_check::case_tests::{fields, object, text};
 use crate::restart::{rerun, started_again};
 
+#[path = "loss_run_tests.rs"]
+mod loss;
+
 static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"127\.0\.0\.1:[0-9]+").unwrap());
 
 fn masked(text: &str, scratch: &Path, top: &Path) -> String {
@@ -86,13 +89,17 @@ fn listing(directory: &Path, scratch: &Path, top: &Path) -> Object {
 }
 
 fn isolated(name: &str) -> bool {
+    isolated_in(module_path!(), name)
+}
+
+fn isolated_in(module: &str, name: &str) -> bool {
     const START: &str = "KESTRIKE_QUINT_NATIVE_STDERR";
     if started_again(START).is_some() {
         return true;
     }
     let mut child = Command::new(std::env::current_exe().unwrap());
     child.arg("--nocapture");
-    rerun(child, module_path!(), name, START);
+    rerun(child, module, name, START);
     false
 }
 
@@ -116,15 +123,14 @@ fn observed_stderr<T>(path: &Path, call: impl FnOnce() -> T) -> (T, String) {
 }
 
 fn native(
+    document: &Object,
     row: &Object,
+    case: &Case,
     loaded: &LoadedCases<'_>,
     source: &Path,
     observe: impl FnOnce(),
 ) -> (End, Evidence) {
     let top = source.parent().unwrap();
-    let parsed = json::parse_unique(DOCUMENT).unwrap();
-    let document = object(&parsed);
-    let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
     let name = case.fields().name.clone();
     let scratch = Scratch::new("quint-run-native");
     let out = scratch.0.join("out");
@@ -132,7 +138,7 @@ fn native(
     mode(&out);
     mode(&scratch.0.join("tools"));
     let fault = text(row.get("fault").unwrap());
-    let broken = super::live::fault_source(&case, fault, top, &scratch.0);
+    let broken = super::live::fault_source(case, fault, top, &scratch.0);
     let source = broken.as_deref().unwrap_or(source);
     let quint = scratch.0.join("quint 'stub");
     if fault != "missing-quint" {
@@ -193,7 +199,7 @@ fn native(
             }
             let mut runner = Runner::new(&environ, &interrupt, &mut lines)
                 .with_bounds(seconds, Duration::from_secs(1));
-            let end = runner.run_case(loaded, &case, source, &out, quint.as_os_str(), &workers);
+            let end = runner.run_case(loaded, case, source, &out, quint.as_os_str(), &workers);
             (end, recorded_status(runner.child_status()))
         });
         observe();
@@ -267,10 +273,13 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
     let source = top.join("quint");
     let loaded = DISPATCH.load_cases(&source).unwrap();
     let (mut whole, mut stated) = (0, Vec::new());
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let document = object(&parsed);
     for value in read_rows(DOCUMENT).unwrap() {
         let row = object(&value);
         let label = text(row.get("label").unwrap()).to_owned();
-        let (end, evidence) = native(row, &loaded, &source, || ());
+        let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
+        let (end, evidence) = native(document, row, &case, &loaded, &source, || ());
         compare(row, &end, &evidence.status)
             .unwrap_or_else(|error| panic!("{label}: {error}: {end:?}"));
         compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
@@ -296,7 +305,9 @@ fn the_observed_stderr_refuses_extra_output_from_a_case() {
     let rows = read_rows(DOCUMENT).unwrap();
     let row = object(&rows[0]);
     assert_eq!(text(row.get("label").unwrap()), "typecheck");
-    let (end, evidence) = native(row, &loaded, &source, || {
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
+    let (end, evidence) = native(object(&parsed), row, &case, &loaded, &source, || {
         std::io::stderr().write_all(b"case diagnostic\n").unwrap();
     });
     compare(row, &end, &evidence.status).unwrap();

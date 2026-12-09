@@ -75,6 +75,28 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
+pub(crate) fn writer_traces() -> Vec<crate::fixtures::Trace> {
+    RUNS.iter()
+        .map(|&((name, recipe), _)| {
+            crate::fixtures::Trace::new(
+                name.into(),
+                0x1169,
+                Some(recipe),
+                recipe.len(),
+                |steps, recipe| {
+                    crate::fixtures::case::module(
+                        "keyopsCase",
+                        FAMILY_NAME,
+                        &format!("BOUND = {steps}, UNITS = {}", TWO[0].1),
+                        &grouped(recipe),
+                    )
+                },
+                Vec::new(),
+            )
+        })
+        .collect()
+}
+
 fn declaration(case: &Case) -> Result<Declaration, Refusal> {
     if case.fields().name == DETECT_WITNESS_REPLAY {
         return Err(Refusal(format!(

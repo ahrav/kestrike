@@ -1173,8 +1173,8 @@ fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
 /// `crates/kestrike-tools/tests/standbys_replay.rs` for standbys, against
 /// `standbys/native_recorded.json`, and `crates/kestrike-tools/tests/quint_suffix.rs` for suffix,
 /// against `suffix_run_recorded.json`.
-const OWN_CASES: [&str; 16] = [
-    "coverage", "extent", "fill", "join", "keyops", "mint", "overlap", "pool", "prefix",
+const OWN_CASES: [&str; 17] = [
+    "coverage", "extent", "fill", "join", "keyops", "loss", "mint", "overlap", "pool", "prefix",
     "preserve", "put", "read", "standbys", "suffix", "tenure", "visit",
 ];
 

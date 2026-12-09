@@ -53,18 +53,44 @@ fn words<'a>(name: &str, recipe: &[&'a str]) -> Result<BTreeSet<&'a str>, Refusa
         .collect()
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Root {
+    Fresh,
+    Serving,
+}
+
+impl Root {
+    fn parse(name: &str) -> Result<Self, Refusal> {
+        match name {
+            "fresh" => Ok(Self::Fresh),
+            "serving" => Ok(Self::Serving),
+            unknown => Err(Refusal(python::repr_3_9(&Value::String(unknown.into())))),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Serving => "serving",
+        }
+    }
+
+    fn initializer(self) -> &'static str {
+        match self {
+            Self::Fresh => "  action caseInit = init\n",
+            Self::Serving => RECLAIM_INIT,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Recipe<'a> {
     name: &'static str,
-    root: &'static str,
+    root: Root,
     actions: Vec<&'a str>,
 }
 
-fn recipe<'a>(
-    name: &'static str,
-    root: &'static str,
-    parts: &[&[&'a str]],
-) -> Result<Recipe<'a>, Refusal> {
+fn recipe<'a>(name: &'static str, root: &str, parts: &[&[&'a str]]) -> Result<Recipe<'a>, Refusal> {
     let actions = parts.concat();
     if actions.is_empty() {
         return Err(Refusal(format!("{name}: the recipe is empty")));
@@ -82,7 +108,7 @@ fn recipe<'a>(
     }
     Ok(Recipe {
         name,
-        root,
+        root: Root::parse(root)?,
         actions,
     })
 }
@@ -90,7 +116,7 @@ fn recipe<'a>(
 impl Recipe<'_> {
     fn binding(self) -> Result<Trace, Refusal> {
         let mut metadata = Object::new();
-        metadata.insert("root", Value::String(self.root.into()));
+        metadata.insert("root", Value::String(self.root.name().into()));
         metadata.insert("seed", Value::String(format!("{SEED:#x}").into()));
         metadata.insert(
             "recipe",
@@ -106,12 +132,11 @@ impl Recipe<'_> {
     }
 
     fn frame(&self) -> String {
-        let root = if self.root == "fresh" {
-            "  action caseInit = init\n"
-        } else {
-            RECLAIM_INIT
-        };
-        case::tenure(&self.actions.len().to_string(), root, &self.actions)
+        case::tenure(
+            &self.actions.len().to_string(),
+            self.root.initializer(),
+            &self.actions,
+        )
     }
 
     fn writer(self) -> fixtures::Trace {
@@ -121,7 +146,7 @@ impl Recipe<'_> {
             SEED,
             self.actions.into_iter().map(str::to_owned).collect(),
             frame,
-            vec![("root", Value::String(self.root.into()))],
+            vec![("root", Value::String(self.root.name().into()))],
         )
     }
 }
