@@ -1,3 +1,5 @@
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -5,6 +7,7 @@ use super::served::Served;
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Value};
+use crate::paths::tests::Scratch;
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -211,4 +214,67 @@ fn a_models_checked_properties_come_with_the_digest_of_the_text_read() {
     };
     let keys: Vec<String> = absent.iter().map(|(key, _)| key.to_string()).collect();
     assert_eq!(keys, ["unreadable"]);
+}
+
+/// `REFUSED` pairs a model's name with the sentence the receipt verifier at `db18ff4326c1`
+/// (`scripts/verify-receipts.py`, blob `8e81b51a9c3a`) gave under `unreadable` for it, where
+/// `<top>` stands for the checkout's resolved top. The rows were recorded with Python 3.9.25 by
+/// the `properties` driver of `tests/judge_quint_replay_recorded.json`, which reads the model with
+/// the verifier's `bounded_text` and calls its `quint_properties`, on that commit's tree with the
+/// three plants of the case below; the driver printed the sentence of an `Unreadable` that
+/// `quint_properties` raised as well, which the verifier's `model_gap` gave as the same refusal.
+const REFUSED: [(&str, &str); 3] = [
+    (
+        "../outside.qnt",
+        "<top>/quint/../outside.qnt cannot be read: it resolves outside <top>/quint",
+    ),
+    (
+        "large.qnt",
+        "<top>/quint/large.qnt cannot be read: it holds more than 8388608 bytes",
+    ),
+    (
+        "session.qnt",
+        "<top>/quint/case.qnt cannot be read: it resolves outside <top>/quint",
+    ),
+];
+
+/// The top is a copy of the checkout's `quint` directory. Its plants are `outside.qnt` beside that
+/// directory, `quint/large.qnt` of 8 MiB and one byte, and `quint/case.qnt`, a link to
+/// `../outside.qnt` at the name of the instance each case's copy is compared under. The control
+/// asks the copy for `session.qnt` ahead of the plants and gets the checkout's answer.
+#[test]
+fn a_model_or_a_compared_copy_the_bounded_reader_refuses_is_unreadable() {
+    let scratch = Scratch::new("served-refused");
+    let planted = scratch.0.canonicalize().expect("the scratch resolves");
+    let models = planted.join("quint");
+    fs::create_dir(&models).expect("the models directory is made");
+    for entry in fs::read_dir(top().join("quint")).expect("the models list") {
+        let entry = entry.expect("the models list");
+        if entry.file_type().expect("the entry's kind reads").is_file() {
+            fs::copy(entry.path(), models.join(entry.file_name())).expect("the model copies");
+        }
+    }
+    let asked = |top: &Path, model: &str| {
+        let answer = Served::start(top, &environ())
+            .expect("the runner's child starts")
+            .properties(model)
+            .expect("an answer");
+        line(&answer)
+    };
+    let committed = asked(&top(), "session.qnt");
+    assert!(committed.starts_with("{\"properties\": [\"activationBinds\", "));
+    assert_eq!(asked(&planted, "session.qnt"), committed);
+    fs::write(planted.join("outside.qnt"), "module outside {}\n").expect("the file is written");
+    fs::write(models.join("large.qnt"), vec![b' '; (8 << 20) + 1]).expect("the model is written");
+    symlink("../outside.qnt", models.join("case.qnt")).expect("the link is made");
+    let top = planted.to_str().expect("a UTF-8 path");
+    let answered: Vec<String> = REFUSED
+        .iter()
+        .map(|(model, _)| asked(&planted, model))
+        .collect();
+    let recorded: Vec<String> = REFUSED
+        .iter()
+        .map(|(_, sentence)| format!("{{\"unreadable\": \"{}\"}}", sentence.replace("<top>", top)))
+        .collect();
+    assert_eq!(answered, recorded);
 }

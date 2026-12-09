@@ -32,14 +32,20 @@ pub const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 /// object with `kind` and `sentence` fields), and ends at the end of its input. `kind` holds the
 /// name of the first matching class in `KINDS`, or `other` if none matches. An error the script's
 /// load raises reaches the reply as `Unloaded`, whose sentence names the script and the error's
-/// `repr`.
+/// `repr`. A `properties` request reads the named model and each committed file it compares a
+/// case's copy with through `bounded`, once a path: the path resolves under the models directory
+/// and names a regular UTF-8 file of at most `SOURCE_BYTES` bytes on the descriptor it is read
+/// from, and for any other path the answer is `unreadable` with the reader's sentence.
 const PROGRAM: &str = r#"
-import hashlib, importlib.util, json, pathlib, re, sys
+import functools, hashlib, importlib.util, json, os, pathlib, re, stat, sys
 spec = importlib.util.spec_from_file_location("quint_check", sys.argv[1])
 runner = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = runner
 
 class Unloaded(Exception):
+    pass
+
+class Unreadable(Exception):
     pass
 
 KINDS = (Unloaded, OSError, KeyError, IndexError, ValueError, RuntimeError, TypeError, AttributeError)
@@ -58,7 +64,10 @@ def answer(request):
         cases = listed
     word = request["word"]
     if word == "properties":
-        return properties(request["model"])
+        try:
+            return properties(request["model"])
+        except Unreadable as error:
+            return {"unreadable": str(error)}
     if word == "constants":
         return {"CONSTANTS": runner.CONSTANTS, "REPLAY_TRACES": runner.REPLAY_TRACES,
                 "REPLAY_ACTIONS": list(runner.REPLAY_ACTIONS), "SAMPLES": runner.SAMPLES,
@@ -80,6 +89,7 @@ DEFINITION = r"^ {2}(?:pure )?(?:val|temporal) (\w+)\b"
 BODY = re.compile(r"^ {2}(?:pure )?(?:val|temporal) (\w+)(?:\s*:[^=\n]*)? = (.*?)(?=^(?:\}| ?[^\s}]| {2}[^\s}])|\Z)", re.M | re.S)
 CONNECTIVE = re.compile(r"\b(?:or|implies|iff|xor|if|else|match|val|def|nondet|pure|all|any)\b")
 OPEN, CLOSE = {"(": 1, "[": 1, "{": 1}, {")": 1, "]": 1, "}": 1}
+SOURCE_BYTES = 8 << 20
 
 def code(source):
     return LEXEME.sub(lambda token: token[0] if token[0][0] == '"' else re.sub(r"[^\n]", " ", token[0]), source)
@@ -126,23 +136,31 @@ def reached(scope, extra, name):
             pending += conjuncts(bodies.get(name, ""))
     return found
 
-def committed(source, name):
-    return (source / name).read_bytes().decode("utf-8")
+@functools.cache
+def bounded(path, under):
+    try:
+        file = path.resolve(strict=True)
+        if not file.is_relative_to(under.resolve(strict=True)):
+            raise ValueError(f"it resolves outside {under}")
+        with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError("it is no regular file")
+            data = handle.read(SOURCE_BYTES + 1)
+        if len(data) > SOURCE_BYTES:
+            raise ValueError(f"it holds more than {SOURCE_BYTES} bytes")
+        return data, data.decode("utf-8"), file
+    except (OSError, ValueError, RuntimeError) as error:
+        raise Unreadable(f"{path} cannot be read: {error}") from error
 
 def unmutated(case, source):
     if case.mutations:
         return False
     copies = runner.inputs(case, source)
-    return all(text == committed(source, name) for name, text in copies.items() if (source / name).is_file())
+    return all(text == bounded(source / name, source)[1] for name, text in copies.items() if (source / name).is_file())
 
 def properties(model):
     source = pathlib.Path(sys.argv[1]).resolve().parent
-    file = source / model
-    try:
-        data = file.read_bytes()
-        text = data.decode("utf-8")
-    except (OSError, ValueError) as error:
-        return {"unreadable": f"{file} cannot be read: {error}"}
+    data, text, file = bounded(source / model, source)
     blanked, found = code(text), set()
     for case in runner.cases():
         if case.command not in ("tlc", "simulate") or case.expected != "ok" or not (
@@ -394,6 +412,10 @@ impl Served {
         self.asked(Self::request("inputs", Some(name)))
     }
 
+    /// One object with `properties`, the sorted names the runner checks for `model` in a passing
+    /// case on committed text, and `sha256`, the digest of the model's bytes read; or one object
+    /// with `unreadable`, the sentence of the bounded reader for the model or for a committed file
+    /// a case's copy is compared with.
     pub fn properties(&mut self, model: &str) -> Result<Value, Error> {
         let mut request = Self::request("properties", None);
         request.insert("model", Value::String(Text::from(model)));
