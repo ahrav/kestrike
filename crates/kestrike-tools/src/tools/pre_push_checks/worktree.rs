@@ -707,6 +707,9 @@ fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
 fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     match check {
         _ if linux => None,
+        Check::Admit => Some(
+            "the admission starts the Quint judge's tool, which runs on Linux alone, so this host does not run it; run python3 scripts/verify-receipts.py admit on a Linux host before the push",
+        ),
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
         ),

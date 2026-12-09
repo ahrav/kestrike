@@ -3009,7 +3009,11 @@ require:
   which names the image the hook runs, and the verifier starts that image with
   the tip's worktree as the checkout for each `judge-quint` word, as the links
   row below does, so the row builds nothing in the worktree. Without the
-  variable the verifier starts `bash scripts/tool.sh judge-quint`;
+  variable the verifier starts `bash scripts/tool.sh judge-quint`. On a host
+  that is not Linux the hook prints a line for the admission's row and does
+  not run it, since the Quint judge's tool runs on Linux alone, so a writer
+  there runs `python3 scripts/verify-receipts.py admit` on a Linux host
+  before the push;
 - `python3 scripts/judge-verus.py reconcile` for a change under
   `verification/verus/` or to a source its inventory names;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
