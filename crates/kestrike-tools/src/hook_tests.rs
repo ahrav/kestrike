@@ -132,9 +132,9 @@ fn a_tip_without_the_inventory_skips_the_selection_check() {
     assert_eq!(held, [Check::SelectTests, Check::Admit]);
 }
 
-/// A judge script or a checker's `expected.json` selects the test selection: a name part is word
-/// characters, outside ASCII too, or `-`, and the path may end in one line feed; the values are the
-/// interpreter's for the hook's pattern.
+/// A judge script, the Kani judge's library or a checker's `expected.json` selects the test
+/// selection: a name part is word characters, outside ASCII too, or `-`, and the path may end in
+/// one line feed; the values are the interpreter's for the hook's pattern.
 #[test]
 fn a_judge_script_change_runs_selection_checks() {
     let none = Members::default();
@@ -146,6 +146,7 @@ fn a_judge_script_change_runs_selection_checks() {
         ("scripts/judge-kani.py", true),
         ("scripts/judge-kani.py\n", true),
         ("scripts/judge-kani.py\n\n", false),
+        ("crates/kestrike-tools/src/kani/judge.rs", true),
         ("scripts/judge-caf\u{e9}.py", true),
         ("scripts/judge-\u{663}.py", true),
         ("scripts/judge-.py", false),

@@ -876,6 +876,19 @@ pub fn ascii_digits(text: &str) -> String {
         .collect()
 }
 
+/// `int_text` calls [`int`] after [`ascii_digits`] converts each Unicode 13.0 decimal digit to its
+/// ASCII equivalent.
+pub fn int_text(text: &str) -> Result<Integer, String> {
+    int(&Value::String(Text::from(ascii_digits(text).as_str()))).map_err(|error| {
+        if error.starts_with("invalid literal") {
+            let quoted = Text::from(text).repr();
+            format!("invalid literal for int() with base 10: {quoted}")
+        } else {
+            error
+        }
+    })
+}
+
 /// `decimal` applies Python's `int` to `digits`, a run of Unicode decimal digits (category `Nd`).
 ///
 /// # Errors
