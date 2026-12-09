@@ -219,6 +219,8 @@ const STATED: &[(&str, &str)] = &[
     ("lasso-missing-state", "the trace holds no state 2"),
 ];
 
+const PENDING: [&str; 2] = [" is not registered", " replay requires committed traces"];
+
 #[test]
 fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_difference() {
     let top = super::top();
@@ -248,6 +250,8 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
                 whole += 1;
             }
             (Err(_), Err(sentence)) => {
+                let pending = PENDING.iter().any(|tail| sentence.ends_with(tail));
+                assert!(pending, "{label}: {sentence}");
                 assert_eq!(end, End::Failed(sentence), "{label}");
                 assert!(evidence.made && evidence.files.is_empty(), "{label}");
                 assert_eq!(evidence.stdout, "", "{label}");
@@ -257,5 +261,8 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
         }
     }
     assert_eq!(stated.len(), STATED.len());
-    assert_eq!((whole, refused), (104, 60));
+    assert!(
+        whole >= 126,
+        "{whole} rows pass whole and {refused} wait for a family or its traces"
+    );
 }
