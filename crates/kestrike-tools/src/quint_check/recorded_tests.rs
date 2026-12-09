@@ -1168,14 +1168,10 @@ fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
     quint
 }
 
-/// Dedicated tests cover these `RUN_TABLE` families: `tests/quint_<family>_replay.rs` or
-/// `tests/quint_<family>_cli.rs`. Two more files compare the native CLI's runs with a recording:
-/// `crates/kestrike-tools/tests/standbys_replay.rs` for standbys, against
-/// `standbys/native_recorded.json`, and `crates/kestrike-tools/tests/quint_suffix.rs` for suffix,
-/// against `suffix_run_recorded.json`.
-const OWN_CASES: [&str; 17] = [
-    "coverage", "extent", "fill", "join", "keyops", "loss", "mint", "overlap", "pool", "prefix",
-    "preserve", "put", "read", "standbys", "suffix", "tenure", "visit",
+/// Dedicated replay tests cover these `RUN_TABLE` families.
+const OWN_CASES: &[&str] = &[
+    "coverage", "detect", "extent", "fill", "join", "keyops", "loss", "mint", "overlap", "pool",
+    "prefix", "preserve", "put", "read", "route", "standbys", "suffix", "tenure", "visit",
 ];
 
 #[test]
