@@ -208,6 +208,46 @@ fn a_creator_that_waited_stages_nothing_for_a_directory_installed_meanwhile() {
     lock_file(&device, own_uid()).unwrap().try_lock().unwrap();
 }
 
+/// The duplicate shares the creator's open file description, so closing the creator's descriptor alone would leave the lock held.
+#[test]
+fn a_first_creation_unlocks_its_lock_while_a_duplicate_of_its_descriptor_stays_open() {
+    use std::os::fd::{BorrowedFd, OwnedFd};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let device = std::fs::canonicalize(scratch.path())
+        .unwrap()
+        .join("device");
+    let path = lock_path(&device).unwrap();
+    let kept = std::cell::RefCell::new(Vec::<OwnedFd>::new());
+    let installing = |staged: &std::path::Path, live: &std::path::Path| {
+        for entry in std::fs::read_dir("/proc/self/fd").unwrap() {
+            let entry = entry.unwrap();
+            if !std::fs::read_link(entry.path()).is_ok_and(|target| target == path) {
+                continue;
+            }
+            let fd = entry.file_name().to_str().unwrap().parse().unwrap();
+            // SAFETY: `fd` names this case's lock file, which `made_private_by` holds open until `installing` returns.
+            let held = unsafe { BorrowedFd::borrow_raw(fd) };
+            kept.borrow_mut().push(held.try_clone_to_owned().unwrap());
+        }
+        aside(staged, live)
+    };
+    let mut unpaused = || panic!("an uncontended lock needs no pause");
+    made_private_by(&device, &installing, &mut unpaused).unwrap();
+    let mut kept = kept.into_inner();
+    let duplicate = kept.pop().map(std::fs::File::from);
+    let duplicate = duplicate.filter(|_| kept.is_empty());
+    let duplicate = duplicate.expect("premise: the creator holds one descriptor of its lock file");
+    let fresh = lock_file(&device, own_uid()).unwrap();
+    fresh.try_lock().unwrap();
+    fresh.unlock().unwrap();
+    duplicate.try_lock().unwrap();
+    assert!(
+        matches!(fresh.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "premise: the duplicate locks the lock file"
+    );
+}
+
 /// Under a set-group-ID parent, `mkdir` with mode 0700 inherits the set-group-ID bit and creates a mode-02700 directory. `made_private` installs a mode-0700 directory and clears the staging name.
 #[test]
 fn a_first_creation_under_a_set_group_id_parent_installs_mode_0700() {
