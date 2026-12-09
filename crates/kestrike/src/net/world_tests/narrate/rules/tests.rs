@@ -369,10 +369,11 @@ fn blank_unnamed(sources: &mut [Source]) {
 /// literal, line comment or block comment that starts at `at` in `text`,
 /// or `at` itself for any other byte. A raw string starts at its `r`, `br`
 /// or `cr` where [`glued`] is false, and ends at its last `#` or quote.
-/// `skip` returns `at` for an unterminated raw string.
+/// `skip` returns `at` for an unterminated raw string and the text's last
+/// byte for an unterminated block comment.
 fn skip(text: &[u8], at: usize) -> usize {
     match text[at] {
-        b'b' | b'c' | b'r' => raw_end(text, at).unwrap_or(at),
+        b'b' | b'c' | b'r' if !glued(text, at) => raw_body(text, at).unwrap_or(at),
         b'"' => {
             let mut end = at + 1;
             while text[end] != b'"' {
@@ -385,7 +386,7 @@ fn skip(text: &[u8], at: usize) -> usize {
         }
         b'\'' if text.get(at + 2) == Some(&b'\'') => at + 2,
         b'/' if text.get(at + 1) == Some(&b'*') => {
-            let (mut depth, mut end) = (1, at + 2);
+            let (mut depth, mut end) = (1usize, at + 2);
             while depth > 0 {
                 match text.get(end..end + 2) {
                     Some(b"/*") => (depth, end) = (depth + 1, end + 2),
@@ -404,15 +405,6 @@ fn skip(text: &[u8], at: usize) -> usize {
         }
         _ => at,
     }
-}
-
-/// `raw_end` returns the closing delimiter's final byte offset for a
-/// complete raw string starting at `at` in `text`, and `None` otherwise.
-fn raw_end(text: &[u8], at: usize) -> Option<usize> {
-    if glued(text, at) {
-        return None;
-    }
-    raw_body(text, at)
 }
 
 /// `raw_body` returns the closing delimiter's final byte offset for a
@@ -482,30 +474,32 @@ fn joined(text: &[u8], at: usize) -> bool {
 /// compares the preceding byte's offset with the last raw string's final
 /// byte offset.
 fn raw_closes(text: &[u8], at: usize) -> bool {
-    let head = &text[..at];
-    let (mut from, mut raw) = (0, None);
+    let (mut from, mut after) = (0, None);
     while from < at {
-        let end = match head[from] {
+        let end = match text[from] {
             b'b' | b'c' | b'r' => {
-                let glued = if quoted(head, from) {
-                    raw == Some(from - 1)
+                let joins = if quoted(text, from) {
+                    after == Some(from)
                 } else {
-                    joined(head, from)
+                    joined(text, from)
                 };
-                if glued {
+                if joins {
                     from
                 } else {
-                    raw_body(head, from).unwrap_or(from)
+                    raw_body(text, from).unwrap_or(from)
                 }
             }
-            _ => skip(head, from),
+            _ => skip(text, from),
         };
-        if end > from && matches!(head[from], b'b' | b'c' | b'r') {
-            raw = Some(end);
+        if end >= at {
+            return false;
+        }
+        if end > from && matches!(text[from], b'b' | b'c' | b'r') {
+            after = Some(end + 1);
         }
         from = end + 1;
     }
-    raw == Some(at - 1)
+    after == Some(at)
 }
 
 /// The offset of the bracket that closes the one at `open`.
@@ -513,8 +507,9 @@ fn close(text: &str, open: usize) -> usize {
     let bytes = text.as_bytes();
     let (mut depth, mut at) = (0, open);
     loop {
-        at = skip(bytes, at);
+        let end = skip(bytes, at);
         match bytes[at] {
+            _ if end > at => {}
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
                 depth -= 1;
@@ -524,7 +519,7 @@ fn close(text: &str, open: usize) -> usize {
             }
             _ => {}
         }
-        at += 1;
+        at = end + 1;
     }
 }
 
@@ -1480,6 +1475,11 @@ const K: u8 = 0;
         assert_eq!(&blanked[kept..], &text[kept..]);
         assert!(blanked[..kept].trim().is_empty(), "{blanked}");
     }
+    let text = "let a = \"/*\";\n/* x\ny */ let b = r\"/*\";\n";
+    assert_eq!(
+        blank_comments(text),
+        "let a = \"/*\";\n    \n     let b = r\"/*\";\n"
+    );
 }
 
 /// `skip` consumes a raw string as one literal. A raw string that ends in a
@@ -1521,6 +1521,17 @@ fn a_raw_string_is_one_literal() {
         (r##"(/* r#" */ r#"x"#, y)"##, vec![(1, 9), (11, 16)], 20),
         (r#"(/* a /* b */ " */ x)"#, vec![(1, 17)], 20),
         (r#"("/*", x)"#, vec![(1, 4)], 8),
+        (r##"("a"r"\""#r"\")"##, vec![(1, 3), (5, 8), (10, 13)], 14),
+        (r###"(r##"a"##r"\"")"###, vec![(1, 8), (10, 13)], 14),
+        (
+            r##"(/* r#" */"a"#r"\")"##,
+            vec![(1, 9), (10, 12), (14, 17)],
+            18,
+        ),
+        (r##"(ar#r"\")"##, vec![(4, 7)], 8),
+        (r#"(cr"a\", x)"#, vec![(1, 6)], 10),
+        (r#"(/*/ x */)"#, vec![(1, 8)], 9),
+        (r#"(/* /*/ */ */)"#, vec![(1, 12)], 13),
     ] {
         assert_eq!(passed(text), literals, "{text}");
         let open = text.find(['(', '[', '{']).unwrap();
@@ -1533,9 +1544,14 @@ fn a_raw_string_is_one_literal() {
         ("r#", vec![]),
         ("x r", vec![]),
         (r#"/* r#""#, vec![(0, 5)]),
+        (r#"r"a\""#, vec![(0, 4)]),
+        (r##"r#"a\"#"##, vec![(0, 6)]),
+        (r#"cr"a\""#, vec![(0, 5)]),
     ] {
         assert_eq!(passed(text), literals, "{text}");
     }
+    assert_eq!(skip(b"f(\"#bigint\")", 4), 4);
+    assert!(std::panic::catch_unwind(|| close("{ /* }", 0)).is_err());
     let groups = "\"a\"#r\"x\" ".repeat(64);
     let literals: Vec<_> = (0..64)
         .flat_map(|group| [(group * 9, group * 9 + 2), (group * 9 + 4, group * 9 + 7)])
