@@ -54,10 +54,12 @@ fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
         .try_into()
         .expect("three peak fields");
     assert_eq!((name, end), ("kestrike-0123abcd", "signal 15"));
+    let peak: u64 = peak.parse().expect("peak size in KiB");
     assert!(
-        peak.parse::<u64>().unwrap() >= 64 << 10,
+        peak >= 64 << 10,
         "the peak holds the 64 MiB the binary wrote: {row}"
     );
+    assert_eq!(rows, format!("{name}\t{end}\t{peak}\n"));
 }
 
 #[test]
