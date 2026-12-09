@@ -247,7 +247,11 @@ for name in "${names[@]}"; do
 done
 for name in "${names[@]}"; do
     if [ "$name" = "${STUB_LINGER:-}" ]; then
-        (trap '' TERM; echo "$BASHPID" >> "$STUB_PIDS"; exec sleep 600) &
+        (
+            trap 'echo "$BASHPID" > "$STUB_PIDS.drain"' TERM
+            echo "$BASHPID" >> "$STUB_PIDS"
+            while :; do sleep 0.05 || true; done
+        ) &
         for ((attempt = 0; attempt < 1000; attempt++)); do
             [ ! -s "$STUB_PIDS" ] || break
             sleep 0.01

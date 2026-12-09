@@ -635,11 +635,15 @@ fn a_stop_while_a_finished_batch_drains_leaves_no_process() {
             "{left} belongs to the batch's group"
         );
         let begun = Instant::now();
-        while Stat::read(leader)
-            .expect("the process table is readable")
-            .is_some()
-        {
-            assert!(begun.elapsed() < HANG, "batch 1's leader never exited");
+        loop {
+            assert!(begun.elapsed() < HANG, "batch 1 did not record drain TERM");
+            assert!(!child.ended(), "the lane exited before the drain marker");
+            if let Some(termed) = pid_record(&fixture.lane, "pids.drain")
+                && !termed.is_empty()
+            {
+                assert_eq!(termed, [left], "the owned member acknowledges drain TERM");
+                break;
+            }
             thread::sleep(Duration::from_millis(50));
         }
         assert!(
