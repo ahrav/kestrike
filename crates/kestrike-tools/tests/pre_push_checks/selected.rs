@@ -504,12 +504,7 @@ fn each_links_input_runs_its_checks() {
             strings(&[LINKS_RUN]),
             true,
         ),
-        (
-            "crates/kestrike-tools/src/classes.rs",
-            false,
-            vec![],
-            true,
-        ),
+        ("crates/kestrike-tools/src/classes.rs", false, vec![], true),
         (LINKS_CASES, false, strings(&[LINKS_RUN]), false),
     ];
     for (path, admits, expected, links) in cases {
