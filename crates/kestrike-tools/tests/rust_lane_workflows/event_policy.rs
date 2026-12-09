@@ -3,7 +3,7 @@
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::verify_receipts;
 
-use super::workflow::{WORKFLOW, read, workflow_jobs};
+use super::workflow::{WORKFLOW, read, run_values, workflow_jobs};
 use super::{EVENTS, assert_in, find_all, sorted};
 
 const SAME_REPOSITORY: &str = "    if: >-\n      github.event_name != 'pull_request' ||\n      \
@@ -113,4 +113,32 @@ fn gate_uses_all_named_dependencies_and_preserves_quarantine_exclusion() {
         "--event \"$GITHUB_EVENT_NAME\"\n          --action \"$EVENT_ACTION\"",
         gate,
     );
+}
+
+#[test]
+fn the_gate_refuses_a_fork_before_reading_the_checkout() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let steps: Vec<_> = jobs.get("rust-gate").split("\n      - ").collect();
+    let [_, refusal, checkout, results, ..] = steps.as_slice() else {
+        panic!("rust-gate has refusal, checkout and results steps");
+    };
+    assert!(
+        checkout.starts_with("uses: actions/checkout@"),
+        "checkout follows the refusal"
+    );
+    assert_in(
+        "        if: >-\n          github.event_name == 'pull_request' &&\n          github.event.pull_request.head.repo.full_name != github.repository\n",
+        refusal,
+    );
+    assert_eq!(
+        run_values(refusal),
+        ["exit 1"],
+        "the gate refuses the fork before checkout"
+    );
+    assert!(results.starts_with("name: Every selected Rust lane succeeded\n"));
+    assert_in(
+        "        if: >-\n          github.event_name != 'pull_request' ||\n          github.event.pull_request.head.repo.full_name == github.repository\n",
+        results,
+    );
+    assert_in("python3 scripts/verify-receipts.py gate", results);
 }

@@ -429,19 +429,6 @@ class EventPolicy(unittest.TestCase):
         return {name: {"result": "success" if name in selected else "skipped"}
                 for name in self.FAST | self.HEAVY | self.PENDING}
 
-    def test_the_gate_refuses_a_fork_before_reading_the_checkout(self):
-        """A fork pull request checks nothing out, so the gate fails before any step reads the workspace, and the
-        step that runs verify-receipts.py from the checkout carries the same-repository guard."""
-        gate = self.jobs["rust-gate"]
-        refusal = gate.index("github.event.pull_request.head.repo.full_name != github.repository")
-        checkout = gate.index("uses: actions/checkout@")
-        self.assertLess(refusal, checkout, "the fork refusal precedes the checkout")
-        self.assertIn("run: exit 1", gate[refusal:checkout])
-        start = gate.index("- name: Every selected Rust lane succeeded")
-        step = gate[start:gate.index("- name:", start + 1)]
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", step)
-        self.assertIn("python3 scripts/verify-receipts.py gate", step)
-
     def test_fast_dependencies_precede_heavy_lanes(self):
         dependencies = {
             "comment-policy": [], "lane-script": [], "rust-format": [],
