@@ -447,8 +447,21 @@ fn call(row: &Object, scratch: &Path, top: &Path) -> Result<Value, Error> {
             Value::Object(declared)
         }),
         "model_files" => model_files(top).map(|paths| {
-            Value::Array(
+            let source_paths =
+                crate::judges::files("tla_check").expect("the runner has a source set");
+            let (models, sources) = paths.split_at(
                 paths
+                    .len()
+                    .checked_sub(source_paths.len())
+                    .expect("runner source suffix"),
+            );
+            let expected: Vec<_> = source_paths
+                .iter()
+                .map(|source| top.join("crates/kestrike-tools").join(source))
+                .collect();
+            assert_eq!(sources, expected);
+            Value::Array(
+                models
                     .iter()
                     .map(|path| {
                         let below = path.strip_prefix(top).expect("a model lies below the top");
@@ -641,6 +654,7 @@ fn holds(row: &Object, top: &Path, found: &Object) {
             raised(&library) == Some("Refusal")
                 && sentence(&library).ends_with(" is a symbolic link")
         }
+        "retired-runner" => matches!(function(row), "model_files" | "model_digests"),
         "bound" => script.get("returned").is_some(),
         "class" => {
             matches!(raised(&script), Some("StopIteration" | "error"))
@@ -895,7 +909,7 @@ fn a_read_refuses_a_file_one_byte_past_its_bound() {
     let models = Scratch::new("judge-tlc");
     build(
         &models.0,
-        &[json::parse(r#"{"path": "tla/check.py", "text": "c\n"}"#).expect("an entry")],
+        &[json::parse(r#"{"path": "tla/Model.tla", "text": "c\n"}"#).expect("an entry")],
     );
     assert_eq!(digests(&models.0, 2).map(|found| found.len()).ok(), Some(1));
     assert_eq!(
@@ -1066,7 +1080,7 @@ fn a_link_at_tla_is_refused_before_its_target_is_read() {
     build(
         &scratch.0,
         &[
-            json::parse(r#"{"path": "real/check.py", "text": "c\n"}"#).expect("an entry"),
+            json::parse(r#"{"path": "real/Model.tla", "text": "c\n"}"#).expect("an entry"),
             Value::Object(link),
         ],
     );
@@ -1089,7 +1103,7 @@ fn a_link_at_tla_is_refused_before_its_target_is_read() {
             .iter()
             .map(|model| model.name.to_string())
             .collect::<Vec<_>>(),
-        ["check.py"]
+        ["Model.tla"]
     );
 }
 
@@ -1114,10 +1128,7 @@ fn the_models_come_from_the_folder_the_descriptor_holds() {
             .iter()
             .map(|model| (model.name.to_string(), model.bytes.clone()))
             .collect::<Vec<_>>(),
-        [
-            ("A.tla".to_owned(), b"a\n".to_vec()),
-            ("check.py".to_owned(), b"first\n".to_vec())
-        ]
+        [("A.tla".to_owned(), b"a\n".to_vec())]
     );
 }
 
@@ -1235,27 +1246,23 @@ fn every_recorded_document_names_the_blob_of_the_script() {
         .collect();
     names.sort();
     assert!(names.contains(&OsString::from(NAME)), "{names:?}");
-    for script in ["scripts/judge-tlc.py", "tla/check.py"] {
-        let bytes = match fs::read(checkout().join(script)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{script}: {error}"),
+    let script = "scripts/judge-tlc.py";
+    assert!(
+        fs::symlink_metadata(checkout().join(script)).is_err(),
+        "{script} stands in the tree"
+    );
+    for name in &names {
+        let content = fs::read_to_string(directory.join(name)).expect("a recorded document reads");
+        let Ok(Value::Object(document)) = json::parse(&content) else {
+            panic!("{name:?} is no JSON object");
         };
-        let blob = blob_id::<Sha1>(&bytes);
-        for name in &names {
-            let content =
-                fs::read_to_string(directory.join(name)).expect("a recorded document reads");
-            let Ok(Value::Object(document)) = json::parse(&content) else {
-                panic!("{name:?} is no JSON object");
-            };
-            let (first, head) = document.iter().next().expect("a document has members");
-            assert_eq!(*first, "recorded", "{name:?}");
-            assert_eq!(
-                string(get(object(get(object(head), "blobs")), script)),
-                blob,
-                "{name:?} {script}"
-            );
-        }
+        let (first, head) = document.iter().next().expect("a document has members");
+        assert_eq!(*first, "recorded", "{name:?}");
+        let blob = string(get(object(get(object(head), "blobs")), script));
+        assert!(
+            blob.len() == 40 && blob.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{name:?} {script}: {blob}"
+        );
     }
 }
 
@@ -1288,7 +1295,7 @@ fn the_head_names_the_blobs_of_its_texts() {
 }
 
 /// `MARKED` lists each marked row as `(function, input, mark)` in document order.
-const MARKED: [(&str, &str, &str); 25] = [
+const MARKED: [(&str, &str, &str); 24] = [
     ("read_json", "deep nesting", "words"),
     ("read_json", "bytes that are no UTF-8", "words"),
     ("read_json", "a text that is no JSON", "words"),
@@ -1317,7 +1324,6 @@ const MARKED: [(&str, &str, &str); 25] = [
     ("registry", "a link at verification", "link"),
     ("registry", "a link at the file's own name", "link"),
     ("model_digests", "a link among the models", "link"),
-    ("model_digests", "a check.py that is a link", "link"),
     ("model_digests", "a tla that is a link", "link"),
     ("check_entries", "an outcome with no exit status", "class"),
     (
@@ -1360,7 +1366,21 @@ fn the_marked_rows_are_the_stated_differences() {
                 .map(|mark| (function(row), string(get(row, "input")), string(mark)))
         })
         .collect();
-    assert_eq!(marked, MARKED);
+    assert_eq!(
+        marked
+            .iter()
+            .copied()
+            .filter(|(_, _, mark)| *mark != "retired-runner")
+            .collect::<Vec<_>>(),
+        MARKED
+    );
+    assert_eq!(
+        marked
+            .iter()
+            .filter(|(_, _, mark)| *mark == "retired-runner")
+            .count(),
+        21
+    );
 }
 
 #[test]

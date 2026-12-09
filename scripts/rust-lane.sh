@@ -24,6 +24,38 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+if [ "${1:-}" = tlc ]; then
+  if [[ $# != 2 || ( $2 != pr && $2 != scheduled ) ]]; then
+    printf 'usage: rust-lane.sh tlc pr|scheduled\n' >&2
+    exit 2
+  fi
+  : "${STABLE:?tlc needs the pinned toolchain}"
+  while [[ $EVIDENCE != / && ( $EVIDENCE == */ || $EVIDENCE == */. ) ]]; do
+    EVIDENCE=${EVIDENCE%/*}
+    : "${EVIDENCE:=/}"
+  done
+  if [[ $EVIDENCE/ == */../* || -L $EVIDENCE || ( -e $EVIDENCE && ! -d $EVIDENCE ) ]]; then
+    printf 'tlc: the evidence path is not a plain directory: %s\n' "$EVIDENCE" >&2
+    exit 2
+  fi
+  old_tlc=("$EVIDENCE"/{results.json,tlc.argv,tlc.exit,tlc.txt,tlctools.txt,identity.txt,identity.json,pins.txt,report.json,receipt.json,credit.json,exit.txt,failure.txt})
+  for old in "${old_tlc[@]}"; do
+    if [[ -L $old || ( -e $old && ! -f $old ) ]]; then
+      printf 'tlc: an old evidence record is not a regular file: %s\n' "$old" >&2
+      exit 2
+    fi
+  done
+  if [[ -L $EVIDENCE/tlc || ( -e $EVIDENCE/tlc && ! -d $EVIDENCE/tlc ) ]]; then
+    printf 'tlc: the old TLC output is not a directory: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  if [[ -d $EVIDENCE/tlc ]] && mountpoint -q -- "$EVIDENCE/tlc"; then
+    printf 'tlc: the old TLC output is a mount point: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  rm -f -- "${old_tlc[@]}"
+  rm -rf --one-file-system -- "$EVIDENCE/tlc"
+fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
@@ -1905,13 +1937,12 @@ tlc() {
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
   export PATH="$prefix/jdk/bin:$PATH"
-  # The jar and output are recorded canonical, the form tla/check.py prints
+  # The TLC runner prints the canonical output path
   # on its `Evidence:` line, so the judge compares them as written.
   jar=$(realpath "$prefix/tla2tools.jar") && output=$(realpath -m "$EVIDENCE/tlc") || fail "the TLC paths do not resolve"
-  step identity python3 scripts/judge-tlc.py identity --java "$prefix/jdk/bin/java" --jar "$jar" \
+  step identity bash scripts/tool.sh judge-tlc identity --java "$prefix/jdk/bin/java" --jar "$jar" \
     --evidence "$EVIDENCE"
-  rm -rf "$EVIDENCE/tlc" "$EVIDENCE/results.json"
-  argv=(python3 tla/check.py --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
+  argv=(bash scripts/tool.sh tla-check --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/tlc.argv"
   # The run's limit is what the tool check and identity left of the lane's
   # allowance, twice TLC_MEASURED_SECONDS, since the lane started, so a cold
@@ -1930,7 +1961,7 @@ tlc() {
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
-  python3 scripts/judge-tlc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   echo "tlc-lane took $SECONDS s of its ${allowance}s allowance"
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -2426,7 +2457,7 @@ PY
 
 # Runs the hardware roles this host is provisioned for, each case once by exact
 # ID; every other role is listed unrun. The lane stays outside the Rust gate:
-# a profile credits only through `hardware-lane.py judge` over every role's
+# a profile credits only through `hardware-lane judge` over every role's
 # receipt.
 hardware() {
   local code=0
@@ -2437,7 +2468,7 @@ hardware() {
   # An interruption still summarizes the roles the sweep reported.
   trap 'summary "### Hardware: interrupted" "$(cat "$EVIDENCE/hardware.txt")"; on_signal' TERM INT
   # The step allows 240 minutes; the budget leaves ten for the build and the summary.
-  python3 scripts/hardware-lane.py sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
+  bash scripts/tool.sh hardware-lane sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
     > "$EVIDENCE/hardware.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### Hardware: provisioned roles by exact ID" "$(cat "$EVIDENCE/hardware.txt")"
@@ -2452,13 +2483,14 @@ hardware() {
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
 # effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
-# the seconds of the build timer, which runs from the start of the kestrike library's test build
-# to the end of the `fis-controller` tool's build through `scripts/tool.sh`. That set fits the
-# budget while the timer counts at most 480 s. The checks ahead of the library's build and the
+# the seconds of the build timer, which runs from the start of the platform check, whose launcher
+# builds the tools binary, to the end of the `fis-controller` tool's build through
+# `scripts/tool.sh`. That set fits the
+# budget while the timer counts at most 480 s. The operator check ahead of the platform check and the
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
-# 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
-# of that deadline. The
+# 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
+# build and the tool's build each get what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
 # processors; each run started with an empty build directory. These timings apply only to the
 # tool build on that host.
@@ -2479,32 +2511,29 @@ fis() {
     summary "### FIS: unrun"
     fail "this kestrike-fis host carries no operator contract; set KESTRIKE_FIS_OPERATOR"
   fi
-  local refusal
-  if ! refusal=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("lane", "scripts/hardware-lane.py")
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-try:
-    platforms = lane.read_manifest(lane.MANIFEST)[0]
-except (lane.Stop, OSError) as error:
-    sys.exit(str(error))
-row = os.environ.get("KESTRIKE_HARDWARE_PLATFORM")
-if row not in platforms:
-    sys.exit(lane.platform_refusal(row, "KESTRIKE_HARDWARE_PLATFORM"))
-' 2>&1); then
+  local refusal begun=$SECONDS budget left
+  local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
+  # The check's launcher builds the tools binary, so a hung compile fails when the builds' allowance expires.
+  deadline "${allowance}s" bash scripts/tool.sh hardware-lane platform > "$EVIDENCE/fis-platform.txt" 2>&1 \
+    || code=$?
+  refusal=$(cat "$EVIDENCE/fis-platform.txt")
+  rm -f "$EVIDENCE/fis-platform.txt"
+  if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
+    [ "$code" -ne 124 ] \
+      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir fis
-  local begun=$SECONDS budget
-  # The build is bounded by the allowance the step leaves it, so a hung compile fails here rather than run the
-  # step to its timeout.
-  deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
+  # The allowance reserves FIS_LEAST_BUDGET_SECONDS for the campaign and 120 s for the summary.
+  left=$((allowance - (SECONDS - begun)))
+  [ "$left" -gt 0 ] \
+    || fail "the platform check took the builds' allowance; the kestrike library tests did not build"
+  deadline "${left}s" \
     "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run > "$EVIDENCE/fis-build.txt" 2>&1 \
     || fail "the kestrike library tests did not build before the campaign; see fis-build.txt"
-  local left=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS - (SECONDS - begun)))
+  left=$((allowance - (SECONDS - begun)))
   [ "$left" -gt 0 ] \
     || fail "the kestrike library tests took the build's allowance; the fis-controller tool did not build"
   deadline "${left}s" bash scripts/tool.sh fis-controller --help >> "$EVIDENCE/fis-build.txt" 2>&1 \

@@ -454,12 +454,11 @@
 //!   re-validates at the revision under the pinned manifest; the lane receipt must carry the
 //!   hardware lane's envelope and the pinned profile's lane profile and role. `lane` is null only
 //!   for an episode that failed to inject or reads INVALID before a launch. At the first judgment
-//!   that reaches the manifest, `judge` checks the manifest's registry rows in a child of the
-//!   Python command that loads `scripts/hardware-lane.py`, under the limit of the
-//!   [`crate::measurement_frame::Sources`]; `judge` refuses the episode where the lane refuses its
+//!   that reaches the manifest, `judge` checks the manifest's registry rows; `judge` refuses the
+//!   episode where the check refuses the
 //!   manifest, and a failed check produces a `Fault` refusal in the receipt. `judge` keeps a
-//!   manifest the lane admits. After a refusal or fault of that check, the next judgment that
-//!   reaches the manifest starts the child again.
+//!   manifest the check admits. After a refusal or fault of that check, the next judgment that
+//!   reaches the manifest runs the check again.
 //! - `gamedays`, `[{id, package_sha256, catalog_sha256, record}]`: a run record kept outside the
 //!   repository. The record holds `id`, `mode`, `revision`, `run_status`, `verdict`,
 //!   `package_sha256` and `catalog_sha256` (equal to the inputs entry's, the latter the package
@@ -653,16 +652,16 @@
 //!
 //! ## The owning judges
 //!
-//! The owning judges ([`OWNING`]) are nine modules of this crate that grade evidence, each under
+//! The owning judges ([`OWNING`]) are ten modules of this crate, nine that grade evidence and
+//! `test_run`, the source of the tool `reproduce-test`, each under
 //! the digest [`crate::judges::digest`] gives its sources at build time, among them
 //! `verify_receipts` and `control_text`, which the lane runner starts as the tool
-//! `verify-receipts` of this process's image, and the three files of
-//! `OWNING.scripts` under `scripts/`, each under the SHA-256 of its bytes, among them
-//! `hardware-lane.py`, which the registry's child loads. `judge` reads that map
+//! `verify-receipts` of this process's image, and the file of
+//! `OWNING.scripts` under `scripts/`, under the SHA-256 of its bytes. `judge` reads that map
 //! at its first step and again at its end, and
 //! refuses the run where a digest changed between the two reads.
 //!
-//! The receipt's digest of this module and of each of the nine judge modules is the build's. The
+//! The receipt's digest of this module and of each of the ten owning modules is the build's. The
 //! shared binary under `target/tools` follows Cargo's fingerprint, which compares file times. For
 //! a receipt credited against a revision, run
 //! `bash scripts/tool.sh --fresh-build DIR readiness judge`, which compiles the checkout's

@@ -119,21 +119,29 @@ fn a_tag_comparison_lane_binds_its_declaration_alone_with_no_start() {
     assert_eq!(checkout.started(), "");
 }
 
+/// The runner's sources are the files the build digests for the judge `tla_check`, in the digest's
+/// order, each below the package's directory.
 #[test]
-fn a_tlc_lane_binds_its_declaration_and_the_model_files_under_tla_with_no_start() {
+fn a_tlc_lane_binds_its_declaration_its_models_and_the_runner_s_sources_with_no_start() {
     let checkout = Checkout::new("inputs-tlc", "");
     for name in ["tla/Board.tla", "tla/Board.cfg", "tla/notes.txt"] {
         checkout.file(name, "");
     }
-    assert_eq!(
-        checkout.inputs("tlc"),
-        owned(&[
-            "verification/tlc/expected.json",
-            "tla/Board.cfg",
-            "tla/Board.tla",
-            "tla/check.py",
-        ])
+    let sources = crate::judges::files("tla_check").expect("the build digests the runner");
+    assert!(sources.contains(&"src/tla_check/mod.rs"), "{sources:?}");
+    let mut expected: Vec<String> = [
+        "verification/tlc/expected.json",
+        "tla/Board.cfg",
+        "tla/Board.tla",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    expected.extend(
+        sources
+            .iter()
+            .map(|path| format!("crates/kestrike-tools/{path}")),
     );
+    assert_eq!(checkout.inputs("tlc"), Ok(expected));
     assert_eq!(checkout.started(), "");
 }
 

@@ -96,11 +96,6 @@ impl Told {
         assert_eq!(Some(&asked.identity), ended.identity.as_ref());
         assert_eq!(asked.hardware_manifest, hardware_manifest());
         assert_eq!(asked.top, crate::fis_support::tree());
-        assert_eq!(asked.limit, Duration::from_secs_f64(self.scene.aws_seconds));
-        let path = self.scene.environ.iter().find(|(name, _)| name == "PATH");
-        let path = path.map(|(_, value)| value.to_string_lossy().into_owned());
-        assert!(path.is_some());
-        assert_eq!(asked.path, path);
         assert_eq!(ended.digests(), DIGESTS, "{:?}", ended.section);
         assert_eq!(ended.text("lane_receipt_sha256"), hexdigest(&bytes));
         let manifest = fs::read(hardware_manifest()).expect("the hardware manifest reads");
@@ -1724,11 +1719,6 @@ fn a_case_that_ends_past_the_run_s_deadline_within_its_seconds_is_judged_with_th
     let told = Told { ended, scene, fis };
     assert_eq!(told.outcome(), ("HELD".into(), "COMPLETED".into()));
     assert!(told.ended.proof());
-    assert_eq!(
-        told.ended.judged[0].limit,
-        Duration::from_secs(1),
-        "no deadline of the run cuts the judge's limit"
-    );
     told.credited();
 }
 

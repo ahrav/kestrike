@@ -40,8 +40,6 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    # Hardware fault scenarios run on heavy events and changes to their
-    # inputs, with smoke checks on every event.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -62,13 +60,11 @@ jobs:
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
         run: |
           bash scripts/tool.sh select-tests check
-          python3 scripts/test-hardware-lane.py --ci
           bash scripts/tool.sh classify-atomics --help
           python3 scripts/test-judge-rc11.py
           python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
           python3 scripts/test-judge-kani.py
-          python3 scripts/test-judge-tlc.py
           python3 scripts/test-judge-quint.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
@@ -106,16 +102,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # The lane tests that start the tool peak-rss through the launcher,
-      # which builds it with the pinned stable, skip where that toolchain is
-      # not installed. The first lane case that starts a credit builds the
-      # census tool through the same launcher, inside that credit's start.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: Lane cancellation tests
-        run: python3 scripts/test-rust-lane.py
 
   rust-format:
     if: >-
@@ -1295,6 +1285,19 @@ jobs:
           pattern: >-
             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: lanes
+      # A scheduled or a dispatched run selects the lane `tlc`, and the
+      # aggregate starts the tool `judge-tlc` for that lane's receipt. The
+      # step installs the toolchain and builds the tool on those two events.
+      - name: Pinned toolchain and the judge-tlc build
+        timeout-minutes: 10
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            rustup toolchain install "$STABLE" --profile minimal
+            bash scripts/tool.sh judge-tlc -h > /dev/null
+          fi
       - name: Every selected lane credited its declared domain
         if: >-
           always() && (github.event_name != 'pull_request' ||
