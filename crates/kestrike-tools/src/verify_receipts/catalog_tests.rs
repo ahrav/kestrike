@@ -338,7 +338,29 @@ fn a_quint_control_s_test_id_that_holds_a_lone_surrogate_names_no_listed_case() 
     let mut outcome = |test: Text| judge.control_text(&test, "quint", &any).unwrap();
     assert_eq!(outcome(Text::from("")), "ok Safety");
     let lone = Text::from_code_points([0xd800]).unwrap();
-    assert_eq!(outcome(lone), "");
+    assert_eq!(outcome(lone.clone()), "");
+    // A crate's name is no part of a runner case's lookup.
+    assert_eq!(
+        judge.control_text(&Text::from(""), "quint", &lone).unwrap(),
+        "ok Safety"
+    );
+}
+
+/// A Quint control's test id that holds a lone surrogate is looked up behind the listing of the
+/// runner's cases, so a listing that cannot be read is the listing's crash for such an id as it
+/// is for any other.
+#[test]
+fn a_listing_that_fails_is_a_crash_for_a_test_id_that_holds_a_lone_surrogate() {
+    let top = Scratch::new("catalog-quint-unlisted");
+    let quint = listing(&top, "no listing");
+    let inventory = json::parse(INVENTORY).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let any = Text::from("*");
+    let lone = Text::from_code_points([0xd800]).unwrap();
+    for test in [Text::from("suffix-safety"), lone] {
+        let fault = judge.control_text(&test, "quint", &any).unwrap_err();
+        assert_eq!(fault.class(), "Crash", "{fault}");
+    }
 }
 
 #[test]

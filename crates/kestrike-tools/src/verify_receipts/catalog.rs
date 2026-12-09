@@ -378,7 +378,9 @@ impl<'a> Catalog<'a> {
     /// `control_text` returns the text a control's violation is judged against: a TLC or Quint
     /// runner case's declared outcome, or the attributes, signature and body of the one `fn` the
     /// test's module path reaches in `krate`, `*` for any crate. An unmatched name yields an
-    /// empty string, and so does a `test` or a `krate` that holds a lone surrogate, with no read.
+    /// empty string. So does a `test` that holds a lone surrogate: behind the listing of the
+    /// runner's cases for a `tlc` or `quint` job, whatever `krate` holds, and with no read of an
+    /// item for another job, where a `krate` that holds one yields the empty string as well.
     /// A tag comparison control is judged against its site's [`Self::flags`].
     ///
     /// # Errors
@@ -391,16 +393,18 @@ impl<'a> Catalog<'a> {
         job: &str,
         krate: &Text,
     ) -> Result<Text, Fault> {
-        // A test id or a crate name that holds a lone surrogate names no case and no item.
-        let (Some(name), Some(krate)) = (test.to_str(), krate.to_str()) else {
-            return Ok(Text::default());
-        };
         if let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) {
-            let text = self.runner_cases(runner)?.get(name);
+            // The cases are listed first, and an id that holds a lone surrogate names none.
+            let cases = self.runner_cases(runner)?;
+            let text = test.to_str().and_then(|name| cases.get(name));
             return Ok(text
                 .map(|text| Text::from(text.clone()))
                 .unwrap_or_default());
         }
+        // A test id or a crate name that holds a lone surrogate names no item.
+        let (Some(name), Some(krate)) = (test.to_str(), krate.to_str()) else {
+            return Ok(Text::default());
+        };
         let key = (name.to_owned(), krate.to_owned());
         if let Some(text) = self.texts.get(&key) {
             return Ok(Text::from(text.clone()));
