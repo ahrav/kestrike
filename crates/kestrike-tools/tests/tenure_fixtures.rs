@@ -126,16 +126,20 @@ fn read_corpus(document: &str) -> Object {
     data
 }
 
-fn run(quint: &Path, output: &Path, args: &[&str]) -> Output {
-    Command::new(BINARY)
+fn writer(quint: &Path, output: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(BINARY);
+    command
         .arg(TOP)
         .args(["tenure_fixtures", "--quint"])
         .arg(quint)
         .arg("--output")
         .arg(output)
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    command
+}
+
+fn run(quint: &Path, output: &Path, args: &[&str]) -> Output {
+    writer(quint, output, args).output().unwrap()
 }
 
 fn stand_in(path: &Path) {
@@ -362,6 +366,31 @@ fn empty_path_refuses_a_bare_quint_even_when_the_lookup_directory_has_it() {
         b"tenure_fixtures: q: no executable of that name on PATH\n"
     );
     assert!(!output.try_exists().unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sealed_quint_receives_the_callers_environment() {
+    let scratch = Scratch::new();
+    let quint = scratch.0.join("quint");
+    crate::restart::executable(
+        &quint,
+        "#!/bin/sh\nprintf '%s' \"${KESTRIKE_TEST_QUINT_ENV-}\" > ../../received\nexit 7\n",
+    );
+    let value = "Quint test = caller value";
+    let result = writer(
+        &quint,
+        &scratch.0.join("out"),
+        &["--jobs", "1", "--timeout", "5"],
+    )
+    .env("KESTRIKE_TEST_QUINT_ENV", value)
+    .output()
+    .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(
+        fs::read(scratch.0.join("received")).unwrap(),
+        value.as_bytes()
+    );
 }
 
 #[test]
