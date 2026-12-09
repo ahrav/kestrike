@@ -14,7 +14,7 @@
 //! names with the tree it judges. [`listed_files`] applies the build script's selection to the listing
 //! of a tree, so a reader of a commit takes the hashed files from that commit's own entries.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::{self, Read as _};
@@ -23,8 +23,6 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
-
-use crate::python::hex;
 
 include!(concat!(env!("OUT_DIR"), "/judges.rs"));
 
@@ -73,13 +71,17 @@ pub fn shared(judge: &str) -> Option<(Vec<&'static str>, &'static [&'static str]
     if !SHARING.contains(&judge) {
         return Some((Vec::new(), &[]));
     }
-    let own = format!("src/{judge}");
-    let directories = SHARED_DIRECTORIES
+    Some((beside(judge).collect(), SHARED_FILES))
+}
+
+/// `beside` gives the shared directories a judge of [`SHARING`] hashes beside its own, and none
+/// for another judge. It allocates nothing.
+fn beside(judge: &str) -> impl Iterator<Item = &'static str> + '_ {
+    let sharing = SHARING.contains(&judge);
+    SHARED_DIRECTORIES
         .iter()
         .copied()
-        .filter(|directory| *directory != own)
-        .collect();
-    Some((directories, SHARED_FILES))
+        .filter(move |directory| sharing && directory.strip_prefix("src/") != Some(judge))
 }
 
 /// The path from the package's directory to the repository's top, which begins each path of
@@ -121,6 +123,17 @@ pub fn below_top(path: &str) -> String {
     match path.strip_prefix(ABOVE) {
         Some(below) => below.to_owned(),
         None => format!("{PACKAGE}/{path}"),
+    }
+}
+
+/// `from_top` splits `path`, a hashed path relative to the package's directory, into the directory
+/// below the repository's top that holds it and the path below that directory: empty and the rest
+/// behind `../../` for a path of [`inputs`] or [`absent`], and [`PACKAGE`] and the path for every
+/// other. It allocates nothing.
+fn from_top(path: &str) -> (&'static str, &str) {
+    match path.strip_prefix(ABOVE) {
+        Some(below) => ("", below),
+        None => (PACKAGE, path),
     }
 }
 
@@ -203,6 +216,12 @@ const REPLACED: &str = "Cargo reads this entry in place of a file the chaos judg
 /// whitespace, a hashed file that opens as something other than a regular file, a judge's directory
 /// with no hashed file, or, for a judge of [`SHARING`], an entry of any kind at `.cargo/config` below
 /// `root`, which Cargo reads in place of the hashed `.cargo/config.toml`.
+/// `tree_digest` reserves each buffer it holds fallibly: the digest's text, each path and name it
+/// builds, each growth of the lists of walked directories and hashed paths, and each file's read
+/// buffer. A refused reservation yields a [`TreeError::Io`] of kind `OutOfMemory` without a
+/// system error number: with the file's path for a read buffer, and with an empty path for every
+/// other reservation. The standard library's listing, status calls and opens allocate on their
+/// own account.
 pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
     tree_digest_read(judge, root, false)
 }
@@ -213,79 +232,153 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
 ///
 /// # Errors
 ///
-/// `tree_digest_reserving` returns the errors of [`tree_digest`]. A refused reservation is a
-/// [`TreeError::Io`] of kind `OutOfMemory` without a system error number.
+/// `tree_digest_reserving` returns the errors of [`tree_digest`]. A refused reservation of a
+/// read's [`READ_BYTES`] bytes is a [`TreeError::Io`] of kind `OutOfMemory` without a system
+/// error number, with the file's path.
 pub fn tree_digest_reserving(judge: &str, root: &Path) -> Result<String, TreeError> {
     tree_digest_read(judge, root, true)
 }
 
+/// `unreserved` gives the error of a refused reservation that names no file. It allocates
+/// nothing.
+fn unreserved() -> TreeError {
+    TreeError::Io {
+        path: PathBuf::new(),
+        error: io::ErrorKind::OutOfMemory.into(),
+    }
+}
+
+/// `joined` pushes each nonempty part of `parts` onto an initially empty path, using one fallible
+/// reservation.
+fn joined(parts: &[&OsStr]) -> Result<PathBuf, TreeError> {
+    let mut room = parts.len();
+    for part in parts {
+        room = room.checked_add(part.len()).ok_or_else(unreserved)?;
+    }
+    let mut text = OsString::new();
+    text.try_reserve_exact(room).map_err(|_| unreserved())?;
+    let mut path = PathBuf::from(text);
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// `text_of` gives `parts` as one text in one fallible reservation.
+fn text_of(parts: &[&str]) -> Result<String, TreeError> {
+    let mut room = 0_usize;
+    for part in parts {
+        room = room.checked_add(part.len()).ok_or_else(unreserved)?;
+    }
+    let mut text = String::new();
+    text.try_reserve_exact(room).map_err(|_| unreserved())?;
+    for part in parts {
+        text.push_str(part);
+    }
+    Ok(text)
+}
+
+fn lowercase(digest: [u8; 32]) -> [u8; 64] {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = [0; 64];
+    for (at, byte) in digest.iter().enumerate() {
+        text[2 * at] = DIGITS[usize::from(byte >> 4)];
+        text[2 * at + 1] = DIGITS[usize::from(byte & 0xf)];
+    }
+    text
+}
+
 fn tree_digest_read(judge: &str, root: &Path, reserving: bool) -> Result<String, TreeError> {
-    let (shared_directories, shared_files) = shared(judge).ok_or(TreeError::Name)?;
+    entry(judge).ok_or(TreeError::Name)?;
+    let shared_files: &[&str] = if SHARING.contains(&judge) {
+        SHARED_FILES
+    } else {
+        &[]
+    };
     let inputs = inputs(judge).ok_or(TreeError::Name)?;
-    let home = format!("src/{judge}");
-    let package = root.join(PACKAGE);
-    let mut hashed = Vec::new();
-    let mut directories = Vec::new();
-    for directory in [home.as_str()].into_iter().chain(shared_directories) {
-        held(root, &Path::new(PACKAGE).join(directory))?;
-        directories.push(PathBuf::from(directory));
+    let mut digest = String::new();
+    digest.try_reserve_exact(64).map_err(|_| unreserved())?;
+    let home = text_of(&["src/", judge])?;
+    let package = joined(&[root.as_os_str(), OsStr::new(PACKAGE)])?;
+    let mut hashed: Vec<String> = Vec::new();
+    let mut directories: Vec<PathBuf> = Vec::new();
+    let mut walked = |directory: &str| -> Result<(), TreeError> {
+        held(root, &[PACKAGE, directory])?;
+        directories.try_reserve(1).map_err(|_| unreserved())?;
+        directories.push(joined(&[OsStr::new(directory)])?);
+        Ok(())
+    };
+    walked(&home)?;
+    for directory in beside(judge) {
+        walked(directory)?;
     }
     while let Some(directory) = directories.pop() {
-        let at = package.join(&directory);
-        let failed = |error| TreeError::Io {
-            path: at.clone(),
-            error,
+        let at = joined(&[package.as_os_str(), directory.as_os_str()])?;
+        let listing = match fs::read_dir(&at) {
+            Ok(listing) => listing,
+            Err(error) => return Err(TreeError::Io { path: at, error }),
         };
-        for listed in fs::read_dir(&at).map_err(failed)? {
-            let name = listed.map_err(failed)?.file_name();
+        for listed in listing {
+            let name = match listed {
+                Ok(listed) => listed.file_name(),
+                Err(error) => return Err(TreeError::Io { path: at, error }),
+            };
             let bytes = name.as_encoded_bytes();
             if bytes.starts_with(b".") {
                 continue;
             }
-            let path = directory.join(&name);
-            let kind = match fs::symlink_metadata(package.join(&path)) {
+            let path = joined(&[directory.as_os_str(), &name])?;
+            let whole = joined(&[package.as_os_str(), path.as_os_str()])?;
+            let kind = match fs::symlink_metadata(&whole) {
                 Ok(metadata) => metadata.file_type(),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    return Err(TreeError::Io {
-                        path: package.join(&path),
-                        error,
-                    });
-                }
+                Err(error) => return Err(TreeError::Io { path: whole, error }),
             };
             if kind.is_dir() {
+                directories.try_reserve(1).map_err(|_| unreserved())?;
                 directories.push(path);
                 continue;
             }
             if !kind.is_file() {
-                return Err(refused(&package, &path, SPECIAL));
+                return Err(TreeError::Entry {
+                    path: whole,
+                    reason: SPECIAL,
+                });
             }
-            let named = path.to_str();
-            if !selected(named, bytes) {
+            if !selected(path.to_str(), bytes) {
                 continue;
             }
-            match spelled(named) {
-                Some(named) => hashed.push(named.to_owned()),
-                None => return Err(refused(&package, &path, SPELLED)),
-            }
+            let named = path.into_os_string().into_string().ok();
+            let Some(named) = named.filter(|named| spelled(Some(named)).is_some()) else {
+                return Err(TreeError::Entry {
+                    path: whole,
+                    reason: SPELLED,
+                });
+            };
+            hashed.try_reserve(1).map_err(|_| unreserved())?;
+            hashed.push(named);
         }
     }
-    let inside = format!("{home}/");
-    if !hashed.iter().any(|path: &String| path.starts_with(&inside)) {
-        return Err(refused(&package, Path::new(&home), EMPTY));
+    let inside = |path: &String| {
+        let rest = path.strip_prefix(home.as_str());
+        rest.is_some_and(|rest| rest.starts_with('/'))
+    };
+    if !hashed.iter().any(inside) {
+        return Err(TreeError::Entry {
+            path: joined(&[package.as_os_str(), OsStr::new(&home)])?,
+            reason: EMPTY,
+        });
     }
     for path in shared_files.iter().chain(inputs) {
-        let below = below_top(path);
-        if let Some(above) = Path::new(&below)
-            .parent()
-            .filter(|above| *above != Path::new(""))
-        {
-            held(root, above)?;
-        }
-        hashed.push((*path).to_owned());
+        let (base, below) = from_top(path);
+        let above = Path::new(below).parent().and_then(Path::to_str);
+        held(root, &[base, above.unwrap_or("")])?;
+        hashed.try_reserve(1).map_err(|_| unreserved())?;
+        hashed.push(text_of(&[path])?);
     }
     for path in absent(judge).ok_or(TreeError::Name)? {
-        let at = root.join(below_top(path));
+        let (base, below) = from_top(path);
+        let at = joined(&[root.as_os_str(), OsStr::new(base), OsStr::new(below)])?;
         match fs::symlink_metadata(&at) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(TreeError::Io { path: at, error }),
@@ -298,12 +391,29 @@ fn tree_digest_read(judge: &str, root: &Path, reserving: bool) -> Result<String,
         }
     }
     hashed.sort_unstable();
-    let mut lines = String::new();
+    let mut lines = Sha256::new();
     for path in &hashed {
-        let at = root.join(below_top(path));
-        lines.push_str(&format!("{}  {path}\n", file_sha256(&at, reserving)?));
+        let (base, below) = from_top(path);
+        let at = joined(&[root.as_os_str(), OsStr::new(base), OsStr::new(below)])?;
+        let file = match file_sha256(&at, reserving) {
+            Ok(file) => file,
+            Err(Unread::Io(error)) => return Err(TreeError::Io { path: at, error }),
+            Err(Unread::Irregular) => {
+                return Err(TreeError::Entry {
+                    path: at,
+                    reason: IRREGULAR,
+                });
+            }
+        };
+        lines.update(lowercase(file));
+        lines.update(b"  ");
+        lines.update(path.as_bytes());
+        lines.update(b"\n");
     }
-    Ok(hex(&Sha256::digest(lines.as_bytes())))
+    for digit in lowercase(lines.finalize().into()) {
+        digest.push(char::from(digit));
+    }
+    Ok(digest)
 }
 
 /// `listed_files` returns the judge's hashed paths from `tree`, relative to the package's directory
@@ -450,11 +560,21 @@ fn test_named(name: &[u8]) -> bool {
         || (name.starts_with(b"recorded") && name.ends_with(b".json"))
 }
 
-/// `held` passes where each component of `below`, a relative path of ordinary components, is a
-/// directory under `root`. A symbolic link or another entry at a component yields [`TreeError::Entry`].
-fn held(root: &Path, below: &Path) -> Result<(), TreeError> {
-    let mut at = root.to_owned();
-    for component in below {
+/// `held` passes where each component of each part of `below`, relative paths of ordinary
+/// components, is a directory under `root`, one below the other. A symbolic link or another entry
+/// at a component yields [`TreeError::Entry`]. `held` builds its path in one fallible reservation.
+fn held(root: &Path, below: &[&str]) -> Result<(), TreeError> {
+    let mut room = root.as_os_str().len();
+    for part in below {
+        let more = part.len().checked_add(1);
+        let sum = more.and_then(|more| room.checked_add(more));
+        room = sum.ok_or_else(unreserved)?;
+    }
+    let mut at = OsString::new();
+    at.try_reserve_exact(room).map_err(|_| unreserved())?;
+    at.push(root);
+    let mut at = PathBuf::from(at);
+    for component in below.iter().flat_map(|part| Path::new(*part).iter()) {
         at.push(component);
         match fs::symlink_metadata(&at) {
             Ok(metadata) if metadata.is_dir() => {}
@@ -475,50 +595,55 @@ fn held(root: &Path, below: &Path) -> Result<(), TreeError> {
 /// `chaos/judges/core/common.py`.
 const READ_BYTES: usize = (1 << 22) + 1;
 
+/// [`file_sha256`] returns `Unread::Io` when opening the file, reading its metadata, reserving the
+/// buffer, or reading the file fails. It returns `Unread::Irregular` when `is_file()` returns
+/// `false` for the opened file.
+enum Unread {
+    Io(io::Error),
+    Irregular,
+}
+
 /// `file_sha256` opens `path` once, and the open fails on a symbolic link at the last component. It
 /// requires the opened file to be regular and hashes what it reads from that descriptor, in reads
 /// of 64 KiB. With `reserving` it reserves [`READ_BYTES`] bytes at once ahead of the first read
-/// and hashes a longer file in reads of that size; a refused reservation is a [`TreeError::Io`]
-/// of kind `OutOfMemory` without a system error number.
-fn file_sha256(path: &Path, reserving: bool) -> Result<String, TreeError> {
-    let failed = |error| TreeError::Io {
-        path: path.to_owned(),
-        error,
-    };
+/// and hashes chunks of at most [`READ_BYTES`] bytes. A failed buffer reservation yields an
+/// [`Unread::Io`] of kind `OutOfMemory` without a system error number.
+fn file_sha256(path: &Path, reserving: bool) -> Result<[u8; 32], Unread> {
+    let unreserved = |_| Unread::Io(io::ErrorKind::OutOfMemory.into());
     let mut file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .map_err(failed)?;
-    if !file.metadata().map_err(failed)?.is_file() {
-        return Err(TreeError::Entry {
-            path: path.to_owned(),
-            reason: IRREGULAR,
-        });
+        .map_err(Unread::Io)?;
+    if !file.metadata().map_err(Unread::Io)?.is_file() {
+        return Err(Unread::Irregular);
     }
     let mut hasher = Sha256::new();
     let mut buffer = Vec::new();
     if reserving {
-        buffer
-            .try_reserve_exact(READ_BYTES)
-            .map_err(|_| failed(io::ErrorKind::OutOfMemory.into()))?;
+        buffer.try_reserve_exact(READ_BYTES).map_err(unreserved)?;
         let most = u64::try_from(READ_BYTES).unwrap_or(u64::MAX);
         loop {
             buffer.clear();
             match (&mut file).take(most).read_to_end(&mut buffer) {
-                Ok(0) => return Ok(hex(&hasher.finalize())),
+                Ok(0) => return Ok(hasher.finalize().into()),
                 Ok(_) => hasher.update(&buffer),
-                Err(error) => return Err(failed(error)),
+                Err(error) => return Err(Unread::Io(error)),
             }
         }
     }
+    buffer.try_reserve_exact(1 << 16).map_err(unreserved)?;
     buffer.resize(1 << 16, 0);
     loop {
         match file.read(&mut buffer) {
-            Ok(0) => return Ok(hex(&hasher.finalize())),
+            Ok(0) => return Ok(hasher.finalize().into()),
             Ok(read) => hasher.update(&buffer[..read]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(failed(error)),
+            Err(error) => return Err(Unread::Io(error)),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "judges_tests.rs"]
+mod tests;
