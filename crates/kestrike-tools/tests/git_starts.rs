@@ -45,7 +45,8 @@ const MAKERS: [(&str, &str); 34] = [
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/guest_binder/supervise.rs", "start"),
-    ("src/hardware_run/controller.rs", "ask"),
+    ("src/hardware_run/controller.rs", "start"),
+    ("src/hardware_run/sweep.rs", "start"),
     ("src/peak_rss/run.rs", "start"),
     ("src/plants/child.rs", "logged"),
     ("src/quint_check/bridge.rs", "made"),
@@ -62,7 +63,6 @@ const MAKERS: [(&str, &str); 34] = [
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
-    ("src/hardware_host/registry.rs", "registry_rows_under"),
     (
         "src/hit_gate/replay_support.rs",
         "every_recorded_seam_row_is_used",
