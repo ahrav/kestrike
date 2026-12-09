@@ -527,7 +527,7 @@ preflight() {
 listings() {
   step list "${LIST[@]}" -- --list
   step ignored "${LIST[@]}" -- --list --ignored
-  python3 scripts/select-tests.py listing "$@" --list "$EVIDENCE/list.txt" \
+  bash scripts/tool.sh select-tests listing "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" > "$EVIDENCE/selection.json"
 }
 
@@ -563,7 +563,7 @@ judge() {
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi
-  python3 scripts/select-tests.py run "$@" --list "$EVIDENCE/list.txt" \
+  bash scripts/tool.sh select-tests run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
     > "$EVIDENCE/report.json"
 }
@@ -835,17 +835,15 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
 # reuses the workspace lane's target cache when it
 # runs on the same host.
 qualified() {
-  local lane=$1 spec crate target ignored ids selector threads
+  local lane=$1 spec harness crate target ignored ids selector threads
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  mapfile -t spec < <(python3 -c 'import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
-select = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(select)
+  harness=$(bash scripts/tool.sh select-tests harness --module "$lane")
+  mapfile -t spec < <(python3 -c 'import json, sys
 lane = json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]
-print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", "libtest" if select.libtest_lane(lane) else "custom",
-      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane")
+print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", json.loads(sys.argv[2])["harness"],
+      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane" "$harness")
   crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:4}")
   selector=(--test "$target") threads=()
   [ "$target" != "${crate//-/_}" ] || selector=(--lib)
@@ -1314,7 +1312,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     printf '     Running unittests src/lib.rs (%s)\n' "$executable"
     [ -z "$record" ] || [ ! -f "$(dirname "$record")/console.log" ] || cat "$(dirname "$record")/console.log"
   } > "$EVIDENCE/run.txt"
-  python3 scripts/select-tests.py run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
+  bash scripts/tool.sh select-tests run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
     --output "$EVIDENCE/run.txt" --exit "$code" > "$EVIDENCE/report.json"
 }
 
@@ -1810,7 +1808,7 @@ verus_install() {
 
 verus() {
   local url digest toolchain version prefix bin code=0 verdict=0 argv library refusal
-  refusal=$(python3 scripts/judge-verus.py command 2>&1 > "$EVIDENCE/verus.argv") \
+  refusal=$(bash scripts/tool.sh judge-verus command 2>&1 > "$EVIDENCE/verus.argv") \
     || fail "the Verus command declaration was refused${refusal:+: ${refusal##*$'\n'}}"
   mapfile -t argv < "$EVIDENCE/verus.argv"
   [ -n "${argv[0]:-}" ] || fail 'the Verus command declaration has no executable'
@@ -1821,11 +1819,12 @@ print(v["archive"]["url"], v["archive"]["sha256"], v["toolchain"], v["version"])
   bin=$prefix/verus-x86-linux
   [ -d "$prefix" ] || verus_install "$prefix" "$url" "$digest"
   step toolchain rustup toolchain install "$toolchain" --profile minimal
-  export PATH="$bin:$PATH" VERUS_Z3_PATH="$bin/z3"
-  if ! python3 scripts/judge-verus.py identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
+  export VERUS_Z3_PATH="$bin/z3"
+  if ! bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
     verus_install "$prefix" "$url" "$digest"
-    step identity python3 scripts/judge-verus.py identity --verus "$bin/verus" --evidence "$EVIDENCE"
+    step identity bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE"
   fi
+  export PATH="$bin:$PATH"
   rm -rf verification/verus/target
   mkdir -p verification/verus/target/verus
   deadline 20m env -C verification/verus "${argv[@]}" > "$EVIDENCE/verus.txt" 2>&1 || code=$?
@@ -1854,7 +1853,7 @@ print(path.with_name(path.name[len("lib"):-len(".rmeta")] + ".d"))' "$EVIDENCE/c
   cat "$library" > "$EVIDENCE/cargo.d"
   step tree "${STABLE_CARGO[@]}" tree --locked -p kestrike -e normal,build --prefix none --target all
   lock_check
-  python3 scripts/judge-verus.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-verus judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -2532,8 +2531,7 @@ quarantine() {
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
   python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, platform, shlex, subprocess, sys
-from datetime import date
+import importlib.util, json, os, platform, shlex, signal, subprocess, sys
 from pathlib import Path
 
 evidence, summary = Path(sys.argv[1]), sys.argv[2]
@@ -2551,24 +2549,27 @@ def load(name, path):
     return module
 
 
-def recipe_args(recipe):
-    if recipe[:2] != ["python3", "scripts/reproduce-test.py"]:
+def recipe_key(recipe, env):
+    if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
         return None
     try:
-        return reproduce.parser().parse_args(recipe[2:])
-    except SystemExit:
+        out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
+        key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
+    except (OSError, ValueError):
         return None
+    return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
 
 
-select = load("select_tests", "scripts/select-tests.py")
-reproduce = load("reproduce_test", "scripts/reproduce-test.py")
+listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "registry"], capture_output=True, text=True, check=False)
 try:
-    registry = select.load_registry(select.REGISTRY, select.load_inventory(select.INVENTORY)["baseline"])
-except select.Refusal as refusal:
-    say("### Quarantine: red", f"- the registry was refused: {refusal}")
-    print(f"::error::the registry was refused: {refusal}")
+    document = json.loads(listed.stdout) if listed.returncode == 0 and not listed.stderr else None
+    rows = [row for row in document["rows"] if row["class"] == "flaky-quarantine"]
+except (TypeError, ValueError, KeyError):
+    refusal = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[0].removeprefix("select-tests: ")
+    kind = "the registry was refused" if listed.returncode == 2 and listed.stderr.startswith("select-tests: ") else "the selector did not start"
+    say("### Quarantine: red", f"- {kind}: {refusal}")
+    print(f"::error::{kind}: {refusal}")
     sys.exit(1)
-rows = [row for row in registry.values() if row["class"] == "flaky-quarantine"]
 ordinary = {(row["target"], row["id"]) for row in rows if row["cfg"] == "ordinary"}
 twins = [row for row in rows if row["cfg"] != "ordinary" and (row["target"], row["id"]) in ordinary]
 rows = [row for row in rows if row not in twins]
@@ -2584,7 +2585,9 @@ say(f"### Quarantine: {len(rows)} flaky-quarantine row(s) by exact ID",
     "expiry is a reported finding",
     "- results are reports: none closes a ticket or lifts a quarantine, and a pass "
     "or `not reproduced` is not evidence of a fix",
-    *([f"- policy gap: {gap}" for gap in select.policy_gaps(rows, date.today())] or ["- policy gaps: none"]),
+    *([f"- policy gap: {gap['gap']}" for gap in document["policy_gaps"]
+       if any((gap["cfg"], gap["target"], gap["id"]) == (row["cfg"], row["target"], row["id"]) for row in rows)]
+      or ["- policy gaps: none"]),
     *(f"- `{row['id']}` ({row['cfg']}): reproduced through its ordinary row" for row in twins))
 profile_env = {
     "RUSTUP_TOOLCHAIN": os.environ["STABLE"],
@@ -2602,21 +2605,20 @@ for row in rows:
     if recipe[:len(profile_prefix)] == profile_prefix:
         command = recipe[len(profile_prefix):]
         env = {**os.environ, **profile_env}
-    args = recipe_args(command)
-    if row["cfg"] != "ordinary" or args is None or reproduce.registry_key(args) != (row["target"], row["id"]):
-        say(f"- `{row['id']}`: not run; the recipe needs `python3 scripts/reproduce-test.py` with --package, "
+    if row["cfg"] != "ordinary" or (key := recipe_key(command, env)) is None or key["target"] != row["target"] or key["id"] != row["id"]:
+        say(f"- `{row['id']}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with --package, "
             f"--attempts, --test {row['id']} and the --target that selects {row['target']} "
             "(`lib` for a crate's library tests), optionally preceded by exactly "
             f"`{shlex.join(profile_prefix)}`")
         red.append(f"{row['id']}: unusable recipe")
         continue
     say(f"- `{row['id']}`: running `{shlex.join(recipe)}`; a lane timeout leaves this as the last line")
-    argv = [sys.executable, *command[1:], "--artifacts", str(evidence / "reproduce"),
+    argv = [*command, "--artifacts", str(evidence / "reproduce"),
             "--run-id", run_id, "--lane", "quarantine"]
-    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False)
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False, preexec_fn=lambda: [signal.signal(number, signal.SIG_DFL) for number in (signal.SIGINT, signal.SIGTERM)])
     with (evidence / "reproduce.log").open("a") as log:
         log.write(result.stdout + result.stderr)
-    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ")]
+    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ") and result.returncode != 127]
     where = Path(found[0]).relative_to(evidence) if found else "no artifact"
     output = result.stdout.strip().splitlines()
     verdict = output[-1] if output else f"exit {result.returncode}"
@@ -2632,7 +2634,7 @@ for row in rows:
         say(f"- `{row['id']}`: executable `{Path(record['executable']['path']).name}` sha256 "
             f"`{record['executable']['sha256'][:16]}`, {len(tried)} of {record.get('attempts_requested')} "
             f"attempts, last `{last}`")
-    if not reproduce.reported(result.returncode, verdict):
+    if not verdict.startswith(str(key["reported"].get(str(result.returncode), "\0"))):
         red.append(f"{row['id']}: {verdict} (exit {result.returncode})")
 for item in red:
     print(f"::error::{item}")
@@ -2870,7 +2872,7 @@ PY
 
 report() {
   python3 - "$1" "$EVIDENCE" "${2:-}" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, re, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 
 lane, evidence, module = sys.argv[1:4]
@@ -3028,10 +3030,12 @@ if lane == "quint":
     if pins.exists():
         print(pins.read_text().rstrip())
     sys.exit()
-spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
-select = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(select)
-inventory = select.load_inventory(select.INVENTORY)
+listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "inventory"], capture_output=True, text=True)
+if listed.returncode != 0:
+    reason = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[-1]
+    print(f"### {lane}: red\n- revision {revision}\n- reason: {failure or 'the declared inventory was not read: ' + reason}")
+    sys.exit(1)
+inventory = json.loads(listed.stdout)
 if lane in ("fuzz", "fuzz-smoke"):
     title = "Frame, campaign and parser fuzz" + (" smoke" if lane == "fuzz-smoke" else "")
     seconds = {row["target"]: row["seconds"] for row in inventory["qualified"][lane]["rows"]}

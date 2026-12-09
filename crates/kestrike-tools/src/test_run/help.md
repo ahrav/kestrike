@@ -3,7 +3,7 @@ Run one Rust test by exact ID, serially, until it fails or N attempts pass.
 Usage:
   bash scripts/tool.sh reproduce-test --package NAME --target lib|INTEGRATION
       --test ID --attempts N [--watchdog SECONDS] [--artifacts DIR]
-      [--run-id ID] [--lane NAME] [--cargo PATH] [--release]
+      [--run-id ID] [--lane NAME] [--cargo PATH] [--release] [--registry-key]
 
 The tree is the working directory. The command reads `--attempts` as Python's
 `int` reads a text and `--watchdog` as Python's `float` does: white space
@@ -51,10 +51,28 @@ exit 2 with the usage and `reproduce-test: error: MESSAGE` on standard error.
 SIGINT, SIGTERM and SIGHUP are recorded from the start, and SIGXFSZ is
 ignored, so a write past the file size limit fails and ends the run as
 rejected input. A signal stops the child that runs, its whole process group,
-by SIGTERM and then SIGKILL; a signal that lands between two children takes
-effect before the next step. Either ends the run with exit 5 and
-`interruption: interrupted by signal N`, except that a group that cannot be
-stopped ends the run as rejected input with the stop's words. The three signals are ignored once
+by SIGTERM and then SIGKILL, each followed by a wait of up to 10 seconds, then
+by SIGKILL to the child itself and a wait of up to 10 seconds more for its
+end; a signal that lands between two children takes effect before the next
+step. Either ends the run with exit 5 and
+`interruption: interrupted by signal N`, also where the child outlives those
+waits and still runs, unreaped, when the command exits; a watchdog expiry
+ends with exit 6 in that case too. A group that cannot be stopped, and a
+child that outlives the waits with no signal and no expiry, end the run as
+rejected input with the stop's words. The three signals are ignored once
 the run reaches its ending. The command trusts `--artifacts`, each directory
 above it and the Cargo program: it creates and writes the run's entries
 there with the invoking user's authority.
+
+With `--registry-key` the command reads the other options as a run does and
+refuses what a run's reader refuses, with the same usage and exit 2, then
+prints one JSON object and a line feed on standard output and starts nothing:
+`target`, the package with each `-` as `_` for the target `lib` and else the
+target, as the test registry names a row; `id`, the test; and `reported`, the
+exits `"0"`, `"1"` and `"6"` beside the words a verdict of each opens with.
+It checks no bound of `--attempts` or `--watchdog` and no doc-test ID, which
+stay a run's, and writes nothing on standard error at exit 0; a write that
+fails exits 120. The quarantine lane of `scripts/rust-lane.sh` reads a
+registry row's recipe through it. A unique prefix of an option selects it, and
+`--re`, a prefix of both `--release` and `--registry-key`, is refused as
+ambiguous.
