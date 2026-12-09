@@ -269,7 +269,7 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
     let script = lane_script();
     let (lines, _) = listing_limits(&script);
     let listed = first(
-        r"(?s)\nlistings\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py listing ",
+        r"(?s)\nlistings\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests listing ",
         &script,
     )[1]
     .to_owned();
@@ -796,9 +796,15 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         .expect("the workflow reads");
     let stable = first(r#"(?m)^  STABLE: "([^"\n]+)"$"#, &workflow)[1].to_owned();
     let jobs = workflow_jobs(&workflow);
+    // The skip below fires where the pinned stable is missing, so the `workspace` job must run
+    // `toolchains`, which installs `"$STABLE"`, before running `workspace`.
     first(
-        r#"(?s)\n +rustup toolchain install "\$STABLE" --profile minimal\n.*\n +run: python3 scripts/test-rust-lane\.py\n"#,
-        jobs.get("lane-script"),
+        r"(?s)\n +bash scripts/rust-lane\.sh toolchains\n.*\n +bash scripts/rust-lane\.sh workspace\n",
+        jobs.get("workspace"),
+    );
+    first(
+        r#"(?m)^ *rustup toolchain install "\$STABLE" "#,
+        body(&lane_script(), "toolchains"),
     );
     let record = lane.path("peak-rss.txt");
     let environment = |command: &mut Command| {

@@ -8,9 +8,9 @@ use kestrike_tools::hook::{Check, Failure, Plan};
 use super::repository::{Repository, STUB, ZERO, child, id};
 use super::sent::tracks_an_unrelated_root;
 
-/// `fixture` is the self-test's base: the selection, admission and reconciliation scripts as stubs, a
-/// Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with
-/// `origin/main` at that commit.
+/// `fixture` is the self-test's base: the admission and reconciliation scripts as stubs, a Verus
+/// inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with `origin/main` at
+/// that commit.
 pub fn fixture(name: &str) -> (Repository, String) {
     based(Repository::new(name))
 }
@@ -18,7 +18,6 @@ pub fn fixture(name: &str) -> (Repository, String) {
 /// `based` commits the self-test's base in `repository` and puts `origin/main` at it.
 fn based(repository: Repository) -> (Repository, String) {
     let base = repository.commit(&[
-        ("scripts/test-select-tests.py", STUB),
         ("scripts/verify-receipts.py", STUB),
         ("scripts/judge-verus.py", STUB),
         (

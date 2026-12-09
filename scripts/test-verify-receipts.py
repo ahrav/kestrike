@@ -11,6 +11,7 @@ import importlib.util
 import io
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -24,7 +25,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/verify-receipts.py"
-SELECT = ROOT / "scripts/select-tests.py"
+SELECTOR = ["bash", str(ROOT / "scripts/tool.sh"), "select-tests"]
 
 
 def load(name, path):
@@ -38,7 +39,7 @@ def load(name, path):
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 verify = load("verify_receipts", SCRIPT)
 read_json = verify.read_json
-select = load("select_tests", SELECT)
+select = load("select_tests", ROOT / "scripts/select-tests.py")
 rc11_fixture = load("test_judge_rc11", ROOT / "scripts/test-judge-rc11.py")
 RC11 = rc11_fixture.EXPECTED
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
@@ -52,6 +53,23 @@ INVENTORY = select.load_inventory(select.INVENTORY)
 WORKFLOW = verify.WORKFLOW.read_text()
 JOBS = verify.workflow_jobs(WORKFLOW)
 REVISION = "0123456789abcdef0123456789abcdef01234567"
+SCAN_TOOL = read_json(ROOT / "scripts/scan-tool-fixtures/tag-compare.json")
+
+
+def recorded_tool(tool, words, accepted=(0,)):
+    """Stand in for `verify.scan_tool_document` with `SCAN_TOOL`: `derive` by the evidence directory's name, its receipt's
+    inputs digested from the files now, and `callers-gaps` by the digest of `exit.txt` and `callers.txt`."""
+    evidence = Path(words[1].split("=", 1)[1])
+    if words[0] == "callers-gaps":
+        return 0, SCAN_TOOL["callers-gaps"][hashlib.sha256(b"\0".join((evidence / name).read_bytes() if (evidence / name).is_file() else b"-" for name in ("exit.txt", "callers.txt"))).hexdigest()]
+    inputs = {name: verify.sha256(evidence / name) for name in verify.LANE_EVIDENCE["tag-compare-aarch64"] if (evidence / name).is_file()}
+    inputs.update({str(path.relative_to(ROOT)): verify.sha256(path) for path in (*verify.COMMITTED, *verify.checker_inputs("tag-compare-aarch64"))})
+    return 0, {**SCAN_TOOL["derive"][evidence.name], "receipt": {**SCAN_TOOL["derive"][evidence.name]["receipt"], "inputs": inputs}}
+
+
+scan_tool_document, scan_tool_binary = verify.scan_tool_document, verify.scan_tool_binary
+verify.scan_tool_document, verify.scan_tool_binary = recorded_tool, lambda: Path("built")
+STAND_IN_BINARY = verify.scan_tool_binary
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
@@ -359,10 +377,10 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
         common = [*cfg_args, "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
             subprocess.run(
-                [sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+                [*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                 stdout=out, stderr=subprocess.DEVNULL, check=False,
             )
         return evidence
@@ -600,10 +618,6 @@ class VerifyReceipts(unittest.TestCase):
                 self.assertIn("mutant-reuse-epoch", refusals[0]["reason"])
 
     def test_a_quint_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A Quint control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
         quint = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "quint" and r["controls"]]}
         verify.admit(quint, INVENTORY, JOBS)
         self.assertIsNone(verify.PASS_CASES)
@@ -615,10 +629,7 @@ class VerifyReceipts(unittest.TestCase):
         catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
         models = self.dir / "quint"
         models.mkdir()
-
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_quint" else load_script(name, path)
-
+        load_script = lambda name, path, load=verify.load_script: judge if name == "judge_quint" else load(name, path)
         with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
                 mock.patch.dict(sys.modules):
             for error in ("FileNotFoundError('no family module')", "ValueError('no such action')",
@@ -632,58 +643,18 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
         self.assertIn("check.py fails to load: KeyError('no such mutant')", report["crash"])
 
-    def test_a_tlc_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A TLC control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
-        tlc = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "tlc" and r["controls"]]}
-        verify.admit(tlc, INVENTORY, JOBS)
-        self.assertIsNone(verify.PASS_CASES)
-        cited = {control["test"] for record in CATALOG["records"] for control in record["controls"]}
-        record = next(i for i, r in enumerate(CATALOG["records"]) if r["job"] == "tlc")
-        profile = read_json(verify.CHECKER_JOBS["tlc"])["profiles"][CATALOG["records"][record]["module"]]
-        uncited = next(name for name in profile if name not in cited)
-        catalog = copy.deepcopy(CATALOG)
-        catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
-        models = self.dir / "tla"
-        models.mkdir()
-
-        with mock.patch.object(verify, "TLC_RUNNER", models / "check.py"), mock.patch.object(verify, "load_script", lambda name, path, load=verify.load_script: self.fail("a read of the runner loads the TLC judge") if name == "judge_tlc" else load(name, path)), \
-                mock.patch.dict(sys.modules):
-            for error in ("NameError('no such name')", "ImportError('no such module')", "RuntimeError('no runner')"):
-                (models / "check.py").write_text(f"raise {error}\n")
-                with self.subTest(error=error): self.assertRaisesRegex(verify.Crash, sentence := rf"^{re.escape(str(models))}/check\.py fails to load: {re.escape(error)}\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(verify.Crash, sentence, verify.credited_modules, "tlc", "scheduled")
-            (models / "check.py").unlink(); self.assertRaisesRegex(verify.Crash, sentence := rf"^{re.escape(str(models))}/check\.py fails to load: {re.escape(repr(FileNotFoundError(2, os.strerror(2))))}\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(verify.Crash, sentence, verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("raise SystemExit('stopped')\n"); self.assertRaisesRegex(SystemExit, r"^stopped\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(SystemExit, r"^stopped\Z", verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("def cases():\n    raise LookupError('no cases')\n"); self.assertRaisesRegex(LookupError, r"^no cases\Z", verify.control_text, uncited, "tlc"); self.assertRaisesRegex(AttributeError, r"^module 'tlc_check' has no attribute 'PROFILES'\Z", verify.credited_modules, "tlc", "scheduled"); (models / "check.py").write_text("raise RuntimeError('no runner')\n")
-            with mock.patch.object(verify, "TLC_RUNNER", verify.ROOT / "tla/check.py"): self.assertIn(uncited, verify.runner_cases("tlc")); self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"}); self.assertTrue(verify.model_runner.__wrapped__("tla").cases())
-            code, report = self.main_with_catalog(catalog, "admit")
-        self.assertIsNone(verify.PASS_CASES)
-        self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
-        self.assertIn("check.py fails to load: RuntimeError('no runner')", report["crash"])
-
     def test_a_judge_refusal_of_cases_or_inputs_is_a_crash(self):
-        """`credit` reads each profiled judge's cases and each checker judge's inputs, and `aggregate` reads the GenMC
-        profile's cases for its lane domains. A judge that refuses them, as a TLC registry the runner's cases contradict,
-        a failed `git ls-files` or a GenMC declaration without the event's profile does, raises `Crash`, which `main`
-        reports as a JSON crash report, where the judge's own `Refusal` would leave `main` uncaught."""
-        for job, name, read in (("tlc", "profile_cases", lambda: verify.credited_modules("tlc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
+        for job, name, read in (("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
                                 ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
                                 ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
-                                ("tlc", "model_files", lambda: verify.checker_inputs("tlc")),
                                 ("quint", "model_files", lambda: verify.checker_inputs("quint")),
                                 ("kani", "committed", lambda: verify.checker_inputs("kani")),
                                 ("verus", "committed", lambda: verify.checker_inputs("verus")),
                                 ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
-
-            def refuse(*_, judge=judge):
-                raise judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
-
-            def load_script(module, path, judge=judge, job=job, load_script=verify.load_script):
-                return judge if module == f"judge_{job}" else load_script(module, path)
-
-            with self.subTest(job=job, name=name), mock.patch.object(judge, name, refuse), \
+            refusal = judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
+            load_script = lambda module, path, load=verify.load_script: judge if module == f"judge_{job}" else load(module, path)
+            with self.subTest(job=job, name=name), mock.patch.object(judge, name, side_effect=refusal), \
                     mock.patch.object(verify, "load_script", load_script), mock.patch.dict(sys.modules), \
                     self.assertRaisesRegex(verify.Crash, "the judge refuses its inputs"):
                 read()
@@ -1170,9 +1141,9 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n- guest inputs /etc/kestrike/guest-inputs.env\n")
         common = ["--cfg", "qemu", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
@@ -1421,7 +1392,7 @@ class VerifyReceipts(unittest.TestCase):
             (evidence / f"control-{index}.txt").write_text(miri_control_log(control))
         common = ["--cfg", "miri", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"),
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"),
                             "--exit", (evidence / "exit.txt").read_text().strip()], stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -1461,7 +1432,7 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- miri 0.1.0 (dc3f85158a 2026-07-26); MIRIFLAGS=-Zmiri-many-seeds=0..64\n")
         common = ["--cfg", "miri-sweep", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -2014,23 +1985,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(verify.credited_modules("tlc", "scheduled"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "pr"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"})
-        fixture = load("tlc_judge_fixture", ROOT / "scripts/test-judge-tlc.py")
-        fixture.JudgeTlc.setUpClass()
-        self.addCleanup(fixture.JudgeTlc.doClassCleanups)
-        case = fixture.JudgeTlc("test_a_scheduled_profile_judges_the_pr_cases_as_well")
-        case.setUp()
-        case.scheduled()
-        case.write()
-        evidence = case.evidence
-        judged = subprocess.run([sys.executable, str(ROOT / "scripts/judge-tlc.py"), "judge", "--profile", "scheduled", "--evidence",
-                                 str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False)
-        self.assertEqual(judged.returncode, 0, judged.stdout + judged.stderr)
-        code, report = self.run_script("credit", "--job", "tlc", "--module", "scheduled", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        tlc = [r for r in CATALOG["records"] if r["job"] == "tlc"]
-        self.assertEqual({r["module"] for r in tlc}, {"pr"})
-        self.assertEqual(report["obligations"], [r["id"] for r in tlc])
 
     def test_a_scheduled_genmc_receipt_credits_every_record_its_run_judges(self):
         evidence = self.genmc_evidence(profile="scheduled")
@@ -2151,12 +2105,13 @@ class VerifyReceipts(unittest.TestCase):
         catalog = copy.deepcopy(CATALOG)
         catalog["records"].append(copy.deepcopy(catalog["records"][0]))
         catalog["records"][1]["reference"] = " "
-        code, report = self.credit_with_catalog(catalog, evidence, "--job", "workspace")
-        self.assertEqual(code, 1, report)
-        self.assertEqual(self.codes(report), ["duplicate-record", "missing-reference"])
-        self.assertEqual(json.loads((evidence / "credit.json").read_text())["refusals"], report["refusals"])
-        malformed = copy.deepcopy(CATALOG)
-        malformed["records"].append("not a record")
+        verify.control_text.cache_clear()
+        next(r["controls"][0] for r in catalog["records"] if r["job"] == "tlc" and r["controls"])["violation"] = "a missing TLC outcome"
+        with mock.patch.object(verify, "runner_cases", wraps=verify.runner_cases) as cases:
+            code, report = self.credit_with_catalog(catalog, evidence, "--job", "workspace")
+        self.assertEqual((code, self.codes(report)), (1, ["duplicate-record", "missing-reference", "missing-violation"]), report)
+        self.assertNotIn(mock.call("tlc"), cases.call_args_list)
+        malformed = {**CATALOG, "records": [*CATALOG["records"], "not a record"]}
         (evidence / "credit.json").unlink()
         code, report = self.credit_with_catalog(malformed, evidence, "--job", "workspace")
         self.assertEqual((code, self.codes(report), report["obligations"]), (1, ["malformed-record"], []), report)
@@ -2183,8 +2138,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertIn("uncovered-lane", self.codes(report))
 
     def tag_compare_evidence(self, name, decision, control, built=REVISION, callers_ran=True):
-        """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built` and judged at
-        `REVISION` into its report and receipt, with the declared callers' run recorded when `callers_ran`."""
+        """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built`, with the report and
+        receipt `verify.scan_tool_document` derives at `REVISION` and the declared callers' run when `callers_ran`."""
         evidence = self.dir / name
         evidence.mkdir()
         fixtures = ROOT / "verification/tag-compare/fixtures"
@@ -2194,50 +2149,34 @@ class VerifyReceipts(unittest.TestCase):
                  for site, listing in (("tag-decision", decision), ("early-return-control", control))}
         (evidence / "extents.json").write_text(json.dumps({"machine": "aarch64", "sha256": "d" * 64, "sites": sites}))
         (evidence / "identity.json").write_text(json.dumps({
-            "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64,
-            "profile": "release", "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false",
-            "codegen_units": "16",
+            "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64, "profile": "release",
+            "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false", "codegen_units": "16",
             "profile_env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false"},
-            "rustflags": "-C symbol-mangling-version=v0",
-            "target_features": ["neon"], "native_build": ["- pin"]}))
+            "rustflags": "-C symbol-mangling-version=v0", "target_features": ["neon"], "native_build": ["- pin"]}))
         (evidence / "pins.txt").write_text("- pin\n")
         if callers_ran:
             callers = read_json(verify.CHECKER_JOBS["tag-compare-aarch64"])["callers"]
-            (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers)
-                                                  + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
+            (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
             (evidence / "exit.txt").write_text("0\n")
-        subprocess.run([sys.executable, str(ROOT / "scripts/scan-tag-compare.py"), "judge", "--evidence", str(evidence),
-                        "--revision", REVISION], capture_output=True, check=False)
+        derive = ["derive", f"--evidence={evidence}", f"--revision={REVISION}"]
+        for member in ("report", "receipt"): (evidence / f"{member}.json").write_text(json.dumps(verify.scan_tool_document("scan-tag-compare", derive)[1][member], indent=2, sort_keys=True) + "\n")
         return evidence
 
     def test_a_tag_compare_receipt_credits_its_own_architecture_only_with_the_control_flagged(self):
         evidence = self.tag_compare_evidence("tag", "aarch64-decision", "aarch64-early-return")
         credit = ("credit", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence), "--revision", REVISION)
-        code, report = self.run_script(*credit, "--job", "tag-compare-aarch64")
+        code, report = credit_in_process(*credit, "--job", "tag-compare-aarch64")
         self.assertEqual((code, report["obligations"], report["refusals"]), (0, ["tag-compare-control-flow-aarch64"], []))
-        code, report = self.run_script(*credit, "--job", "tag-compare-x86-64")
-        self.assertEqual(code, 1)
-        self.assertIn("unbound-lane", self.codes(report))
-        unflagged = self.tag_compare_evidence("unflagged", "aarch64-decision", "aarch64-decision")
-        code, report = self.run_script("credit", "--receipt", str(unflagged / "receipt.json"), "--evidence", str(unflagged),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("selection-refused", self.codes(report))
-        unfolded = self.tag_compare_evidence("unfolded", "aarch64-unfolded", "aarch64-early-return")
-        code, report = self.run_script("credit", "--receipt", str(unfolded / "receipt.json"), "--evidence", str(unfolded),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("selection-refused", self.codes(report))
-        stale = self.tag_compare_evidence("stale", "aarch64-decision", "aarch64-early-return", built="0" * 40)
-        code, report = self.run_script("credit", "--receipt", str(stale / "receipt.json"), "--evidence", str(stale),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual((code, report["obligations"]), (1, ["tag-compare-control-flow-aarch64"]))
-        self.assertIn("tool-failure", self.codes(report))
-        unrun = self.tag_compare_evidence("unrun", "aarch64-decision", "aarch64-early-return", callers_ran=False)
-        code, report = self.run_script("credit", "--receipt", str(unrun / "receipt.json"), "--evidence", str(unrun),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("tool-failure", self.codes(report))
+        code, report = credit_in_process(*credit, "--job", "tag-compare-x86-64")
+        self.assertEqual((code, "unbound-lane" in self.codes(report)), (1, True))
+        for name, decision, control, built, ran, refusal in (
+                ("unflagged", "aarch64-decision", "aarch64-decision", REVISION, True, "selection-refused"),
+                ("unfolded", "aarch64-unfolded", "aarch64-early-return", REVISION, True, "selection-refused"),
+                ("stale", "aarch64-decision", "aarch64-early-return", "0" * 40, True, "tool-failure"),
+                ("unrun", "aarch64-decision", "aarch64-early-return", REVISION, False, "tool-failure")):
+            evidence = self.tag_compare_evidence(name, decision, control, built=built, callers_ran=ran)
+            code, report = credit_in_process("credit", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence), "--revision", REVISION, "--job", "tag-compare-aarch64")
+            self.assertEqual((code, report["obligations"], refusal in self.codes(report)), (1, ["tag-compare-control-flow-aarch64"], True), name)
         self.assertIn("no recorded callers' run", json.dumps(report["refusals"]))
 
     def test_an_empty_catalog_or_a_lane_without_records_is_refused(self):
@@ -2782,11 +2721,12 @@ def expected(attempt="1"):
     return {"revision": REVISION, "run": RUN, "attempt": attempt}
 
 
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
+SAMPLES = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples"], cwd=ROOT, capture_output=True,
+                                    text=True, check=True).stdout)
 REJUDGED_LANE = "search-nightly"
 REJUDGED_ROW = "fleet-scheduled-roots"
 MEMBER_LINE = "fleet: scheduled zone loss root 2: pass"
-WITNESS_LINE = next(line for line in select_fixture.ROW_LINES[REJUDGED_ROW]
+WITNESS_LINE = next(line for line in SAMPLES[REJUDGED_ROW]
                     if line.startswith("fleet: scheduled zone: "))
 # The witness pattern `REJUDGED_ROW` declares for `WITNESS_LINE`. The judge matches a row's patterns among the lines of
 # the row's own tests, so it names this pattern when the line is gone, whatever another row's pattern matches.
@@ -2808,15 +2748,14 @@ def qualified_evidence(evidence, lane, ran=None, drop=None):
     `select-tests.py run` writes for them. `drop` then removes that line from `run.txt`, so the report is stale
     against the run beside it. Return the report."""
     evidence.mkdir()
-    header = select_fixture.QUALIFIED_HEADERS[lane]
-    selection = select.selection_of(INVENTORY["qualified"][lane])
-    ran = selection if ran is None else list(ran)
-    lines = [line for row in INVENTORY["qualified"][lane]["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-    filtered = len(select_fixture.QUALIFIED_LISTED[lane]) - len(ran)
-    run = (f"{header}\n\nrunning {len(ran)} tests\n" + select_fixture.placed_outcomes(lane, ran, lines)
-           + f"\n{summary(len(ran), 0, 0, filtered)}\n")
-    (evidence / "list.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_LISTED[lane], header))
-    (evidence / "ignored.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_IGNORED[lane], header))
+    ran = select.selection_of(INVENTORY["qualified"][lane]) if ran is None else list(ran)
+    sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane,
+                                        *(f"--ran={name}" for name in ran)], cwd=ROOT, capture_output=True, text=True,
+                                       check=True).stdout)
+    header, filtered = sample["header"], len(sample["listed"]) - len(ran)
+    run = f"{header}\n\nrunning {len(ran)} tests\n" + (sample["outcomes"] if ran else "".join(f"{line}\n" for row in INVENTORY["qualified"][lane]["rows"] for line in SAMPLES[row["id"]])) + f"\n{summary(len(ran), 0, 0, filtered)}\n"
+    (evidence / "list.txt").write_text(listing(sample["listed"], header))
+    (evidence / "ignored.txt").write_text(listing(sample["ignored"], header))
     (evidence / "run.txt").write_text(run)
     (evidence / "exit.txt").write_text("0\n")
     (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
@@ -2857,44 +2796,70 @@ def lane_receipt(job, module, evidence):
         return verify.build_receipt(select, job, module, evidence, REVISION)
 
 
-scan_barriers = load("scan_barriers", ROOT / "scripts/scan-barriers.py")
-NOP_WORD, ISH_WORD = 0xD503201F, 0xD5033BBF
+JUDGED = {row["extents"] if isinstance(row["extents"], str) else json.dumps(row["extents"], sort_keys=True): (row["exit"], row["document"]) for row in read_json(ROOT / "scripts/scan-tool-fixtures/barrier-judgments.json")["rows"]}
+
+
+def recorded_judgment(tool, words, accepted=(0,)):
+    """The exit and document the tool `scan-barriers` printed for the extents record its `judge --extents=FILE` names, from the recorded rows; a record no row holds is a `KeyError` that names it."""
+    assert (tool, words[0], words[1][:10], len(words), set(accepted)) == ("scan-barriers", "judge", "--extents=", 2, {0, 1, 2}), (tool, words, accepted)
+    text = Path(file).read_text() if Path(file := words[1][10:]).is_file() else "absent"
+    return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
+
+
+def started_tool(tool, words, accepted=(0,), decode=None):
+    """Stand in for `verify.scan_tool_document`: `scan-barriers` from its recorded judgments, the tag comparison from
+    `SCAN_TOOL`, and `judge-tlc` through the real start, from the real build while the module's stand-in build is in place."""
+    if tool != "judge-tlc":
+        return (recorded_judgment if tool == "scan-barriers" else recorded_tool)(tool, words, accepted)
+    held = verify.scan_tool_binary
+    verify.scan_tool_binary = scan_tool_binary if held is STAND_IN_BINARY else held
+    try:
+        return scan_tool_document(tool, words, accepted, decode)
+    finally:
+        verify.scan_tool_binary = held
+
+
+verify.scan_tool_document = started_tool
+tla_reply = verify.tla_reply
+
+
+def started_reply(words, seconds):
+    """Stand in for `verify.tla_reply`: the real start of `tla-check`, from the real build while the module's stand-in build is in place."""
+    held = verify.scan_tool_binary
+    verify.scan_tool_binary = scan_tool_binary if held is STAND_IN_BINARY else held
+    try:
+        return tla_reply(words, seconds)
+    finally:
+        verify.scan_tool_binary = held
+
+
+verify.tla_reply = started_reply
 
 
 def barrier_extents(credited=True):
-    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its
-    place when `credited` is false."""
-    sites = read_json(verify.BARRIERS)["sites"]
-    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {
-        site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [],
-                       "words": [f"{NOP_WORD:#010x}", f"{(ISH_WORD if credited or index else NOP_WORD):#010x}"]}
-        for index, site in enumerate(sites)}}
+    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its place when `credited` is false."""
+    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [], "words": ["0xd503201f", "0xd5033bbf" if credited or index else "0xd503201f"]} for index, site in enumerate(read_json(verify.BARRIERS)["sites"])}}
 
 
 def barrier_evidence(path, credited=True):
-    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report
-    `scan-barriers.py` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
+    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report the tool `scan-barriers` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
     path.mkdir()
     extents = barrier_extents(credited)
-    _, sites, passed = scan_barriers.judge(extents, read_json(verify.BARRIERS)["sites"])
+    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
     ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"}
     identity = {"revision": REVISION, "ci": dict(ci), "executable": "/build/kestrike-1", "sha256": extents["sha256"]}
-    report = {"credited": passed, "sha256": extents["sha256"], "sites": sites, "ci": dict(ci), "identity": identity,
-              "executable": identity["executable"], "machine": "aarch64"}
-    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
+    report = {**recorded_judgment("scan-barriers", ["judge", f"--extents={path / 'extents.json'}"], accepted=(0, 1, 2))[1], "ci": dict(ci), "identity": identity, "executable": identity["executable"]}
     (path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     (path / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
     callers = read_json(verify.BARRIERS)["callers"]
-    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers)
-                                      + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
+    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
     (path / "exit.txt").write_text("0\n")
     return report
 
 
 class BarrierRejudge(unittest.TestCase):
-    """Credit of the barrier lane judges its bound extents record again with `scan-barriers.py`'s judgment and refuses
-    a saved positive report that disagrees, on the direct path, the import path and aggregation."""
+    """Credit of the barrier lane compares its saved report with the document the tool `scan-barriers`' `judge` printed for its bound extents record, which these cases read from the recorded rows, and refuses a saved positive report that disagrees, on the direct path, the import path and aggregation."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-barriers-")
@@ -2916,8 +2881,7 @@ class BarrierRejudge(unittest.TestCase):
         return self.run_script("credit", "--job", "barriers", "--evidence", str(self.path), "--revision", REVISION, *extra)
 
     def aggregate(self):
-        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
-                mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
+        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
             _, entries, _ = verify.aggregate(self.lanes, "pull_request", expected(), INVENTORY)
         return next(entry for entry in entries if entry["lane"] == "barriers")
 
@@ -2941,10 +2905,8 @@ class BarrierRejudge(unittest.TestCase):
         """The lane scans only after the declared callers pass, so a caller run that exited nonzero, lacks a caller's
         ok line or is missing refuses the barrier lane on direct credit, import and aggregation."""
         callers = read_json(verify.BARRIERS)["callers"]
-        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")),
-                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text(
-                                 (path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED"))),
-                             ("no callers' run", lambda path: (path / "callers.txt").unlink())):
+        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")), ("no callers' run", lambda path: (path / "callers.txt").unlink()),
+                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text((path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED")))):
             with self.subTest(name):
                 shutil.rmtree(self.path, ignore_errors=True)
                 barrier_evidence(self.path)
@@ -3170,18 +3132,20 @@ class BarrierRejudge(unittest.TestCase):
         self.assertIn("exceeds 16 bytes", report["crash"])
 
     def test_a_missing_or_malformed_extents_record_is_unbound(self):
-        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")),
-                             ("a word that is no hex", lambda path: path.write_text(json.dumps(
-                                 {**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}}))),
-                             ("a list", lambda path: path.write_text("[]"))):
+        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")), ("a list", lambda path: path.write_text("[]")),
+                             ("another machine", lambda path: path.write_text(json.dumps({**barrier_extents(), "machine": "x86_64"}))),
+                             ("a word that is no hex", lambda path: path.write_text(json.dumps({**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}})))):
             with self.subTest(name):
                 shutil.rmtree(self.path, ignore_errors=True)
                 barrier_evidence(self.path)
                 damage(self.path / "extents.json")
                 code, report = self.credit()
-                self.assertEqual(code, verify.REFUSED)
+                self.assertEqual(code, verify.REFUSED, report)
                 self.assertIn("unbound-input", self.codes(report), report)
                 self.assertIn("unbound-input", self.aggregate()["reason"])
+        for reply, said in (((2, {"refused": "needs sites"}), "needs sites"), ((0, []), "no JSON object"), ((1, {"malformed": {"class": "E", "sentence": "it's"}}), None)):
+            with mock.patch.object(verify, "scan_tool_document", return_value=reply), self.assertRaisesRegex(verify.Crash, said) if said else contextlib.nullcontext():
+                self.assertEqual(verify.judged_scan(self.path), (None, 'extents.json is malformed: E("it\'s")'))
 
 
 class CheckerRejudge(unittest.TestCase):
@@ -3214,14 +3178,12 @@ class CheckerRejudge(unittest.TestCase):
         return next(entry for entry in entries if entry["lane"] == name)
 
     def test_a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target(self):
-        """Each checker judge and the tag-compare scan write report.json and receipt.json through hit-gate.py's
+        """Each checker judge writes report.json and receipt.json through hit-gate.py's
         write_receipt, so a link planted at either name in a reused evidence directory refuses the write and keeps the
         file it names."""
         flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
-                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
-                 "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
-                       "scan-tag-compare"):
+                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani"))}
+        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-quint"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):
                     evidence, target = self.root / f"{script}-{name}", self.root / f"{script}-{name}.target"
@@ -4269,7 +4231,7 @@ class Aggregate(unittest.TestCase):
                 ("missing artifact", None, "no receipt"),
                 ("skipped selection", dict(executed=selection[1:]), "'selection-refused'"),
                 ("repeated run", dict(executed=selection, executions=len(selection) + 1), "credit refused: ['unbound-input']"),
-                ("blocked row", dict(executed=selection, drop=select_fixture.ROW_LINES["fleet-replay"][-1]),
+                ("blocked row", dict(executed=selection, drop=SAMPLES["fleet-replay"][-1]),
                  "credit refused: ['raw-selection-mismatch']"),
             ):
                 with self.subTest(event=event, case=name):
@@ -4292,7 +4254,7 @@ class Aggregate(unittest.TestCase):
             "a repeated run": (dict(executed=gate, executions=len(gate) + 1), "credit refused: ['unbound-input']"),
             "another case": (dict(executed=["long_run::another"]), "'selection-refused'"),
             "interrupted": (dict(executed=gate, completion="timeout"), "completion timeout"),
-            "refused selection": (dict(executed=gate, drop=select_fixture.ROW_LINES["long-run-gate"][0]),
+            "refused selection": (dict(executed=gate, drop=SAMPLES["long-run-gate"][0]),
                                   "credit refused: ['raw-selection-mismatch']"),
         }
         for event in ("schedule", "workflow_dispatch"):
@@ -4709,6 +4671,230 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict("schedule")
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
+        (path := self.lanes / "evidence-barriers-7-1" / "report.json").write_text(json.dumps({**(report := read_json(path)), "identity": {**report["identity"], "ci": {**report["identity"]["ci"], "GITHUB_RUN_ATTEMPT": "9"}}}))
+        complete, lanes, other = self.verdict("schedule")
+        self.assertEqual((complete, other, lanes["barriers"]), (True, [{"lane": "evidence-barriers-7-1", "attempt": "9"}],
+                         {"lane": "barriers", "complete": False, "pending": True, "reason": verify.PENDING_JOBS["barriers"]}))
+
+    def test_an_unselected_barrier_report_whose_ci_is_no_object_is_refused_beside_healthy_lanes(self):
+        self.fast()
+        self.heavy("scheduled")
+        self.barriers()
+        path = self.lanes / "evidence-barriers-7-1"
+        for ci, read in (("7", {"refused": "the receipt's ci is str, not dict", "barrier": True}), ("", {"refused": "the receipt's ci is str, not dict", "barrier": True}),
+                         ([], {"refused": "the receipt's ci is list, not dict", "barrier": True}), (0, {"refused": "the receipt's ci is int, not dict", "barrier": True}),
+                         (False, {"refused": "the receipt's ci is bool, not dict", "barrier": True}),
+                         (None, {"receipt": {"job": "barriers", "module": None, "ci": {}}, "refusals": None})):
+            (path / "report.json").write_text(json.dumps({**(report := read_json(path / "report.json")), "identity": {**report["identity"], "ci": ci}}))
+            self.assertEqual(verify.ingest(path, expected("1"), False), read)
+        (path / "report.json").write_text(json.dumps({**report, "identity": {**report["identity"], "ci": "7"}}))
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((complete, lanes["workspace"]["complete"], lanes["barriers"]["reason"]), (False, True, "an artifact for barriers, which the schedule event does not select, is left unread: evidence-barriers-7-1: the receipt's ci is str, not dict"))
+
+    def test_an_unselected_barrier_artifact_reached_after_the_time_ran_out_is_the_barriers_row_s_refusal(self):
+        self.fast()
+        self.barriers()
+        with mock.patch.object(verify, "AGGREGATE_SECONDS", 0):
+            complete, entries, _ = verify.aggregate(self.lanes, "pull_request", expected("1"), self.INVENTORY)
+        rows = [entry for entry in entries if entry["lane"] == "barriers"]
+        self.assertEqual((complete, len(rows)), (False, 1))
+        self.assertIn("is left unread: evidence-barriers-7-1: the aggregate's 0 s ran out before the artifact was read", rows[0]["reason"])
+
+    def test_an_unselected_barrier_artifact_with_an_unreadable_report_or_no_report_and_no_receipt_is_the_barriers_row_s_refusal(self):
+        self.fast()
+        self.barriers()
+        path = self.lanes / "evidence-barriers-7-1"
+        (path / "report.json").write_text("{")
+        complete, lanes, _ = self.verdict()
+        self.assertEqual(complete, False)
+        self.assertIn("is left unread: evidence-barriers-7-1: unreadable ", lanes["barriers"]["reason"])
+        for entry in list(path.iterdir()):
+            entry.unlink()
+        complete, lanes, _ = self.verdict()
+        self.assertEqual((complete, lanes["barriers"]["reason"]), (False, "an artifact for barriers, which the pull_request event does not select, is left unread: evidence-barriers-7-1: the barrier lane's artifact holds no report.json and no receipt.json"))
+
+    def test_a_fork_whose_fault_cannot_be_written_ends_by_os_exit(self):
+        class Unwritten(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+        marker = Path(self.tmp.name) / "ended-normally"
+        def call():
+            atexit.register(marker.touch)
+            raise Unwritten()
+        with self.assertRaises(verify.Crash) as raised:
+            verify.contained(call, "an unwritten fault")
+        self.assertEqual(("ended with wait status 256 and no result" in str(raised.exception), marker.exists()), (True, False))
+        subprocess.run([sys.executable, "-c", f"import atexit, pathlib; atexit.register(pathlib.Path({str(marker)!r}).touch)"], check=True)
+        self.assertTrue(marker.exists())
+
+    def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
+        self.fast()
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), \
+                mock.patch.object(verify.atexit, "register") as register:
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertIn("workspace", lanes)
+        self.assertEqual((str(scan_tool_binary()), register.called), ("the tools binary is not built: no room", False))
+
+    def test_the_parent_builds_the_tool_just_before_the_first_selected_barrier_artifact_s_fork_and_counts_no_link(self):
+        reached, contained = [], verify.contained
+        def logged(call, what, seconds=None):
+            reached.append(what)
+            return contained(call, what, seconds)
+        def built():
+            reached.append("build")
+            return Path("built")
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
+            self.verdict("schedule")
+        at = reached.index("build")
+        self.assertEqual((reached.count("build"), reached[at + 1]), (1, "reading evidence-barriers-7-1"))
+        self.assertEqual({what for what in reached[:at] if what.startswith("reading ")}, {f"reading {path.name}" for path in self.lanes.iterdir()})
+        for event, link, report, count in (("schedule", True, True, 0), ("pull_request", False, True, 0), ("schedule", False, False, 0), ("schedule", False, True, 1)):
+            reached, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
+            if link:
+                (lanes / "evidence-barriers-7-1").symlink_to(self.lanes / "evidence-barriers-7-1", target_is_directory=True)
+            else:
+                shutil.copytree(self.lanes / "evidence-barriers-7-1", lanes / "evidence-barriers-7-1")
+                if not report:
+                    (lanes / "evidence-barriers-7-1" / "report.json").unlink()
+            with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
+                verify.aggregate(lanes, event, expected("1"), self.INVENTORY)
+            self.assertEqual(reached.count("build"), count, (event, link, report))
+
+    def test_a_selected_barrier_receipt_under_another_name_asks_the_parent_for_the_build_its_fork_reads(self):
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        shutil.copytree(self.lanes / "evidence-barriers-7-1", self.lanes / "extra-barriers-7-1")
+        (self.lanes / "extra-barriers-7-1" / "receipt.json").write_text(json.dumps({"job": "barriers", "module": None}))
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "scan_tool_document", scan_tool_document), \
+                mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register"):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertFalse(complete)
+        self.assertIn("the tools binary is not built: no room", lanes["barriers"]["reason"])
+        self.assertEqual(lanes["workspace"]["reason"], None)
+        (self.lanes / "evidence-barriers-7-1" / "receipt.json").write_text(json.dumps({"job": "barriers", "module": None}))
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((complete, lanes["barriers"]["reason"].split(":")[0]), (False, "2 receipts"))
+
+    def test_a_barrier_artifact_whose_report_cannot_be_looked_up_is_refused_alone_with_no_build(self):
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        os.chmod(self.lanes / "evidence-barriers-7-1", 0o000)
+        try:
+            with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+                complete, lanes, _ = self.verdict("schedule")
+        finally:
+            os.chmod(self.lanes / "evidence-barriers-7-1", 0o700)
+        self.assertFalse(complete)
+        self.assertIn("evidence-barriers-7-1 is left unread", lanes["barriers"]["reason"])
+        self.assertEqual(lanes["workspace"]["reason"], None)
+
+    def test_a_build_that_spends_the_aggregate_s_time_refuses_the_barrier_artifact_with_no_fork(self):
+        self.activate(("barriers",), "heavy")
+        self.barriers()
+        reached, start = [], verify.contained
+        with mock.patch.object(verify, "AGGREGATE_SECONDS", 1), mock.patch.object(verify, "scan_tool_binary", lambda: time.sleep(1.5) or Path("built")), \
+                mock.patch.object(verify, "contained", lambda call, what, seconds=None: reached.append(what) or start(call, what, seconds)):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual(reached, ["reading evidence-barriers-7-1"])
+        self.assertIn("ran out before the artifact was read", lanes["barriers"]["reason"])
+
+    def test_the_barrier_judge_s_document_with_a_non_finite_number_in_a_refused_extent_is_read(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\necho '{\"credited\": false, \"sha256\": \"e\", \"machine\": \"aarch64\", \"sites\": [{\"site\": \"a\", \"verdict\": \"refused\", \"size\": NaN}]}'\n")
+        stand_in.chmod(0o700)
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+            document, unbound = verify.judged_scan(Path(self.tmp.name))
+            self.assertRaises(verify.Crash, verify.scan_tool_document, "scan-barriers", ["judge"], (0,))
+        self.assertEqual((unbound, math.isnan(document["sites"][0]["size"])), (None, True))
+
+    def test_a_pending_barrier_scan_report_is_unselected_evidence_with_the_verifier_s_real_functions(self):
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+            self.test_a_pending_barrier_scan_report_is_unselected_evidence()
+
+    def test_the_parent_builds_the_tool_just_before_a_tag_comparison_receipt_is_judged_again_after_the_other_lanes(self):
+        reached, rejudged = [], verify.rejudged
+        def logged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
+            reached.append(f"judging {evidence.name}")
+            return rejudged(select, catalog, inventory, receipt, evidence, expected, seconds)
+        def built():
+            reached.append("build")
+            return Path("built")
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.fast()
+        self.heavy("scheduled")
+        self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        with mock.patch.object(verify, "rejudged", logged), mock.patch.object(verify, "scan_tool_binary", functools.cache(built)):
+            complete, lanes, _ = self.verdict("schedule")
+        at = reached.index("build")
+        self.assertEqual((reached.count("build"), reached[at + 1:], lanes["tag-compare-x86-64"]["reason"]),
+                         (1, ["judging evidence-tag-compare-x86-64-7-1", "judging evidence-tlc-7-1"], None))
+        self.assertTrue(at > 0 and all(what != "judging evidence-tag-compare-x86-64-7-1" for what in reached[:at]))
+        listed = [name for name in lanes if not lanes[name].get("pending")]
+        self.assertEqual(listed, sorted(listed, key=lambda name: tuple(name.split(" ", 1))))
+
+    def test_a_selected_tag_comparison_lane_under_another_directory_name_starts_the_build_and_is_credited(self):
+        calls = []
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.fast()
+        self.heavy("scheduled")
+        self.lane("tag-compare-lane-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        with mock.patch.object(verify, "scan_tool_binary", functools.cache(lambda: calls.append(None) or Path("built"))):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((len(calls), lanes["tag-compare-x86-64"]["reason"]), (1, None))
+
+    def test_the_scan_tool_s_two_pipes_are_read_together_where_standard_error_fills_first(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\nexec /usr/bin/timeout 30 /bin/sh -c 'head -c 200000 /dev/zero >&2; echo {}'\n")
+        stand_in.chmod(0o700)
+        started = time.monotonic()
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), self.assertRaises(verify.Crash) as raised:
+            scan_tool_document("scan-tag-compare", ["limits"])
+        self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
+
+    def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_barrier_receipt_is_eligible(self):
+        self.lane("evidence-workspace-7-1", "workspace")
+        with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
+
+    def test_a_failed_lookup_of_the_built_tool_is_the_kept_crash_and_the_other_lanes_are_credited(self):
+        self.fast()
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        start = subprocess.Popen
+        with mock.patch.object(verify.subprocess, "Popen", lambda argv, **kw: start(["/bin/true"], **kw)), \
+                mock.patch.object(verify.Path, "glob", side_effect=OSError(28, "No space left on device")):
+            built = scan_tool_binary()
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((str(built), lanes["workspace"]["complete"]), ("the tools binary is not built: [Errno 28] No space left on device", True))
+
+    def test_the_parent_builds_the_tool_for_a_selected_tlc_receipt_alone_and_for_no_linked_artifact(self):
+        self.heavy("scheduled")
+        for event, link, built in (("schedule", False, True), ("pull_request", False, False), ("schedule", True, False)):
+            calls = []
+            if link:
+                for path in self.lanes.glob("evidence-tlc-*"):
+                    path.rename(moved := Path(self.tmp.name + "-" + path.name)) or path.symlink_to(moved, target_is_directory=True)
+            with mock.patch.object(verify, "scan_tool_binary", lambda: calls.append(1)):
+                self.verdict(event)
+            self.assertEqual(bool(calls), built, (event, link))
+
+    def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_tlc_receipt_is_eligible(self):
+        self.lane("evidence-workspace-7-1", "workspace")
+        with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
@@ -5108,18 +5294,6 @@ class Intake(unittest.TestCase):
             self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
         except OSError as error:
             self.skipTest(f"this host lists no descriptors: {error}")
-
-    def test_a_tlc_configuration_that_is_a_link_out_of_the_models_is_unreadable(self):
-        outside = self.scratch({"Lifecycle.cfg": (verify.ROOT / "tla/Lifecycle.cfg").read_text()})
-        root = self.scratch({"tla/Lifecycle.tla": (verify.ROOT / "tla/Lifecycle.tla").read_text()})
-        bases = {case.base for case in verify.model_runner("tla").cases() if case.target == "Lifecycle.tla"}
-        self.assertIn("Lifecycle.cfg", bases)
-        for base in bases:
-            (root / "tla" / base).symlink_to(outside / "Lifecycle.cfg")
-        self.cleared(verify.model_properties, verify.bounded_text)
-        with mock.patch.object(verify, "ROOT", root):
-            gap = verify.model_gap("tla/Lifecycle.tla", "TypeOK")
-        self.assertRegex(gap, r"^model 'tla/Lifecycle.tla' cannot be read: .*\.cfg cannot be read: it resolves outside")
 
     def test_a_file_that_is_no_object_or_has_another_id_or_kind_is_refused(self):
         deep = json.dumps(self.ROWS["open"])[:-1] + ', "note": ' + "[" * 100_000 + "]" * 100_000 + "}"
@@ -5646,72 +5820,43 @@ class Intake(unittest.TestCase):
         """Judges the contract change with `reference` added in the model file `model`."""
         return self.edited("change", lambda row: row["property_action"].update(place="model", model=model, reference=reference))
 
-    def stubbed_runner(self, root, edit):
-        """Returns a patch of the `root` runner whose cases are the real ones passed through `edit`, with the
-        property index cleared."""
-        runner = verify.model_runner(root)
-        stub = types.SimpleNamespace(**{name: getattr(runner, name) for name in dir(runner) if not name.startswith("__")})
-        stub.cases = lambda: [changed for case in runner.cases() if (changed := edit(case)) is not None]
+    def stubbed_runner(self, edit):
+        runner = verify.model_runner()
+        stub = types.SimpleNamespace(**{**vars(runner), "cases": lambda: list(filter(None, map(edit, runner.cases())))})
         self.cleared(verify.model_properties)
-        return mock.patch.object(verify, "model_runner", lambda name: stub if name == root else runner)
+        return mock.patch.object(verify, "model_runner", return_value=stub)
 
     def test_each_filter_of_the_model_lookup_refuses_alone(self):
         self.cleared(verify.model_properties)
-        quint, tla = ("quint/suffix.qnt", "Retained"), ("tla/Lifecycle.tla", "TypeOK")
+        quint = ("quint/suffix.qnt", "Retained")
         self.assertAdmitted(self.judged_model(*quint))
-        self.assertAdmitted(self.judged_model(*tla))
         violated = lambda case: dataclasses.replace(case, expected="violation", depth=None) if case.family == "suffix" else case
-        for root, model, edit in (
-            ("quint", quint, violated),
-            ("quint", quint, lambda case: dataclasses.replace(case, family="other") if case.family == "suffix" else case),
-            ("quint", quint, lambda case: dataclasses.replace(case, mutations=[("x", "y")]) if case.family == "suffix" else case),
-            ("tla", tla, lambda case: dataclasses.replace(case, expected="Error: Invariant TypeOK is violated.")),
-            ("tla", tla, lambda case: dataclasses.replace(case, target="Other.tla", module="Other")),
-            ("tla", tla, lambda case: dataclasses.replace(case, mutation=("TypeOK", "TypeOK"))),
-            ("tla", tla, lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANT TypeOK <- Other\n")),
-            ("tla", tla, lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANTS TypeOK <- Other\n")),
-            ("tla", ("tla/Identity.tla", "PutCaps"),
-             lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANT PutCaps <- Other\n")),
-        ):
-            with self.subTest(root=root, edit=edit), self.stubbed_runner(root, edit):
-                self.assertRefused(self.judged_model(*model), "change", f"{model[1]!r} is no invariant of the model")
-        self.cleared(verify.model_properties)
-        self.assertAdmitted(self.judged_model("tla/Identity.tla", "PutCaps"))
-        def simulated(case):
-            return case if case.family != "session" or case.command == "simulate" else None
-        with self.stubbed_runner("quint", simulated):
-            self.assertEqual([case.command for case in verify.model_runner("quint").cases() if case.family == "session"], ["simulate"])
+        for edit in (violated, lambda c: dataclasses.replace(c, family="other") if c.family == "suffix" else c,
+                     lambda c: dataclasses.replace(c, mutations=[("x", "y")]) if c.family == "suffix" else c):
+            with self.subTest(edit=edit), self.stubbed_runner(edit):
+                self.assertRefused(self.judged_model(*quint), "change", "'Retained' is no invariant of the model")
+        with self.stubbed_runner(lambda c: c if c.family != "session" or c.command == "simulate" else None):
+            self.assertEqual([case.command for case in verify.model_runner().cases() if case.family == "session"], ["simulate"])
             self.assertAdmitted(self.judged_model("quint/session.qnt", "safety"))
-        with self.stubbed_runner("tla", lambda case: case):
-            runner = verify.model_runner("tla")
-            checked = runner.checked
-            runner.checked = lambda config: {kind: [name for name in names if name != "Safety"]
-                                             for kind, names in checked(config).items()}
-            self.assertRefused(self.judged_model("tla/Identity.tla", "PutCaps"), "change", "'PutCaps' is no invariant of the model")
-
     def test_a_runner_that_cannot_load_or_list_its_cases_is_a_crash(self):
-        def failing():
-            raise ValueError("no cases")
-        with self.stubbed_runner("quint", lambda case: case):
-            verify.model_runner("quint").cases = failing
+        with self.stubbed_runner(lambda case: case):
+            verify.model_runner().cases = mock.Mock(side_effect=ValueError("no cases"))
             with self.assertRaisesRegex(verify.Crash, "quint/check.py cannot list the properties of suffix.qnt: no cases"):
                 self.judged_model("quint/suffix.qnt", "Retained")
-        self.cleared(verify.model_runner, verify.model_properties)
-        with mock.patch.object(verify, "load_script", side_effect=SyntaxError("broken")):
-            with mock.patch.dict(sys.modules), mock.patch.object(verify, "TLC_RUNNER", runner := self.scratch({"tla/check.py": "raise SyntaxError('broken')\n"}) / "tla/check.py"), self.assertRaisesRegex(verify.Crash, rf"^tla/check\.py cannot be loaded: {re.escape(str(runner))} fails to load: SyntaxError\('broken'\)\Z"):
-                self.judged_model("tla/Lifecycle.tla", "TypeOK")
-            with mock.patch.dict(sys.modules), mock.patch.object(verify, "TLC_RUNNER", self.scratch({"tla/check.py": "raise SystemExit('stopped')\n"}) / "tla/check.py"), self.assertRaisesRegex(verify.Crash, r"^tla/check\.py cannot be loaded: stopped\Z"): self.judged_model("tla/Lifecycle.tla", "TypeOK")
-
     def test_a_model_that_is_nested_or_no_utf8_text_is_refused(self):
         root = self.scratch({"quint/bad.qnt": b"\xff\xfe", "quint/nested/suffix.qnt": (verify.ROOT / "quint/suffix.qnt").read_text(),
-                             "quint/suffix.qnt": b"", "tla/Lifecycle.tla": b""})
+                             "quint/suffix.qnt": b"", "tla/Model.txt": b""})
         (root / "quint/linked.qnt").symlink_to(root / "quint/nested/suffix.qnt")
+        (root / "tla/Lifecycle.tla").symlink_to("Model.txt")
         self.cleared(verify.model_properties, verify.bounded_text)
         with mock.patch.object(verify, "ROOT", root):
             self.assertIn("cannot be read", verify.model_gap("quint/bad.qnt", "safety"))
             for model in ("quint/nested/suffix.qnt", "quint/linked.qnt", "quint/bad.tla", "tla/Lifecycle.qnt"):
                 with self.subTest(model=model):
                     self.assertIn("is no file under tla/ or quint/ that its runner reads", verify.model_gap(model, "Retained"))
+            with mock.patch.object(verify, "tla_document", return_value={"properties": ["Retained"], "sha256": hashlib.sha256(b"").hexdigest()}) as document:
+                self.assertIsNone(verify.model_gap("tla/Lifecycle.tla", "Retained"))
+                document.assert_called_once_with("properties", "Lifecycle.tla")
 
     def test_a_quint_definition_counts_only_in_code_and_a_block_conjunction_is_followed(self):
         source = ("module m {\n  val safety = and {\n    first,\n    second,\n  }\n  /*\n  val safety = hidden\n  */\n"

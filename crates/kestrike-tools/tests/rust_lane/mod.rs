@@ -19,6 +19,7 @@
 //! lane's Bash starts with its default options and the functions its script defines, and a
 //! stand-in reads the `STUB_` values of [`Lane::new`] and of the case alone.
 //! Clearing `COPY_PID` restricts the lane's stop handler to a copier the lane itself starts.
+//! Clearing `CDPATH` makes a `cd` to a relative name resolve against the shell's working directory.
 
 #![cfg(target_os = "linux")]
 
@@ -26,12 +27,16 @@ pub(crate) mod cancel;
 pub(crate) mod fixture;
 mod group_number;
 pub(crate) mod lock;
+pub(crate) mod peak_attempt;
+mod quarantine;
+pub(crate) mod receipt;
 mod records;
 pub(crate) mod scan;
 pub(crate) mod suite;
 mod support;
 pub(crate) mod tool;
 pub(crate) mod tree;
+mod verus;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
@@ -85,7 +90,14 @@ case " $* " in
   *" -Zbuild-std "*" --no-run ") [ -z "${STUB_RUN:-}" ] || exit 0 ;;
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
-  *" --exact "*"::negative_control_"*) [ -z "${STUB_CONTROL:-}" ] || { cat "$STUB_CONTROL"; exit "${STUB_CONTROL_EXIT:-1}"; } ;;&
+  *" --exact "*"::negative_control_"*)
+    if [ -n "${STUB_CONTROL_DIR:-}" ]; then
+        [ "$#" -eq 11 ] || exit 97
+        case "${10}" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
+        [ "$*" = "+$NIGHTLY miri test --locked -p kestrike --lib -- --exact ${10} --test-threads=1" ] || exit 97
+        cat "$STUB_CONTROL_DIR/${10}" || exit 97
+        exit "${STUB_CONTROL_EXIT:-1}"
+    fi ;;&
   *) [ -z "${STUB_RUN:-}" ] || { cat "$STUB_RUN"; exit "${STUB_RUN_EXIT:-0}"; } ;;
 esac
 [ -z "${STUB_EXIT:-}" ] || exit "$STUB_EXIT"
@@ -160,6 +172,7 @@ impl Lane {
         let bin = lane.bin();
         made(&bin);
         made(&dir.join("tmp"));
+        lane.tree.create(Path::new("git-config"), b"")?;
         executable(&bin.join("cargo"), STUB_CARGO);
         executable(&bin.join("rustc"), STUB_RUSTC);
         let mut env = vec![(OsString::from("PATH"), led_by(&bin))];
@@ -245,8 +258,11 @@ impl Lane {
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .env("RUNNER_TRACKING_ID", self.marker())
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.path("git-config"))
             .env_remove("WEAKEN_BUILD_RECORD")
             .env_remove("BASH_ENV")
+            .env_remove("CDPATH")
             .env_remove("SHELLOPTS")
             .env_remove("BASHOPTS")
             .env_remove("BASH_XTRACEFD")
@@ -458,11 +474,7 @@ pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
 pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
     const HANG: Duration = Duration::from_secs(120);
     let mut shell = workflow_step(lane, job);
-    shell
-        .env("MODULE", "credit_model")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE");
+    shell.env("MODULE", "credit_model");
     // Bash preserves inherited SIG_IGN dispositions.
     crate::chaos_receipt_replay::defaulted(&mut shell, &[libc::SIGINT, libc::SIGTERM]);
     let step = lane.start(shell);
@@ -618,16 +630,18 @@ pub(crate) fn own_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
 }
 
-/// `removed` holds for each inherited name [`Lane::command`] takes out by its form: a `STUB_`
-/// control of the stand-ins, an exported Bash function `BASH_FUNC_<name>`, and a runner Cargo
-/// reads for a target, `CARGO_TARGET_<TRIPLE>_RUNNER`.
+/// `removed` returns true for a name of the form `CARGO_TARGET_<TRIPLE>_RUNNER` with a triple of at
+/// least one byte, and for a name that starts with `STUB_`, `BASH_FUNC_` or `GIT_`.
 fn removed(name: &OsStr) -> bool {
     let name = name.as_encoded_bytes();
     let runner = name
         .strip_prefix(b"CARGO_TARGET_")
         .and_then(|rest| rest.strip_suffix(b"_RUNNER"))
         .is_some_and(|triple| !triple.is_empty());
-    runner || name.starts_with(b"STUB_") || name.starts_with(b"BASH_FUNC_")
+    runner
+        || name.starts_with(b"STUB_")
+        || name.starts_with(b"BASH_FUNC_")
+        || name.starts_with(b"GIT_")
 }
 
 pub(crate) fn marker() -> String {

@@ -617,11 +617,13 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             skipped.is_some(),
             matches!(
                 row.check,
-                Check::HostStop
+                Check::SelectTests
+                    | Check::HostStop
                     | Check::Gameday
                     | Check::Suite
                     | Check::TlaCheck
                     | Check::Replay
+                    | Check::Reconcile
                     | Check::Links
                     | Check::LinksSelfTest
             ),
@@ -648,6 +650,11 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     assert_eq!(
         line,
         "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them"
+    );
+    let line = unrunnable(Check::Reconcile, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the Verus reconciliation runs on Linux alone, so this host does not run it"
     );
     let line = unrunnable(Check::Replay, false).expect("the row is skipped off Linux");
     assert_eq!(
@@ -682,12 +689,7 @@ fn the_tlc_library_s_row_alone_carries_advice_for_its_failure() {
     let line = advice(Check::TlaCheck).expect("the row carries advice");
     assert_eq!(
         line,
-        "a change of tla/check.py records each *_recorded.json under \
-         crates/kestrike-tools/src/tla_check/ and crates/kestrike-tools/src/judge_tlc/ again, and a \
-         change of scripts/judge-tlc.py each under crates/kestrike-tools/src/judge_tlc/, with the \
-         recorder that document's head holds under command (python3 -I -B, from the top of a clean \
-         checkout); where a row's answer changes, the Rust module owes the same change in this pull \
-         request"
+        "check the TLC registry, model inputs and recorded answers against the runner and judge"
     );
 }
 
@@ -3295,8 +3297,21 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::LinksSelfTest
                 | Check::TlaCheck
         );
-        assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
-        assert!(!placed(row.check, false), "{:?}", row.check);
+        for admission_builds in [false, true] {
+            let admit = admission_builds && row.check == Check::Admit;
+            assert_eq!(
+                placed(row.check, true, admission_builds),
+                cargo || admit,
+                "{:?}",
+                row.check
+            );
+            assert_eq!(
+                placed(row.check, false, admission_builds),
+                admit,
+                "{:?}",
+                row.check
+            );
+        }
     }
 }
 

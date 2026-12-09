@@ -61,8 +61,7 @@ jobs:
           MEASUREMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
         run: |
-          python3 scripts/test-select-tests.py
-          python3 scripts/test-reproduce-test.py
+          bash scripts/tool.sh select-tests check
           python3 scripts/test-hardware-lane.py --ci
           python3 scripts/test-run-receipt-selftests.py
           bash scripts/tool.sh classify-atomics --help
@@ -70,12 +69,8 @@ jobs:
           python3 scripts/test-judge-rc11.py
           python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
-          python3 scripts/test-judge-verus.py
           python3 scripts/test-judge-kani.py
-          python3 scripts/test-judge-tlc.py
           python3 scripts/test-judge-quint.py
-          python3 scripts/test-scan-barriers.py
-          python3 scripts/test-scan-tag-compare.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
@@ -112,16 +107,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # The lane tests that start the tool peak-rss through the launcher,
-      # which builds it with the pinned stable, skip where that toolchain is
-      # not installed. The first lane case that starts a credit builds the
-      # census tool through the same launcher, inside that credit's start.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: Lane cancellation tests
-        run: python3 scripts/test-rust-lane.py
 
   rust-format:
     if: >-
@@ -190,6 +179,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Pinned toolchains
         run: >-
           exec timeout --kill-after=60s 10m
@@ -1254,7 +1244,7 @@ jobs:
     if: always() && (github.event_name != 'pull_request' || !cancelled())
     needs: [comment-policy, lane-script, rust-format, preflight, workspace, rc11, barriers, campaigns, search, fuzz-smoke, long-run, search-nightly, verus, loom, miri, sweep, genmc, kani, tlc, quint, fuzz, asan, qemu, isa-x86-64, isa-aarch64, tag-compare-x86-64, tag-compare-aarch64]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       # A fork pull request checks nothing out and runs no lane, so the gate
       # fails here before any step reads the runner's workspace.
@@ -1289,6 +1279,19 @@ jobs:
           pattern: >-
             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: lanes
+      # A scheduled or a dispatched run selects the lane `tlc`, and the
+      # aggregate starts the tool `judge-tlc` for that lane's receipt. The
+      # step installs the toolchain and builds the tool on those two events.
+      - name: Pinned toolchain and the judge-tlc build
+        timeout-minutes: 10
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            rustup toolchain install "$STABLE" --profile minimal
+            bash scripts/tool.sh judge-tlc -h > /dev/null
+          fi
       - name: Every selected lane credited its declared domain
         if: >-
           always() && (github.event_name != 'pull_request' ||
@@ -1299,8 +1302,15 @@ jobs:
           --revision "$GITHUB_SHA"
           --run "$GITHUB_RUN_ID"
           --run-attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Pinned toolchain
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       - name: The Verus trust inventory matches its sources
         if: >-
           always() && (github.event_name != 'pull_request' ||
           github.event.pull_request.head.repo.full_name == github.repository)
-        run: python3 scripts/judge-verus.py reconcile
+        run: bash scripts/tool.sh judge-verus reconcile
