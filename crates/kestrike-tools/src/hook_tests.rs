@@ -460,7 +460,7 @@ fn each_admission_input_runs_its_checks() {
         "scripts/test-verify-receipts.py",
         "scripts/run-receipt-selftests.py",
         "verification/atomics/census.json",
-        "quint/check.py",
+        "quint/session.qnt",
         "verification/intake/dsw-4.json",
         "verification/intake/exclusions/old/notes.md",
         "verification/intake/old\nrow.md",

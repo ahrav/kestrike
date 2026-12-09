@@ -548,11 +548,8 @@ fn tracked(roots: &[&str]) -> Vec<PathBuf> {
     names
 }
 
-/// On the checkout, the listing names each `.qnt` and `.py` file directly under `quint/` in name
-/// order, then the three manifests, then every file Git tracks under the two crates; each listed
-/// file reads.
 #[test]
-fn the_checkout_lists_every_model_and_script_under_quint_the_manifests_and_the_tracked_files() {
+fn the_checkout_lists_every_model_under_quint_the_manifests_and_the_tracked_files() {
     let top = checkout();
     let files = model_files(&top, &caller_environ()).expect("the checkout lists");
     let mut quint: Vec<PathBuf> = fs::read_dir(top.join(MODELS))
@@ -565,11 +562,11 @@ fn the_checkout_lists_every_model_and_script_under_quint_the_manifests_and_the_t
         .map(|name| Path::new(MODELS).join(name))
         .collect();
     quint.sort_by_cached_key(|path| Text::from_os(path.as_os_str()));
-    assert!(quint.iter().any(|path| path.ends_with("check.py")));
+    assert_eq!(quint.len(), 47);
     assert!(
         quint
             .iter()
-            .any(|path| path.ends_with("creation_fixtures.py"))
+            .all(|path| path.extension() == Some(OsStr::new("qnt")))
     );
     assert!(quint.iter().any(|path| path.ends_with("detect.qnt")));
     let mut wanted = quint;

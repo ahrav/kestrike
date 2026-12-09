@@ -340,7 +340,7 @@ impl Dispatch {
     }
 }
 
-pub(super) fn read_model(path: &Path) -> Result<String, Refusal> {
+pub(crate) fn read_model(path: &Path) -> Result<String, Refusal> {
     read_model_closing(path, crate::fixtures::close)
         .map_err(|error| Refusal(format!("{}: {error}", path.display())))
 }

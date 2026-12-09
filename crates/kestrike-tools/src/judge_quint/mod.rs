@@ -6,6 +6,7 @@ mod derive;
 mod identity;
 mod installation;
 mod models;
+mod properties;
 mod readers;
 mod registry;
 mod result;
@@ -63,4 +64,3 @@ pub use run::{
     shard_name, shard_run,
 };
 pub use shards::{judge, judge_shards, shard_manifest, shard_pins};
-pub use view::ServedView;
