@@ -1750,3 +1750,47 @@ fn a_store_whose_listing_is_refused_holds_no_plant() {
         );
     }
 }
+
+/// A target's row of a roots reply is a nonempty relative root as text with a JSON boolean. Each
+/// other row ends the run with exit 1 and the row on standard error: a walk that fell back to the
+/// library's roots in both trees would read this change of the target's root as `not due`. The
+/// control arm answers with the target's own row, which makes the plant due for its root.
+#[test]
+fn a_target_s_row_that_is_no_relative_root_with_a_boolean_ends_the_run() {
+    let answering = |row: &str| {
+        Checkout::prepared(MANIFEST, "failover_unit", |checkout| {
+            let launcher = format!(
+                "#!/bin/sh\n{}printf '%s\\n' '{{\"failover_unit\": {row}}}'\n",
+                forwarded()
+            );
+            write(&checkout.path("scripts/tool.sh"), launcher);
+        })
+    };
+    let root = |checkout: &Checkout| checkout.append(TARGET_ROOT, ITEM);
+    let truthy = format!("[\"{TARGET_ROOT}\", 1]");
+    let rows = [
+        ("a root that is a number", "[7, true]"),
+        ("a start flag that is a number", truthy.as_str()),
+        (
+            "a start flag that is null",
+            "[\"src/failover_unit.rs\", null]",
+        ),
+        ("an empty root", "[\"\", true]"),
+        ("an absolute root", "[\"/failover_unit.rs\", true]"),
+        ("a root that names no path", "[\"\\ud800\", true]"),
+        ("a root that is null", "[null, false]"),
+        ("a row of three", "[\"src/failover_unit.rs\", true, true]"),
+    ];
+    for (name, row) in rows {
+        let (code, out, err) = answering(row).ran(root);
+        assert_eq!(code, Some(1), "{name}: {out}{err}");
+        let refusal = format!("plants-due: plant-runner roots gave {row} for a target\n");
+        assert!(err.contains(&refusal), "{name}: {err}");
+    }
+    let held = format!("[\"{TARGET_ROOT}\", true]");
+    assert_eq!(
+        answering(&held).due(root),
+        due_plant("p-target", TARGET_ROOT),
+        "the target's own row"
+    );
+}

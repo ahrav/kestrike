@@ -151,6 +151,16 @@ fn named(top: &Path, tree: &Path, cargo: &str) -> Result<Option<Value>, String> 
         .map_err(|error| format!("plant-runner roots printed no JSON value: {error}"))
 }
 
+/// `rooted` holds where `pair` is a target's row of a roots reply: a root that is a nonempty relative
+/// path as text, followed by a JSON boolean.
+fn rooted(pair: &[Value]) -> bool {
+    let [Value::String(root), Value::Bool(_)] = pair else {
+        return false;
+    };
+    root.to_os()
+        .is_some_and(|path| !path.is_empty() && !path.as_bytes().starts_with(b"/"))
+}
+
 /// `place` returns where `plant`'s proof stands in `tree`: the root `roots` names for its
 /// target and whether the walk starts there, and the first file the module walk reaches for
 /// the proof's module path, from that root where the walk starts there and else from the
@@ -163,7 +173,7 @@ fn named(top: &Path, tree: &Path, cargo: &str) -> Result<Option<Value>, String> 
 ///
 /// `place` returns an error message when the walk reports a fault other than `Unreadable`, when
 /// the reached file's path lacks the `tree` prefix, when the selected target's entry in
-/// `roots` is anything other than a two-element array, or, for a plant with a text target, when
+/// `roots` is anything other than a row [`rooted`] takes, or, for a plant with a text target, when
 /// `roots` is a truthy value other than an object.
 fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, String> {
     let (root, sound) = match &plant.target {
@@ -179,7 +189,7 @@ fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, Str
                 _ => None,
             };
             match held {
-                Some(Value::Array(pair)) if pair.len() == 2 => (pair[0].clone(), pair[1].clone()),
+                Some(Value::Array(pair)) if rooted(&pair) => (pair[0].clone(), pair[1].clone()),
                 Some(other) => {
                     return Err(format!(
                         "plant-runner roots gave {} for a target",
@@ -195,7 +205,11 @@ fn place(plant: &Plant, tree: &Path, roots: Option<&Value>) -> Result<Place, Str
     let library = tree.join(LIBRARY);
     let starts = crate::python::truthy(&sound);
     let sources: Vec<PathBuf> = match &root {
-        Value::String(root) if starts => vec![tree.join(root.to_os().unwrap_or_default())],
+        Value::String(root) if starts => root
+            .to_os()
+            .map(|root| tree.join(root))
+            .into_iter()
+            .collect(),
         _ => ["src/lib.rs", "src/main.rs"]
             .iter()
             .map(|name| library.join(name))
