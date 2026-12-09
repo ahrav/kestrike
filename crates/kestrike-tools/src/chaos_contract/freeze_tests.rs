@@ -328,6 +328,18 @@ fn a_frozen_build_is_the_digest_of_the_commit_s_own_hashed_files() {
     std::fs::remove_file(&scripts).expect("the link leaves");
     std::fs::rename(&real, &scripts).expect("the launcher's directory stands again");
     assert_eq!(frozen(&committed(root)), of(&narrowed));
+    let legacy = root.join(".cargo/config");
+    std::fs::write(&legacy, b"[build]\n").expect("the name Cargo reads first");
+    let held = committed(root);
+    assert_eq!(frozen(&held), Some(Value::Null), "a file at .cargo/config");
+    let narrow = (held.0.clone(), BTreeMap::new());
+    assert_eq!(frozen(&narrow), Some(Value::Null), "with no frozen path");
+    std::fs::remove_file(&legacy).expect("the file leaves");
+    std::fs::create_dir(&legacy).expect("a directory at the name");
+    std::fs::write(legacy.join("inner"), b"inner\n").expect("a file in it");
+    assert_eq!(frozen(&committed(root)), Some(Value::Null));
+    std::fs::remove_dir_all(&legacy).expect("the directory leaves");
+    assert_eq!(frozen(&committed(root)), of(&narrowed));
 
     assert!(files.contains(&"build.rs"));
     std::fs::remove_file(root.join(PACKAGE).join("build.rs"))

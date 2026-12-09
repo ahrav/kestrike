@@ -1422,6 +1422,16 @@ fn the_table_names_the_ten_judges_with_ordered_paths_under_each() {
         assert_eq!(judges::digest(other), None, "{other:?}");
         assert_eq!(judges::files(other), None, "{other:?}");
         assert_eq!(judges::inputs(other), None, "{other:?}");
+        assert_eq!(judges::absent(other), None, "{other:?}");
+    }
+    for judge in NAMES {
+        let absent = judges::absent(judge).expect("each name of NAMES has the list");
+        if judges::SHARING.contains(&judge) {
+            assert_eq!(absent, ["../../.cargo/config"], "{judge}");
+            assert_eq!(judges::below_top(absent[0]), ".cargo/config");
+        } else {
+            assert!(absent.is_empty(), "{judge}");
+        }
     }
 }
 
@@ -3116,6 +3126,23 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
     assert_eq!(
         pins, 1,
         "{workflow} holds one STABLE line with a pin, which the launcher reads"
+    );
+    let launcher = fs::read_to_string(top().join("scripts/tool.sh"))
+        .unwrap_or_else(|error| panic!("scripts/tool.sh: {error}"));
+    let named: BTreeSet<&str> = launcher
+        .split(".github/workflows/")
+        .skip(1)
+        .map(|rest| {
+            let end = rest
+                .find(|byte: char| !(byte.is_ascii_alphanumeric() || "._-".contains(byte)))
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .collect();
+    assert_eq!(
+        named,
+        BTreeSet::from(["agent-checks.yml"]),
+        "scripts/tool.sh names one workflow, the hashed one; hash the file its pin stands in"
     );
     for (path, digest) in &rows {
         println!("{digest}  {path}");

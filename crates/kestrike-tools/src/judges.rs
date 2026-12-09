@@ -100,8 +100,22 @@ pub fn inputs(judge: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// `absent` gives the paths at which the build script stops on an entry of any kind for a judge of
+/// [`SHARING`]: `../../.cargo/config`, which Cargo reads in place of the hashed
+/// `.cargo/config.toml`. It gives none for another judge and `None` for a name outside [`NAMES`].
+/// Each path is relative to the package's directory, and [`below_top`] gives it below the
+/// repository's top.
+pub fn absent(judge: &str) -> Option<&'static [&'static str]> {
+    entry(judge)?;
+    Some(if SHARING.contains(&judge) {
+        SHARED_ABSENT
+    } else {
+        &[]
+    })
+}
+
 /// `below_top` gives `path`, a hashed path relative to the package's directory, as the path of the same
-/// file below the repository's top: the rest of a path of [`inputs`] behind its `../../`, and
+/// file below the repository's top: the rest of a path of [`inputs`] or [`absent`] behind its `../../`, and
 /// [`PACKAGE`], a slash and the path for every other.
 pub fn below_top(path: &str) -> String {
     match path.strip_prefix(ABOVE) {
@@ -254,18 +268,16 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
         }
         hashed.push((*path).to_owned());
     }
-    if SHARING.contains(&judge) {
-        for path in SHARED_ABSENT {
-            let at = root.join(below_top(path));
-            match fs::symlink_metadata(&at) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(TreeError::Io { path: at, error }),
-                Ok(_) => {
-                    return Err(TreeError::Entry {
-                        path: at,
-                        reason: REPLACED,
-                    });
-                }
+    for path in absent(judge).ok_or(TreeError::Name)? {
+        let at = root.join(below_top(path));
+        match fs::symlink_metadata(&at) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(TreeError::Io { path: at, error }),
+            Ok(_) => {
+                return Err(TreeError::Entry {
+                    path: at,
+                    reason: REPLACED,
+                });
             }
         }
     }

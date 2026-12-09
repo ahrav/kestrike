@@ -729,8 +729,9 @@ directory:
 `judges::inputs` gives the five, and `judges::below_top` gives a hashed path below the repository's
 top, where `frozen_paths` names it. Cargo reads `.cargo/config` in place of `.cargo/config.toml`
 where both stand, so the build script's list `CHAOS_ABSENT` names that path: the build and
-`judges::tree_digest` stop at an entry of any kind there, and `frozen_paths` names the directory
-`.cargo/`, so a freeze check reports a file added to it. The case
+`judges::tree_digest` stop at an entry of any kind there, the validator's digest of a freeze commit
+is `null` where the commit holds one, and `frozen_paths` names the directory
+`.cargo/`, so a freeze check reports a file added to it. `judges::absent` gives the path. The case
 `cargo test -p kestrike-tools --test tools -- judge_digests::the_chaos_judges_hash_what_the_chaos_tools_reach`
 derives the package's module files from the sources, adds the package's manifest, the build script,
 the crate's root, the tools' table and its own list of the five build inputs, and compares the whole

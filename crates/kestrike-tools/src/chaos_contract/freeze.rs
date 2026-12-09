@@ -526,8 +526,8 @@ fn parsed(listing: &[u8]) -> Result<BTreeMap<Text, Listed>, Refusal> {
 /// file's path below the repository's top, and hashes it before it reads the next. It gives `None`
 /// where the commit holds no hashed file in the library's directory or `blobs` holds no entry of a
 /// selected file, and `null` where Git cannot list the package, the listing holds an entry the
-/// build script stops at, the entry of a selected file in `blobs` is no regular file or Git cannot
-/// read a blob.
+/// build script stops at, the commit holds an entry at or below a path of `judges::absent`, the
+/// entry of a selected file in `blobs` is no regular file or Git cannot read a blob.
 ///
 /// [`listed_files`]: crate::judges::listed_files
 fn frozen_build(
@@ -537,7 +537,13 @@ fn frozen_build(
     blobs: &BTreeMap<Text, Listed>,
     library: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let words = [
+    let absent: Vec<Text> = crate::judges::absent(library)
+        .unwrap_or_default()
+        .iter()
+        .map(|path| Text::from(crate::judges::below_top(path)))
+        .collect();
+    let places: Vec<OsString> = absent.iter().map(os).collect::<Result<_, _>>()?;
+    let mut words = vec![
         OsStr::new("ls-tree"),
         OsStr::new("-r"),
         OsStr::new("-z"),
@@ -545,10 +551,14 @@ fn frozen_build(
         OsStr::new("--"),
         OsStr::new(PACKAGE),
     ];
+    words.extend(places.iter().map(OsString::as_os_str));
     let Ok(listing) = git(environ, root, &words)? else {
         return Ok(Some(Value::Null));
     };
     let package = parsed(&listing)?;
+    if package.keys().any(|listed| under(listed, &absent)) {
+        return Ok(Some(Value::Null));
+    }
     let files = match frozen_files(&package, library) {
         Ok(files) => files,
         Err(error) if error.unhashed() => return Ok(None),
