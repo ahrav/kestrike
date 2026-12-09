@@ -563,6 +563,10 @@ pub fn run_on(
 /// shorter than [`CHUNK`], with the status unchanged and no line on standard error, as the
 /// script's interpreter does. With `streams.lines` set, each write of a text that holds a line
 /// feed or a carriage return flushes at once, and a failed flush there is the write's refusal.
+///
+/// `environ` selects the handler of standard output alone. The codec that decodes the arguments
+/// and `COLUMNS` and encodes paths and both streams is [`locale::process`]: UTF-8 unless
+/// [`locale::set`] ran earlier in the process, whatever `environ` names.
 pub fn run_with(
     prog: &str,
     args: &[OsString],
@@ -594,14 +598,16 @@ fn started(
                 || message.starts_with("unrecognized arguments")
         })
     };
-    // The reader expects UTF-8 with `surrogateescape`. When `to_os()` succeeds, the reader
-    // receives the UTF-8 form of the text the process's codec decodes the argument to; where it
-    // returns `None`, `started` passes the original argument.
-    let args: Vec<OsString> = args
+    // The reader expects UTF-8 with `surrogateescape`, so it receives each argument as the UTF-8
+    // form of the text `locale::argument` decodes it to; where `to_os()` returns `None`,
+    // `started` passes the original argument.
+    let decoded: Vec<Text> = args.iter().map(|arg| locale::argument(arg)).collect();
+    let bridged: Vec<OsString> = decoded
         .iter()
-        .map(|arg| locale::decode(arg).to_os().unwrap_or_else(|| arg.clone()))
+        .zip(args)
+        .map(|(text, arg)| text.to_os().unwrap_or_else(|| arg.clone()))
         .collect();
-    let args = args.as_slice();
+    let args = bridged.as_slice();
     let values = match read(&reader, args, late) {
         Parsed::Help(text) => {
             let shown = if standard.closed() {
@@ -626,12 +632,31 @@ fn started(
         }
         Parsed::Run(values) => values,
     };
-    let text_of = |name: &str| values.get(name).map(Text::from_os);
+    // A value the reader returns is a whole argument or the part of a `--name=value` argument
+    // behind its first `=`. `spelled` prefers the first whole-argument match, even if an
+    // attached match appears earlier. For an attached match, it returns only the decoded suffix
+    // after the first `=`. Two escaped bytes that spell a UTF-8 sequence so stay two escapes.
+    // `spelled` decodes unmatched values as UTF-8.
+    let spelled = |value: &OsStr| -> Text {
+        let attached = |word: &OsString| {
+            let word = word.as_bytes();
+            let at = word.iter().position(|&byte| byte == b'=');
+            word.starts_with(b"--")
+                && at.is_some_and(|at| word[at.saturating_add(1)..] == *value.as_bytes())
+        };
+        let whole = bridged.iter().position(|word| word.as_os_str() == value);
+        match (whole, bridged.iter().position(attached)) {
+            (Some(at), _) => decoded[at].clone(),
+            (None, Some(at)) => decoded[at].partition(b'=').1,
+            (None, None) => Text::from_os(value),
+        }
+    };
+    let text_of = |name: &str| values.get(name).map(spelled);
     let option = |name: &str| {
         values
             .get(name)
             .filter(|value| value.as_bytes() != b"--")
-            .map(Text::from_os)
+            .map(spelled)
     };
     let args = Arguments {
         ledger: text_of("ledger"),

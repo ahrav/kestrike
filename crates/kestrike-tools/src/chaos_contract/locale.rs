@@ -1,38 +1,40 @@
 //! The validator decodes names and encodes paths and output with the codec of the process's
-//! locale. The tool root sets that codec once, before the first check. While it is unset the codec
-//! is UTF-8, and the tool root leaves it unset under the C and POSIX locales, a locale the host
-//! does not install and a UTF-8 locale.
+//! locale. When the tool root sets the codec, it does so once, before the first check. An unset
+//! codec is UTF-8.
 //!
-//! [`decode`] reads a file name, a link's target, an environment value or an argument: each
-//! sequence the codeset holds becomes its code points and each other byte from 0x80 up the
-//! surrogate U+DC00 plus the byte, Python's `surrogateescape`. A [`Text`] orders and compares by
-//! code point, so two names order by the code points the codec decodes them to. [`encode`] writes
-//! a text back under one of Python's three handlers and gives Python 3.9's `UnicodeEncodeError`
-//! where the codec holds no bytes for a code point.
+//! [`decode`] reads a file name, a link's target or an environment value as Python 3.9's codec
+//! of the codeset does: each sequence the codec holds becomes its code points and each other
+//! byte from 0x80 up the surrogate U+DC00 plus the byte, Python's `surrogateescape`.
+//! [`argument`] reads a word of the argument vector as the C library's `mbstowcs` does for the
+//! interpreter, which follows the C library's tables where Python's codec differs. A [`Text`]
+//! orders and compares by code point, so two names order by the code points the codec decodes
+//! them to. [`encode`] writes a text back under one of Python's three handlers and gives Python
+//! 3.9's `UnicodeEncodeError` when the handler refuses an unencodable run. [`Handler::Escape`]
+//! writes the low bytes of a run consisting entirely of U+DC80 through U+DCFF.
 //!
 //! The validator implements UTF-8 and ISO-8859-1 directly. For a codeset of [`CODESETS`] it uses
 //! the C library's `iconv`: a one-byte codeset as a table of its 256 bytes, read once when the
 //! codec is built, and a multi-byte codeset by direct conversion. When `iconv` rejects a byte, the
 //! decoder escapes it and resumes at the next byte.
 //!
-//! For each row of [`CODESETS`], the C library's tables equal those of Python 3.9's codec of the
-//! same name over every byte of a one-byte codeset, and over every one-byte and two-byte sequence
-//! and the encoding of every scalar value of a multi-byte codeset, with these exceptions, where
-//! the validator reads and writes the C library's mapping:
+//! [`CODESETS`] lists the `iconv`-backed codesets that glibc 2.34 installs and Python 3.9.25 has
+//! a codec for. On that C library, its tables equal those of Python's codec of the same name over
+//! every byte of a one-byte codeset, and over every one-byte and two-byte sequence and the
+//! encoding of every scalar value of a multi-byte codeset, with these exceptions:
 //!
-//! - `TIS-620`: Python decodes the bytes 0x80 to 0x9F as U+0080 to U+009F, and the C library
-//!   rejects them.
-//! - `BIG5`, `BIG5-HKSCS`, `EUC-JP` and `EUC-KR`: the C library decodes bytes from 0x80 to 0x9F
-//!   that Python rejects, and the two differ in a part of their two-byte and three-byte tables.
-//! - `GBK`: the C library decodes the byte 0x80 as U+20AC, and Python rejects it.
-//! - `GB18030`: the two differ in nineteen two-byte sequences and thirty-eight code points.
+//! - `TIS-620`, `GBK`, `GB18030` and `EUC-JP`: [`Codec::named`] and [`Rule`] hold the mappings
+//!   where Python's codec differs, and [`decode`] and [`encode`] follow Python's codec.
+//! - `BIG5`, `BIG5-HKSCS` and `EUC-KR`: [`decode`] and [`encode`] follow the C library's tables.
+//!   Python's `big5` and `big5hkscs` codecs differ from them in a part of their two-byte tables
+//!   and reject the bytes 0x80 to 0x9F that the C library decodes, and Python's `euc_kr` writes a
+//!   Hangul syllable outside KS X 1001 as eight bytes, which the C library has no bytes for.
 //!
 //! [`Codec::named`] returns [`Unknown`] for every other codeset, `ARMSCII-8`, `EUC-TW` and
 //! `GEORGIAN-PS` included, for which Python 3.9 has no codec.
 //!
 //! The validator's path resolver and its joins work on the encoded bytes. A codeset of
-//! [`CODESETS`] keeps each byte below 0x40 as one code point of its own, so a path splits at the
-//! same slashes as bytes and as text.
+//! [`CODESETS`] keeps each of the bytes 0x00, 0x2E and 0x2F as one code point of its own, so a
+//! path splits at the same slashes and has the same dot components as bytes and as text.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -95,12 +97,29 @@ pub enum Handler {
     Backslash,
 }
 
-/// `Unknown` holds the codeset name that [`Codec::named`] did not find in [`CODESETS`].
+/// `Unknown` holds the codeset name that [`Codec::named`] did not find in [`CODESETS`], or the
+/// name of a row whose conversion `iconv_open` failed to open in either direction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unknown(pub String);
 
+/// How one [`Converter::convert`] call ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    /// `iconv` converted the whole input reversibly, and the flush succeeded.
+    Whole,
+    /// `iconv` converted the whole input and counted a conversion it cannot reverse, or the
+    /// flush failed.
+    Substituted,
+    /// `iconv` stopped at a byte of the input.
+    Stopped,
+}
+
 /// `Converter` closes its `iconv` descriptor on drop.
 struct Converter(libc::iconv_t);
+
+// SAFETY: an `iconv` descriptor is bound to no thread. Each `Converter` of a [`Codec`] is reached
+// through a `Mutex` alone, so one thread at a time calls `iconv` on it.
+unsafe impl Send for Converter {}
 
 impl Converter {
     /// `open` gives a descriptor that converts `from` to `to`, and `None` where `iconv_open`
@@ -112,22 +131,27 @@ impl Converter {
         (descriptor as usize != usize::MAX).then(|| Self(descriptor))
     }
 
-    /// `convert` converts a prefix of `input` into a buffer and flushes pending bytes into that
-    /// buffer. It resets the descriptor, then appends the buffered bytes to `output`. It returns
-    /// the number of bytes consumed and a flag that is `false` if `iconv` fails while processing
-    /// `input`.
-    fn convert(&self, input: &[u8], output: &mut Vec<u8>) -> (usize, bool) {
-        let mut buffer = vec![0_u8; input.len().saturating_mul(4).saturating_add(16)];
+    /// `convert` converts a prefix of `input` into `scratch`, which it grows as needed to hold
+    /// four bytes for each input byte and sixteen more, and flushes pending bytes into it. It
+    /// resets the descriptor and returns the number of input bytes consumed, the bytes written,
+    /// and how the conversion ended.
+    fn convert<'a>(&self, input: &[u8], scratch: &'a mut Vec<u8>) -> (usize, &'a [u8], Ended) {
+        let room = input.len().saturating_mul(4).saturating_add(16);
+        if scratch.len() < room {
+            scratch.resize(room, 0);
+        }
         let mut source = input.as_ptr().cast_mut().cast::<libc::c_char>();
         let mut left = input.len();
-        let mut target = buffer.as_mut_ptr().cast::<libc::c_char>();
-        let mut free = buffer.len();
+        let mut target = scratch.as_mut_ptr().cast::<libc::c_char>();
+        let mut free = room;
         // SAFETY: `source` and `left` name the initialized bytes of `input`, which `iconv` reads
-        // and does not write; `target` and `free` name the bytes of `buffer`. Both outlive the
-        // calls, and `iconv` advances each pointer by at most its count. `self.0` is the open
-        // descriptor `open` stored.
-        let whole = unsafe {
-            let result = libc::iconv(
+        // and does not write; `target` and `free` name the first `room` bytes of `scratch`. Both
+        // outlive the calls, and `iconv` advances each pointer by at most its count. The second
+        // call passes a null input, for which `iconv` writes the descriptor's pending output
+        // within `free`; the third passes null for both, for which it resets the descriptor and
+        // reads and writes no buffer. `self.0` is the open descriptor `open` stored.
+        let (converted, flushed) = unsafe {
+            let converted = libc::iconv(
                 self.0,
                 &raw mut source,
                 &raw mut left,
@@ -135,13 +159,17 @@ impl Converter {
                 &raw mut free,
             );
             let (none, zero) = (std::ptr::null_mut(), std::ptr::null_mut());
-            libc::iconv(self.0, none, zero, &raw mut target, &raw mut free);
+            let flushed = libc::iconv(self.0, none, zero, &raw mut target, &raw mut free);
             libc::iconv(self.0, none, zero, none, zero);
-            result != usize::MAX
+            (converted, flushed)
         };
-        let written = buffer.len().saturating_sub(free);
-        output.extend_from_slice(&buffer[..written]);
-        (input.len().saturating_sub(left), whole)
+        let ended = match (converted, flushed) {
+            (usize::MAX, _) => Ended::Stopped,
+            (0, 0) => Ended::Whole,
+            _ => Ended::Substituted,
+        };
+        let written = room.saturating_sub(free);
+        (input.len().saturating_sub(left), &scratch[..written], ended)
     }
 }
 
@@ -175,16 +203,18 @@ fn wide(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
 }
 
 /// `streamed` decodes `bytes` through `converter`. Behind each byte `iconv` stops at, it appends
-/// [`escaped`] of that byte and converts the rest from the initial state.
+/// [`escaped`] of that byte and converts the rest from the initial state. One scratch buffer,
+/// sized by the first call, serves every call.
 fn streamed(converter: &Converter, bytes: &[u8]) -> Vec<u32> {
     let mut codes = Vec::with_capacity(bytes.len());
+    let mut scratch = Vec::new();
     let mut rest = bytes;
     while !rest.is_empty() {
-        let mut output = Vec::new();
-        let (converted, whole) = converter.convert(rest, &mut output);
-        codes.extend(wide(&output));
+        let (converted, output, ended) = converter.convert(rest, &mut scratch);
+        codes.extend(wide(output));
         rest = &rest[converted.min(rest.len())..];
-        if let Some((&first, behind)) = rest.split_first().filter(|_| !whole || converted == 0) {
+        let stopped = ended == Ended::Stopped || converted == 0;
+        if let Some((&first, behind)) = rest.split_first().filter(|_| stopped) {
             codes.push(escaped(first));
             rest = behind;
         }
@@ -192,18 +222,71 @@ fn streamed(converter: &Converter, bytes: &[u8]) -> Vec<u32> {
     codes
 }
 
+/// The code points whose two-byte and four-byte forms the C library's GB18030 tables and Python
+/// 3.9's exchange: the C library gives the first of a pair the two-byte form, and Python the
+/// second.
+const GB18030_PAIRS: [(u32, u32); 19] = [
+    (0x1E3F, 0xE7C7),
+    (0x9FB4, 0xE81E),
+    (0x9FB5, 0xE826),
+    (0x9FB6, 0xE82B),
+    (0x9FB7, 0xE82C),
+    (0x9FB8, 0xE832),
+    (0x9FB9, 0xE843),
+    (0x9FBA, 0xE854),
+    (0x9FBB, 0xE864),
+    (0xFE10, 0xE78D),
+    (0xFE11, 0xE78F),
+    (0xFE12, 0xE78E),
+    (0xFE13, 0xE790),
+    (0xFE14, 0xE791),
+    (0xFE15, 0xE792),
+    (0xFE16, 0xE793),
+    (0xFE17, 0xE794),
+    (0xFE18, 0xE795),
+    (0xFE19, 0xE796),
+];
+
+fn exchanged(code: u32) -> u32 {
+    GB18030_PAIRS
+        .iter()
+        .find_map(|&(first, second)| match code {
+            _ if code == first => Some(second),
+            _ if code == second => Some(first),
+            _ => None,
+        })
+        .unwrap_or(code)
+}
+
+/// `Rule` identifies differences between Python 3.9's multi-byte codecs and the C library's
+/// tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule {
+    /// The C library's tables.
+    Plain,
+    /// Python rejects the bytes 0x80 to 0x8D and 0x90 to 0x9F and the code points U+0080 to
+    /// U+009F, decodes the bytes 8F A2 B7 as U+007E, and holds no bytes for U+FF5E.
+    EucJp,
+    /// Python rejects the byte 0x80 where a character starts and holds no bytes for U+20AC.
+    Gbk,
+    /// Python exchanges the code points of [`GB18030_PAIRS`].
+    Gb18030,
+}
+
 /// The mapping between a codeset's bytes and code points.
 enum Tables {
     Utf8,
     Latin1,
-    /// `decoded[byte]` is the byte's code point, or [`escaped`] of a byte the codeset leaves
-    /// unassigned; `encoded` maps each assigned code point to its byte.
+    /// `decoded[byte]` is the byte's code point in Python's codec, or [`escaped`] of a byte the
+    /// codec leaves unassigned; `encoded` maps each assigned code point to its byte; `reader`
+    /// converts the codeset's bytes to [`WIDE`] as the C library does.
     Charmap {
         decoded: Box<[u32; 256]>,
         encoded: HashMap<u32, u8>,
+        reader: Mutex<Converter>,
     },
-    /// The codeset's two `iconv` descriptors.
-    Multibyte(Mutex<Pair>),
+    /// The codeset's two `iconv` descriptors, and Python's departures from them.
+    Multibyte(Mutex<Pair>, Rule),
 }
 
 /// The descriptors of a multi-byte codeset: `reader` converts its bytes to [`WIDE`], and `writer`
@@ -213,14 +296,67 @@ struct Pair {
     writer: Converter,
 }
 
-// SAFETY: an `iconv` descriptor is bound to no thread. A `Pair` is reached through its `Mutex`
-// alone, so one thread at a time calls `iconv` on its descriptors.
-unsafe impl Send for Pair {}
+/// A panic in another holder leaves the descriptors usable because [`Converter::convert`]
+/// resets its descriptor in every call.
+fn held<T>(converters: &Mutex<T>) -> MutexGuard<'_, T> {
+    converters.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
-/// `held` locks `pair`. A panic of another holder leaves the descriptors usable, since
-/// [`Converter::convert`] resets its descriptor in every call.
-fn held(pair: &Mutex<Pair>) -> MutexGuard<'_, Pair> {
-    pair.lock().unwrap_or_else(PoisonError::into_inner)
+/// `ruled` decodes `bytes` through `reader` as Python 3.9's codec of the codeset does under
+/// `rule`. For [`Rule::EucJp`] it escapes each byte from 0x80 to 0x8D and from 0x90 to 0x9F,
+/// decodes the runs between them, and reads U+FF5E as U+007E. For [`Rule::Gbk`] it escapes the
+/// byte 0x80 where a character starts and converts each other character by itself, a byte below
+/// 0x80 as its own code point and two bytes where `iconv` takes both. For [`Rule::Gb18030`] it
+/// exchanges the code points of [`GB18030_PAIRS`].
+fn ruled(reader: &Converter, rule: Rule, bytes: &[u8]) -> Vec<u32> {
+    match rule {
+        Rule::Plain => streamed(reader, bytes),
+        Rule::Gb18030 => streamed(reader, bytes).into_iter().map(exchanged).collect(),
+        Rule::EucJp => {
+            let rejected = |byte: &u8| matches!(byte, 0x80..=0x8D | 0x90..=0x9F);
+            let mut codes = Vec::with_capacity(bytes.len());
+            for run in bytes.split_inclusive(rejected) {
+                let (body, last) = match run.split_last() {
+                    Some((last, body)) if rejected(last) => (body, Some(*last)),
+                    _ => (run, None),
+                };
+                codes.extend(streamed(reader, body));
+                codes.extend(last.map(escaped));
+            }
+            for code in &mut codes {
+                if *code == 0xFF5E {
+                    *code = 0x7E;
+                }
+            }
+            codes
+        }
+        Rule::Gbk => {
+            let mut codes = Vec::with_capacity(bytes.len());
+            let mut scratch = Vec::new();
+            let mut rest = bytes;
+            while let Some((&first, behind)) = rest.split_first() {
+                if first <= 0x80 {
+                    codes.push(escaped(first));
+                    rest = behind;
+                    continue;
+                }
+                let pair = &rest[..rest.len().min(2)];
+                let (converted, output, ended) = reader.convert(pair, &mut scratch);
+                let mut wide = wide(output);
+                match (wide.next(), wide.next()) {
+                    (Some(code), None) if ended != Ended::Stopped && converted == 2 => {
+                        codes.push(code);
+                        rest = &rest[2..];
+                    }
+                    _ => {
+                        codes.push(escaped(first));
+                        rest = behind;
+                    }
+                }
+            }
+            codes
+        }
+    }
 }
 
 /// A locale's codec: the mapping, and the name `sys.stdout.encoding` holds under it.
@@ -249,6 +385,10 @@ pub fn process() -> &'static Codec {
 
 pub fn decode(name: &OsStr) -> Text {
     process().decode(name.as_bytes())
+}
+
+pub fn argument(word: &OsStr) -> Text {
+    process().argument(word.as_bytes())
 }
 
 /// `encode` gives the bytes of a path or an argument: [`Codec::encode`] of the process's codec
@@ -313,24 +453,41 @@ impl Codec {
         let reader = Converter::open(WIDE, &name).ok_or_else(unknown)?;
         let writer = Converter::open(&name, WIDE).ok_or_else(unknown)?;
         let tables = match family {
-            Family::Multibyte => Tables::Multibyte(Mutex::new(Pair { reader, writer })),
+            Family::Multibyte => {
+                let rule = match codeset {
+                    "EUC-JP" => Rule::EucJp,
+                    "GBK" => Rule::Gbk,
+                    "GB18030" => Rule::Gb18030,
+                    _ => Rule::Plain,
+                };
+                Tables::Multibyte(Mutex::new(Pair { reader, writer }), rule)
+            }
             Family::Charmap => {
                 let mut decoded = Box::new([0_u32; 256]);
                 let mut encoded = HashMap::new();
+                let mut scratch = Vec::new();
                 for byte in 0..=u8::MAX {
-                    let mut output = Vec::new();
-                    let (converted, whole) = reader.convert(&[byte], &mut output);
-                    let mut codes = wide(&output);
+                    let (converted, output, ended) = reader.convert(&[byte], &mut scratch);
+                    let mut codes = wide(output);
+                    // Python's codec of TIS-620 assigns the bytes 0x80 to 0x9F their own code
+                    // points, and the C library rejects them.
                     let code = match (codes.next(), codes.next()) {
-                        (Some(code), None) if whole && converted == 1 => {
-                            encoded.insert(code, byte);
-                            code
+                        (Some(code), None) if ended != Ended::Stopped && converted == 1 => code,
+                        _ if codeset == "TIS-620" && (0x80..=0x9F).contains(&byte) => {
+                            u32::from(byte)
                         }
                         _ => escaped(byte),
                     };
+                    if code != escaped(byte) || byte < 0x80 {
+                        encoded.insert(code, byte);
+                    }
                     decoded[usize::from(byte)] = code;
                 }
-                Tables::Charmap { decoded, encoded }
+                Tables::Charmap {
+                    decoded,
+                    encoded,
+                    reader: Mutex::new(reader),
+                }
             }
         };
         Ok(Self { stream, tables })
@@ -341,8 +498,28 @@ impl Codec {
         self.stream
     }
 
-    /// `decode` uses `surrogateescape`. When `bytes.is_ascii()` holds, a multi-byte codec reads
-    /// the bytes as their own code points; it reads every other input through [`streamed`].
+    /// `argument` reads one word of the argument vector as the C library's `mbstowcs` decodes it
+    /// for the interpreter, with `surrogateescape`: for a [`CODESETS`] entry, `argument` maps
+    /// all-ASCII input directly to code points and passes other input through [`streamed`] on
+    /// the C library's own tables, which compose a CP1255 letter with the point behind it. It
+    /// reads UTF-8 and ISO-8859-1 as [`Codec::decode`] does.
+    ///
+    /// # Panics
+    ///
+    /// As [`Codec::decode`].
+    pub fn argument(&self, bytes: &[u8]) -> Text {
+        let codes = match &self.tables {
+            Tables::Utf8 | Tables::Latin1 => return self.decode(bytes),
+            _ if bytes.is_ascii() => bytes.iter().map(|&byte| u32::from(byte)).collect(),
+            Tables::Charmap { reader, .. } => streamed(&held(reader), bytes),
+            Tables::Multibyte(pair, _) => streamed(&held(pair).reader, bytes),
+        };
+        Text::from_code_points(codes).expect("a codeset decodes to code points up to U+10FFFF")
+    }
+
+    /// `decode` reads a name or an environment value as Python 3.9's codec does, with
+    /// `surrogateescape`. When `bytes.is_ascii()` holds, a multi-byte codec reads the bytes as
+    /// their own code points; it reads every other input through [`ruled`] under its [`Rule`].
     ///
     /// # Panics
     ///
@@ -356,10 +533,10 @@ impl Codec {
                 .iter()
                 .map(|&byte| decoded[usize::from(byte)])
                 .collect(),
-            Tables::Multibyte(_) if bytes.is_ascii() => {
+            Tables::Multibyte(..) if bytes.is_ascii() => {
                 bytes.iter().map(|&byte| u32::from(byte)).collect()
             }
-            Tables::Multibyte(pair) => streamed(&held(pair).reader, bytes),
+            Tables::Multibyte(pair, rule) => ruled(&held(pair).reader, *rule, bytes),
         };
         Text::from_code_points(codes).expect("a codeset decodes to code points up to U+10FFFF")
     }
@@ -379,7 +556,7 @@ impl Codec {
     pub fn encode(&self, text: &Text, handler: Handler) -> Result<Vec<u8>, Raised> {
         let codes: Vec<u32> = text.code_points().collect();
         let pair = match &self.tables {
-            Tables::Multibyte(pair) => Some(held(pair)),
+            Tables::Multibyte(pair, _) => Some(held(pair)),
             _ => None,
         };
         let writer = pair.as_ref().map(|pair| &pair.writer);
@@ -429,8 +606,10 @@ impl Codec {
 
     /// `put` appends the bytes the codec holds for `code` to `bytes` and returns `true`, or
     /// returns `false` and leaves `bytes` as it is. A multi-byte codec takes `writer`, its
-    /// descriptor from [`WIDE`], writes a code point below U+0080 as its own byte, and holds no
-    /// bytes for a surrogate or for a code point that `iconv` rejects or converts to no byte.
+    /// descriptor from [`WIDE`], and writes a code point below U+0080 as its own byte. It holds
+    /// no bytes for a surrogate, for U+0080 to U+009F or U+FF5E under [`Rule::EucJp`], for U+20AC
+    /// under [`Rule::Gbk`], or for a code point that `iconv` rejects, converts to zero bytes or
+    /// counts as converted irreversibly.
     fn put(&self, code: u32, writer: Option<&Converter>, bytes: &mut Vec<u8>) -> bool {
         match (&self.tables, writer) {
             (Tables::Utf8, _) => char::from_u32(code).is_some_and(|scalar| {
@@ -445,23 +624,32 @@ impl Codec {
                 bytes.push(byte);
                 true
             }),
-            (Tables::Multibyte(_), Some(writer)) => {
+            (Tables::Multibyte(_, rule), Some(writer)) => {
                 if let Some(byte) = u8::try_from(code).ok().filter(u8::is_ascii) {
                     bytes.push(byte);
                     return true;
                 }
-                if char::from_u32(code).is_none() {
+                let refused = match rule {
+                    Rule::EucJp => (0x80..=0x9F).contains(&code) || code == 0xFF5E,
+                    Rule::Gbk => code == 0x20AC,
+                    Rule::Plain | Rule::Gb18030 => false,
+                };
+                if refused || char::from_u32(code).is_none() {
                     return false;
                 }
-                let mut output = Vec::new();
-                let (converted, whole) = writer.convert(&code.to_le_bytes(), &mut output);
-                let held = whole && converted == 4 && !output.is_empty();
+                let code = match rule {
+                    Rule::Gb18030 => exchanged(code),
+                    _ => code,
+                };
+                let mut scratch = Vec::new();
+                let (converted, output, ended) = writer.convert(&code.to_le_bytes(), &mut scratch);
+                let held = ended == Ended::Whole && converted == 4 && !output.is_empty();
                 if held {
-                    bytes.extend_from_slice(&output);
+                    bytes.extend_from_slice(output);
                 }
                 held
             }
-            (Tables::Multibyte(_), None) => false,
+            (Tables::Multibyte(..), None) => false,
         }
     }
 
@@ -472,7 +660,7 @@ impl Codec {
             Tables::Utf8 => ("utf-8", "surrogates not allowed"),
             Tables::Latin1 => ("latin-1", "ordinal not in range(256)"),
             Tables::Charmap { .. } => ("charmap", "character maps to <undefined>"),
-            Tables::Multibyte(_) => (self.stream, "illegal multibyte sequence"),
+            Tables::Multibyte(..) => (self.stream, "illegal multibyte sequence"),
         };
         let last = end.saturating_sub(1);
         let place = if start == last {
