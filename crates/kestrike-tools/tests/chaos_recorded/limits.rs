@@ -15,7 +15,16 @@
 //! Ahead of the start, the replay plants what a row's `start` names beside its limit: under
 //! `named`, a file in the directory `in` whose name is the bytes of the hexadecimal `name`,
 //! holding the bytes of `hex`; under `integers`, the member `member` at the front of the JSON
-//! object in `path`, a list of `count` copies of the integer `value`.
+//! object in `path`, a list of `count` copies of the integer `value`; under `sources`, in the
+//! directory `in`, one empty file for each name of `names` in each of `rounds` rounds, round by
+//! round in the order of the names, with the round's number in six digits where a name holds
+//! `%06d`.
+//!
+//! The last row of `judges_hasher_rows.json` records the script under a limit that refuses the
+//! listing of the judge's directory. In the directory of the judges' sources, each `sources`
+//! round creates one 255-byte name the build skips and two 240-byte names the build hashes.
+//! The replay starts the tool on that tree under the row's limit and compares its streams,
+//! exit status and receipt with the row's.
 //!
 //! A row whose `start` names `stdout` or `stderr` starts the tool with that stream `broken`, the
 //! writing end of a pipe with no reader, `full`, the device `/dev/full`, or `closed`, a
@@ -35,18 +44,21 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use kestrike_tools::json::{Object, Value};
+use kestrike_tools::json::{self, Object, Value};
 
 use super::command::{ENVIRONMENT, TOOLS};
 use super::judges::{now, receipt};
 use super::roots::{end, read, stream};
 use super::support::{
-    Document, Outcome, Part, Tree, array, document, items_of, object, snapshot, string, text_of,
-    with_exit, with_text,
+    COMMIT, Document, Outcome, PYTHON, Part, Tree, array, document, items_of, object, snapshot,
+    string, text_of, with_exit, with_text,
 };
 use crate::scratch_support::executable_on;
 
 const NAME: &str = "judges_limit_command_recorded.json";
+
+/// The rows the frozen script gave with files planted beside the judge.
+const HASHER: &str = include_str!("judges_hasher_rows.json");
 
 /// The locale archive the C library maps on a host that holds one.
 const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
@@ -69,13 +81,14 @@ fn unhex(digits: &str) -> Vec<u8> {
     (0..digits.len()).step_by(2).map(pair).collect()
 }
 
-/// `planted` writes below the tree the files the row's `start` names under `named` and the
-/// list its `integers` names.
+/// `planted` writes below the tree the files the row's `start` names under `named`, the
+/// list its `integers` names and the files of each round its `sources` names.
 ///
 /// # Panics
 ///
 /// `planted` panics for a named file whose name is empty, is `.` or `..`, or holds a slash or
-/// a NUL byte, so each file stands in the directory its `in` names.
+/// a NUL byte, so each file stands in the directory its `in` names, and for a name of `sources`
+/// that fails `Tree::plain`, contains `/`, or lacks the literal `%06d`.
 fn planted(tree: &Tree, row: &Object) {
     let start = row.get("start").and_then(object).expect("a row's start");
     for file in start.get("named").and_then(array).unwrap_or_default() {
@@ -115,6 +128,48 @@ fn planted(tree: &Tree, row: &Object) {
         text.extend_from_slice(rest);
         fs::write(&path, text).expect("the grown document is written");
     }
+    if let Some(sources) = start.get("sources").and_then(object) {
+        let folder = tree.below(text_of(sources, "in"));
+        let rounds: usize = match sources.get("rounds") {
+            Some(Value::Integer(rounds)) => rounds.to_string().parse().expect("a count of rounds"),
+            other => panic!("rounds is a whole number: {other:?}"),
+        };
+        let names: Vec<&str> = items_of(sources, "names")
+            .iter()
+            .map(|name| string(name).expect("a planted name is text"))
+            .collect();
+        for name in &names {
+            let single = Tree::plain(name) && !name.contains('/') && name.contains("%06d");
+            assert!(single, "{name:?} names one entry for each round");
+        }
+        for round in 0..rounds {
+            let number = format!("{round:06}");
+            for name in &names {
+                let path = folder.join(name.replace("%06d", &number));
+                File::create_new(&path).expect("a planted source is made");
+            }
+        }
+    }
+}
+
+/// `hasher_rows` gives the rows of [`HASHER`] whose `start` names `sources`.
+///
+/// # Panics
+///
+/// `hasher_rows` panics where [`HASHER`] fails `json::parse_unique`, is no object, or holds a
+/// `commit` other than [`COMMIT`] or a `python` other than [`PYTHON`].
+fn hasher_rows() -> Vec<Object> {
+    let Ok(Value::Object(held)) = json::parse_unique(HASHER) else {
+        panic!("judges_hasher_rows.json is a JSON object with each key once");
+    };
+    assert_eq!(held.get("commit").and_then(string), Some(COMMIT));
+    assert_eq!(held.get("python").and_then(string), Some(PYTHON));
+    let planted = |row: &&Object| {
+        let start = row.get("start").and_then(object).expect("a row's start");
+        start.get("sources").is_some()
+    };
+    let rows = items_of(&held, "rows").iter().filter_map(object);
+    rows.filter(planted).cloned().collect()
 }
 
 fn tool_of(row: &Object) -> &'static str {
@@ -330,6 +385,19 @@ fn each_judge_tool_gives_each_row_recorded_under_the_recorder_s_locales() {
         println!("left, its locale archive or its locale is not the recorder's: {id}");
     }
     println!("{} of {CONDITIONAL} conditional rows ran", ran.len());
+}
+
+#[test]
+fn the_tool_s_listing_of_its_sources_is_refused_as_the_script_s_listing_is() {
+    let (document, _) = document(NAME);
+    let since = now();
+    let rows = hasher_rows();
+    let [row] = rows.as_slice() else {
+        panic!("one row plants sources: {}", rows.len());
+    };
+    assert_eq!(whole(row, "address_space"), Some(36000));
+    assert!(text_of(row, "stderr").ends_with("\nMemoryError\n"));
+    assert_eq!(differences(&document, row, &since), [""; 0]);
 }
 
 #[test]
