@@ -1,0 +1,669 @@
+//! The runner executes one TLC case.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::{
+    Case, Error, configuration, ends_with, exit_status, kill_basis, killing, outcomes, parsed,
+    state_counts, takes_step, uncovered,
+};
+use crate::environ::Environ;
+use crate::fixtures::close;
+use crate::json::{Integer, Object, Value};
+use crate::text::Text;
+use crate::{process, python};
+
+pub(super) const LIMITS: Limits = Limits {
+    sany: Duration::from_secs(600),
+    tlc: Duration::from_secs(12_600),
+    model: 16 * 1024 * 1024,
+    log: 256 * 1024 * 1024,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    sany: Duration,
+    tlc: Duration,
+    model: u64,
+    pub(super) log: u64,
+}
+
+/// `RunFailure` covers failures in case processing, file operations, and Java execution.
+#[derive(Debug)]
+pub enum RunFailure {
+    Io(io::Error),
+    IoAt { path: PathBuf, error: io::Error },
+    Case(Error),
+    Decode(std::str::Utf8Error),
+    Invalid(String),
+    Runtime(String),
+    Limit(String),
+    Sigchld(String),
+    Interrupted(i32),
+    Stream(io::Error),
+}
+
+impl RunFailure {
+    pub fn class(&self) -> &'static str {
+        match self {
+            Self::Io(_) | Self::IoAt { .. } | Self::Case(Error::Os { .. }) | Self::Stream(_) => {
+                "OSError"
+            }
+            Self::Invalid(_) | Self::Case(Error::Refused(_)) => "ValueError",
+            Self::Case(Error::NoStatus(_)) => "StopIteration",
+            Self::Case(Error::Pattern(_)) => "error",
+            Self::Case(Error::Type(_)) => "TypeError",
+            Self::Decode(_) => "UnicodeDecodeError",
+            Self::Runtime(_) => "RuntimeError",
+            Self::Limit(_) => "Limit",
+            Self::Sigchld(_) => "Sigchld",
+            Self::Interrupted(_) => "Interrupted",
+        }
+    }
+}
+
+impl fmt::Display for RunFailure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) | Self::Stream(error) => error.fmt(out),
+            Self::IoAt { path, error } => write!(out, "{}: {error}", shown(path)),
+            Self::Case(error) => error.fmt(out),
+            Self::Decode(error) => error.fmt(out),
+            Self::Interrupted(signal) => write!(out, "interrupted by signal {signal}"),
+            Self::Invalid(text) | Self::Runtime(text) | Self::Limit(text) | Self::Sigchld(text) => {
+                out.write_str(text)
+            }
+        }
+    }
+}
+
+impl std::error::Error for RunFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) | Self::IoAt { error, .. } | Self::Stream(error) => Some(error),
+            Self::Case(error) => Some(error),
+            Self::Decode(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for RunFailure {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<Error> for RunFailure {
+    fn from(error: Error) -> Self {
+        Self::Case(error)
+    }
+}
+
+fn shown(path: &Path) -> Text {
+    Text::from_os(path.as_os_str())
+}
+
+pub(super) fn at(path: &Path) -> impl FnOnce(io::Error) -> RunFailure + '_ {
+    |error| RunFailure::IoAt {
+        path: path.to_owned(),
+        error,
+    }
+}
+
+fn component(name: &str) -> Result<&Path, RunFailure> {
+    let path = Path::new(name);
+    if crate::paths::single(path.as_os_str()) {
+        Ok(path)
+    } else {
+        Err(RunFailure::Invalid(format!("{name:?} is no file name")))
+    }
+}
+
+pub(super) fn read_limited(
+    reader: impl Read,
+    limit: u64,
+    name: &str,
+) -> Result<Vec<u8>, RunFailure> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(RunFailure::Limit(format!(
+            "{name} is larger than {limit} bytes"
+        )));
+    }
+    Ok(bytes)
+}
+
+fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Object, RunFailure> {
+    let mut digests = BTreeMap::new();
+    let mut target = None;
+    for entry in fs::read_dir(source).map_err(at(source))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.as_encoded_bytes().ends_with(b".tla") {
+            continue;
+        }
+        let key = Text::from_os(&name);
+        let path = entry.path();
+        let input = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(&path)
+            .map_err(at(&path))?;
+        let meta = input.metadata().map_err(at(&path))?;
+        if !meta.is_file() {
+            return Err(RunFailure::Invalid(format!("{key} is no regular file")));
+        }
+        let bytes = read_limited(input, limit, &key.to_string())?;
+        let output = directory.join(&name);
+        let copy = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&output)
+            .map_err(at(&output))?;
+        let written = (&copy)
+            .write_all(&bytes)
+            .and_then(|()| copy.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777)));
+        let digest = python::hexdigest(&bytes);
+        if written.is_ok() && case.mutation.is_some() && name == OsStr::new(&case.target) {
+            target = Some((bytes, copy));
+        } else {
+            written.and(close(copy)).map_err(at(&output))?;
+        }
+        digests.insert(key, digest);
+    }
+    if let Some((old, new)) = &case.mutation {
+        let (bytes, copy) = target.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{}: no copied mutation target", case.target),
+            )
+        })?;
+        let text = normalized(bytes)?;
+        if text.matches(old).count() != 1 {
+            return Err(RunFailure::Invalid(format!(
+                "{}: mutation target is not unique",
+                case.name
+            )));
+        }
+        let text = text.replace(old, new);
+        let path = directory.join(&case.target);
+        let rewritten = rewrite_copy(&path, &copy, text.as_bytes());
+        rewritten.and(close(copy).map_err(at(&path)))?;
+        digests.insert(
+            Text::from(case.target.as_str()),
+            python::hexdigest(text.as_bytes()),
+        );
+    }
+    let mut inputs = Object::new();
+    for (file, digest) in digests {
+        inputs.insert(file, string(digest));
+    }
+    Ok(inputs)
+}
+
+fn rewrite_copy(path: &Path, copy: &File, bytes: &[u8]) -> Result<(), RunFailure> {
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(at(path))?;
+    let made = copy.metadata().map_err(at(path))?;
+    let found = dst.metadata().map_err(at(path))?;
+    if !found.is_file() || (made.dev(), made.ino()) != (found.dev(), found.ino()) {
+        return Err(RunFailure::Invalid(format!(
+            "{} is not the copied mutation target",
+            shown(path)
+        )));
+    }
+    dst.set_len(0)
+        .and_then(|()| dst.write_all(bytes))
+        .and(close(dst))
+        .map_err(at(path))
+}
+
+pub(super) fn normalized(bytes: Vec<u8>) -> Result<String, RunFailure> {
+    String::from_utf8(bytes)
+        .map(crate::text::newlines)
+        .map_err(|error| RunFailure::Decode(error.utf8_error()))
+}
+
+pub(super) fn new_file(path: &Path, data: &[u8]) -> Result<(), RunFailure> {
+    write_with_close(path, data, close)
+}
+
+fn write_with_close(
+    path: &Path,
+    data: &[u8],
+    finish: impl FnOnce(File) -> io::Result<()>,
+) -> Result<(), RunFailure> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(data).and(finish(file)))
+        .map_err(at(path))
+}
+
+pub(super) fn string(value: impl Into<crate::text::Text>) -> Value {
+    Value::String(value.into())
+}
+
+pub(super) fn strings<T: Into<crate::text::Text>>(values: impl IntoIterator<Item = T>) -> Value {
+    Value::Array(values.into_iter().map(string).collect())
+}
+
+pub(super) fn check_interrupt(interrupt: Option<&process::Interrupt>) -> Result<(), RunFailure> {
+    match interrupt.and_then(process::Interrupt::recorded) {
+        Some(signal) => Err(RunFailure::Interrupted(signal)),
+        None => Ok(()),
+    }
+}
+
+pub(super) struct Java<'a> {
+    pub(super) args: &'a [&'a OsStr],
+    pub(super) directory: Option<&'a Path>,
+    pub(super) environ: &'a Environ,
+    pub(super) limit: Duration,
+    pub(super) interrupt: Option<&'a process::Interrupt>,
+    pub(super) expiry: &'a str,
+}
+
+impl Java<'_> {
+    fn execute(
+        &self,
+        stdout: impl Fn() -> io::Result<Stdio>,
+        mut capture: impl FnMut() -> Result<(), RunFailure>,
+    ) -> Result<(ExitStatus, Instant), RunFailure> {
+        check_interrupt(self.interrupt)?;
+        process::refuse_ignored_sigchld().map_err(RunFailure::Sigchld)?;
+        let mut child = process::spawned(OsStr::new("java"), self.environ, &mut |command| {
+            command.args(self.args).stdout(stdout()?).stderr(stdout()?);
+            if let Some(directory) = self.directory {
+                command.current_dir(directory);
+            }
+            Ok(())
+        })
+        .map_err(at(Path::new("java")))?;
+        drop(stdout);
+        let started = Instant::now();
+        loop {
+            let slice = self
+                .limit
+                .saturating_sub(started.elapsed())
+                .min(Duration::from_millis(10));
+            let status = process::exited_within(&mut child, slice, self.interrupt)?;
+            let observed = Instant::now();
+            let acceptance = check_interrupt(self.interrupt)
+                .and_then(|()| capture())
+                .and_then(|()| self.completed_by(started, observed));
+            if let Some(status) = status {
+                acceptance?;
+                return Ok((status, started));
+            }
+            let left = self.limit.saturating_sub(observed.duration_since(started));
+            if acceptance.is_err() || left.is_zero() {
+                child.kill()?;
+                child.wait()?;
+                check_interrupt(self.interrupt)?;
+                return Err(acceptance
+                    .err()
+                    .unwrap_or_else(|| RunFailure::Limit(self.expiry.to_owned())));
+            }
+        }
+    }
+
+    fn completed_by(&self, started: Instant, observed: Instant) -> Result<(), RunFailure> {
+        if observed.saturating_duration_since(started) > self.limit {
+            return Err(RunFailure::Limit(self.expiry.to_owned()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn captured(
+        &self,
+        bytes: u64,
+        name: &str,
+    ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
+        let (reader, writer) = io::pipe()?;
+        let (send, receive) = mpsc::sync_channel(1);
+        let name = name.to_owned();
+        thread::Builder::new().spawn(move || {
+            let result = read_limited(reader, bytes, &name);
+            let _ = send.send((Instant::now(), result));
+        })?;
+        let mut completed = None;
+        let (status, started) = self.execute(
+            move || writer.try_clone().map(Stdio::from),
+            || {
+                if let Ok((observed, result)) = receive.try_recv() {
+                    completed = Some((observed, result?));
+                }
+                Ok(())
+            },
+        )?;
+        if let Some((eof, bytes)) = completed {
+            self.completed_by(started, eof)?;
+            return Ok((status, bytes));
+        }
+        loop {
+            check_interrupt(self.interrupt)?;
+            let remaining = self.limit.saturating_sub(started.elapsed());
+            let slice = remaining.min(Duration::from_millis(20));
+            let event = receive.recv_timeout(slice);
+            check_interrupt(self.interrupt)?;
+            match event {
+                Ok((eof, payload)) => {
+                    let bytes = payload?;
+                    self.completed_by(started, eof)?;
+                    return Ok((status, bytes));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if slice == remaining => {
+                    return Err(RunFailure::Limit(self.expiry.to_owned()));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("Java output reader stopped").into());
+                }
+            }
+        }
+    }
+}
+
+fn checked_log<'a>(
+    case: &Case,
+    path: &Path,
+    code: i32,
+    bytes: &'a [u8],
+    actions: Option<&[String]>,
+) -> Result<&'a str, RunFailure> {
+    let refuse =
+        |reason| RunFailure::Runtime(format!("{}: {reason}; see {}", case.name, shown(path)));
+    let log = std::str::from_utf8(bytes)
+        .map_err(|error| refuse(format!("tlc.log is not UTF-8 ({error})")))?;
+    if outcomes(log) != [case.expected.as_str()] || code != i32::from(exit_status(&case.expected)?)
+    {
+        return Err(refuse(format!("unexpected TLC outcome or exit {code}")));
+    }
+    if code == 0
+        && let Some(action) = uncovered(case, log)?.first()
+    {
+        return Err(RunFailure::Runtime(format!(
+            "{}: no coverage for {action}",
+            case.name
+        )));
+    }
+    if let Some(actions) = actions
+        && !takes_step(log, actions)
+    {
+        return Err(refuse(format!(
+            "the counterexample takes no step of {}",
+            python::repr(&strings(actions.iter().map(String::as_str)))
+        )));
+    }
+    if !case.ends.is_empty() && !ends_with(log, &case.ends) {
+        return Err(refuse(format!(
+            "the counterexample does not end with a step of {}",
+            python::repr(&strings(case.ends.iter().map(String::as_str)))
+        )));
+    }
+    Ok(log)
+}
+
+fn actions(case: &Case, source: &Path) -> Result<Option<Vec<String>>, RunFailure> {
+    if killing(case)?.is_none() {
+        return Ok(None);
+    }
+    let Some(Value::Array(values)) = kill_basis(case, source)?.remove("actions") else {
+        unreachable!("a kill basis always supplies the actions array");
+    };
+    if values.is_empty() {
+        return Err(RunFailure::Invalid(format!(
+            "{}: no action of Next reaches the definition the mutation edits",
+            case.name
+        )));
+    }
+    Ok(Some(
+        values
+            .into_iter()
+            .map(|value| match value {
+                Value::String(action) => action
+                    .to_str()
+                    .expect("the action is a definition name")
+                    .to_owned(),
+                _ => unreachable!("a kill basis writes actions as names"),
+            })
+            .collect(),
+    ))
+}
+
+pub(super) struct Paths<'a> {
+    pub(super) source: &'a Path,
+    pub(super) output: &'a Path,
+    pub(super) jar: &'a Path,
+}
+
+/// `run_case` runs TLC with `model.cfg` only after SANY exits successfully and its output passes the case's parse check.
+pub fn run_case(
+    case: &Case,
+    source: &Path,
+    output: &Path,
+    jar: &Path,
+    workers: &Integer,
+    environ: &Environ,
+    out: &mut dyn Write,
+) -> Result<Object, RunFailure> {
+    run_with(
+        case,
+        Paths {
+            source,
+            output,
+            jar,
+        },
+        workers,
+        environ,
+        out,
+        LIMITS,
+        None,
+    )
+}
+
+pub(super) fn run_with(
+    case: &Case,
+    paths: Paths<'_>,
+    workers: &Integer,
+    environ: &Environ,
+    out: &mut dyn Write,
+    limits: Limits,
+    interrupt: Option<&process::Interrupt>,
+) -> Result<Object, RunFailure> {
+    check_interrupt(interrupt)?;
+    case.clone().checked()?;
+    let directory = paths.output.join(component(&case.name)?);
+    component(&case.module)?;
+    if case.mutation.is_some() {
+        component(&case.target)?;
+    }
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .map_err(at(&directory))?;
+    let mut inputs = copied(case, paths.source, &directory, limits.model)?;
+    let actions = actions(case, paths.source)?;
+    let config = configuration(case, paths.source)?;
+    new_file(&directory.join("model.cfg"), config.as_bytes())?;
+    inputs.insert("model.cfg", string(python::hexdigest(config.as_bytes())));
+
+    let module = format!("{}.tla", case.module);
+    let base = [
+        OsStr::new("-Xmx4g"),
+        OsStr::new("-XX:+UseParallelGC"),
+        OsStr::new("-cp"),
+        paths.jar.as_os_str(),
+    ];
+    let sany = base
+        .into_iter()
+        .chain(["tla2sany.SANY", module.as_str()].map(OsStr::new))
+        .collect::<Vec<_>>();
+    let (status, sany) = Java {
+        args: &sany,
+        directory: Some(&directory),
+        environ,
+        limit: limits.sany,
+        interrupt,
+        expiry: &format!(
+            "{}: tla2sany.SANY did not end within {} seconds",
+            case.name,
+            limits.sany.as_secs_f64()
+        ),
+    }
+    .captured(limits.log, "SANY output")?;
+    let sany = normalized(sany)?;
+    let sany_log = directory.join("sany.log");
+    new_file(&sany_log, sany.as_bytes())?;
+    if !status.success() || !parsed(case, &sany) {
+        return Err(RunFailure::Runtime(format!(
+            "{}: SANY failed; see {}",
+            case.name,
+            shown(&sany_log)
+        )));
+    }
+
+    let sany_digest = python::hexdigest(sany.as_bytes());
+    drop(sany);
+    let workers = workers.to_string();
+    let tail = [
+        "tlc2.TLC",
+        "-workers",
+        workers.as_str(),
+        "-fp",
+        "0",
+        "-seed",
+        "1",
+        "-coverage",
+        "1",
+    ]
+    .into_iter()
+    .chain(
+        case.liveness
+            .then_some(["-lncheck", "final"])
+            .into_iter()
+            .flatten(),
+    )
+    .chain(["-config", "model.cfg", module.as_str()]);
+    let tlc = base
+        .into_iter()
+        .chain(tail.map(OsStr::new))
+        .collect::<Vec<_>>();
+    let started = Instant::now();
+    progress(out, &format!("RUN  {}", case.name))?;
+    let path = directory.join("tlc.log");
+    let log = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .map_err(at(&path))?;
+    let (status, _) = Java {
+        args: &tlc,
+        directory: Some(&directory),
+        environ,
+        limit: limits.tlc,
+        interrupt,
+        expiry: &format!(
+            "{}: tlc2.TLC did not end within {} seconds; see {}",
+            case.name,
+            limits.tlc.as_secs_f64(),
+            shown(&path)
+        ),
+    }
+    .execute(|| log.try_clone().map(Stdio::from), || Ok(()))?;
+    close(log).map_err(at(&path))?;
+    let log = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path)
+        .map_err(at(&path))?;
+    if !log.metadata().map_err(at(&path))?.is_file() {
+        return Err(RunFailure::Invalid(format!(
+            "{} is no regular file",
+            shown(&path)
+        )));
+    }
+    let bytes = read_limited(&log, limits.log, "tlc.log");
+    let closed = close(log).map_err(at(&path));
+    let bytes = bytes.and_then(|bytes| closed.map(|()| bytes))?;
+    let code = process::exit_code(status);
+    let validated = checked_log(case, &path, code, &bytes, actions.as_deref())?;
+    let Some(Value::Float(seconds)) =
+        python::round(&Value::Float(started.elapsed().as_secs_f64()), 2)
+    else {
+        unreachable!("rounding elapsed seconds returns a float");
+    };
+    progress(
+        out,
+        &format!("PASS {} ({}s)", case.name, python::repr_float(seconds)),
+    )?;
+
+    let mut logs = Object::new();
+    logs.insert("sany.log", string(sany_digest));
+    logs.insert("tlc.log", string(python::hexdigest(&bytes)));
+    let mut result = Object::new();
+    for (name, value) in [
+        ("case", string(case.name.as_str())),
+        ("tier", string(case.tier.as_str())),
+        ("expected", string(case.expected.as_str())),
+        (
+            "returncode",
+            Value::Integer(
+                Integer::from_digits(code.is_negative(), &code.unsigned_abs().to_string())
+                    .expect("an exit code fits the JSON integer"),
+            ),
+        ),
+        (
+            "coverage",
+            strings(case.coverage.iter().map(String::as_str)),
+        ),
+        ("liveness", Value::Bool(case.liveness)),
+        ("seconds", Value::Float(seconds)),
+        (
+            "command",
+            strings(
+                [OsStr::new("java")]
+                    .into_iter()
+                    .chain(tlc)
+                    .map(Text::from_os),
+            ),
+        ),
+        (
+            "states",
+            state_counts(validated).map_or(Value::Null, strings),
+        ),
+        ("inputs", Value::Object(inputs)),
+        ("logs", Value::Object(logs)),
+    ] {
+        result.insert(name, value);
+    }
+    Ok(result)
+}
+
+pub(super) fn progress(out: &mut dyn Write, line: &str) -> Result<(), RunFailure> {
+    writeln!(out, "{line}")
+        .and_then(|()| out.flush())
+        .map_err(RunFailure::Stream)
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+pub(super) mod tests;
