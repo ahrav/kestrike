@@ -1293,7 +1293,10 @@ impl Drop for SuffixSignalRun<'_> {
         for member in self.members.iter().rev().flatten() {
             let _ = member.signal(libc::SIGKILL);
             let deadline = Instant::now() + Duration::from_secs(3);
-            while matches!(member.signal(0), Ok(true)) && Instant::now() < deadline {
+            while matches!(member.signal(0), Ok(true))
+                && !crate::chaos_receipt_replay::collected(member)
+                && Instant::now() < deadline
+            {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
@@ -1365,6 +1368,11 @@ wait "$worker"
         assert!(Instant::now() < ready, "suffix-safety did not start");
         std::thread::sleep(Duration::from_millis(10));
     };
+    assert_eq!(
+        leader.parent,
+        libc::pid_t::try_from(run.cli.id()).unwrap(),
+        "Quint is a direct child of the runner"
+    );
     assert_eq!(leader.group, leader.pid, "Quint leads its process group");
     assert_ne!(worker.pid, leader.pid);
     assert_eq!(worker.parent, leader.pid);
@@ -1389,6 +1397,28 @@ wait "$worker"
 
 #[test]
 fn a_signal_to_the_cli_stops_and_reaps_the_native_suffix_group() {
+    const ROLE: &str = "KESTRIKE_TOOLS_SUFFIX_SIGNAL_SUBREAPER";
+    if std::env::var_os(ROLE).is_none() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("--exact")
+            .arg(crate::case_id(
+                module_path!(),
+                stringify!(a_signal_to_the_cli_stops_and_reaps_the_native_suffix_group),
+            ))
+            .arg("--nocapture")
+            .env(ROLE, "1");
+        let output = bounded(command, Duration::from_secs(60));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "isolated suffix signal case exited with {}\n{stdout}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    crate::pre_push_checks::push::subreaper();
     let scratch =
         Scratch(make_temp_dir("suffix-signal-", &scratch_root().canonicalize().unwrap()).unwrap());
     let base = &scratch.0;
@@ -1412,17 +1442,24 @@ fn a_signal_to_the_cli_stops_and_reaps_the_native_suffix_group() {
         "suffix-safety: the runner stopped on a signal (exit 143)"
     );
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The CLI is already reaped. Any remaining child of this isolated process is an adopted
+    // descendant, and waitpid detects it whether it is still running or has exited.
+    // SAFETY: With a null status pointer and WNOHANG, waitpid touches no caller memory and
+    // returns without blocking.
+    let adopted = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+    assert_eq!(
+        adopted, -1,
+        "the isolated test adopted a Quint descendant (waitpid returned {adopted})"
+    );
+    let error = io::Error::last_os_error();
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "waitpid: {error}");
     for (member, stat) in run.members.iter().flatten().zip(stats) {
-        while !member.reaped() {
-            assert!(
-                Instant::now() < deadline,
-                "Quint process {} in group {} remained after the runner exited",
-                stat.pid,
-                stat.group
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert!(
+            member.reaped(),
+            "Quint process {} in group {} remained after the runner exited",
+            stat.pid,
+            stat.group
+        );
     }
 }
 
