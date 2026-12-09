@@ -41,8 +41,9 @@ fn argv(
             let snapshot = path.join("episode-manifest.json");
             let state = fleet_state.to_path_buf();
             argv.extend([
-                "python3".into(),
+                "bash".into(),
                 target.lane.clone().into(),
+                "hardware-lane".into(),
                 "fleet".into(),
                 "--episode-manifest".into(),
                 snapshot.into(),
@@ -93,8 +94,9 @@ fn argv(
         }
         HardwareKind::Sweep => {
             argv.extend([
-                "python3".into(),
+                "bash".into(),
                 target.lane.clone().into(),
+                "hardware-lane".into(),
                 "sweep".into(),
                 "--manifest".into(),
                 target.manifest.clone().into(),

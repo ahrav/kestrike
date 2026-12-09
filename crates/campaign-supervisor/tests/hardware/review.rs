@@ -115,18 +115,23 @@ fn custody_permission_change_during_controller_run_is_held() {
 #[test]
 fn real_lane_marker_holds_an_exit_zero_controller() {
     let case = Case::new("real-lane-marker");
-    let lane = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/hardware-lane.py");
     let custody = case.root.join("custody");
     fs::create_dir(&custody).unwrap();
     fs::set_permissions(&custody, fs::Permissions::from_mode(0o700)).unwrap();
-    let output = Command::new("python3")
-        .args(["-c", "import runpy, sys; runpy.run_path(sys.argv[1])['write_custody_marker'](sys.argv[2], 'killed-fixture', pgid=None, episode='fixture', profile='profile', role='owner', case='fixture', custody='operator containment pending')"])
-        .arg(lane).arg(&custody).output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let record = kestrike_tools::json::parse(
+        r#"{"pgid": null, "episode": "fixture", "profile": "profile", "role": "owner", "case": "fixture", "custody": "operator containment pending"}"#,
+    )
+    .unwrap();
+    let kestrike_tools::json::Value::Object(record) = record else {
+        panic!("the record is an object")
+    };
+    kestrike_tools::hardware_host::write_custody_marker(
+        &custody,
+        "killed-fixture",
+        &record,
+        Path::new(kestrike_tools::hardware_host::BOOT_ID),
+    )
+    .unwrap();
     let marker = custody.join("killed-fixture.json");
     let bytes = fs::read(&marker).unwrap();
     let record: Value = serde_json::from_slice(&bytes).unwrap();
