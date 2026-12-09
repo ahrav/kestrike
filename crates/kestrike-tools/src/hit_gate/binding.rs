@@ -17,6 +17,7 @@ use std::path::Path;
 
 pub(crate) use super::cell::member;
 use super::cell::{self, whole};
+use super::parse::Decode;
 use super::statistics::{fault, room, shown};
 use super::{
     ADMITTED, ATTEMPTED, DIGEST, END, Form, HEADER_KEYS, INTENDED, RECORD, Refusal, SAMPLES,
@@ -139,6 +140,16 @@ pub fn bound_samples(
     q: &Object,
     seed: u64,
 ) -> Result<Bound, Refusal> {
+    bound_samples_using(section, run, q, seed, parse)
+}
+
+pub(super) fn bound_samples_using(
+    section: &Object,
+    run: &Object,
+    q: &Object,
+    seed: u64,
+    decode: Decode,
+) -> Result<Bound, Refusal> {
     let entry = cell_case(section, q)?
         .ok_or_else(|| Refusal::refused(Text::from("the client receipt ran no hit-gate cell")))?;
     let line = printed_line(entry)?;
@@ -201,10 +212,10 @@ pub fn bound_samples(
         .position(|&byte| byte == b'\n')
         .expect("the count check holds the bytes to end in a line feed");
     let (head, body) = (&data[..end], &data[end + 1..]);
-    let header = parse(head, &Text::from("the samples header"))?;
+    let header = decode(head, &Text::from("the samples header"))?;
     let (name, spec) = workload(q, run)?;
     let (header, plan) = checked_header(header, name, spec, q, &requests, seed)?;
-    let samples = checked_samples(body, feeds - 1, &plan, seed)?;
+    let samples = checked_samples(body, feeds - 1, &plan, seed, decode)?;
     Ok(Bound {
         slots: plan.slots,
         source: plan.source,
@@ -478,6 +489,7 @@ fn checked_samples(
     count: usize,
     plan: &Plan<'_>,
     seed: u64,
+    decode: Decode,
 ) -> Result<Vec<Sample>, Refusal> {
     let what = Text::from("a sample");
     let mut samples = Vec::new();
@@ -529,7 +541,7 @@ fn checked_samples(
         .split_inclusive(|&byte| byte == b'\n')
         .map(|line| line.strip_suffix(b"\n").unwrap_or(line));
     for (i, line) in lines.enumerate() {
-        let value = parse(line, &what)?;
+        let value = decode(line, &what)?;
         if held.is_none() {
             let first = samples.first().map(Sample::intended);
             match checked(i, &value, first, &mut weights) {

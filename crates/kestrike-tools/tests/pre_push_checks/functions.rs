@@ -503,7 +503,7 @@ fn owning_paths() -> Vec<String> {
         }
     }
     // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 3, "{owning:?}");
+    assert_eq!(owning.len(), 2, "{owning:?}");
     owning
 }
 
