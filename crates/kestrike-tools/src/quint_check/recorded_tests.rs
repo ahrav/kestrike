@@ -831,6 +831,43 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
     controlled(document, name, count, same, &tree_model, compared);
 }
 
+/// `retired` compares the recording of the [`RUN_TABLE`] family `name` in a tree that holds the
+/// models and no family module: the comparison checks `count` case rows, and a recording that names
+/// another module blob is refused with the frozen blob.
+pub(super) fn retired(document: &str, name: &str, count: usize) {
+    assert!(RUN_TABLE.contains(&name), "{name}");
+    let dir = Scratch::new(&format!("retired-{name}"));
+    let quint = dir.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    let own = format!("{name}.qnt");
+    let witnessed = DISPATCH
+        .0
+        .iter()
+        .filter_map(|(_, f)| f.module.witness_model);
+    let mut models: Vec<&str> = witnessed.chain([own.as_str()]).collect();
+    models.sort_unstable();
+    models.dedup();
+    for file in models {
+        fs::copy(tree().join(file), quint.join(file)).unwrap();
+    }
+    let module = format!("quint/{name}_check.py");
+    assert!(!dir.0.join(&module).exists(), "{module}");
+    assert_eq!(
+        compare(document, name, &dir.0).unwrap().rows,
+        count,
+        "{name}"
+    );
+    let frozen = super::sweep_tests::frozen_blob(&module);
+    let other = flipped(document, &format!("\"{module}\": \""));
+    let pairs = blobs(&other).unwrap();
+    let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
+    assert_ne!(id, frozen, "{name}");
+    assert_eq!(
+        compare(&other, name, &dir.0).unwrap_err(),
+        format!("{module} is blob {frozen}, recorded {id}")
+    );
+}
+
 fn changed_words(name: &str) -> (&'static str, &'static str) {
     if name == "saturation" {
         (r#""--init", "init""#, r#""--init", "initX""#)
@@ -1131,21 +1168,41 @@ fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
     quint
 }
 
+const OWN_CASES: &[&str] = &[
+    "coverage", "detect", "extent", "fill", "join", "keyops", "mint", "overlap", "pool", "prefix",
+    "preserve", "put", "read", "route", "standbys", "suffix", "tenure", "visit",
+];
+
 #[test]
 fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     let documents = [
+        ("allowance", include_str!("allowance_recorded.json"), 22),
+        ("board", include_str!("board_recorded.json"), 20),
         ("burst", include_str!("burst_recorded.json"), 33),
+        ("capture", include_str!("capture_recorded.json"), 18),
+        ("claims", include_str!("claims_recorded.json"), 31),
+        ("custody", include_str!("custody_recorded.json"), 40),
         ("episode", include_str!("episode_recorded.json"), 47),
+        ("escrow", include_str!("escrow_recorded.json"), 43),
         ("gate", include_str!("gate_recorded.json"), 39),
         ("grace", include_str!("grace_recorded.json"), 36),
         ("identity", include_str!("identity_recorded.json"), 32),
         ("lookup", include_str!("lookup_recorded.json"), 35),
+        ("marklog", include_str!("marklog_recorded.json"), 33),
+        ("mempool", include_str!("mempool_recorded.json"), 26),
         ("parked", include_str!("parked_recorded.json"), 45),
         ("reclaim", include_str!("reclaim_recorded.json"), 33),
         ("register", include_str!("register_recorded.json"), 30),
+        ("report", include_str!("report_recorded.json"), 56),
+        ("saturation", include_str!("saturation_recorded.json"), 26),
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
+        ("watermark", include_str!("watermark_recorded.json"), 56),
+        ("window", include_str!("window_recorded.json"), 63),
     ];
+    let named = documents.iter().map(|(name, ..)| *name);
+    let held = RUN_TABLE.iter().filter(|name| !OWN_CASES.contains(name));
+    assert!(named.eq(held.copied()), "{RUN_TABLE:?}");
     let dir = Scratch::new("retired-module");
     modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));
     for (name, document, rows) in documents {
@@ -1178,6 +1235,7 @@ fn a_family_outside_the_run_table_is_held_to_the_module_in_the_tree() {
         ("marklog", include_str!("marklog_recorded.json")),
         ("settle", include_str!("settle_recorded.json")),
         ("watchdog", include_str!("watchdog_recorded.json")),
+        ("creation", include_str!("creation_recorded.json")),
     ];
     let outside = candidates
         .iter()
@@ -1212,6 +1270,62 @@ fn the_run_table_names_families_of_the_dispatch_in_name_order() {
             DISPATCH.0.iter().any(|(family, _)| family == name),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_their_modules() {
+    let documents = [
+        ("report", include_str!("report_recorded.json"), 56),
+        ("saturation", include_str!("saturation_recorded.json"), 26),
+        ("watermark", include_str!("watermark_recorded.json"), 56),
+        ("window", include_str!("window_recorded.json"), 63),
+    ];
+    let dir = Scratch::new("retired-report-module");
+    let quint = dir.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    let witnessed = DISPATCH
+        .0
+        .iter()
+        .filter_map(|(_, f)| f.module.witness_model);
+    let own = documents.map(|(name, ..)| format!("{name}.qnt"));
+    let mut models: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
+    models.sort_unstable();
+    models.dedup();
+    for file in models {
+        fs::copy(tree().join(file), quint.join(file)).unwrap();
+    }
+    let listed: Vec<_> = fs::read_dir(&quint)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|file| Path::new(file).extension() != Some(OsStr::new("qnt")))
+        .collect();
+    assert_eq!(listed, Vec::<OsString>::new());
+    for (name, document, rows) in documents {
+        assert!(RUN_TABLE.contains(&name), "{name}");
+        let module = format!("quint/{name}_check.py");
+        let model = quint.join(format!("{name}.qnt"));
+        let model_path = format!("quint/{name}.qnt");
+        let frozen = super::sweep_tests::frozen_blob(&module);
+        let pairs = blobs(document).unwrap();
+        let recorded = |wanted: &str| &pairs.iter().find(|(path, _)| path == wanted).unwrap().1;
+        assert_eq!(recorded(&module), frozen, "{name}");
+        let same = blob_id::<sha1::Sha1>(&fs::read(&model).unwrap()) == *recorded(&model_path);
+        let passed = compare(document, name, &dir.0).unwrap();
+        assert_eq!((passed.rows, passed.same), (rows, same), "{name}");
+        let other = flipped(document, &format!("\"{module}\": \""));
+        let pairs = blobs(&other).unwrap();
+        let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
+        assert_ne!(id, frozen, "{name}");
+        assert_eq!(
+            compare(&other, name, &dir.0).unwrap_err(),
+            format!("{module} is blob {frozen}, recorded {id}")
+        );
+        let mut edited = fs::OpenOptions::new().append(true).open(&model).unwrap();
+        edited.write_all(b"\n").unwrap();
+        drop(edited);
+        let drifted = compare(document, name, &dir.0).unwrap();
+        assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
     }
 }
 

@@ -1,0 +1,228 @@
+//! The reader of a Kani run's evidence directory.
+//!
+//! [`Evidence`] keeps the first successful [`Entry`] of each name, so a judgment and the receipt it
+//! derives hash the bytes the judgment read. The directory itself may be a link; the reader takes
+//! the type of the name below it from the name's own status, so a link at the name is refused and
+//! a FIFO, a socket, a device or a directory reads as [`Entry::Irregular`] before any open. It
+//! opens a regular file with `O_NOFOLLOW` and `O_NONBLOCK`, which refuse a link and return from a
+//! FIFO that took the name between the status and the open.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read as _};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use crate::genmc::input::parse_json;
+use crate::genmc::refusal::{Code, Error, Refusal, tool_failure};
+use crate::json::Value;
+use crate::python::hexdigest;
+use crate::text::{Text, newlines};
+
+/// The reader accepts evidence files up to 1 GiB and refuses a larger one before it reads past
+/// `READ_BOUND`.
+pub const READ_BOUND: u64 = 1 << 30;
+
+#[derive(Debug)]
+pub enum Entry {
+    /// The name holds no entry, or the directory itself is absent.
+    Absent,
+    /// The name holds an entry other than a regular file or a link.
+    Irregular,
+    /// A regular file: the bytes of its one read and their SHA-256.
+    File { bytes: Vec<u8>, sha256: String },
+    /// A regular file whose bytes [`Evidence::take`] handed to its caller: the SHA-256 of its one
+    /// read.
+    Digest { sha256: String },
+}
+
+/// One evidence directory, as its caller spells it, and the entry of each name read below it.
+pub struct Evidence {
+    path: PathBuf,
+    read: RefCell<BTreeMap<OsString, Rc<Entry>>>,
+}
+
+impl Evidence {
+    pub fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            read: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// `entry` caches the first successful `Entry` for each `name` and reads `name` only where the
+    /// cache holds no entry for it.
+    ///
+    /// # Errors
+    ///
+    /// `entry` returns the tool failure `<name> is a symbolic link in the evidence directory` for a
+    /// link at the name, `<name> is larger than <READ_BOUND> bytes` for a file above the bound,
+    /// `<name> names no entry of the evidence directory` for a name that is empty, `.`, `..` or
+    /// holds a `/`, and [`Error::Os`] for another failed open or read. After an error, the next call
+    /// for `name` repeats validation and retries `read_entry` if `name` passes.
+    pub fn entry(&self, name: &OsStr) -> Result<Rc<Entry>, Error> {
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+            return Err(tool_failure(format!(
+                "{} names no entry of the evidence directory",
+                Text::from_os(name)
+            )));
+        }
+        if let Some(entry) = self.read.borrow().get(name) {
+            return Ok(Rc::clone(entry));
+        }
+        let entry = Rc::new(read_entry(&self.path, name)?);
+        self.read
+            .borrow_mut()
+            .insert(name.to_os_string(), Rc::clone(&entry));
+        Ok(entry)
+    }
+
+    pub fn file(&self, name: &str) -> Result<Option<Rc<Entry>>, Error> {
+        let entry = self.entry(OsStr::new(name))?;
+        Ok(matches!(*entry, Entry::File { .. }).then_some(entry))
+    }
+
+    /// `take` returns the entry [`Evidence::entry`] gives for `name` and leaves the cache holding a
+    /// file's [`Entry::Digest`] in its place, so the receipt binds the digest of the bytes the caller
+    /// took. `take` copies the bytes of an [`Entry::File`] that another caller still holds.
+    ///
+    /// # Errors
+    ///
+    /// `take` returns the errors of [`Evidence::entry`].
+    pub fn take(&self, name: &OsStr) -> Result<Entry, Error> {
+        let entry = self.entry(name)?;
+        let sha256 = match &*entry {
+            Entry::File { sha256, .. } | Entry::Digest { sha256 } => sha256.clone(),
+            Entry::Absent => return Ok(Entry::Absent),
+            Entry::Irregular => return Ok(Entry::Irregular),
+        };
+        let digest = Rc::new(Entry::Digest { sha256 });
+        self.read.borrow_mut().insert(name.to_os_string(), digest);
+        Ok(
+            Rc::try_unwrap(entry).unwrap_or_else(|shared| match &*shared {
+                Entry::File { bytes, sha256 } => Entry::File {
+                    bytes: bytes.clone(),
+                    sha256: sha256.clone(),
+                },
+                Entry::Digest { sha256 } => Entry::Digest {
+                    sha256: sha256.clone(),
+                },
+                Entry::Absent => Entry::Absent,
+                Entry::Irregular => Entry::Irregular,
+            }),
+        )
+    }
+
+    /// `json` normalizes newlines in the UTF-8 text before parsing it.
+    ///
+    /// # Errors
+    ///
+    /// `json` returns the tool failure `unreadable <path>: <words>` for [`Entry::Absent`],
+    /// [`Entry::Irregular`], invalid UTF-8, or [`Error::Value`] from `parse_json`. It propagates
+    /// [`Error::Runtime`] for nesting deeper than [`crate::json::MAX_DEPTH`] and the errors of
+    /// [`Evidence::entry`].
+    pub fn json(&self, name: &str) -> Result<Value, Error> {
+        let path = self.path.join(name);
+        let unreadable = |words: &dyn std::fmt::Display| {
+            Error::Refusal(Refusal::new(
+                Code::ToolFailure,
+                format!("unreadable {}: {words}", path.display()),
+            ))
+        };
+        let entry = self.entry(OsStr::new(name))?;
+        let bytes = match &*entry {
+            Entry::File { bytes, .. } => bytes,
+            Entry::Absent => {
+                return Err(unreadable(&io::Error::from_raw_os_error(libc::ENOENT)));
+            }
+            Entry::Irregular => return Err(unreadable(&"no regular file")),
+            Entry::Digest { .. } => return Err(unreadable(&"its bytes were taken")),
+        };
+        let text = std::str::from_utf8(bytes).map_err(|error| unreadable(&error))?;
+        match parse_json(&newlines(text.to_owned())) {
+            Err(Error::Value(words)) => Err(unreadable(&words)),
+            parsed => parsed,
+        }
+    }
+
+    /// # Errors
+    ///
+    /// `names` returns an empty vector if `read_dir` reports `ENOENT` or `ENOTDIR`. It returns
+    /// [`Error::Os`] for other `read_dir` errors and for errors during iteration.
+    pub fn names(&self) -> Result<Vec<OsString>, Error> {
+        let listed = match fs::read_dir(&self.path) {
+            Ok(listed) => listed,
+            Err(error) if gone(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(Error::Os(error)),
+        };
+        let mut names = Vec::new();
+        for entry in listed {
+            names.push(entry.map_err(Error::Os)?.file_name());
+        }
+        Ok(names)
+    }
+}
+
+fn gone(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT) | Some(libc::ENOTDIR)
+    )
+}
+
+fn read_entry(directory: &Path, name: &OsStr) -> Result<Entry, Error> {
+    let shown = Text::from_os(name);
+    let link = || {
+        tool_failure(format!(
+            "{shown} is a symbolic link in the evidence directory"
+        ))
+    };
+    let path = directory.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(found) if found.file_type().is_symlink() => return Err(link()),
+        Ok(found) if !found.is_file() => return Ok(Entry::Irregular),
+        Ok(_) => {}
+        Err(error) if gone(&error) => return Ok(Entry::Absent),
+        Err(error) => return Err(Error::Os(error)),
+    }
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(link()),
+        Err(error) if gone(&error) => return Ok(Entry::Absent),
+        Err(error) => return Err(Error::Os(error)),
+    };
+    let metadata = file.metadata().map_err(Error::Os)?;
+    if !metadata.is_file() {
+        return Ok(Entry::Irregular);
+    }
+    let too_large = || tool_failure(format!("{shown} is larger than {READ_BOUND} bytes"));
+    if metadata.len() > READ_BOUND {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(READ_BOUND + 1)
+        .read_to_end(&mut bytes)
+        .map_err(Error::Os)?;
+    if bytes.len() as u64 > READ_BOUND {
+        return Err(too_large());
+    }
+    let sha256 = hexdigest(&bytes);
+    Ok(Entry::File { bytes, sha256 })
+}
+
+#[cfg(test)]
+#[path = "evidence_tests.rs"]
+mod tests;
