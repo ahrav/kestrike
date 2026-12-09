@@ -1,12 +1,15 @@
 //! The validator's tool wraps its usage and help for the terminal on standard output where
-//! `COLUMNS` names no width, as the frozen script's argument reader does. Each case starts the
+//! `COLUMNS` names no width, as the frozen script's argument reader does. The help cases start the
 //! built binary as `chaos-validate-contract --help` with standard output on a terminal of a set
-//! width, or on a pipe, and compares what it wrote with what the script wrote there.
+//! width, or on a pipe, and compare what it wrote there with what the script wrote. The refusal
+//! case starts it with no argument and standard output on a terminal, and compares the usage error
+//! it wrote on standard error, a pipe, and its exit status 2.
 //!
 //! The recorded texts come from the blob `d25884c62ff4` of `chaos/tools/validate_contract.py`
 //! under Python 3.9.25, started as `python3 -I -B` from a copy named `chaos-validate-contract`, so
-//! the argument reader took the tool's name as the program name. `WIDE` holds the text for 100
-//! columns in full; each other row holds the SHA-256 and the length of its text.
+//! the argument reader took the tool's name as the program name. `WIDE` holds the help for 100
+//! columns in full and `NARROW_ERROR` and `WIDE_ERROR` the two refusals; each other row holds the
+//! SHA-256 and the length of its text.
 
 use std::fs::File;
 use std::io::Read as _;
@@ -128,7 +131,9 @@ fn help(columns: Option<&str>) -> Command {
 }
 
 /// `terminal` opens a pseudoterminal of `columns` columns in raw mode, so the bytes read from the
-/// first descriptor are the bytes written to the second, and gives both ends.
+/// first descriptor are the bytes written to the second, and gives both ends. Both descriptors are
+/// created with `O_CLOEXEC`, so a program another case starts meanwhile holds neither after its
+/// `exec`.
 fn terminal(columns: u16) -> (File, OwnedFd) {
     let size = libc::winsize {
         ws_row: 24,
@@ -136,41 +141,46 @@ fn terminal(columns: u16) -> (File, OwnedFd) {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    let (mut master, mut slave) = (-1, -1);
-    // SAFETY: `openpty` writes one descriptor through each of the first two pointers and reads
-    // `size` through the last; the two null pointers ask for no name and for the default modes.
-    let opened = unsafe {
-        libc::openpty(
-            &raw mut master,
-            &raw mut slave,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            &raw const size,
-        )
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let failed = |what: &str| -> ! { panic!("{what}: {}", std::io::Error::last_os_error()) };
+    // SAFETY: `posix_openpt` takes its flags by value and returns a new descriptor or -1.
+    let master = unsafe { libc::posix_openpt(flags) };
+    if master < 0 {
+        failed("a terminal opens");
+    }
+    // SAFETY: `posix_openpt` returned a new open descriptor that this call alone owns.
+    let master = unsafe { File::from_raw_fd(master) };
+    // SAFETY: `grantpt` and `unlockpt` take the open descriptor by value.
+    let unlocked = unsafe {
+        libc::grantpt(master.as_raw_fd()) == 0 && libc::unlockpt(master.as_raw_fd()) == 0
     };
-    assert_eq!(
-        opened,
-        0,
-        "a terminal opens: {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: `openpty` returned 0, so each number is an open descriptor that this call alone owns.
-    let (master, slave) = unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
-    // SAFETY: `termios` is plain data that `tcgetattr` fills before a field is read.
+    if !unlocked {
+        failed("the terminal is unlocked");
+    }
+    // SAFETY: `TIOCGPTPEER` takes the open descriptor and open flags by value and returns a new
+    // descriptor of the terminal's other end or -1.
+    let slave = unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCGPTPEER, flags) };
+    if slave < 0 {
+        failed("the terminal's other end opens");
+    }
+    // SAFETY: the ioctl returned a new open descriptor that this call alone owns.
+    let slave = unsafe { OwnedFd::from_raw_fd(slave) };
+    // SAFETY: `libc::termios` on Linux holds integers and integer arrays alone, so the all-zero
+    // value is a valid one.
     let mut modes: libc::termios = unsafe { std::mem::zeroed() };
-    // SAFETY: `tcgetattr` and `tcsetattr` use the open `slave` descriptor. All three calls receive
-    // a valid pointer to `modes`.
+    // SAFETY: `TIOCSWINSZ` reads one `winsize` through the pointer. `tcgetattr` and `tcsetattr`
+    // use the open `slave` descriptor, and all three calls on `modes` receive a valid pointer.
     let set = unsafe {
-        libc::tcgetattr(slave.as_raw_fd(), &raw mut modes) == 0 && {
-            libc::cfmakeraw(&raw mut modes);
-            libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &raw const modes) == 0
-        }
+        libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &raw const size) == 0
+            && libc::tcgetattr(slave.as_raw_fd(), &raw mut modes) == 0
+            && {
+                libc::cfmakeraw(&raw mut modes);
+                libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &raw const modes) == 0
+            }
     };
-    assert!(
-        set,
-        "the terminal takes raw mode: {}",
-        std::io::Error::last_os_error()
-    );
+    if !set {
+        failed("the terminal takes its size and raw mode");
+    }
     (master, slave)
 }
 
@@ -241,9 +251,10 @@ fn the_help_wraps_for_the_terminal_on_standard_output_where_columns_names_no_wid
             (digest, length, "", Some(0)),
             "{width} columns, COLUMNS {columns:?}:\n{text}"
         );
+        if (width, columns) == (100, None) {
+            assert_eq!(text, WIDE);
+        }
     }
-    let (given, _, _) = shown(100, None);
-    assert_eq!(String::from_utf8_lossy(&given), WIDE);
     assert_eq!(
         (hexdigest(WIDE.as_bytes()).as_str(), WIDE.len()),
         (ROWS[2].2, ROWS[2].3)

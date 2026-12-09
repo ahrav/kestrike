@@ -83,7 +83,9 @@ fn entry(judge: &str) -> Option<&'static (&'static str, &'static str, &'static [
     JUDGES.iter().find(|(name, _, _)| *name == judge)
 }
 
-/// Why [`tree_digest`] gives no digest.
+/// Why [`tree_digest`] or [`listed_files`] gives no result. An `Entry` path of [`tree_digest`]
+/// starts with the `root` it was given; an `Entry` or `Io` path of [`listed_files`] starts at the
+/// repository's top.
 #[derive(Debug)]
 pub enum TreeError {
     /// The name is outside [`NAMES`].
@@ -222,7 +224,7 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
 }
 
 /// `listed_files` returns the judge's hashed paths from `tree`, relative to the package's directory
-/// and in the order of the digest's lines. `tree` holds each entry of a tree at or below the
+/// and in the order of the digest's lines. `tree` holds every entry of a tree at or below the
 /// package's directory that is no directory: its path relative to the package's directory, and
 /// whether it is a regular file. The result names the files [`tree_digest`] hashes in a checkout of
 /// that tree.
@@ -237,10 +239,13 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
 /// # Errors
 ///
 /// A name outside [`NAMES`] yields [`TreeError::Name`]. [`TreeError::Entry`] names a condition at
-/// which the build script stops, with the entry's path below the repository's top: an entry of a
+/// which the build script stops, with the entry's path below the repository's top: an entry at the
+/// path of a walked directory or of a directory above a hashed file, an entry of a
 /// walked directory or a file of [`shared`] that is no regular file, a hashed path with invalid
 /// UTF-8, a backslash, a line feed, a carriage return or trailing whitespace, and a judge's directory
-/// with no hashed file, for which [`TreeError::unhashed`] holds.
+/// with no hashed file, for which [`TreeError::unhashed`] holds. A directory of [`shared`] with no
+/// entry in `tree` yields [`TreeError::Io`] with `NotFound`, as [`tree_digest`] gives for a
+/// checkout that lacks the directory.
 pub fn listed_files<'a>(
     judge: &str,
     tree: impl IntoIterator<Item = (&'a [u8], bool)>,
@@ -256,8 +261,18 @@ pub fn listed_files<'a>(
         .collect();
     let package = Path::new(PACKAGE);
     let mut hashed = Vec::new();
+    let mut reached = vec![false; walked.len()];
     for (path, regular) in tree {
         let at = Path::new(OsStr::from_bytes(path));
+        let above = |below: &str| {
+            let rest = below.as_bytes().strip_prefix(path);
+            rest.is_some_and(|rest| rest.starts_with(b"/"))
+        };
+        if walked.iter().any(|directory| above(directory))
+            || shared_files.iter().any(|file| above(file))
+        {
+            return Err(refused(package, at, LINKED));
+        }
         if shared_files.iter().any(|file| file.as_bytes() == path) {
             if !regular {
                 return Err(refused(package, at, IRREGULAR));
@@ -266,10 +281,12 @@ pub fn listed_files<'a>(
         }
         let inside = walked
             .iter()
-            .find_map(|directory| path.strip_prefix(directory.as_bytes()));
-        let Some(inside) = inside else {
+            .enumerate()
+            .find_map(|(index, directory)| Some((index, path.strip_prefix(directory.as_bytes())?)));
+        let Some((index, inside)) = inside else {
             continue;
         };
+        reached[index] = true;
         let mut names = inside.split(|&byte| byte == b'/');
         if names.clone().any(|name| name.starts_with(b".")) {
             continue;
@@ -293,6 +310,12 @@ pub fn listed_files<'a>(
             Path::new(home.trim_end_matches('/')),
             EMPTY,
         ));
+    }
+    if let Some(index) = reached.iter().position(|reached| !reached) {
+        return Err(TreeError::Io {
+            path: package.join(walked[index].trim_end_matches('/')),
+            error: io::Error::from(io::ErrorKind::NotFound),
+        });
     }
     hashed.extend(shared_files.iter().map(|path| (*path).to_owned()));
     hashed.sort_unstable();
