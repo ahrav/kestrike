@@ -90,9 +90,10 @@ case " $* " in
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
   *" --exact "*"::negative_control_"*)
     if [ -n "${STUB_CONTROL_DIR:-}" ]; then
-        while [ "$1" != --exact ]; do shift; done
-        case "$2" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
-        cat "$STUB_CONTROL_DIR/$2" || exit 97
+        while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+        [ "$#" -eq 4 ] && [ "$2" = --exact ] && [ "$4" = --test-threads=1 ] || exit 97
+        case "$3" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
+        cat "$STUB_CONTROL_DIR/$3" || exit 97
         exit "${STUB_CONTROL_EXIT:-1}"
     fi ;;&
   *) [ -z "${STUB_RUN:-}" ] || { cat "$STUB_RUN"; exit "${STUB_RUN_EXIT:-0}"; } ;;

@@ -361,6 +361,49 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
 }
 
 #[test]
+fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argument_list() {
+    let lane = Lane::new();
+    lane.tree()
+        .make_directory(OsStr::new("control-output"))
+        .unwrap();
+    let controls = lane.tree().directory(Path::new("control-output")).unwrap();
+    let (id, other) = ("a::negative_control_one", "a::negative_control_two");
+    for name in [id, other] {
+        controls.replace(Path::new(name), b"reply\n").unwrap();
+    }
+    let cargo = [
+        "+nightly", "miri", "test", "--locked", "-p", "kestrike", "--lib",
+    ];
+    let flattened = format!("x --exact {id}");
+    for (words, reply) in [
+        (
+            vec!["--", "--exact", id, "--test-threads=1"],
+            (Some(7), "reply\n"),
+        ),
+        (
+            vec!["--", "--exact", id, other, "--test-threads=1"],
+            (Some(97), ""),
+        ),
+        (vec!["--", "--exact", id], (Some(97), "")),
+        (vec!["--exact", id, "--test-threads=1"], (Some(97), "")),
+        (
+            vec!["--", "--exact", id, "--test-threads=2"],
+            (Some(97), ""),
+        ),
+        (vec!["--", flattened.as_str()], (Some(97), "")),
+    ] {
+        let mut command = lane.command(lane.bin().join("cargo"));
+        command
+            .args(cargo)
+            .args(&words)
+            .env("STUB_CONTROL_DIR", lane.path("control-output"))
+            .env("STUB_CONTROL_EXIT", "7");
+        let got = lane.run_within(command, std::time::Duration::from_secs(10));
+        assert_eq!((got.code, got.stdout.as_str()), reply, "{words:?}: {got:?}");
+    }
+}
+
+#[test]
 fn a_failing_sweep_seed_leaves_its_one_seed_replay() {
     let lane = Lane::new();
     let corpus = Corpus::load("miri_sweep");
