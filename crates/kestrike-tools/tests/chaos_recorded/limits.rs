@@ -53,7 +53,7 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The count of the rows for which [`conditional`] gives `false`.
-const UNCONDITIONAL: usize = 38;
+const UNCONDITIONAL: usize = 39;
 
 /// The count of the rows for which [`conditional`] gives `true`.
 const CONDITIONAL: usize = 14;
@@ -72,11 +72,22 @@ fn unhex(digits: &str) -> Vec<u8> {
 
 /// `planted` writes below the tree the files the row's `start` names under `named` and the
 /// list its `integers` names.
+///
+/// # Panics
+///
+/// `planted` panics for a named file whose name is empty, is `.` or `..`, or holds a slash or
+/// a NUL byte, so each file stands in the directory its `in` names.
 fn planted(tree: &Tree, row: &Object) {
     let start = row.get("start").and_then(object).expect("a row's start");
     for file in start.get("named").and_then(array).unwrap_or_default() {
         let file = object(file).expect("a named file is an object");
-        let name = OsString::from_vec(unhex(text_of(file, "name")));
+        let name = unhex(text_of(file, "name"));
+        let inside = !name.is_empty()
+            && name != b"."
+            && name != b".."
+            && !name.iter().any(|byte| matches!(byte, b'/' | 0));
+        assert!(inside, "{name:?} names no entry of its directory");
+        let name = OsString::from_vec(name);
         let path = tree.below(text_of(file, "in")).join(name);
         let mut made = File::create_new(&path).expect("a named file is made");
         made.write_all(&unhex(text_of(file, "hex")))

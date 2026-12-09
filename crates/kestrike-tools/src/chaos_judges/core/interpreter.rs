@@ -18,10 +18,10 @@
 //! an `ImportError` and a fatal error of its own; the tool gives `MemoryError` and exit 1 for
 //! that whole stage.
 //!
-//! [`refused`] gives `false` in a process where [`install`] did not run.
+//! [`refused`] gives `false` in a process where no footprint is installed: before the first
+//! [`install`] and after [`clear`].
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The kibibytes by which the lowest limit past the ledger's read stood above the lowest limit
 /// past the sources' hash on each script the recorder measured it for. The two reservations
@@ -134,26 +134,29 @@ pub fn room(limit: u64, archive: Option<u64>) -> u64 {
     }
 }
 
-/// The footprint [`install`] stored.
-static HELD: OnceLock<Footprint> = OnceLock::new();
+/// The footprint and the room, in kibibytes, that [`install`] stored.
+static HELD: Mutex<Option<(Footprint, u64)>> = Mutex::new(None);
 
-/// The room [`install`] stored, in kibibytes.
-static ROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+fn held() -> MutexGuard<'static, Option<(Footprint, u64)>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// `install` stores `footprint` and `room`, the kibibytes [`room`] gives for the process's
-/// address space limit, for [`refused`]. The first call's footprint stays for the rest of the
-/// process.
+/// address space limit, for [`refused`], in place of what an earlier call stored.
 pub fn install(footprint: Footprint, room: u64) {
-    let _ = HELD.set(footprint);
-    ROOM.store(room, Ordering::Release);
+    *held() = Some((footprint, room));
+}
+
+/// `clear` removes what [`install`] stored, so [`refused`] gives `false` again.
+pub fn clear() {
+    *held() = None;
 }
 
 /// `refused` holds where the installed room is below the installed footprint's limit past
 /// `point`: the script's interpreter was refused a reservation at that stage under the same
 /// limit.
 pub fn refused(point: Point) -> bool {
-    HELD.get()
-        .is_some_and(|held| ROOM.load(Ordering::Acquire) < held.least(point))
+    held().is_some_and(|(footprint, room)| room < footprint.least(point))
 }
 
 #[cfg(test)]

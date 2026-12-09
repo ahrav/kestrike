@@ -12,6 +12,8 @@ use crate::python_errors::{os_error_class, os_error_text};
 use crate::text::text;
 use crate::tools::chaos_validate_contract::fallible;
 
+use super::interpreter::{self, Point};
+
 #[derive(Debug)]
 pub enum ReadError {
     /// `read_regular` returns `Irregular` for an opened entry that is neither a regular file nor a
@@ -339,6 +341,19 @@ pub fn read_regular(
     path: &Path,
     bound: u64,
 ) -> Result<Vec<u8>, ReadError> {
+    read_regular_at(directory, path, bound, None)
+}
+
+/// `read_regular_at` is [`read_regular`] for a read at the stage `point` of a script's run:
+/// when [`interpreter::refused`] holds for `point`, `read_regular_at` skips the capacity
+/// reservation and returns [`ReadError::Memory`] after confirming the opened file is regular,
+/// as the script's interpreter raises `MemoryError` at `file.read(bound + 1)`.
+pub(super) fn read_regular_at(
+    directory: Option<BorrowedFd<'_>>,
+    path: &Path,
+    bound: u64,
+    point: Option<Point>,
+) -> Result<Vec<u8>, ReadError> {
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let opened = match directory {
         Some(directory) => opened_under(directory, path, flags),
@@ -357,6 +372,9 @@ pub fn read_regular(
         let mut data = Vec::new();
         let most = bound.saturating_add(1);
         let reserved = usize::try_from(most).map_err(|_| ReadError::Memory)?;
+        if point.is_some_and(interpreter::refused) {
+            return Err(ReadError::Memory);
+        }
         fallible(|| data.try_reserve_exact(reserved)).map_err(|_| ReadError::Memory)?;
         let mut bounded = (&file).take(most);
         let mut block = [0u8; 1 << 16];
