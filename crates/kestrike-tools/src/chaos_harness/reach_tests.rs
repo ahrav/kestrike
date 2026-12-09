@@ -675,6 +675,16 @@ impl Write for Closed {
     }
 }
 
+/// The two lines the script's interpreter wrote on standard error for a flush of standard output
+/// that failed with `error`, recorded from the frozen script with standard output on a full
+/// device, on a closed pipe and past the file size limit.
+fn unflushed(error: &str) -> String {
+    format!(
+        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n\
+         {error}\n"
+    )
+}
+
 #[test]
 fn an_answer_that_cannot_be_written_is_exit_120_with_its_cause() {
     let stand = Stand::new();
@@ -682,7 +692,8 @@ fn an_answer_that_cannot_be_written_is_exit_120_with_its_cause() {
     let args = [OsString::from("identity")];
     let code = probe("reach", &args, &stand.environ(&[]), &mut Closed, &mut err);
     assert_eq!(code, 120);
-    assert_eq!(err, b"reach: cannot write the answer: BrokenPipeError\n");
+    let broken = unflushed("BrokenPipeError: [Errno 32] Broken pipe");
+    assert_eq!(String::from_utf8_lossy(&err), broken);
     let mut buffered = io::BufWriter::new(Closed);
     let mut err = Vec::new();
     let code = probe("reach", &args, &stand.environ(&[]), &mut buffered, &mut err);
@@ -690,7 +701,7 @@ fn an_answer_that_cannot_be_written_is_exit_120_with_its_cause() {
         code, 120,
         "a writer that takes the bytes and fails at its flush"
     );
-    assert_eq!(err, b"reach: cannot write the answer: BrokenPipeError\n");
+    assert_eq!(String::from_utf8_lossy(&err), broken);
     let (_, pending) = buffered.into_parts();
     assert!(
         pending.is_ok_and(|answer| !answer.is_empty()),
@@ -730,7 +741,10 @@ fn an_answer_whose_flush_fails_is_exit_120() {
     let args = [OsString::from("identity")];
     let code = probe("reach", &args, &stand.environ(&[]), &mut Deferred, &mut err);
     assert_eq!(code, 120);
-    assert_eq!(err, b"reach: cannot write the answer: OSError\n");
+    assert_eq!(
+        String::from_utf8_lossy(&err),
+        unflushed("OSError: [Errno 28] No space left on device")
+    );
 }
 
 #[test]
@@ -970,24 +984,115 @@ fn token_scope_reads_no_scope_list_from_the_response_body() {
     assert_eq!((code, out.as_str(), err.as_str()), (2, "", none));
 }
 
+/// The answer the frozen script printed for the stand-ins of [`searched`].
+const ANSWER: &str = "unix user tsw; aws role campaign; github login octo\n";
+
+/// `searched` runs `identity` with `path` as the commands' `PATH`, each `<W>` in it standing for
+/// a scratch directory that holds: `ok` and `odd`, each with the three stand-ins, those of `odd`
+/// ending with exit codes 7 (`id`), 3 (`gh`), and 5 (`aws`); `noexec/id`, a non-executable file
+/// whose permissions depend on the process umask; `ns/id`, an executable
+/// text with no `#!` line; and `dirs/id`, a directory.
+fn searched(path: &str) -> (u8, String, String) {
+    probed(&stands(), path)
+}
+
+fn stands() -> Scratch {
+    let scratch = Scratch::new("chaos-harness-reach-search");
+    let at = |name: &str| scratch.0.join(name);
+    for directory in ["ok", "odd", "noexec", "ns", "dirs", "dirs/id"] {
+        fs::create_dir(at(directory)).expect("the directory is new");
+    }
+    let arn = "arn:aws:sts::123456789012:assumed-role/campaign/i-0123456789abcdef0";
+    for (name, body, exit) in [
+        ("id", "echo tsw", 7),
+        ("gh", "echo octo", 3),
+        ("aws", &*format!("echo {arn}"), 5),
+    ] {
+        script(&at("ok").join(name), &format!("#!/bin/sh\n{body}\n"));
+        let odd = format!("#!/bin/sh\n{body}; exit {exit}\n");
+        script(&at("odd").join(name), &odd);
+    }
+    fs::write(at("noexec/id"), b"echo tsw\n").expect("the file");
+    script(&at("ns/id"), "echo tsw\n");
+    scratch
+}
+
+fn probed(scratch: &Scratch, path: &str) -> (u8, String, String) {
+    let top = scratch.0.to_str().expect("a UTF-8 scratch path");
+    let environ = vec![(OsString::from("PATH"), path.replace("<W>", top).into())];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args = [OsString::from("identity")];
+    let code = probe("reach", &args, &environ, &mut out, &mut err);
+    let text = |bytes| String::from_utf8(bytes).expect("the probe writes UTF-8");
+    (code, text(out), text(err))
+}
+
+/// Each row holds a `PATH` and what the frozen script gave for it under `python3 -I -B`: the
+/// exit code, standard output, and a third field holding `""` on success, the exception class on
+/// launch failure, or the full cause line for `<W>/odd`.
 #[test]
-fn a_probe_under_an_ignored_sigchld_is_refused_ahead_of_its_first_command() {
-    let name = "a_probe_under_an_ignored_sigchld_is_refused_ahead_of_its_first_command";
+fn the_search_tries_each_entry_of_path_and_fails_as_the_script_does() {
+    let found = (0, ANSWER, "");
+    let refused = |class: &'static str| (2, "", class);
+    let rows = [
+        ("<W>/ok", found),
+        ("<W>/ok/", found),
+        ("<W>/noexec:<W>/ok", found),
+        ("<W>/ns:<W>/ok", found),
+        ("<W>/noexec", refused("PermissionError")),
+        ("<W>/noexec:/nonexistent", refused("PermissionError")),
+        ("/nonexistent:<W>/noexec", refused("PermissionError")),
+        ("/nonexistent:<W>/ok/id", refused("NotADirectoryError")),
+        ("<W>/ok/id:/nonexistent", refused("FileNotFoundError")),
+        ("<W>/dirs:/nonexistent", refused("PermissionError")),
+        ("<W>/ns", refused("OSError")),
+        ("<W>/ns:<W>/noexec", refused("OSError")),
+        (
+            "<W>/odd",
+            (2, "", "reach: cannot read the Unix user from id -un\n"),
+        ),
+    ];
+    for (path, (code, out, err)) in rows {
+        let err = match err.ends_with('\n') || err.is_empty() {
+            true => err.to_owned(),
+            false => format!("reach: cannot run id: {err}\n"),
+        };
+        let (exit, answer, cause) = searched(path);
+        assert_eq!((exit, answer, cause), (code, out.to_owned(), err), "{path}");
+    }
+}
+
+#[test]
+fn a_program_without_a_slash_is_searched_in_path_or_in_the_interpreters_default() {
+    let listed = |path: Option<&str>, program: &str| {
+        let environ: Environ = path
+            .map(|path| (OsString::from("PATH"), OsString::from(path)))
+            .into_iter()
+            .collect();
+        let found = super::super::stopper::candidates(program.as_ref(), &environ);
+        let found = found.expect("the candidates");
+        let shown = |path: &std::ffi::CString| path.to_string_lossy().into_owned();
+        found.iter().map(shown).collect::<Vec<String>>()
+    };
+    assert_eq!(listed(None, "id"), ["/bin/id", "/usr/bin/id"]);
+    assert_eq!(listed(Some(""), "id"), ["id"]);
+    assert_eq!(listed(Some(":/a:b/:"), "id"), ["id", "/a/id", "b/id", "id"]);
+    assert_eq!(listed(Some("/a"), "./id"), ["./id"]);
+    assert_eq!(listed(None, "/usr/bin/id"), ["/usr/bin/id"]);
+}
+
+#[test]
+fn a_probe_under_an_ignored_sigchld_reads_each_exit_as_0_as_the_script_does() {
+    let name = "a_probe_under_an_ignored_sigchld_reads_each_exit_as_0_as_the_script_does";
     if !crate::chaos_harness::tests::alone(module_path!(), name) {
         return;
     }
-    let stand = Stand::new();
-    stand.program("id", r#"echo ran > "$STAND/id-ran"; echo tsw"#);
+    let scratch = stands();
     // SAFETY: this process runs the case alone, and `SIG_IGN` is a valid disposition.
     let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR);
-    let (code, out, err) = stand.probe(&["identity"]);
+    let (code, out, err) = probed(&scratch, "<W>/odd");
     // SAFETY: as above; the case sets back the disposition it found.
     unsafe { libc::signal(libc::SIGCHLD, previous) };
-    assert_eq!((code, out.as_str()), (2, ""));
-    assert_eq!(
-        err,
-        "reach: SIGCHLD is ignored, so the child's exit cannot be read\n"
-    );
-    assert!(!stand.0.0.join("id-ran").exists(), "the command started");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, ANSWER, ""));
 }

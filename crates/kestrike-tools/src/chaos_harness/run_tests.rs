@@ -199,7 +199,15 @@ impl Bench {
                 OsString::from("kept from campaign"),
             ),
         ];
-        run_under(&start, &args, &environ, tree, out, err)
+        run_under(
+            &start,
+            &args,
+            &environ,
+            tree,
+            crate::chaos_harness::tests::built,
+            out,
+            err,
+        )
     }
 
     fn paths(&self) -> [String; 3] {
@@ -838,24 +846,37 @@ fn a_fault_in_the_sweep_stands_in_the_record_and_the_run_is_judged() {
 }
 
 #[test]
-fn a_run_under_an_ignored_sigchld_is_refused_ahead_of_its_directories() {
-    let name = "a_run_under_an_ignored_sigchld_is_refused_ahead_of_its_directories";
+fn a_run_under_an_ignored_sigchld_reads_each_exit_as_0_as_the_script_does() {
+    let name = "a_run_under_an_ignored_sigchld_reads_each_exit_as_0_as_the_script_does";
     if !alone(module_path!(), name) {
         return;
     }
     let bench = Bench::new();
+    bench.set("exit.listing", "7");
+    bench.set("exit.confirm", "9");
+    bench.set("exit.ks-one", "2");
     // SAFETY: this process runs the case alone, and `SIG_IGN` is a valid disposition.
     let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR);
     let (code, out, err) = bench.run(&[]);
     // SAFETY: as above; the case sets back the disposition it found.
     unsafe { libc::signal(libc::SIGCHLD, previous) };
-    assert_eq!((code, out.as_str()), (2, ""));
+    assert_eq!(err, "");
     assert_eq!(
-        err,
-        "run_scenario: SIGCHLD is ignored, so the child's exit cannot be read\n"
+        out,
+        "ks-upload was judged by chaos-judge-validity under the-top\nks-one was judged by \
+         chaos-judge-invariant under the-top\nks-upload: held\nks-one: held\n"
     );
-    assert!(!bench.at("top/chaos/runs").exists());
+    assert_eq!(code, 0);
+    for exit in [
+        "listing_exit",
+        "sweep_exit",
+        "confirm_exit",
+        "findings_exit",
+    ] {
+        assert_eq!(recorded(&bench, exit), "0", "{exit}");
+    }
+    assert_eq!(recorded(&bench, "complete"), "true");
 }
 
 fn recorded(bench: &Bench, name: &str) -> String {
