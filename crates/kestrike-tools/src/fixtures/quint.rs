@@ -4,9 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::Path;
-#[cfg(not(target_os = "linux"))]
-use std::process::Command;
-use std::process::{ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,6 +84,7 @@ pub fn run(
     start(program, args, directory, stdout_factory, Some(limit), false)
 }
 
+/// `program` is the executable path already resolved by the pool.
 pub(super) fn run_with_limit(
     program: &OsStr,
     args: &[OsString],
@@ -104,29 +103,37 @@ fn start(
     limit: Option<Duration>,
     _sealed: bool,
 ) -> Result<(), Failure> {
-    #[cfg(target_os = "linux")]
-    let child = crate::process::refuse_ignored_sigchld()
-        .map_err(io::Error::other)
-        .and_then(|()| {
-            let environ = std::env::vars_os().collect();
-            crate::process::spawned(program, &environ, &mut |command| {
-                command
-                    .args(args)
-                    .current_dir(directory)
-                    .stdout(stdout_factory());
-                if _sealed {
-                    crate::bounded_start::closed_above_2(command);
-                }
-                Ok(())
-            })
-        });
-    #[cfg(not(target_os = "linux"))]
-    let child = {
-        let mut command = Command::new(program);
+    let configure = |command: &mut Command| {
         command
             .args(args)
             .current_dir(directory)
             .stdout(stdout_factory());
+    };
+    #[cfg(target_os = "linux")]
+    let child = crate::process::refuse_ignored_sigchld()
+        .map_err(io::Error::other)
+        .and_then(|()| {
+            let environ: crate::environ::Environ = std::env::vars_os().collect();
+            if _sealed {
+                crate::environ::check(&environ)?;
+                let mut command = Command::new(program);
+                command.env_clear();
+                crate::environ::give(&mut command, &environ);
+                configure(&mut command);
+                crate::bounded_start::closed_above_2(&mut command);
+                crate::process::exec_last(&mut command, crate::process::Environment::Cleared)?;
+                command.spawn()
+            } else {
+                crate::process::spawned(program, &environ, &mut |command| {
+                    configure(command);
+                    Ok(())
+                })
+            }
+        });
+    #[cfg(not(target_os = "linux"))]
+    let child = {
+        let mut command = Command::new(program);
+        configure(&mut command);
         command.spawn()
     };
     let mut child = child.map_err(Failure::Start)?;

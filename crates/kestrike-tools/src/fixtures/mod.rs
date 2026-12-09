@@ -1,8 +1,8 @@
 //! The fixture writers share the command line, the case text, the `quint run` call and the rewrite of each
 //! trace's `#meta`.
 //!
-//! A writer reads `quint/<model>.qnt` once: its digest and every model copy, which holds the same bytes,
-//! come from that read. It runs its traces in order. For each trace it creates `<output>/<name>/`, which
+//! A sequential writer reads `quint/<model>.qnt` once: its digest and every model copy come from that read.
+//! For each trace it creates `<output>/<name>/`, which
 //! must be new, and writes the model and `case.qnt` there. It removes an entry at `<output>/<name>.itf.json`,
 //! so the trace it reads next is one this run's Quint wrote, and runs Quint in `<output>/<name>/` with
 //! `--out-itf ../<name>.itf.json`: Quint expands `{seq}` in that argument, which holds the trace's name and

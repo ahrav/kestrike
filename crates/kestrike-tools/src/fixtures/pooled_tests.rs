@@ -178,6 +178,57 @@ fn the_pool_stops_claiming_after_failure_and_reports_the_first_declared_failure(
     );
 }
 
+#[test]
+fn a_later_spawn_failure_joins_a_panicking_worker_and_reports_the_start_error() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("injected panic payload destructor");
+        }
+    }
+
+    let traces = ["first", "second", "third"]
+        .map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
+    let (entered, running) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let released = Mutex::new(released);
+    let panicked_with_payload = AtomicBool::new(false);
+    let mut starts = 0;
+    let result: Result<Vec<()>, _> = scheduled_with(
+        &traces,
+        3,
+        |trace| {
+            assert_eq!(trace.name(), "first");
+            entered.send(()).unwrap();
+            released
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            panicked_with_payload.store(true, Ordering::Relaxed);
+            std::panic::panic_any(PanicOnDrop);
+        },
+        || {
+            starts += 1;
+            if starts == 1 {
+                return Ok(thread::Builder::new());
+            }
+            running.recv_timeout(Duration::from_secs(5)).unwrap();
+            release.send(()).unwrap();
+            Err(io::Error::other("injected worker start failure"))
+        },
+    );
+    assert_eq!(starts, 2);
+    assert!(panicked_with_payload.into_inner());
+    assert_eq!(
+        result.unwrap_err(),
+        "a Quint worker did not start: injected worker start failure"
+    );
+}
+
 const QUINT: &str = r#"#!/bin/sh
 set -eu
 for entry in ../*.itf.json; do
@@ -494,6 +545,31 @@ fn an_unlimited_quint_exit_still_reports_the_child_status() {
         super::super::quint::run_with_limit(exe.as_os_str(), &[], &scratch.0, Stdio::null, None);
     assert!(
         matches!(result, Err(super::super::quint::Failure::Exit(status)) if status.code() == Some(9))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pooled_quint_refuses_executable_text_without_a_shebang() {
+    use super::super::quint::{Failure, run_with_limit};
+
+    let scratch = Scratch::new("pooled-quint-format");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "printf 'started\\n' > started\nexit 9\n");
+    let result = run_with_limit(
+        quint.as_os_str(),
+        &[],
+        &scratch.0,
+        Stdio::null,
+        Some(Duration::from_secs(5)),
+    );
+    assert!(
+        !scratch.0.join("started").try_exists().unwrap(),
+        "{result:?}"
+    );
+    assert!(
+        matches!(&result, Err(Failure::Start(error)) if error.raw_os_error() == Some(libc::ENOEXEC)),
+        "{result:?}"
     );
 }
 

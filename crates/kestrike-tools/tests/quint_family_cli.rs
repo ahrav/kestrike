@@ -50,27 +50,27 @@ const REFUSALS: &[Refusal<'_>] = &[
     runtime_error("short-search"),
 ];
 
-fn object(value: &Value) -> &Object {
+pub(super) fn object(value: &Value) -> &Object {
     let Value::Object(value) = value else {
         panic!("expected an object")
     };
     value
 }
 
-fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
+pub(super) fn member<'a>(object: &'a Object, key: &str) -> &'a Value {
     object
         .get(key)
         .unwrap_or_else(|| panic!("missing fixture member {key}"))
 }
 
-fn text(value: &Value) -> &str {
+pub(super) fn text(value: &Value) -> &str {
     let Value::String(value) = value else {
         panic!("expected text")
     };
     value.to_str().expect("fixture text is UTF-8")
 }
 
-fn array(value: &Value) -> &[Value] {
+pub(super) fn array(value: &Value) -> &[Value] {
     let Value::Array(value) = value else {
         panic!("expected an array")
     };
@@ -123,7 +123,7 @@ fn canonical(results: &str) -> (String, BTreeMap<String, u16>) {
     (json::text_sorted(&Value::Object(record)), ports)
 }
 
-fn authority(record: &Object, sources: Sources<'_>) -> bool {
+pub(super) fn authority(record: &Object, sources: Sources<'_>) -> bool {
     let info = object(member(record, "recorded"));
     let blobs = object(member(info, "blobs"));
     text(member(info, "commit")) == FROZEN
@@ -180,7 +180,7 @@ fn refusal_stimuli(record: &Object) -> String {
     hexdigest(json::line_sorted(&Value::Object(frame)).as_bytes())
 }
 
-fn exclusive(path: &Path, data: &[u8]) {
+pub(super) fn exclusive(path: &Path, data: &[u8]) {
     OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -313,7 +313,7 @@ fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'st
     Ok(normalized)
 }
 
-fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
+pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
     if found.code != Some(code(member(row, "code"))) {
         return Err("exit");
     }
