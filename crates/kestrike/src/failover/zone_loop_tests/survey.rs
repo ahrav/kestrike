@@ -8113,6 +8113,15 @@ fn plan_stuck(scene: &Scene, stuck: &BTreeSet<(VolumeId, u32)>) -> Plan {
 
 /// The plan of `scene` at `START` under `bounds` with the entries `stuck` aged past their stuck bounds.
 fn plan_stuck_under(scene: &Scene, bounds: &ZoneBounds, stuck: &BTreeSet<(VolumeId, u32)>) -> Plan {
+    plan_stuck_of(&scene.observation(), bounds, stuck)
+}
+
+/// The plan of `observation` at `START` under `bounds` with the entries `stuck` aged past their stuck bounds.
+fn plan_stuck_of(
+    observation: &Observation,
+    bounds: &ZoneBounds,
+    stuck: &BTreeSet<(VolumeId, u32)>,
+) -> Plan {
     let exposure = Exposure::default();
     let context = Context {
         bounds,
@@ -8123,10 +8132,91 @@ fn plan_stuck_under(scene: &Scene, bounds: &ZoneBounds, stuck: &BTreeSet<(Volume
         exposure: &exposure,
         stuck,
         overdue: &BTreeSet::new(),
-        units: &counted(&scene.observation()),
+        units: &counted(observation),
         withheld: &BTreeSet::new(),
     };
-    plan(&scene.observation(), &context)
+    plan(observation, &context)
+}
+
+/// Adds a live attach of host `third` that binds no instance to the active volume of `records` and returns the
+/// entry as a stuck set names it.
+fn plant_unbound(records: &mut ShardRecords, third: u64) -> (VolumeId, u32) {
+    let active = &mut records.active;
+    let seq = active.push(EventKind::Attach, host(third), ERA).unwrap();
+    (active.volume, seq)
+}
+
+/// `Plan::refused` names the stuck entries whose end has no instance to bind by rising shard number, whatever the
+/// order of the view's shards, across a shard whose records the plan does not hold, and names no entry of that
+/// shard. Each of three shards holds a live entry of a host outside its record's roles that binds no instance, and
+/// the hosts' numbers fall as the shards' rise. The directory lists none of the three hosts, so no end has an
+/// instance to bind, and the context names the three entries stuck. The view lists its shards in falling order, so
+/// a list in the view's order, and one in host order, would name the third shard's entry first. With every shard's
+/// records read the list names the three entries by rising shard. The second shard, which keeps its place in the
+/// reversed view, then reads in each way that leaves the plan without its records: a failed read, an absent record
+/// under a census slot of the shard, and an absent record with no slot. In each the list names the first shard's
+/// entry and then the third's, each under its own shard, and the plan holds no `End` step.
+#[test]
+fn the_plans_refused_ends_keep_their_order_across_a_shard_whose_records_it_does_not_hold() {
+    const THIRDS: [u64; 3] = [15, 14, 13];
+    let mut scene = Scene::standby_needs(3);
+    let mut stuck = BTreeSet::new();
+    for (records, third) in scene.shards.iter_mut().zip(THIRDS) {
+        stuck.insert(plant_unbound(records, third));
+    }
+    let listed = |entry: &HostEntry| !THIRDS.contains(&entry.host.get());
+    scene.listing.hosts.retain(listed);
+    let end = |number: u32, third: u64| Step::End {
+        shard: shard(number),
+        host: host(third),
+    };
+    let failed = Source::Store(StoreError::Unavailable);
+    let absent = Source::Store(StoreError::Absent);
+    let unobserved = |source| {
+        let blocker = Some(Blocker::StoreUnavailable);
+        (ShardState::Unobserved(source), blocker)
+    };
+    let slot = census_of(&[(scene.shards[1].record, 12)]);
+    let ways = [
+        (Err(failed), Census::empty(ZONE), unobserved(failed)),
+        (Ok(None), slot, unobserved(absent)),
+        (Ok(None), Census::empty(ZONE), (ShardState::Initial, None)),
+    ];
+    let bounds = bounds_with(|_| {});
+    for (records, census, state) in ways {
+        scene.census = census;
+        let mut observation = scene.observation();
+        observation.zone.as_mut().unwrap().shards.reverse();
+        let read = plan_stuck_of(&observation, &bounds, &stuck);
+        let every = [end(1, 15), end(2, 14), end(3, 13)];
+        assert_eq!(read.refused, every, "{state:?}");
+        observation.zone.as_mut().unwrap().shards[1].records = records;
+        let plan = plan_stuck_of(&observation, &bounds, &stuck);
+        assert_eq!(state_of(&plan, 2), state);
+        assert_eq!(plan.refused, [end(1, 15), end(3, 13)], "{state:?}");
+        assert_eq!(ends(&plan), [] as [u64; 0], "{state:?}");
+    }
+}
+
+/// `Plan::refused` names a stuck entry only where its end has no instance to bind. One shard's volume holds two
+/// live entries of hosts outside the record's roles that bind no instance, and the context names both stuck. The
+/// directory lists the first entry's host, and no entry of the record binds the instance it lists, so that
+/// entry's end has an instance to bind: the plan holds its `End` step and the list leaves the entry out. The
+/// directory does not list the second entry's host: the list names that entry alone, and the plan holds no `End`
+/// step for it.
+#[test]
+fn the_plans_refused_ends_leave_out_a_stuck_entry_whose_end_has_an_instance_to_bind() {
+    let mut scene = Scene::standby_needs(1);
+    let records = &mut scene.shards[0];
+    let stuck = BTreeSet::from([plant_unbound(records, 13), plant_unbound(records, 14)]);
+    scene.listing.hosts.retain(|entry| entry.host != host(14));
+    let plan = plan_stuck(&scene, &stuck);
+    assert_eq!(ends(&plan), [13]);
+    let refused = Step::End {
+        shard: shard(1),
+        host: host(14),
+    };
+    assert_eq!(plan.refused, [refused]);
 }
 
 /// Shard 1 names standby 13, whose unenrolled attach of the active volume is live, while its census entry names host

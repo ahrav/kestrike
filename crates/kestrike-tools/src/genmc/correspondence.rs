@@ -7,7 +7,7 @@ use super::refusal::{Error, lookup, member, read_json, tool_failure};
 use crate::json::Value;
 use crate::python::{equal, repr, str_of};
 
-const LITMUS: &str = "verification/rc11/expected.json";
+pub(super) const LITMUS: &str = "verification/rc11/expected.json";
 
 /// Refuses a declaration whose cases disagree with their litmus tests: a positive case's tests must
 /// all be declared `Never` and any other case's all `Sometimes`. Cases are read in code point order.

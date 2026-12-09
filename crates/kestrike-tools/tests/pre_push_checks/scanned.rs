@@ -5,8 +5,9 @@
 use std::fs;
 
 use super::push::{BINARY, Fixture, finished, spawn_with_input, top};
+use super::sent::tracks_an_unrelated_root;
 
-const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
+const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
 
 fn ignore_an_existing_test(fx: &Fixture, message: &str) -> (String, String) {
     let existing = fx.commit(&[("crates/plain.rs", "#[test]\nfn churn() {}\n")]);
@@ -50,10 +51,10 @@ fn an_existing_test_that_gains_an_ignore_fails_the_push_and_the_checks_still_run
     let checked = run
         .stderr
         .find(&format!(
-            "pre-push: {}: python3 scripts/test-select-tests.py",
+            "pre-push: {}: python3 scripts/verify-receipts.py admit",
             &head[..12]
         ))
-        .expect("the selection check is announced");
+        .expect("the admission is announced");
     assert!(scanned < checked, "{}", run.stderr);
 }
 
@@ -189,6 +190,7 @@ fn an_acknowledged_ignore_of_an_existing_test_passes_the_push() {
 fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check() {
     let fx = Fixture::new();
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let (_, head) = ignore_an_existing_test(&fx, "change");
     let run = fx.push(&[(&head, super::push::ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -200,14 +202,8 @@ fn a_ref_without_a_comparison_base_prints_the_skipped_scan_and_runs_every_check(
         "{}",
         run.stderr
     );
-    assert_eq!(
-        fx.ran(),
-        [
-            "test-select-tests.py",
-            "verify-receipts.py admit",
-            "judge-verus.py reconcile"
-        ]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit"]);
+    assert!(run.reconciled(&head), "{}", run.stderr);
 }
 
 fn scan_lines<'a>(stderr: &'a str, head: &str) -> Vec<&'a str> {

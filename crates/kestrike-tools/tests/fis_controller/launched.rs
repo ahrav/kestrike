@@ -18,10 +18,10 @@ use super::case_support::{
     verdict,
 };
 
-fn answered_by_the_stand_in(fixture: &Fixture, ran: &Ran) {
+fn no_interpreter_started(fixture: &Fixture, ran: &Ran) {
     assert_eq!(
-        fixture.logged("python3.log").first().map(String::as_str),
-        Some("stand-in"),
+        fixture.logged("python3.log"),
+        Vec::<String>::new(),
         "{}",
         ran.out()
     );
@@ -182,7 +182,7 @@ fn the_lane_inherits_the_host_reservation() {
     let mut fixture = Fixture::new("reservation");
     let ran = fixture.run_episode(Run::default());
     assert_eq!(ran.code, Some(0), "{}", ran.out());
-    answered_by_the_stand_in(&fixture, &ran);
+    no_interpreter_started(&fixture, &ran);
     assert_eq!(
         fs::read_to_string(fixture.at("lane-holds-reservation")).expect("the lane looked"),
         "True",
@@ -265,7 +265,7 @@ fn the_one_owner_case_check_fails_on_a_case_launched_in_another_role() {
         ..Run::default()
     });
     assert!(fixture.count("fis start-experiment") >= 1, "{}", ran.out());
-    answered_by_the_stand_in(&fixture, &ran);
+    no_interpreter_started(&fixture, &ran);
     let launches = fixture.logged("launches.log");
     assert_eq!(launches, ["fis-read/second"]);
     assert!(

@@ -53,7 +53,8 @@ Required variables:
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory, an absolute path: mode 0700 under root-only ancestors,
-                             outside /run
+                             outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
+                             /proc mounted, since the identity record is linked from such a file
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks, an absolute path: a regular file
                              owned by root and writable by root alone, its last name no symbolic link
@@ -146,8 +147,9 @@ drained. RECORD counts such gets under gets_reported_from_draining for each of t
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
 that ended in error that way counts under other and cuts nothing.
-Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced
-(the cut identity-unsynced), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
+Exit 0: every phase ran and the judge exited 0. Exit 1: the identity record stood linked and unsynced, or
+linked with the entry at its name unread
+(the cut identity-unsynced in both), the tools binary is above 1 GiB or the kernel refused its sealed copy, the bind
 or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of

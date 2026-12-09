@@ -8,9 +8,15 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use super::push::directory;
 use super::push::{Fixture, STUB, ZERO};
+use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
-const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+/// A Rust source the judges' test reads: its change runs the test at a tip that holds [`JUDGES_TEST`].
+pub const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+/// The judges' test, which the hook starts as `python3 -I chaos/tests/test_judges.py`.
+pub const JUDGES_TEST: &str = "chaos/tests/test_judges.py";
+/// The line the stand-in logs for a start of [`JUDGES_TEST`].
+pub const JUDGES_RAN: &str = "test_judges.py";
 
 pub const RUN: &str =
     "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
@@ -144,6 +150,7 @@ fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -208,7 +215,7 @@ const SUITE_RUN: &str =
 #[test]
 fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     let fx = Fixture::new();
-    let input = "scripts/test-inventory.json";
+    let input = "scripts/test-registry.json";
     let target = fs::canonicalize(&fx.top)
         .expect("the checkout's top resolves")
         .join("target/tools")
@@ -223,6 +230,7 @@ fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -267,22 +275,13 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 
 /// The line the stand-in `cargo` logs for the row of the TLC runner library's cases.
 #[cfg(target_os = "linux")]
-const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib -- tla_check::";
+const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::";
 
-/// A push that changes the TLC runner script runs the cases of its library module only at a tip that
-/// holds the module, with a base or with none, in the launcher's target directory under the checkout's
-/// top, while the checkout stands at a commit that lacks the module. Their failure fails the push, and
-/// its line in the list of failures, the push's last, holds the command and behind it what a change of
-/// the script owes. A passing run prints no such line. Each of the five other files the cases read
-/// runs the row at that tip when it alone changes. A push that changes a file under the module's
-/// directory runs the row at a tip that lacks the module's root; that push selects the links check as
-/// well, which fails on the fixture's tree without a registry. A push that changes a model, which the
-/// cases do not read, runs no row.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
     let fx = Fixture::new();
-    let script = "tla/check.py";
+    let script = "tla/Lifecycle.cfg";
     let target = fs::canonicalize(&fx.top)
         .expect("the checkout's top resolves")
         .join("target/tools")
@@ -304,24 +303,21 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let held = fx.commit(&[(TLA_CHECK_CASES, "")]);
     let tip = fx.commit(&[(script, "# b\n")]);
     fx.git(&["checkout", "-q", "--detach", &head]);
-    let failed =
-        format!("pre-push: failed: {TLA_CHECK_RUN}: a change of tla/check.py records each ");
+    let failed = format!(
+        "pre-push: failed: {TLA_CHECK_RUN}: check the TLC registry, model inputs and recorded answers against the runner and judge"
+    );
     for remote in [held.as_str(), ZERO] {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+            tracks_an_unrelated_root(|args| fx.git(args));
         }
         let run = fx.push_with(&[(&tip, remote)], &[("cargo", 1)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         let last = run.stderr.lines().last().unwrap_or_default();
-        assert!(last.starts_with(&failed), "{}", run.stderr);
-        assert!(
-            last.ends_with("the Rust module owes the same change in this pull request"),
-            "{}",
-            run.stderr
-        );
+        assert_eq!(last, failed, "{}", run.stderr);
         assert_eq!(
             run.stderr.contains("no comparison base"),
             remote == ZERO,
@@ -338,9 +334,17 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let mut parent = tip;
     for input in [
         "tla/Device.cfg",
+        "tla/Device.tla",
+        "tla/DeviceMC.tla",
         "tla/Identity.cfg",
+        "tla/Identity.tla",
+        "tla/IdentityMC.tla",
         "tla/Lifecycle.cfg",
+        "tla/Lifecycle.tla",
+        "tla/LifecycleMC.tla",
         "tla/Recovery.cfg",
+        "tla/Recovery.tla",
+        "tla/RecoveryMC.tla",
         "verification/tlc/expected.json",
     ] {
         fx.clear();
@@ -351,27 +355,29 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         parent = changed;
     }
     fx.clear();
-    let model = fx.commit(&[("tla/Lifecycle.tla", "---- MODULE Lifecycle ----\n")]);
-    let run = fx.push(&[(&model, &parent)]);
+    fx.git(&["checkout", "-q", "--detach", &head]);
+    let model = fx.commit(&[("tla/Lifecycle.tla", "{}\n")]);
+    let run = fx.push(&[(&model, &head)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), Vec::<String>::new());
 }
 
-/// `root_reads` pushes `tip` over `base` under a Git trace and returns the count of the trace's
-/// `cat-file` lines that name the module's root, with the lines the stand-in `cargo` logged. The trace
-/// holds the tool's other lookups, which the helper asserts.
+/// `root_reads` pushes `tip` over `base` under a Git trace, asserts the exit `code`, and returns the
+/// count of the Git commands in the trace that name the module's root, with the lines the stand-in
+/// `cargo` logged. The trace holds the tool's other Git commands, which the helper asserts.
 #[cfg(target_os = "linux")]
-fn root_reads(fx: &mut Fixture, tip: &str, base: &str) -> (usize, Vec<String>) {
+fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec<String>) {
     let trace = fx.temp.join("trace.log");
     let _ = fs::remove_file(&trace);
     fx.clear();
     fx.set("GIT_TRACE", trace.clone());
-    let _ = fx.push(&[(tip, base)]);
+    let run = fx.push(&[(tip, base)]);
+    assert_eq!(run.code, Some(code), "{}", run.stderr);
     fx.unset("GIT_TRACE");
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -384,32 +390,27 @@ fn root_reads(fx: &mut Fixture, tip: &str, base: &str) -> (usize, Vec<String>) {
     (reads, cargo_runs(fx))
 }
 
-/// At a tip that holds the module, the plan asks Git for the module's root once for a push that
-/// changes the runner script alone, and starts the row. A push of an unrelated path asks nothing about
-/// the root and starts no row. A push that changes a recorded document beside the script asks nothing
-/// about the root either, since a path under the module's directory selects the row at any tip, and
-/// starts the row.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_changed_alone() {
     let mut fx = Fixture::new();
-    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/check.py", "# a\n")]);
-    let script = fx.commit(&[("tla/check.py", "# b\n")]);
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let script = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
     assert_eq!(
-        root_reads(&mut fx, &script, &held),
+        root_reads(&mut fx, &script, &held, 0),
         (1, vec![TLA_CHECK_RUN.to_owned()])
     );
     let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
-    assert_eq!(root_reads(&mut fx, &unrelated, &script), (0, Vec::new()));
+    assert_eq!(root_reads(&mut fx, &unrelated, &script, 0), (0, Vec::new()));
     let both = fx.commit(&[
-        ("tla/check.py", "# c\n"),
+        ("tla/Lifecycle.cfg", "c\n"),
         (
             "crates/kestrike-tools/src/tla_check/case_recorded.json",
             "{}\n",
         ),
     ]);
     assert_eq!(
-        root_reads(&mut fx, &both, &unrelated),
+        root_reads(&mut fx, &both, &unrelated, 1),
         (0, vec![TLA_CHECK_RUN.to_owned()])
     );
 }
@@ -454,7 +455,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     let lookups: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains("cat-file"))
+        .filter(|line| line.contains("trace: built-in: git "))
         .collect();
     assert!(
         !lookups.is_empty(),
@@ -473,7 +474,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let text = fs::read_to_string(&trace).expect("the trace reads");
     assert!(
         text.lines()
-            .any(|line| line.contains("cat-file") && line.contains(HOST_STOP_CASES)),
+            .any(|line| line.contains("ls-tree") && line.contains(HOST_STOP_CASES)),
         "a push that changes a file the cases read asks Git for the cases' module: {text}"
     );
     assert!(fx.ran().iter().any(|line| line.starts_with("cargo")));
@@ -544,6 +545,7 @@ fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     assert!(!run.stderr.contains(&format!("failed: {HOST_STOP_RUN}")));
     assert_eq!(fx.ran(), [HOST_STOP_RUN]);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     assert_eq!(fx.push(&[(&head, ZERO)]).code, Some(0));
     assert!(
@@ -584,11 +586,7 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let fx = Fixture::new();
-    let every = [
-        "test-select-tests.py",
-        "verify-receipts.py admit",
-        "judge-verus.py reconcile",
-    ];
+    let every = ["verify-receipts.py admit"];
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
     let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();
@@ -604,9 +602,19 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         expected.extend(every.iter().chain(&checks).map(|line| (*line).to_owned()));
     }
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), expected);
+    for tip in &tips {
+        let line = super::push::reconcile_line(tip);
+        assert_eq!(
+            run.stderr.matches(&line).count(),
+            1,
+            "{tip}: {}",
+            run.stderr
+        );
+    }
 }
 
 /// The host stop controller's row runs with a sticky, world-writable `TMPDIR` because the row's worktree is under the checkout.

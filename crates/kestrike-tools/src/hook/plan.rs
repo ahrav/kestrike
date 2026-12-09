@@ -1,5 +1,6 @@
 //! [`Plan`] reads a push's ref lines one at a time and keeps, in first-seen order, each tip's checks, the
-//! scan ranges, the tips whose chaos records are guarded and the commits the push may send.
+//! scan ranges, the tips whose chaos records are guarded, the commits the push may send under the record
+//! directories, and the object ids the research-artifact scan reads.
 //! It also keeps the base that each tip's admission names, which [`Plan::line`] reads for a line whose
 //! checks hold `Check::Admit`.
 
@@ -13,12 +14,12 @@ use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
-    Probe, Reads, admission_base, changes_ignore, comparison_base, destination_refs, git, holds,
-    holds_check, links, null_id, sources,
+    Admission, Probe, Reads, admission, changes_ignore, comparison_base, destination_refs, git,
+    holds, holds_check, links, null_id, sent_commits, sources,
 };
 use super::table::{
     JUDGES_SOURCES, LINKS_REGISTRY, chaos_change, gameday_input, host_stop_input, host_stop_own,
-    suite_input, suite_own, tla_check_input, tla_check_own,
+    selection_input, suite_input, suite_own, tla_check_input, tla_check_own,
 };
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
@@ -44,21 +45,26 @@ pub struct Plan {
     environ: Environ,
     probe: Probe,
     tracked: Vec<OsString>,
-    planned: Vec<(Text, Vec<Check>, Option<Text>)>,
+    remote: bool,
+    planned: Vec<(Text, Vec<Check>, Admission)>,
     scans: Vec<(Text, Text)>,
     guarded: Vec<Text>,
     pushed: Vec<Text>,
     seen: HashSet<Text>,
+    sent: Vec<Text>,
+    sent_once: HashSet<Text>,
 }
 
 impl fmt::Debug for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Plan")
             .field("tracked", &self.tracked)
+            .field("remote", &self.remote)
             .field("planned", &self.planned)
             .field("scans", &self.scans)
             .field("guarded", &self.guarded)
             .field("pushed", &self.pushed)
+            .field("sent", &self.sent)
             .finish_non_exhaustive()
     }
 }
@@ -84,19 +90,23 @@ impl Plan {
         } else {
             words(&git(reads, &["remote"])?).map(Text::from).collect()
         };
-        let tracked = destination_refs(&name, &remotes)
+        let tracked: Vec<OsString> = destination_refs(&name, &remotes)
             .iter()
             .map(argument)
             .collect();
+        let remote = !tracked.is_empty() && remotes.contains(&name);
         Ok(Self {
             environ,
             probe,
             tracked,
+            remote,
             planned: Vec::new(),
             scans: Vec::new(),
             guarded: Vec::new(),
             pushed: Vec::new(),
             seen: HashSet::new(),
+            sent: Vec::new(),
+            sent_once: HashSet::new(),
         })
     }
 
@@ -118,6 +128,14 @@ impl Plan {
         &self.scans
     }
 
+    /// `sent` is each full object id the research-artifact scan reads, once by its text, in first-seen
+    /// order over the push's lines: a commit that `git rev-list` lists for a line, or a line's tip as the
+    /// line gives it where no bound names a commit and the tip has no parent, which can be a root commit,
+    /// an annotated tag at one or an object that is no commit.
+    pub fn sent(&self) -> &[Text] {
+        &self.sent
+    }
+
     /// `checks` returns each tip that needs a check, in first-seen order, with its checks in run order.
     pub fn checks(&self) -> Vec<(&Text, Vec<Check>)> {
         self.planned
@@ -136,10 +154,18 @@ impl Plan {
     /// lowercase object id that [`Plan::checks`] gives. `None` stands for a tip the plan holds no entry
     /// for, a tip whose checks hold no `Check::Admit`, or a first admitting line that read no base.
     pub fn admission_base(&self, tip: &Text) -> Option<&Text> {
+        self.admission(tip).and_then(|row| row.base.as_ref())
+    }
+
+    pub(crate) fn admission_builds(&self, tip: &Text) -> bool {
+        self.admission(tip).is_some_and(|row| row.builds)
+    }
+
+    fn admission(&self, tip: &Text) -> Option<&Admission> {
         self.planned
             .iter()
             .find(|(planned, _, _)| planned == tip)
-            .and_then(|(_, _, base)| base.as_ref())
+            .map(|(_, _, row)| row)
     }
 
     /// `object_ids` reads the local and the remote object id of one ref line, as the hook's caller decoded
@@ -174,7 +200,9 @@ impl Plan {
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
     /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
-    /// in up to three Git reads, before its pushed commits.
+    /// before its pushed commits. `line` reads the commits it sends last, in
+    /// up to five Git reads. If any of these reads fails or refuses the line, `line` leaves the plan
+    /// unchanged.
     ///
     /// # Errors
     ///
@@ -182,7 +210,13 @@ impl Plan {
     /// starts, a failed read is its error, and a probe that reports `Err` once a read returns is
     /// [`Failure::Cancelled`]. An answer of `git merge-base` for `refs/remotes/origin/main`, a commit or
     /// no shared history, where the listing of refs under that name held no line equal to it, is
-    /// [`Failure::Form`].
+    /// [`Failure::Form`]. A `git ls-tree` listing of the entries at asked paths that exits 0 and holds a
+    /// record of another form than a blob's, a tree's or a submodule's at one of those paths or below
+    /// one, or two
+    /// records for one asked path, is [`Failure::Form`] too. A line whose tip has a parent while no bound of its
+    /// sent commits names a
+    /// commit, and a line that takes the push's sent commits past [`super::SENT_LIMIT`], each commit
+    /// counted once, is [`Failure::Refused`].
     pub fn line(&mut self, line: &OsStr, note: impl FnOnce(Skipped)) -> Result<(), Failure> {
         let Some((local, remote)) = Self::object_ids(line)? else {
             return Ok(());
@@ -207,12 +241,21 @@ impl Plan {
             }
         };
         let mut admitted = if checks.contains(&Check::Admit) {
-            admission_base(reads, &local)?
+            admission(reads, &local)?
         } else {
-            None
+            Admission::default()
         };
         let known = base.as_ref() == Some(&remote);
-        let commits = self.record_commits(&local, known.then_some(&remote))?;
+        let held = known.then_some(&remote);
+        let commits = self.record_commits(&local, held)?;
+        let sent = sent_commits(
+            reads,
+            &local,
+            held,
+            &self.tracked,
+            self.remote,
+            &self.sent_once,
+        )?;
         if let Some(base) = base {
             let pair = (base, local.clone());
             if !self.scans.contains(&pair) {
@@ -227,18 +270,22 @@ impl Plan {
                 self.pushed.push(commit);
             }
         }
-        let (_, planned, planned_base) =
+        for commit in sent {
+            self.sent_once.insert(commit.clone());
+            self.sent.push(commit);
+        }
+        let (_, planned, planned_admission) =
             match self.planned.iter().position(|(tip, _, _)| *tip == local) {
                 Some(at) => &mut self.planned[at],
                 None => {
-                    self.planned.push((local, Vec::new(), None));
+                    self.planned.push((local, Vec::new(), Admission::default()));
                     self.planned.last_mut().expect("a tip was just added")
                 }
             };
         for check in checks {
             if !planned.contains(&check) {
                 if check == Check::Admit {
-                    *planned_base = admitted.take();
+                    *planned_admission = std::mem::take(&mut admitted);
                 }
                 planned.push(check);
             }
@@ -312,14 +359,18 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
         .collect())
 }
 
-/// For a tip with no comparison base, `unbased_checks` always includes `SelectTests`, `Admit` and
-/// `Reconcile`. It includes `Links` when `registry` is true, which says the tip holds `LINKS_REGISTRY`,
-/// or the tip holds the links tool. It includes each of `LinksSelfTest`, `Judges`, `Gameday`,
-/// `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns true for that check. When
-/// `holds_check` returns true for `Contract`, `unbased_checks` includes `Contract` followed immediately
-/// by `Replay`.
+/// For a tip with no comparison base, `unbased_checks` always includes `Admit` and `Reconcile`, behind
+/// `SelectTests` where `holds_check` returns true for it. It includes `Links` when `registry` is true,
+/// which says the tip holds `LINKS_REGISTRY`, or the tip holds the links tool. It includes each of
+/// `LinksSelfTest`, `Judges`, `Gameday`, `HostStop`, `Suite` and `TlaCheck` when `holds_check` returns
+/// true for that check. When `holds_check` returns true for `Contract`, `unbased_checks` includes
+/// `Contract` followed immediately by `Replay`.
 fn unbased_checks(reads: Reads<'_>, local: &Text, registry: bool) -> Result<Vec<Check>, Failure> {
-    let mut checks = vec![Check::SelectTests, Check::Admit, Check::Reconcile];
+    let mut checks = Vec::new();
+    if holds_check(reads, local, Check::SelectTests)? {
+        checks.push(Check::SelectTests);
+    }
+    checks.extend([Check::Admit, Check::Reconcile]);
     if registry || holds_check(reads, local, Check::Links)? {
         checks.push(Check::Links);
     }
@@ -356,7 +407,9 @@ fn based_checks(
     let any = |test: fn(&str) -> bool| paths.iter().any(|path| test(path));
     let sources = sources(reads, local)?;
     let ignore_changed = changes_ignore(reads, base, local, paths)?;
+    let selected = ignore_changed || any(selection_input);
     let held = Held {
+        select_tests: selected && holds_check(reads, local, Check::SelectTests)?,
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
         replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,

@@ -1,11 +1,16 @@
-//! These tests check `judge_profile` against the rows of `profile_recorded.json`, whose first member names
-//! the commit and the interpreter's release. The file holds a manifest, five sets of receipts the script
+//! These tests check `judge_profile` against the rows of `profile_recorded.json`. Its first member names
+//! the commit, the interpreter's release, the machine, the recording command, the blob ID of each loaded
+//! file and the recorder's program text. The file holds a manifest, five sets of receipts the script
 //! credits under it, and rows; each row names a set, the edits applied to the set's arguments, and the
-//! reasons the script returned or the class of the exception it raised.
+//! reasons the script returned or the class and message of the exception it raised.
+//!
+//! A change that departs by intent from a rule these rows decide retires those rows in the same pull
+//! request and names them there with the reason. The retired rows stay in the repository's history.
 
 use std::sync::LazyLock;
 
 use super::{ENVELOPE, judge_profile};
+use crate::hardware_lane::recorded::{fault_words, provenance};
 use crate::hardware_lane::{
     check_manifest, judge_order, recorded_defects, unmatched_acknowledgements,
 };
@@ -196,10 +201,12 @@ fn alone(ids: &[&str], sentence: &str) {
 
 fn raised(row: &Object) {
     assert!(row.get("returned").is_none(), "{row:?} records one outcome");
-    assert!(
-        matches!(row.get("raised"), Some(Value::String(class)) if !class.is_empty()),
-        "{row:?} records a class"
-    );
+    for key in ["raised", "message"] {
+        assert!(
+            matches!(row.get(key), Some(Value::String(said)) if !said.is_empty()),
+            "{row:?} records its {key}"
+        );
+    }
 }
 
 /// `faulted` returns the fault text of row `id`. It panics where no row holds `id`, where the row's set
@@ -214,6 +221,9 @@ fn faulted(id: &str) -> String {
     }
 }
 
+/// A row that holds `stated` is counted and left to the case that names its difference. Each other row
+/// returns the recorded reasons, or a fault that ends with the words [`fault_words`] gives for the
+/// recorded class and message. The count of each kind is pinned, so a removed row fails the test.
 #[test]
 fn every_row_agrees_with_the_script() {
     let (mut returned, mut raised_count, mut stated) = (0, 0, 0);
@@ -229,8 +239,10 @@ fn every_row_agrees_with_the_script() {
                 assert_eq!(reasons, recorded, "{id}");
                 returned += 1;
             }
-            (None, Err(_)) => {
+            (None, Err(fault)) => {
                 raised(row);
+                let words = fault_words(row);
+                assert!(fault.to_string().ends_with(&words), "{id}: {fault}");
                 raised_count += 1;
             }
             (recorded, result) => {
@@ -283,15 +295,7 @@ fn a_summary_line_with_a_lone_surrogate_is_an_evidence_defect_and_no_fault() {
 
 #[test]
 fn the_recorded_file_names_its_commit_and_interpreter() {
-    let recorded = object(at(&RECORDED, "recorded"));
-    let commit = text(at(recorded, "commit")).to_string();
-    assert_eq!(commit.len(), 40);
-    assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    assert_eq!(*text(at(recorded, "python")), "3.9.25");
-    assert_eq!(
-        RECORDED.iter().next().map(|(key, _)| key.to_string()),
-        Some("recorded".to_owned())
-    );
+    assert_eq!(provenance(&RECORDED, "profile_recorded.json", &[]), Ok(()));
 }
 
 #[test]

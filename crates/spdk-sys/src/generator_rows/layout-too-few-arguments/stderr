@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "layout_table.py", line 18, in <module>
+    enums = re.compile(sys.argv[4])
+IndexError: list index out of range

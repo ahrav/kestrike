@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -104,8 +104,10 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   then `LossUnconfirmed` for a lost volume until the loss is decided, whatever the reach. Behind the decision a
   record of shared reach reads a replacement state, and a record of `Instance` or `Attached` reach reads
   `Initial` at `E = 0` or `Protected`, with a blocker only where the owner's side gives one (`assess` and
-  `Zone::protected` in the same file). An impaired volume reads `VolumeImpaired`, and a volume with no health
-  reads as a healthy one does. Only `status.sealed` holds the count: `status.json` prints no count of volumes by
+  `Zone::protected` in the same file). An impaired volume reads `VolumeImpaired`. A volume with no health gives
+  no loss state and no `VolumeImpaired`: a start or a step in flight whose active volume has no health becomes
+  idle in the plan, which keeps the enrollment's state and supplies `ControlPlaneUnavailable` where the
+  enrollment gave no blocker, and work that is already idle gets no such mark. Only `status.sealed` holds the count: `status.json` prints no count of volumes by
   health, the alarm record carries none, and the read of the sealed status is `TBD - BLOCKS EXECUTION`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)).
   `read-defect` fires on a rise of its count: a count that stands still shows no new defect, and the defects it

@@ -1106,7 +1106,7 @@ fn a_loom_failure_only_an_attribute_holds_is_refused() {
 }
 
 #[test]
-fn a_window_counts_code_points_of_the_source() {
+fn a_message_is_counted_once_across_lines_and_behind_each_sampled_gap() {
     let source = "assert!(\n    cond,\n    \"far from its macro name\" \n);\n\
                   assert!(c, \"\u{fc}n\u{ef}code\", \"k\");\n";
     let found: Vec<usize> = diagnostic_sites(source)

@@ -105,13 +105,25 @@ fn parsed(raw: &[u8]) -> Vec<u8> {
     parsed
 }
 
+/// The error of a path lookup that meets a link loop, which a caller tells from the other errors of
+/// kind `Other` by its type.
+#[derive(Debug)]
+pub(crate) struct Loop(String);
+
+impl fmt::Display for Loop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Loop {}
+
 /// `unlooped` returns `path` unless its metadata lookup reports `ELOOP`. The error names `path` as
 /// `text` writes it.
 fn unlooped(path: PathBuf, text: impl FnOnce(&Path) -> Text) -> io::Result<PathBuf> {
     match std::fs::metadata(&path) {
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(format!(
-            "symlink loop from {}",
-            text(&path)
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(Loop(
+            format!("symlink loop from {}", text(&path)),
         ))),
         _ => Ok(path),
     }

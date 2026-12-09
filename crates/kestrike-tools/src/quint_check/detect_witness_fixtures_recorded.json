@@ -1,0 +1,144 @@
+{
+ "recorded": {
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "blobs": {
+   "quint/detect.qnt": "87096e5f6ec9f79d4bf68e8a94b140530f4d0e62",
+   "quint/detect_witness_fixtures.py": "001ea763e15441107e6c1e4b1f620d97e8dcaee2"
+  },
+  "python": "3.9.25",
+  "quint": "0.33.0",
+  "command": "LC_ALL=C.UTF-8 python3 -I -B quint/detect_witness_fixtures.py --quint <quint 0.33.0> --output <new directory>",
+  "digest": "SHA-256 of each trace with its one match of \"description\":\"Created by Quint on [^\"]*\",\"timestamp\":[0-9]+, removed"
+ },
+ "exit": 0,
+ "traces": [
+  [
+   "Heartbeat",
+   "d45bdef3e5ff0bcb17154d1ea563096c7f409ed2cf8cefdd74ff7e4d3a428067"
+  ],
+  [
+   "Duplicate",
+   "10edf079d8336158dc7de2c3a02647d1fb6e59d253c75b5b5f33c803d68c9c0c"
+  ],
+  [
+   "Silent",
+   "e54bee0c99d4601696e3448cb42f7b261b429b2aaf1b554f494f5496e7a86d13"
+  ],
+  [
+   "Gray",
+   "cc5122ab79b6074877de75a08244b54fbbff1c1712d37b83aec7553acbbb0e83"
+  ],
+  [
+   "UnknownWindow",
+   "8488ff3dbfee315d3488384d9bdbd2c6fb4b1685a87a11e319454fa9ca679630"
+  ],
+  [
+   "AliveWindow",
+   "e87fceb0d6d7bcbac18a44188d0b16a0f800e99311d2fadd3b8625b592d54138"
+  ],
+  [
+   "Gap",
+   "29f0f442fcb6a3c58fca43f7f7d85163153122b97c1bb87df00d7036fd062e0d"
+  ],
+  [
+   "Probe",
+   "ab2eab04cd6ea7b29e00d243f04f5027752c327580373093312c9b20007e5597"
+  ],
+  [
+   "Nominate",
+   "10ac79568917371232f7e379b85d94bed4d03718781e5e023c6c59b9f0d05882"
+  ],
+  [
+   "Retracked",
+   "e90798ed58c90a72408310eb6ce81bad7e285644a03e9ba6983f9e8a041111c8"
+  ],
+  [
+   "Declared",
+   "c51661c7ec674736671cc9ce9d717db6792e69172c77c75789e028b13897506f"
+  ],
+  [
+   "DeclaredAged",
+   "9536916e9b250dded5c7d5e7fe4db44ad3956ea176f036a6bda25cc9780cb8a6"
+  ],
+  [
+   "DeclaredDemoted",
+   "8c7de1895181631953666d0909cc31a78ec09cd6611dd4aa5fea974b6d3d0ef7"
+  ],
+  [
+   "GrayPromoted",
+   "d6de7ee6fce1ff0a1787752f0b5e0c9c809319f8299b704133dc5bebe93e7d0c"
+  ],
+  [
+   "DeclaredNominate",
+   "49249ea08fab3d926242ca203a77ed75b8c0b33d6327f156749a0866eb3c770a"
+  ],
+  [
+   "GrayKindDeclaredVotes",
+   "6592cd20b57a50f7c1f4edfd367e025acd0c684c40c0ee53ae7bcd9f12e6768d"
+  ],
+  [
+   "DeclaredKindGrayVotes",
+   "387e85f1c32b83d02594b1b03a3f4e1727231e74d9007177bebf689bc2e8e7e5"
+  ],
+  [
+   "SilentExitAcrossUnhealthy",
+   "43d9152b880294df5dcac1f940a1d9bb671d9cd37dd5a196f9db7fb5422f73b6"
+  ],
+  [
+   "Bounds",
+   "6d444587041023df739b5a07378d3aa03c37242399496afe734c1f0431110a7d"
+  ],
+  [
+   "Dwell",
+   "3fdb8f949b09ada71448d3462a1c04f4087dbd5e156f2aa5e98e9481c4f9143d"
+  ],
+  [
+   "StaleSuspicion",
+   "b84f9706bd6eca131a3eaac85c85a2eeee1c8294694421592654bf0ef4bfd5b5"
+  ],
+  [
+   "Time",
+   "22ea63324c2580e2476a96c562efa283a09c5dee6f3b915253837976bf69026b"
+  ],
+  [
+   "ProbeBound",
+   "afbbdc66472cad65b200eb5a744d80529ebb6ddae98c4a9d60ca72897582c81c"
+  ],
+  [
+   "ObserverUnhealthy",
+   "175406fa41ea828640084e119b4df4fa1568c8ef77b0cedcfe0f4860e3e4c2eb"
+  ],
+  [
+   "HolderGrace",
+   "98177b15f5de1fd4aae498ae11c59f9e98069957870215ae1924e8be468879d9"
+  ],
+  [
+   "SelfSuspect",
+   "3835517ae395e5bd287d96367d96a6580fc96e9f5153570a6d9f45d3a4e6b585"
+  ],
+  [
+   "Alive",
+   "580ceb9cc571ef6a541306efe41c1e8eee6bcd123fe341e2ac2c8da72812511a"
+  ],
+  [
+   "Unknown",
+   "4e3d2ded4f83c12f37007a96a4723b7cc827bc2161cef242b69c18af106533b0"
+  ],
+  [
+   "Quorum",
+   "ff64efcfa2944f5945ad351b793b523c44b4df7f26d58a40b8921776ecf4afe0"
+  ],
+  [
+   "GrayNeedsSecondClass",
+   "b06e24a4e7d5f5e6d1eb579adbf65179aeaca313ff62f66cfe7d92f7541ed540"
+  ],
+  [
+   "ClockUntrusted",
+   "e09012a8be876a7870bcbf638c1f21ea1c5b422391e92fdfa0ffa1cf8e0255e6"
+  ],
+  [
+   "ExhaustedThenSilent",
+   "df6beccf5acb9f9fd3a2c1f482205696206049141d72f74d375ea7aaa7c9573e"
+  ]
+ ]
+}

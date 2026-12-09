@@ -1,0 +1,10 @@
+pub struct plain {
+    /// pub struct café {
+    pub a: u8,
+}
+pub struct __skipped {
+    pub naïve: u8,
+}
+    pub thé: u8,
+pub type crème = ;
+// pub struct brûlée {

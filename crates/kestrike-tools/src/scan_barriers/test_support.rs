@@ -1,8 +1,40 @@
 //! The image builder the barrier cases share: [`elf`] writes a little-endian ELF64 image whose
 //! planted words stand in order from file offset 64, at [`TEXT`] in the address space, ahead of the
-//! cut of `Shape::truncate`, which [`elf`] makes last.
+//! cut of `Shape::truncate`, which [`elf`] makes last. The recorded-value readers [`object`],
+//! [`array`], [`string`] and [`get`] treat a wrong type or missing member as a fixture error.
 
 use super::{EM_AARCH64, ET_DYN, SHF_EXECINSTR, SHT_PROGBITS, SHT_SYMTAB, STT_FUNC};
+
+use crate::json::{Object, Value};
+
+pub(super) fn object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+pub(super) fn array(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("an array, not {other:?}"),
+    }
+}
+
+pub(super) fn string(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text
+            .to_str()
+            .expect("a recorded text holds no lone surrogate"),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+pub(super) fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
+    object(value)
+        .get(key)
+        .unwrap_or_else(|| panic!("the member {key} is recorded"))
+}
 
 pub(crate) const ISH: u32 = 0xD503_3BBF;
 pub(crate) const SY: u32 = 0xD503_3FBF;

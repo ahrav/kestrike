@@ -1,18 +1,21 @@
 //! A lookup counts declarations in files the ancestor walk places, skips declarations in files
 //! the walk finds undeclared, and refuses if the walk refuses, if the anchor's check cannot read
-//! or list the declaring file, or if the crate's scan meets an entry that is a symbolic link.
+//! or list the declaring file, or if the crate's scan meets a `.rs` entry that is a symbolic link
+//! to a regular file, an entry that is a symbolic link to a directory, or an entry whose listing,
+//! kind or status fails with `EACCES` or `EPERM`.
 
 use std::time::Duration;
 
-use super::super::{crate_directory, kept};
+use super::super::{Holders, crate_directory, filed, kept};
 use super::*;
 use crate::fixtures::tests::script;
 use crate::hit_gate::Form;
 use crate::measurement_frame::spelled_path;
-use crate::sizing_worksheet::{WORKSHEET, load};
+use crate::sizing_worksheet::{WORKSHEET, check_input, load};
 
 /// `checkout` writes and tracks `files` in an empty tree, stores each supplied stand-in reply, and
-/// makes a link at each first path of `links` to the file at its second.
+/// makes a link at each first path of `links` to the path at its second, which can name a file, a
+/// directory or no entry.
 fn checkout(files: &[Edit], links: &[(&str, &str)]) -> Planted {
     let planted = planted(&Object::new());
     edited(&planted, files);
@@ -371,6 +374,816 @@ fn a_linked_file_that_holds_no_constant_of_the_name_asked_refuses_the_lookup() {
     let files = with(&LINKED, &[library, ("q/src/a.rs", bare.1, bare.2)]);
     let found = linked(&files, bare, "q/src/a.rs");
     assert_eq!(found, (scanned(bare.0), Ok(Some(7))));
+}
+
+/// The manifest of `p` and `p/src/layout.rs`, which holds the first declaration of `B`.
+const CRATE: [Edit; 2] = [LINKED[0], LINKED[2]];
+
+/// `library` is a `p/src/lib.rs` that declares `layout` and `linked` and gives `MIDDLE` the value
+/// `path`, whose last name is `B`.
+macro_rules! library {
+    ($path:literal) => {
+        (
+            "p/src/lib.rs",
+            concat!(
+                "mod layout;\nmod linked;\npub const MIDDLE: usize = ",
+                $path,
+                ";\n"
+            )
+            .as_bytes(),
+            Some(concat!(
+                "production\tmodule\tmod layout\nproduction\tmodule\tmod linked\n",
+                "production\titem\tpub const MIDDLE\nproduction\tvalue\tpub const MIDDLE = ",
+                $path,
+                "\n"
+            )),
+        )
+    };
+}
+
+fn entered(link: &str) -> String {
+    format!(
+        "Rust source <root>/{link}: the entry is a symbolic link to a directory, and the scan of a \
+         crate descends directories alone"
+    )
+}
+
+type Asked = Result<Option<u128>, String>;
+
+/// `asked` returns the value of `MIDDLE` in `p/src/lib.rs`, or the sentence of the lookup's
+/// refusal.
+fn asked(planted: &Planted) -> Asked {
+    middle(planted, LINKED_ASKED).map_err(|refusal| refused_source(planted, Err(refusal)))
+}
+
+fn under(directory: &str, below: &[Edit]) -> Vec<(String, &'static [u8], Option<&'static str>)> {
+    let placed = |(name, bytes, reply): &Edit| (format!("{directory}/{name}"), *bytes, *reply);
+    below.iter().map(placed).collect()
+}
+
+/// `descended` plants `files` and asks for `MIDDLE` three times: with a link at `link` to a
+/// directory that holds `below`, first untracked and then tracked, and with a directory that
+/// holds `below` in the link's place. The link's target is `q/held` in the checkout, or a
+/// directory outside the checkout for `outside`. It returns the answer both asks of the link
+/// give, and the answer for the directory.
+fn descended(files: &[Edit], link: &str, below: &[Edit], outside: bool) -> (Asked, Asked) {
+    let planted = checkout(files, &[]);
+    let target = if outside {
+        let target = planted.cargo.with_file_name("held");
+        for (name, bytes, _) in below {
+            written(&target.join(name), bytes);
+        }
+        target
+    } else {
+        edited(&planted, &under("q/held", below));
+        planted.root.join("q/held")
+    };
+    fs::create_dir_all(&target).expect("the link's target is made");
+    let at = planted.root.join(link);
+    fs::create_dir_all(at.parent().expect("a link has a directory"))
+        .expect("the link's directory is made");
+    symlink(&target, at).expect("the link is made");
+    let untracked = asked(&planted);
+    git(&planted.root, &["add", "--", link]);
+    assert_eq!(asked(&planted), untracked, "{link}");
+    let control = checkout(files, &[]);
+    fs::create_dir_all(control.root.join(link)).expect("the directory is made");
+    edited(&control, &under(link, below));
+    (untracked, asked(&control))
+}
+
+fn nine(name: &'static str) -> Edit {
+    (name, EXTRA.1, EXTRA.2)
+}
+
+/// In each arm a build of `p` compiles a file below `p/src/linked` that holds a second `B`, so
+/// it computes `MIDDLE` as 9: `lib.rs` declares `linked`, whose file is `mod.rs` below the link
+/// or `p/src/linked.rs` beside it, and the second `B` stands in that module or in a child of it.
+/// The last arm's link leads out of the checkout. The scan refuses the link. With a directory in
+/// the link's place both declarations count and `MIDDLE` has no value.
+#[test]
+fn a_linked_directory_that_holds_a_module_its_crate_compiles_refuses_the_lookup() {
+    let beside: Edit = (
+        "p/src/linked.rs",
+        b"pub mod extra;\n",
+        Some("production\tmodule\tpub mod extra\n"),
+    );
+    let parent: Edit = (
+        "mod.rs",
+        b"pub mod inner;\n",
+        Some("production\tmodule\tpub mod inner\n"),
+    );
+    let arms: [(Vec<Edit>, Vec<Edit>, bool); 4] = [
+        (
+            vec![library!("crate::linked::B")],
+            vec![nine("mod.rs")],
+            false,
+        ),
+        (
+            vec![library!("crate::linked::extra::B"), beside],
+            vec![nine("extra.rs")],
+            false,
+        ),
+        (
+            vec![library!("crate::linked::inner::B")],
+            vec![parent, nine("inner.rs")],
+            false,
+        ),
+        (
+            vec![library!("crate::linked::B")],
+            vec![nine("mod.rs")],
+            true,
+        ),
+    ];
+    for (added, below, outside) in arms {
+        let found = descended(&with(&CRATE, &added), "p/src/linked", &below, outside);
+        let refused = Err(entered("p/src/linked"));
+        assert_eq!(found, (refused, Ok(None)), "{}", added[0].0);
+    }
+}
+
+/// In each arm a build of `p` takes `B` from `layout.rs` alone, where its value is 7. The linked
+/// directory holds a module that `lib.rs` declares and that holds `OTHER` alone, a second `B`
+/// outside the module tree (`stray.rs`), or `mod.rs` with a second `B` below `p/src/odd.rs` or
+/// below `p/tests/common`. The scan refuses the link. With a directory in the link's place
+/// `MIDDLE` is 7.
+#[test]
+fn a_linked_directory_whose_sources_add_no_declaration_refuses_the_lookup() {
+    let other: Edit = (
+        "mod.rs",
+        b"pub const OTHER: usize = 1;\n",
+        Some("production\titem\tpub const OTHER\nproduction\tvalue\tpub const OTHER = 1\n"),
+    );
+    let arms: [(Edit, &str, Edit); 4] = [
+        (library!("crate::layout::B"), "p/src/linked", other),
+        (ALONE, "p/src/linked", nine("stray.rs")),
+        (ALONE, "p/src/odd.rs", nine("mod.rs")),
+        (ALONE, "p/tests/common", nine("mod.rs")),
+    ];
+    for (library, link, below) in arms {
+        let found = descended(&with(&CRATE, &[library]), link, &[below], false);
+        assert_eq!(found, (Err(entered(link)), Ok(Some(7))), "{link}");
+    }
+    let marred: Edit = ("zz.rs", b"// \xff\n", None);
+    let found = descended(&with(&CRATE, &[ALONE]), "p/src/odd.rs", &[marred], false);
+    let child = "Rust source <root>/p/src/odd.rs/zz.rs: the bytes are not UTF-8 from byte 3";
+    let refused = Err(entered("p/src/odd.rs"));
+    assert_eq!(found, (refused, Err(child.to_owned())));
+}
+
+/// `lib.rs` declares only `layout`, so the build resolves `B` from `layout.rs`. The scan stops at
+/// the link before listing the target directory, which is empty or holds two text files. The
+/// scan reads `.rs` names alone, so with a directory in the link's place `notes.txt`, despite
+/// containing a declaration of `B`, leaves `layout.rs` as the sole holder of `B` and `MIDDLE`
+/// resolves to 7.
+#[test]
+fn a_linked_directory_that_holds_no_rust_source_refuses_the_lookup() {
+    let notes: [Edit; 2] = [
+        ("notes.txt", EXTRA.1, None),
+        ("deep/notes.txt", b"x\n", None),
+    ];
+    for below in [&[][..], &notes[..]] {
+        let found = descended(&with(&CRATE, &[ALONE]), "p/src/linked", below, false);
+        let refused = Err(entered("p/src/linked"));
+        assert_eq!(found, (refused, Ok(Some(7))), "{}", below.len());
+    }
+}
+
+/// Following `p/src/again` would revisit an ancestor directory. The scan stops at `p/src/again`
+/// for both tracked and untracked links. The link-free checkout resolves `MIDDLE` to 7.
+#[test]
+fn a_linked_directory_that_leads_back_above_itself_refuses_the_lookup() {
+    let files = with(&CRATE, &[ALONE]);
+    let bare = checkout(&files, &[]);
+    assert_eq!(asked(&bare), Ok(Some(7)));
+    let root = bare.root.clone();
+    let targets = [
+        root.join("p/src"),
+        root.join("p"),
+        root,
+        PathBuf::from("."),
+        PathBuf::from(".."),
+        PathBuf::from("../.."),
+    ];
+    for target in targets {
+        let planted = checkout(&files, &[]);
+        let target = match target.strip_prefix(&bare.root) {
+            Ok(below) => planted.root.join(below),
+            Err(_) => target,
+        };
+        symlink(&target, planted.root.join("p/src/again")).expect("the link is made");
+        let refused = Err(entered("p/src/again"));
+        assert_eq!(asked(&planted), refused, "{target:?}");
+        git(&planted.root, &["add", "--", "p/src/again"]);
+        assert_eq!(asked(&planted), refused, "{target:?}");
+    }
+}
+
+#[test]
+fn a_link_to_nothing_is_passed_over_beside_the_same_link_to_a_directory() {
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[("p/src/gone", "nowhere")]);
+    assert_eq!(asked(&planted), Ok(Some(7)));
+    git(&planted.root, &["add", "--", "p/src/gone"]);
+    assert_eq!(asked(&planted), Ok(Some(7)));
+    fs::create_dir(planted.root.join("nowhere")).expect("the directory is made");
+    assert_eq!(asked(&planted), Err(entered("p/src/gone")));
+}
+
+fn barred(path: &str, query: &str) -> String {
+    denied(
+        Path::new("<root>").join(path).as_path(),
+        query,
+        libc::EACCES,
+    )
+    .to_string()
+}
+
+/// On drop, including during panic unwinding, `Modes` attempts mode 700 on every recorded
+/// directory and ignores permission-setting errors.
+struct Modes(Vec<PathBuf>);
+
+impl Drop for Modes {
+    fn drop(&mut self) {
+        for folder in self.0.iter().rev() {
+            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
+/// `sealed` applies the requested modes and runs `ask`. On return or unwind, cleanup attempts
+/// mode 700 on each recorded directory in reverse order and ignores errors.
+fn sealed<T>(planted: &Planted, folders: &[(&str, u32)], ask: impl FnOnce() -> T) -> T {
+    let mut set = Modes(Vec::new());
+    for (folder, bits) in folders {
+        let folder = planted.root.join(folder);
+        set.0.push(folder.clone());
+        fs::set_permissions(folder, fs::Permissions::from_mode(*bits)).expect("the mode is set");
+    }
+    ask()
+}
+
+fn forbidden(error: io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+}
+
+fn unlisted(planted: &Planted, folder: &str) -> bool {
+    fs::read_dir(planted.root.join(folder)).is_err_and(forbidden)
+}
+
+fn unsearched(planted: &Planted, path: &str) -> bool {
+    fs::metadata(planted.root.join(path)).is_err_and(forbidden)
+}
+
+/// Like the walk, `unkinded` queries `DirEntry::file_type` on the entry that the listing of its
+/// directory returns. A file system that reports each entry's type in the listing answers that
+/// query whatever the directory's mode.
+fn unkinded(planted: &Planted, path: &str) -> bool {
+    let path = planted.root.join(path);
+    let listing = path.parent().and_then(|parent| fs::read_dir(parent).ok());
+    let mut entries = listing.into_iter().flatten().flatten();
+    entries
+        .find(|entry| entry.path() == path)
+        .is_some_and(|entry| entry.file_type().is_err_and(forbidden))
+}
+
+#[test]
+fn sealed_sets_each_mode_to_700_again_behind_a_panic_of_its_callback() {
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[]);
+    let folders = [("p", 0o300), ("p/src", 0o000)];
+    let ask = || sealed(&planted, &folders, || panic!("the callback panics"));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask));
+    assert!(caught.is_err());
+    for (folder, _) in folders {
+        let status = fs::metadata(planted.root.join(folder)).expect("the directory has a status");
+        assert_eq!(status.permissions().mode() & 0o777, 0o700, "{folder}");
+    }
+}
+
+/// If mode 000 on `vault` makes the metadata lookup for `p/src/linked` return `PermissionDenied`,
+/// the scan refuses the link for its denied status whether Git tracks the link or not. With
+/// `vault` at mode 700 the scan refuses the link as a link to a directory, and without the link
+/// `MIDDLE` is 7. If the process can search the mode-000 directory, the test skips the
+/// assertions on the mode-000 results.
+#[test]
+fn a_link_whose_status_is_denied_refuses_the_lookup_beside_the_same_link_once_its_status_is_read() {
+    assert_eq!(asked(&checkout(&with(&CRATE, &[ALONE]), &[])), Ok(Some(7)));
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[("p/src/linked", "vault/held")]);
+    fs::create_dir_all(planted.root.join("vault/held")).expect("the link's target is made");
+    let (denied, untracked, tracked) = sealed(&planted, &[("vault", 0o000)], || {
+        let denied = unsearched(&planted, "p/src/linked");
+        let untracked = asked(&planted);
+        git(&planted.root, &["add", "--", "p/src/linked"]);
+        (denied, untracked, asked(&planted))
+    });
+    if denied {
+        let refused = Err(barred("p/src/linked", "status"));
+        assert_eq!((untracked, tracked), (refused.clone(), refused));
+    } else {
+        eprintln!(
+            "a_link_whose_status_is_denied_refuses_the_lookup_beside_the_same_link_once_its_status_is_read: \
+             this process searches a mode-000 directory; the denied status is not checked"
+        );
+    }
+    assert_eq!(asked(&planted), Err(entered("p/src/linked")));
+}
+
+/// The scan refuses `again` ahead of `linked` regardless of creation order. When `aaa` sorts
+/// first, the test expects a status refusal if metadata returns `PermissionDenied` and a
+/// directory-link refusal otherwise.
+#[test]
+fn of_a_readable_linked_directory_and_a_link_whose_status_is_denied_the_scan_refuses_the_first_by_name()
+ {
+    for (shut, first) in [
+        ("linked", "linked"),
+        ("linked", "again"),
+        ("aaa", "aaa"),
+        ("aaa", "again"),
+    ] {
+        let planted = checkout(&with(&CRATE, &[ALONE]), &[]);
+        let vault = planted.root.join("vault");
+        fs::create_dir_all(vault.join("held")).expect("the denied target is made");
+        fs::create_dir_all(planted.root.join("q/held")).expect("the readable target is made");
+        let mut links = [
+            (shut, vault.join("held")),
+            ("again", planted.root.join("q/held")),
+        ];
+        if first == "again" {
+            links.reverse();
+        }
+        for (name, target) in links {
+            symlink(target, planted.root.join("p/src").join(name)).expect("the link is made");
+        }
+        let (denied, found) = sealed(&planted, &[("vault", 0o000)], || {
+            let denied = unsearched(&planted, &format!("p/src/{shut}"));
+            (denied, asked(&planted))
+        });
+        let expected = if shut == "aaa" && denied {
+            barred("p/src/aaa", "status")
+        } else if shut == "aaa" {
+            entered("p/src/aaa")
+        } else {
+            entered("p/src/again")
+        };
+        assert_eq!(found, Err(expected), "{shut} {first}");
+    }
+}
+
+/// `SUB` declares `mod sub`, so a build of `p` compiles `p/src/sub/mod.rs`.
+const SUB: Edit = (
+    "p/src/lib.rs",
+    b"mod layout;\nmod sub;\npub const MIDDLE: usize = crate::sub::B;\n",
+    Some(
+        "production\tmodule\tmod layout\nproduction\tmodule\tmod sub\n\
+         production\titem\tpub const MIDDLE\nproduction\tvalue\tpub const MIDDLE = crate::sub::B\n",
+    ),
+);
+
+/// Each arm sets a mode intended to deny listing. Mode 300 grants search permission on
+/// `p/src/sub`, on the crate's own directory or on `p/src`, mode 000 grants none, and mode 400
+/// on `p/src/sub` grants read permission only. With every directory
+/// listed, the second `B` of `sub/mod.rs` counts beside the 7 of `layout.rs` and `MIDDLE` has
+/// no value; only declared modules contribute, so `MIDDLE` stays 7 with `B` in
+/// `sub/deep/mod.rs`. With the mode set, the test checks listing only if the kind check permits
+/// it. The test expects a `kind` refusal if the kind query returns `PermissionDenied`, which
+/// the mode-400 arm gives on a file system that reports no entry type for `p/src/sub/deep`, and
+/// otherwise a `listing` refusal if `fs::read_dir` returns `PermissionDenied`. Every file of
+/// the tree is tracked.
+#[test]
+fn a_directory_whose_listing_is_denied_refuses_the_lookup_beside_the_same_directory_listed() {
+    let arms: [(&'static str, &str, u32, &str, Asked); 5] = [
+        (
+            "p/src/sub/mod.rs",
+            "p/src/sub",
+            0o300,
+            "p/src/sub",
+            Ok(None),
+        ),
+        (
+            "p/src/sub/mod.rs",
+            "p/src/sub",
+            0o000,
+            "p/src/sub",
+            Ok(None),
+        ),
+        (
+            "p/src/sub/deep/mod.rs",
+            "p/src/sub",
+            0o400,
+            "p/src/sub/deep",
+            Ok(Some(7)),
+        ),
+        ("p/src/sub/mod.rs", "p", 0o300, "p", Ok(None)),
+        ("p/src/sub/mod.rs", "p/src", 0o300, "p/src", Ok(None)),
+    ];
+    for (second, folder, mode, named, listed) in arms {
+        let planted = checkout(&with(&CRATE, &[SUB, nine(second)]), &[]);
+        assert_eq!(asked(&planted), listed, "{named} {mode:o}");
+        let (query, found) = sealed(&planted, &[(folder, mode)], || {
+            let query = if unkinded(&planted, named) {
+                Some("kind")
+            } else {
+                unlisted(&planted, named).then_some("listing")
+            };
+            (query, asked(&planted))
+        });
+        if let Some(query) = query {
+            let refused = Err(barred(named, query));
+            assert_eq!(found, refused, "{named} {mode:o}");
+        } else {
+            eprintln!(
+                "a_directory_whose_listing_is_denied_refuses_the_lookup_beside_the_same_directory_listed: \
+                 this process lists {named} at mode {mode:o}; the refusal is not checked"
+            );
+        }
+        assert_eq!(asked(&planted), listed, "{named} {mode:o}");
+    }
+}
+
+/// `p/src/aaa` links into `vault`, and the real directory `p/src/sub` holds the module with the
+/// second `B`. With `vault` at mode 000 the test expects a `status` refusal for `p/src/aaa` if
+/// `fs::metadata` returns `PermissionDenied`, whichever of the link and the directory was made
+/// first. With `vault` at mode 700 the scan refuses the link as a link to a directory, and
+/// without the link both declarations count and `MIDDLE` has no value.
+#[test]
+fn a_directory_beside_a_link_whose_status_is_denied_refuses_the_lookup_in_either_order_of_creation()
+{
+    for first in ["link", "directory"] {
+        let planted = checkout(&with(&CRATE, &[SUB]), &[]);
+        fs::create_dir_all(planted.root.join("vault/held")).expect("the link's target is made");
+        let link = planted.root.join("p/src/aaa");
+        let steps: [&dyn Fn(); 2] = [
+            &|| symlink(planted.root.join("vault/held"), &link).expect("the link is made"),
+            &|| edited(&planted, &[nine("p/src/sub/mod.rs")]),
+        ];
+        let order = if first == "link" { [0, 1] } else { [1, 0] };
+        for step in order {
+            steps[step]();
+        }
+        let (denied, found) = sealed(&planted, &[("vault", 0o000)], || {
+            (unsearched(&planted, "p/src/aaa"), asked(&planted))
+        });
+        if denied {
+            assert_eq!(found, Err(barred("p/src/aaa", "status")), "{first}");
+        } else {
+            eprintln!(
+                "a_directory_beside_a_link_whose_status_is_denied_refuses_the_lookup_in_either_order_of_creation: \
+                 this process searches a mode-000 directory; the denied status is not checked"
+            );
+        }
+        assert_eq!(asked(&planted), Err(entered("p/src/aaa")), "{first}");
+        fs::remove_file(&link).expect("the link is removed");
+        assert_eq!(asked(&planted), Ok(None), "{first}");
+    }
+}
+
+fn faulting(planted: &Planted) -> String {
+    let fault = middle(planted, LINKED_ASKED).expect_err("the lookup ends with a fault");
+    assert_eq!(fault.kind(), Kind::Fault);
+    word(&planted.shown(fault.sentence())).to_owned()
+}
+
+/// The regular-file test of a `.rs` name that fails with `EACCES` is the walk's fault, and the
+/// lookup returns it ahead of the refusal of a denied entry that sorts first. Mode 300 on
+/// `p/src/aaa` grants the owner write and search permissions. In the first tree mode 400 grants
+/// read permission on `p/src/sub`; if the process lacks search permission, the test of
+/// `p/src/sub/mod.rs` fails. In the second tree `p/src/held.rs` links into `vault` at mode 000.
+/// With the second directory at mode 700 the scan refuses `p/src/aaa`. The test checks fault
+/// precedence only if listing `p/src/aaa` fails with `PermissionDenied` and `fs::metadata`
+/// returns `PermissionDenied` for the `.rs` path. The baseline assertion runs in either case.
+#[test]
+fn a_rust_name_whose_regular_file_test_is_denied_is_a_fault_ahead_of_a_denied_entry() {
+    let stray = nine("p/src/aaa/stray.rs");
+    let files = with(&CRATE, &[SUB, nine("p/src/sub/mod.rs"), stray]);
+    for (second, mode, named) in [
+        ("p/src/sub", 0o400, "p/src/sub/mod.rs"),
+        ("vault", 0o000, "p/src/held.rs"),
+    ] {
+        let planted = checkout(&files, &[("p/src/held.rs", "vault/held.rs")]);
+        written(&planted.root.join("vault/held.rs"), EXTRA.1);
+        if second == "vault" {
+            assert_eq!(asked(&planted), Err(scanned("p/src/held.rs")));
+        } else {
+            fs::remove_file(planted.root.join("p/src/held.rs")).expect("the link is removed");
+            assert_eq!(asked(&planted), Ok(None));
+        }
+        let (denied, found) = sealed(&planted, &[("p/src/aaa", 0o300), (second, mode)], || {
+            let denied = unsearched(&planted, named);
+            let found = (denied && unlisted(&planted, "p/src/aaa")).then(|| faulting(&planted));
+            (denied, found)
+        });
+        let Some(found) = found else {
+            eprintln!(
+                "a_rust_name_whose_regular_file_test_is_denied_is_a_fault_ahead_of_a_denied_entry: \
+                 this process lists or searches the directories ({denied}); the fault is not checked"
+            );
+            continue;
+        };
+        let error = io::Error::from_raw_os_error(libc::EACCES);
+        assert_eq!(found, format!("<root>/{named}: {error}"));
+        let listed = sealed(&planted, &[("p/src/aaa", 0o300)], || asked(&planted));
+        assert_eq!(listed, Err(barred("p/src/aaa", "listing")));
+    }
+}
+
+/// `Constants` caches successful crate scans, so reusing the same instance tests whether a
+/// refusal persists. `p/src/sub/mod.rs` holds the one declaration of `B`, so a table kept from
+/// the refused scan would give no value once the directory is listed.
+#[test]
+fn a_refused_scan_of_a_denied_entry_is_not_kept_and_the_crate_read_after_it_gives_its_value() {
+    let bare: Edit = ("p/src/layout.rs", b"// x\n", Some(""));
+    let planted = checkout(&with(&CRATE, &[bare, SUB, nine("p/src/sub/mod.rs")]), &[]);
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (path, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+    let (denied, first) = sealed(&planted, &[("p/src/sub", 0o300)], || {
+        let first = constant(&mut sources, &mut constants, &path, &name);
+        (unlisted(&planted, "p/src/sub"), first)
+    });
+    if denied {
+        let refused = barred("p/src/sub", "listing");
+        assert_eq!(refused_source(&planted, first), refused);
+        assert!(constants.crates.is_empty(), "{:?}", constants.crates);
+    } else {
+        eprintln!(
+            "a_refused_scan_of_a_denied_entry_is_not_kept_and_the_crate_read_after_it_gives_its_value: \
+             this process lists a mode-300 directory; the refusal is not checked"
+        );
+        constants = Constants::new();
+    }
+    let second = constant(&mut sources, &mut constants, &path, &name);
+    assert_eq!(second, Ok(Some(9)));
+}
+
+/// The scan refuses the first failing entry by name, and a fault of the walk comes ahead of
+/// every refusal. `p/src/m_sub` is at mode 300, and the test runs only if listing it fails with
+/// `PermissionDenied`. Invalid UTF-8 in `ahead.rs` and the directory link `k_link` sort ahead
+/// of `m_sub` and take precedence; invalid UTF-8 in `zeta.rs` and the directory link `z_link`
+/// sort after it and leave its refusal. The status of `zz_long` fails with `ENAMETOOLONG`, the
+/// walk's fault, though the name sorts last.
+#[test]
+fn the_scan_refuses_a_denied_entry_at_its_turn_among_the_crate_s_entries() {
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[]);
+    let source = planted.root.join("p/src");
+    fs::create_dir_all(source.join("m_sub")).expect("the directory is made");
+    fs::create_dir_all(planted.root.join("q/held")).expect("the links' target is made");
+    let shut = [("p/src/m_sub", 0o300)];
+    if !sealed(&planted, &shut, || unlisted(&planted, "p/src/m_sub")) {
+        eprintln!(
+            "the_scan_refuses_a_denied_entry_at_its_turn_among_the_crate_s_entries: this process \
+             lists a mode-300 directory; the refusal is not checked"
+        );
+        return;
+    }
+    let ask = || sealed(&planted, &shut, || asked(&planted));
+    let refused = Err(barred("p/src/m_sub", "listing"));
+    assert_eq!(ask(), refused);
+    fs::write(source.join("ahead.rs"), b"// \xff\n").expect("the file is written");
+    let undecoded = "Rust source <root>/p/src/ahead.rs: the bytes are not UTF-8 from byte 3";
+    assert_eq!(ask(), Err(undecoded.to_owned()));
+    fs::remove_file(source.join("ahead.rs")).expect("the file is removed");
+    fs::write(source.join("zeta.rs"), b"// \xff\n").expect("the file is written");
+    assert_eq!(ask(), refused);
+    symlink(planted.root.join("q/held"), source.join("k_link")).expect("the link is made");
+    assert_eq!(ask(), Err(entered("p/src/k_link")));
+    fs::remove_file(source.join("k_link")).expect("the link is removed");
+    symlink(planted.root.join("q/held"), source.join("z_link")).expect("the link is made");
+    assert_eq!(ask(), refused);
+    symlink("x".repeat(300), source.join("zz_long")).expect("the link is made");
+    let error = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    let fault = format!("'<root>/p/src/zz_long': {error}");
+    assert_eq!(sealed(&planted, &shut, || faulting(&planted)), fault);
+}
+
+type Plant<'p> = (&'p str, &'p str, i32);
+
+/// `planted_scan` files the entries of a walk of `p` as the scan does. The walk lists by `list`,
+/// and its query named in a plant fails for the plant's path with the plant's error code.
+fn planted_scan(planted: &Planted, list: Lister, plants: &[Plant]) -> Result<Holders, Refusal> {
+    let (root, shown) = (planted.root.join("p"), planted.path("p"));
+    let hit = |query: &str, path: &Path| {
+        let at = |(asked, target, _): &&Plant| *asked == query && path == planted.root.join(target);
+        match plants.iter().find(at) {
+            Some((_, _, code)) => Err(io::Error::from_raw_os_error(*code)),
+            None => Ok(()),
+        }
+    };
+    let listing = |folder: &Path| hit("listing", folder).and_then(|()| list(folder));
+    let kind = |entry: &fs::DirEntry| hit("kind", &entry.path()).and_then(|()| entry.file_type());
+    let status = |path: PathBuf| hit("status", &path).and_then(|()| fs::metadata(&path));
+    filed(walked(&root, listing, kind, status)?, &shown, READ_LIMIT)
+}
+
+/// For `EACCES` and `EPERM`, in either listing order, the refusal names the entry, the query
+/// and the error. With no denial planted both declarations of `B` stand in the table.
+#[test]
+fn a_denial_planted_at_each_query_of_the_walk_is_the_scan_s_refusal_in_either_listing_order() {
+    let files = with(&CRATE, &[SUB, nine("p/src/sub/mod.rs")]);
+    let links = [
+        ("p/note", "p/src/layout.rs"),
+        ("p/src/note", "p/src/layout.rs"),
+    ];
+    let planted = checkout(&files, &links);
+    let holders = ["p/src/layout.rs", "p/src/sub/mod.rs"].map(|file| planted.path(file));
+    let rows = [
+        ("listing", "p"),
+        ("listing", "p/src/sub"),
+        ("kind", "p/Cargo.toml"),
+        ("kind", "p/src"),
+        ("kind", "p/src/sub"),
+        ("status", "p/note"),
+        ("status", "p/src/note"),
+    ];
+    for list in [sorted, reversed] {
+        let table = planted_scan(&planted, list, &[]).expect("the crate is read");
+        assert_eq!(table.get(&Text::from("B")), Some(&holders.to_vec()));
+        for (query, target) in rows {
+            for code in [libc::EACCES, libc::EPERM] {
+                let refusal = planted_scan(&planted, list, &[(query, target, code)])
+                    .expect_err("the scan refuses the denied entry");
+                let sentence = denied(&planted.root.join(target), query, code);
+                assert_eq!(
+                    (refusal.kind(), refusal.sentence()),
+                    (Kind::Refused, &sentence),
+                    "{query} {target} {code}"
+                );
+            }
+        }
+    }
+}
+
+/// Reversing the listing order preserves refusal precedence, including when `plants` is empty.
+/// For the same path, a `kind` denial takes precedence over invalid UTF-8.
+#[test]
+fn of_planted_denials_and_sources_that_are_not_utf_8_the_scan_refuses_the_first_by_name() {
+    let files = with(&CRATE, &[SUB, nine("p/src/sub/mod.rs")]);
+    let links = [
+        ("p/src/note", "p/src/layout.rs"),
+        ("p/src/tail", "p/src/layout.rs"),
+    ];
+    let planted = checkout(&files, &links);
+    let refused = |list: Lister, plants: &[Plant]| {
+        let refusal = planted_scan(&planted, list, plants).expect_err("the scan is refused");
+        assert_eq!(refusal.kind(), Kind::Refused);
+        word(&planted.shown(refusal.sentence())).to_owned()
+    };
+    let lost = |path: &str, query: &str, code: i32| {
+        denied(&Path::new("<root>").join(path), query, code).to_string()
+    };
+    let (sub, note, tail) = ("p/src/sub", "p/src/note", "p/src/tail");
+    for list in [sorted, reversed] {
+        for (one, other) in [(libc::EACCES, libc::EPERM), (libc::EPERM, libc::EACCES)] {
+            let plants = [("listing", sub, one), ("status", note, other)];
+            assert_eq!(refused(list, &plants), lost(note, "status", other));
+            let plants = [("listing", sub, one), ("status", tail, other)];
+            assert_eq!(refused(list, &plants), lost(sub, "listing", one));
+            let plants = [
+                ("listing", sub, one),
+                ("status", note, one),
+                ("kind", "p/Cargo.toml", other),
+            ];
+            assert_eq!(refused(list, &plants), lost("p/Cargo.toml", "kind", other));
+        }
+    }
+    let undecoded = |name: &str| {
+        format!("Rust source <root>/p/src/{name}: the bytes are not UTF-8 from byte 3")
+    };
+    let listing = [("listing", sub, libc::EACCES)];
+    fs::write(planted.root.join("p/src/zeta.rs"), b"// \xff\n").expect("the file is written");
+    for list in [sorted, reversed] {
+        assert_eq!(refused(list, &[]), undecoded("zeta.rs"));
+        assert_eq!(refused(list, &listing), lost(sub, "listing", libc::EACCES));
+        let own = [("kind", "p/src/zeta.rs", libc::EPERM)];
+        assert_eq!(
+            refused(list, &own),
+            lost("p/src/zeta.rs", "kind", libc::EPERM)
+        );
+    }
+    fs::write(planted.root.join("p/src/ahead.rs"), b"// \xff\n").expect("the file is written");
+    for list in [sorted, reversed] {
+        assert_eq!(refused(list, &listing), undecoded("ahead.rs"));
+        let own = [("kind", "p/src/ahead.rs", libc::EACCES)];
+        assert_eq!(
+            refused(list, &own),
+            lost("p/src/ahead.rs", "kind", libc::EACCES)
+        );
+    }
+}
+
+/// The walk marks directory links as `Entry::Linked` and returns them sorted among the crate's
+/// files for a listing in either order, and the scan refuses the first failing entry by name.
+/// Invalid UTF-8 in `zeta.rs` sorts after `k_link`, so the scan reports `k_link`. Invalid UTF-8
+/// in `ahead.rs` takes precedence over `k_link`, as does the file link `extra.rs`.
+#[test]
+fn the_scan_refuses_a_linked_directory_at_its_turn_among_the_crate_s_entries() {
+    let planted = checkout(&with(&CRATE, &[ALONE]), &[]);
+    let source = planted.root.join("p/src");
+    fs::create_dir_all(planted.root.join("q/held")).expect("the links' target is made");
+    for name in ["z_link", "m_link", "k_link"] {
+        symlink(planted.root.join("q/held"), source.join(name)).expect("the link is made");
+    }
+    let expected = [
+        ("src/k_link", Entry::Linked),
+        ("src/layout.rs", Entry::Source),
+        ("src/lib.rs", Entry::Source),
+        ("src/m_link", Entry::Linked),
+        ("src/z_link", Entry::Linked),
+    ]
+    .map(|(name, entry)| (name.to_owned(), entry));
+    for list in [sorted, reversed] {
+        let found = walked(
+            &planted.root.join("p"),
+            list,
+            fs::DirEntry::file_type,
+            fs::metadata,
+        );
+        let found: Vec<(String, Entry)> = found
+            .expect("the walk reads the crate")
+            .into_iter()
+            .map(|(names, _, entry)| (Text::join("/", &names).to_string(), entry))
+            .collect();
+        assert_eq!(found, expected);
+    }
+    assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
+    fs::write(source.join("ahead.rs"), b"// \xff\n").expect("the file is written");
+    let undecoded = "Rust source <root>/p/src/ahead.rs: the bytes are not UTF-8 from byte 3";
+    assert_eq!(asked(&planted), Err(undecoded.to_owned()));
+    let links = ["p/src/k_link", "p/src/m_link", "p/src/z_link"];
+    git(&planted.root, &[&["add", "--"][..], &links[..]].concat());
+    assert_eq!(asked(&planted), Err(undecoded.to_owned()));
+    fs::remove_file(source.join("ahead.rs")).expect("the file is removed");
+    assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
+    fs::write(source.join("zeta.rs"), b"// \xff\n").expect("the file is written");
+    assert_eq!(asked(&planted), Err(entered("p/src/k_link")));
+    symlink(source.join("layout.rs"), source.join("extra.rs")).expect("the link is made");
+    assert_eq!(asked(&planted), Err(scanned(EXTRA.0)));
+}
+
+/// `p/src/linked` is a link to `q/src`, and a structural input names `p/src/linked/lib.rs`. The
+/// checker uses `q/src/lib.rs` as the anchor and checks the recorded value there: `MIDDLE` is
+/// the `B` of `q/src/layout.rs`, 7, and an input that records 7 passes by the linked and direct
+/// spellings. The checker rejects 9 for either path. A lookup across `p` fails when the scan
+/// reaches `p/src/linked`.
+#[test]
+fn a_structural_input_whose_path_crosses_a_linked_directory_is_judged_at_the_path_it_resolves_to() {
+    let other: [Edit; 3] = [
+        ("q/Cargo.toml", b"", None),
+        ("q/src/lib.rs", ALONE.1, ALONE.2),
+        ("q/src/layout.rs", LINKED[2].1, LINKED[2].2),
+    ];
+    let files = with(&with(&CRATE, &[ALONE]), &other);
+    let planted = checkout(&files, &[("p/src/linked", "q/src")]);
+    let checked = |path: &str, value: &str| {
+        let mut entry = Object::new();
+        for (key, word) in [
+            ("kind", "structural"),
+            ("unit", "bytes"),
+            ("path", path),
+            ("symbol", "pub const MIDDLE"),
+        ] {
+            entry.insert(key, Value::String(Text::from(word)));
+        }
+        let value = Integer::from_digits(false, value).expect("the value is decimal digits");
+        entry.insert("value", Value::Integer(value));
+        let found = check_input(
+            &Text::from("unit"),
+            &Value::Object(entry),
+            &Value::Object(Object::new()),
+            &mut planted.sources(),
+            &mut Constants::new(),
+            &[],
+        );
+        found.map_err(|refusal| word(&planted.shown(refusal.sentence())).to_owned())
+    };
+    for path in ["p/src/linked/lib.rs", "q/src/lib.rs"] {
+        assert_eq!(checked(path, "7"), Ok(()), "{path}");
+        let other = format!(
+            "malformed sizing worksheet: structural input unit records 9, but {path} declares \
+             MIDDLE as 7"
+        );
+        assert_eq!(checked(path, "9"), Err(other), "{path}");
+    }
+    assert_eq!(asked(&planted), Err(entered("p/src/linked")));
+}
+
+/// `Constants` caches successful crate scans, so reusing the same instance tests whether a
+/// refusal persists. The module below the link holds the one declaration of `B`, so a table kept
+/// from the refused scan would give no value once a directory stands in the link's place.
+#[test]
+fn a_refused_scan_of_a_linked_directory_is_not_kept_and_the_crate_read_after_it_gives_its_value() {
+    let bare: Edit = ("p/src/layout.rs", b"// x\n", Some(""));
+    let files = with(&CRATE, &[bare, library!("crate::linked::B")]);
+    let planted = checkout(&files, &[]);
+    edited(&planted, &under("q/held", &[nine("mod.rs")]));
+    let link = planted.root.join("p/src/linked");
+    symlink(planted.root.join("q/held"), &link).expect("the link is made");
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let (path, name) = (planted.path(LINKED_ASKED), Text::from("MIDDLE"));
+    let first = constant(&mut sources, &mut constants, &path, &name);
+    assert_eq!(refused_source(&planted, first), entered("p/src/linked"));
+    assert!(constants.crates.is_empty(), "{:?}", constants.crates);
+    fs::remove_file(&link).expect("the link is removed");
+    written(&link.join("mod.rs"), EXTRA.1);
+    let second = constant(&mut sources, &mut constants, &path, &name);
+    assert_eq!(second, Ok(Some(9)));
 }
 
 /// The anchor's check judges the link `p/src/extra.rs` at its target and reads the files above
@@ -925,10 +1738,13 @@ fn the_kept_anchor_holds_one_of_the_four_kinds_with_its_problem() {
 }
 
 /// `undecided` returns each matching line's 1-based number and its text without leading white
-/// space. A trimmed line that begins with `#[cfg_attr(` matches when a `path` in it stands ahead
-/// of `=` with only white space between them. A trimmed line that begins with `#[path`, optional
-/// white space and `=` matches unless its trimmed value starts with `"`, `r"` or `r#`. An empty
-/// value matches. `undecided` reads each line on its own.
+/// space. A trimmed line that begins with `#[cfg_attr(` starts an attribute whose text runs to
+/// its close, the first `)` that only white space separates from a `]`. Where the text reaches no
+/// close, it ends ahead of the next line that begins with `#[`, or with the last line. The line
+/// matches when a `path` in that text stands ahead of `=` with only white space between them, a
+/// line break included. A trimmed line that begins with `#[path`, optional white space and `=`
+/// matches unless its trimmed value starts with `"`, `r"` or `r#`. An empty value matches.
+/// `undecided` reads a `#[path` line on its own.
 fn undecided(source: &str) -> Vec<(usize, &str)> {
     fn valued(text: &str) -> Option<&str> {
         text.trim_start().strip_prefix('=').map(str::trim_start)
@@ -938,19 +1754,40 @@ fn undecided(source: &str) -> Vec<(usize, &str)> {
             .iter()
             .any(|open| value.starts_with(open))
     };
-    let lines = source.lines().map(str::trim_start).enumerate();
-    lines
-        .filter(|(_, line)| match line.strip_prefix("#[path") {
-            Some(rest) => valued(rest).is_some_and(|value| !literal(value)),
-            None => {
-                line.starts_with("#[cfg_attr(")
-                    && line
-                        .split("path")
-                        .skip(1)
-                        .any(|rest| valued(rest).is_some())
+    let lines: Vec<&str> = source.lines().map(str::trim_start).collect();
+    let attribute = |at: usize| {
+        let mut text = String::new();
+        let mut closing = false;
+        for (behind, line) in lines[at..].iter().enumerate() {
+            if behind > 0 && line.starts_with("#[") {
+                break;
             }
-        })
-        .map(|(at, line)| (at + 1, line))
+            for (index, character) in line.char_indices() {
+                if closing && character == ']' {
+                    text.push_str(&line[..index]);
+                    return text;
+                }
+                closing = character == ')' || (closing && character.is_whitespace());
+            }
+            text.push_str(line);
+            text.push('\n');
+        }
+        text
+    };
+    let matched = |at: usize, line: &str| match line.strip_prefix("#[path") {
+        Some(rest) => valued(rest).is_some_and(|value| !literal(value)),
+        None => {
+            line.starts_with("#[cfg_attr(")
+                && attribute(at)
+                    .split("path")
+                    .skip(1)
+                    .any(|rest| valued(rest).is_some())
+        }
+    };
+    let numbered = lines.iter().enumerate();
+    numbered
+        .filter(|(at, line)| matched(*at, line))
+        .map(|(at, line)| (at + 1, *line))
         .collect()
 }
 
@@ -961,11 +1798,57 @@ fn undecided(source: &str) -> Vec<(usize, &str)> {
 /// structural input, even when the lister can decide the `cfg_attr` predicate.
 #[test]
 fn the_crates_of_the_committed_structural_inputs_hold_no_cfg_attr_path_and_no_computed_path() {
-    let planted = "#[cfg_attr(unix, path = \"a.rs\")]\nmod a;\n    #[path = concat!(\"b\", \".rs\")]\n\
-                   \"#[cfg_attr(unix, path = \\\"c.rs\\\")] mod c;\"\n#[path = \"d.rs\"]\n\
-                   // #[cfg_attr(unix, path = \"e.rs\")]\n#[cfg_attr(test, allow(dead_code))]\n";
-    let found: Vec<usize> = undecided(planted).iter().map(|(at, _)| *at).collect();
-    assert_eq!(found, [1, 3]);
+    let planted = [
+        "#[cfg_attr(unix, path = \"a.rs\")]",
+        "mod a;",
+        "    #[path = concat!(\"b\", \".rs\")]",
+        "\"#[cfg_attr(unix, path = \\\"c.rs\\\")] mod c;\"",
+        "#[path = \"d.rs\"]",
+        "// #[cfg_attr(unix, path = \"e.rs\")]",
+        "#[cfg_attr(test, allow(dead_code))]",
+        "#[cfg_attr(",
+        "    unix,",
+        "    path = \"f.rs\"",
+        ")]",
+        "mod f;",
+        "#[cfg_attr(",
+        "    test,",
+        "    allow(dead_code)",
+        ")]",
+        "#[path = \"g.rs\"]",
+        "mod g;",
+        "#[cfg_attr(",
+        "    test,",
+        "    allow(dead_code)",
+        ")] // path = \"h.rs\"",
+        "#[cfg_attr(test, allow(dead_code)) ]",
+        "#[path = \"i.rs\"]",
+        "mod i;",
+        "#[cfg_attr(",
+        "    unix,",
+        "    path",
+        "        = \"j.rs\"",
+        ")]",
+        "mod j;",
+        "#[cfg_attr(unix, allow(dead_code)",
+        "#[path = \"k.rs\"]",
+        "mod k;",
+        "#[cfg_attr(",
+        "    unix,",
+        "    path = \"l.rs\"",
+    ]
+    .join("\n");
+    let found: Vec<(usize, &str)> = undecided(&planted);
+    assert_eq!(
+        found,
+        [
+            (1, "#[cfg_attr(unix, path = \"a.rs\")]"),
+            (3, "#[path = concat!(\"b\", \".rs\")]"),
+            (8, "#[cfg_attr("),
+            (26, "#[cfg_attr("),
+            (35, "#[cfg_attr(")
+        ]
+    );
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().expect("the checkout resolves");
     let worksheet = load(&root.join(WORKSHEET), Form::Path).expect("the worksheet loads");

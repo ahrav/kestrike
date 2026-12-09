@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::super::super::disk::{SpdkConfig, SpdkDisk};
+use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
@@ -18,7 +18,10 @@ use super::owner::{
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
-use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
+use crate::failover::evidence::Pair;
+use crate::native::{
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
@@ -315,6 +318,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             arena: self.arena,
             registration: None,
             authorities: std::mem::take(&mut self.sessions.drawn),
+            pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
             serial: self.serial.clone(),
@@ -375,6 +379,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
+    /// The reservation pair `Spdk::start` passes to `binding::attach`. A rig whose `authorities` field holds sessions from `device::authorities` sets `pair` to their reservation pair, `gate_fixture::own()`. `try_attach` attaches under the pair it compared: `admitted` reads `pair` once and returns that value where `binding::authority_pair(&authority)` equals it, `Refused::new("pair")` otherwise, and `try_attach` passes the returned value to `start`, which reads the field nowhere.
+    pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
     pub(crate) serial: String,
@@ -392,6 +398,14 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let halted = self.halted(disk);
         self.unstopped |= halted.is_err();
         halted
+    }
+
+    pub(super) fn admitted(&self, authority: &ServingAuthority) -> Result<Pair, Refused> {
+        let pair = self.pair;
+        if super::binding::authority_pair(authority) != Some(pair) {
+            return Err(Refused::new("pair"));
+        }
+        Ok(pair)
     }
 
     fn halted(&mut self, mut disk: SpdkDisk<'l>) -> Result<(), Cut> {
@@ -419,16 +433,35 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .ok_or_else(|| Cut::new("detach"))
     }
 
-    fn start(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+    fn start(&mut self, pair: Pair) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by(pair, ArenaRegistration::register, attach)
+    }
+
+    pub(super) fn start_by(
+        &mut self,
+        pair: Pair,
+        register: impl FnOnce(
+            &'a Environment,
+            &'a BufferArena<TestPlatform>,
+            DmaPolicy,
+        ) -> Result<ArenaRegistration<'a>, RegistrationError>,
+        bind: impl FnOnce(
+            &Host,
+            &'l OwnerLock,
+            &mut ArenaRegistration<'a>,
+            SpdkConfig,
+            Pair,
+            ReservationLimits,
+        ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
+    ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
         let limits = limits()?;
-        let pair = crate::storage::gate_fixture::own();
-        let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
+        let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .map_err(|_| Refused::new("registration"))?;
-        let attached = attach(
+        let attached = bind(
             &self.host,
             self.lock,
             &mut registration,
@@ -570,7 +603,8 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        let disk = self.start()?;
+        let pair = self.admitted(&authority)?;
+        let disk = self.start(pair)?;
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
@@ -596,7 +630,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
-        self.start()
+        self.start(self.pair)
     }
 
     fn service(&mut self) {}

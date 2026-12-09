@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use kestrike_tools::gameday::ReadError;
+use kestrike_tools::gameday::{FileId, ReadError, Standing};
 use kestrike_tools::host_stop::{Disk, Files, Links};
 use kestrike_tools::text::Text;
 
@@ -33,6 +33,9 @@ pub(crate) enum Step<'p> {
     /// A read of the open file past the page cache at this offset into a buffer of this length.
     ReadAt(&'p File, u64, usize),
     Link(&'p OsStr),
+    /// The look at this name after a link to it returned an error.
+    Standing(&'p OsStr),
+    LinkCount,
     Unlink(&'p OsStr),
     /// The `flock` of the directory open on this file, before the lock is attempted.
     TryLock(&'p File),
@@ -44,6 +47,24 @@ pub(crate) enum Step<'p> {
 
 pub(crate) type Plant = Box<dyn FnMut(&mut State, &Step<'_>) -> Option<io::Error>>;
 pub(crate) type Plants = Rc<RefCell<Vec<Plant>>>;
+
+/// The payload of the error [`late`] builds: the system error a link returns once its entry stands.
+#[derive(Debug)]
+struct Late(i32);
+
+impl std::fmt::Display for Late {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the system error {} behind a link that was made", self.0)
+    }
+}
+
+impl std::error::Error for Late {}
+
+/// The error a plant returns at [`Step::Link`] so that the link creates its entry and then returns
+/// the system error `code`.
+pub(crate) fn late(code: i32) -> io::Error {
+    io::Error::other(Late(code))
+}
 
 /// What storage holds for one file, told by its device and inode, in place of what it was written.
 #[derive(Clone, Debug)]
@@ -155,8 +176,27 @@ impl Files for Steps {
     }
 
     fn link(&self, file: &File, directory: &File, name: &OsStr) -> io::Result<()> {
-        self.enter(&Step::Link(name))?;
-        Disk.link(file, directory, name)
+        let Err(planted) = self.enter(&Step::Link(name)) else {
+            return Disk.link(file, directory, name);
+        };
+        let made = planted
+            .get_ref()
+            .and_then(|payload| payload.downcast_ref::<Late>());
+        let Some(Late(code)) = made else {
+            return Err(planted);
+        };
+        Disk.link(file, directory, name)?;
+        Err(errno(*code))
+    }
+
+    fn standing(&self, directory: &File, created: FileId, name: &OsStr) -> io::Result<Standing> {
+        self.enter(&Step::Standing(name))?;
+        Disk.standing(directory, created, name)
+    }
+
+    fn link_count(&self, file: &File) -> io::Result<u64> {
+        self.enter(&Step::LinkCount)?;
+        Disk.link_count(file)
     }
 
     fn unlink(&self, directory: &File, name: &OsStr) -> io::Result<()> {
