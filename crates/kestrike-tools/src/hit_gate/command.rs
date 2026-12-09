@@ -5,17 +5,19 @@
 //! writes its result once, after every read and check: `judge`'s receipt to its `--output`, or else
 //! the command's text to standard output. [`run`] returns 0, 1, 2 or 120.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::binding::object;
 use super::cell::{member, section};
+use super::documents::{obligation_ids_using, read_document_using};
+use super::judgment::judge_using;
+use super::parse::parse_command;
 use super::{
     Counts, Form, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, campaign_id, campaign_seed, check,
-    declared_cells, judge, obligation_ids, parse, read_document, read_file, render, revisions,
-    schedule, write_receipt,
+    declared_cells, read_file, render, revisions, schedule, write_receipt,
 };
 use crate::args::{
     Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any, integer, integer_check,
@@ -90,7 +92,7 @@ const SCHEDULE: [Opt; 8] = [
         names: &["--permille"],
         kind: Kind::Value {
             required: false,
-            check: integer_check,
+            check: share_argument,
         },
     },
 ];
@@ -109,6 +111,14 @@ const fn value(names: &'static [&'static str], required: bool) -> Opt {
             required,
             check: any,
         },
+    }
+}
+
+fn share_argument(value: &Text) -> Result<(), String> {
+    if *value == "--" {
+        Ok(())
+    } else {
+        integer_check(value)
     }
 }
 
@@ -192,19 +202,28 @@ fn command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Wri
 /// fails while a document is parsed or the text of `check` or `judge` is written returns
 /// [`Refusal::unfit`], so the refusal line reads `hit-gate: refused: `.
 fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Refusal> {
-    let path = |name: &str, default: &str| {
-        values
-            .get(name)
-            .map_or_else(|| top.join(default), PathBuf::from)
-    };
-    let (document, digest) = read_document(&path("--manifest", MANIFEST), Form::Text)?;
-    let ids = obligation_ids(&path("--obligations", OBLIGATIONS), Form::Text)?;
+    let manifest =
+        argument_path(values.get("--manifest"), "manifest")?.unwrap_or_else(|| top.join(MANIFEST));
+    let (document, digest) = read_document_using(&manifest, Form::Text, parse_command)?;
+    let catalog = argument_path(values.get("--obligations"), "catalog")?
+        .unwrap_or_else(|| top.join(OBLIGATIONS));
+    let ids = obligation_ids_using(&catalog, Form::Text, parse_command)?;
     match word {
         "check" => Ok((checked(&document, &ids)?, 0)),
         "schedule" => Ok((scheduled(values, &document, &Text::from(digest), &ids)?, 0)),
         "judge" => judged(values, &document, &Text::from(digest), &ids),
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
+}
+
+fn argument_path(value: Option<&OsStr>, what: &str) -> Result<Option<PathBuf>, Refusal> {
+    if value == Some(OsStr::new("--")) {
+        return Err(Refusal::refused(text!(
+            what,
+            " [] is unreadable: open: path should be string, bytes or os.PathLike, not list"
+        )));
+    }
+    Ok(value.map(PathBuf::from))
 }
 
 fn checked(document: &Value, ids: &ObligationIds) -> Result<String, Refusal> {
@@ -229,32 +248,49 @@ fn scheduled(
     let given = |name: &str| Text::from_os(values.get(name).unwrap_or_default());
     let q = qualification(document)?;
     check(document, ids)?;
-    let (workload, phase) = (given("--workload"), given("--phase"));
+    let cell_text = |name| {
+        let value = given(name);
+        (value != "--").then_some(value)
+    };
+    let (workload, phase) = (cell_text("--workload"), cell_text("--phase"));
     let share = match values.get("--permille") {
-        Some(spelled) => {
-            integer(&Text::from_os(spelled)).map_err(|error| Refusal::fault(Text::from(error)))?
-        }
-        None => Integer::from(0_u64),
+        Some(spelled) if spelled == "--" => None,
+        Some(spelled) => Some(
+            integer(&Text::from_os(spelled)).map_err(|error| Refusal::fault(Text::from(error)))?,
+        ),
+        None => Some(Integer::from(0_u64)),
     };
     let declared = declared_cells(q)?;
-    if !declared.iter().any(|(name, at, permille)| {
-        *name == workload && *at == phase && Integer::from(*permille) == share
-    }) {
-        return Err(Refusal::refused(text!(
+    let no_cell = || {
+        let show = |value: Option<&Text>| value.map_or_else(|| "[]".to_owned(), Text::repr);
+        Refusal::refused(text!(
             "the qualification declares no cell (",
-            workload.repr(),
+            show(workload.as_ref()),
             ", ",
-            phase.repr(),
+            show(phase.as_ref()),
             ", ",
-            share.to_string(),
+            share
+                .as_ref()
+                .map_or_else(|| "[]".to_owned(), ToString::to_string),
             ")"
-        )));
+        ))
+    };
+    let (Some(workload), Some(phase), Some(share)) = (&workload, &phase, &share) else {
+        return Err(no_cell());
+    };
+    if !declared.iter().any(|(name, at, permille)| {
+        name == workload && at == phase && Integer::from(*permille) == *share
+    }) {
+        return Err(no_cell());
     }
     let (main, candidate) = (given("--main"), given("--candidate"));
-    if !revisions(
-        &Value::String(main.clone()),
-        &Value::String(candidate.clone()),
-    ) {
+    if main == "--"
+        || candidate == "--"
+        || !revisions(
+            &Value::String(main.clone()),
+            &Value::String(candidate.clone()),
+        )
+    {
         return Err(Refusal::refused(Text::from(
             "the schedule needs distinct main and candidate revisions",
         )));
@@ -289,7 +325,7 @@ fn scheduled(
     let digits = Text::from(share.to_string());
     let positions = schedule(
         &Text::from(seed.to_string()),
-        [&workload, &phase, &digits],
+        [workload, phase, &digits],
         counts,
     )
     .ok_or_else(|| {
@@ -354,9 +390,9 @@ fn judged(
     digest: &Text,
     ids: &ObligationIds,
 ) -> Result<(String, u8), Refusal> {
-    let path = PathBuf::from(values.get("--campaign").unwrap_or_default());
+    let path = argument_path(values.get("--campaign"), "campaign")?.unwrap_or_default();
     let data = read_file(&path, Form::Text, &Text::from("campaign"), None)?;
-    let campaign = parse(&data, &text!("campaign ", path.as_path()))?;
+    let campaign = parse_command(&data, &text!("campaign ", path.as_path()))?;
     let campaign_sha256 = Text::from(python::hexdigest(&data));
     drop(data);
     let judge_sha256 = judges::digest("hit_gate").ok_or_else(|| {
@@ -364,12 +400,12 @@ fn judged(
             "the build holds no digest of the judge hit_gate",
         ))
     })?;
-    let receipt = judge(
+    let receipt = judge_using(
         document,
         digest,
         ids,
         &campaign,
-        &lane,
+        (&lane, parse_command),
         Some(&campaign_sha256),
         &Text::from(judge_sha256),
     )?;

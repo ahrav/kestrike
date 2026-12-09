@@ -7,13 +7,6 @@
     "leaves": "2026-12-12"
   },
   {
-    "path": "scripts/test-rust-lane.py",
-    "reason": "Its cases are the only cases of the rules of `scripts/rust-lane.sh` that no Rust case holds yet, and each ticket that switches a lane's command from a script to its Rust tool changes the lines by which those cases start that tool or stand in for it, which are lines of this file's own fixture; the file leaves `main` by 2026-12-12.",
-    "decision": "2026-12-07. A commit needs an entry of `verification/python-exceptions.json` in the tree of its range's base to add a `.py` file, to add more lines to one than it removes, to add a row file under `crates/kestrike-tools/tests/python_lines/rows/` or raise its count, to add a shell file, or to raise a file's count of lines that start a Python interpreter",
-    "issue": "#356",
-    "leaves": "2026-12-12"
-  },
-  {
     "path": "scripts/test-verify-receipts.py",
     "reason": "Its cases are the only cases of the rules of `scripts/verify-receipts.py` that no Rust case holds yet, and each ticket that switches a start or a load of a judge's script to its Rust tool changes the lines by which those cases start that tool, which are lines of this file's own fixture; the file leaves `main` by 2026-12-13.",
     "decision": "2026-12-07. A commit needs an entry of `verification/python-exceptions.json` in the tree of its range's base to add a `.py` file, to add more lines to one than it removes, to add a row file under `crates/kestrike-tools/tests/python_lines/rows/` or raise its count, to add a shell file, or to raise a file's count of lines that start a Python interpreter",
