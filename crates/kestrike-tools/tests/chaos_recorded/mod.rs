@@ -12,9 +12,10 @@
 //! nonblocking pipe and on the terminal that each of its rows names.
 //! `contract_child` starts the validator's tool under an address space limit and under an ignored
 //! SIGCHLD.
-//! `locale_host` starts the validator's tool, the harness and the probe under the locales of its
-//! rows: three whose codecs in Python differ from the C library's tables, and three whose
-//! codesets Python reports as unknown encodings at its start.
+//! `locale_host` starts the validator's tool, the harness, the probe and one judge under the
+//! locales of its rows: three whose codecs in Python differ from the C library's tables, three
+//! whose codesets Python reports as unknown encodings at its start, and those of the argument
+//! rows.
 //! `limits` starts the built judge tools under the address space limits of their recorded rows.
 //! A case reads the checkout and writes under a scratch directory of its own.
 //!

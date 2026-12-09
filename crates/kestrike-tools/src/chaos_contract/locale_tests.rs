@@ -1,5 +1,6 @@
 use super::{CODESETS, Codec, Family, Handler, Unknown};
 use crate::json::Text;
+use crate::python::hexdigest;
 
 fn codec(codeset: &str) -> Codec {
     Codec::named(codeset).unwrap_or_else(|unknown| panic!("the C library converts {}", unknown.0))
@@ -360,5 +361,270 @@ fn a_codeset_outside_the_table_is_unknown() {
     ] {
         let named = Codec::named(codeset).err();
         assert_eq!(named, Some(Unknown(codeset.to_owned())), "{codeset}");
+    }
+}
+
+/// Python 3.9.25 on the recording host supplies each digest: SHA-256 over its `big5`,
+/// `big5hkscs` and `euc_kr` codecs' results in the order [`read`] and [`written`] write them.
+const TABLES: [(&str, &str, &str, usize); 3] = [
+    (
+        "BIG5",
+        "67c328f22c4c15348662b30c2050c7e89a06df17df662e01113db7b121b229ba",
+        "13a17e556b9e4cc695caab1d2558299a801ff90ffa6c26a241b8967c41ff8884",
+        13706,
+    ),
+    (
+        "BIG5-HKSCS",
+        "008ca4f86a78cd9f8573beb2297376c1ab7f7be9fb8843c97e4406574b3330f9",
+        "2636856096cc7cf58c1e69d13bb320d13051447246134c01dd9f7fce720f5548",
+        18386,
+    ),
+    (
+        "EUC-KR",
+        "e280648719f52ac1026a3a10f6e1aaa73cf4d716a5d0ae5f0e8809d05a054be3",
+        "ad52d8e7963c713e1ddb042f2d9275ea12560c3bb53586278e61a2375897d443",
+        17048,
+    ),
+];
+
+fn read(codec: &Codec, bytes: &[u8], out: &mut Vec<u8>) -> usize {
+    let decoded = codec.decode(bytes);
+    for code in decoded.code_points() {
+        out.extend_from_slice(&code.to_le_bytes());
+    }
+    out.extend_from_slice(&[0xff; 4]);
+    decoded.len()
+}
+
+fn written(codec: &Codec, code: u32, out: &mut Vec<u8>) -> bool {
+    let bytes = codec
+        .encode(&text(&[code]), Handler::Strict)
+        .unwrap_or_default();
+    out.push(u8::try_from(bytes.len()).expect("a code point takes at most eight bytes"));
+    out.extend_from_slice(&bytes);
+    !bytes.is_empty()
+}
+
+#[test]
+fn big5_big5_hkscs_and_euc_kr_read_every_two_bytes_and_write_every_scalar_as_python_does() {
+    for (codeset, decoding, encoding, held) in TABLES {
+        let codec = codec(codeset);
+        let mut out = Vec::new();
+        for lead in 0x80..=u8::MAX {
+            for trail in 0..=u8::MAX {
+                read(&codec, &[lead, trail], &mut out);
+            }
+        }
+        assert_eq!(hexdigest(&out), decoding, "{codeset}: every two bytes");
+        out.clear();
+        let scalars = (0x80..0x11_0000).filter(|code| char::from_u32(*code).is_some());
+        let count = scalars
+            .filter(|&code| written(&codec, code, &mut out))
+            .count();
+        assert_eq!(count, held, "{codeset}: the scalar values with bytes");
+        assert_eq!(hexdigest(&out), encoding, "{codeset}: every scalar value");
+    }
+}
+
+/// Python 3.9.25's `euc_kr` supplies the digest and the count: its results for the filler
+/// followed by three letters of row 0xA4, each second byte from 0xA1 to 0xFE, 11,172 of which
+/// are a syllable.
+#[test]
+fn euc_kr_reads_every_make_up_sequence_as_python_does() {
+    let codec = codec("EUC-KR");
+    let mut out = Vec::new();
+    let mut syllables = 0;
+    for initial in 0xa1..=0xfe_u8 {
+        for vowel in 0xa1..=0xfe_u8 {
+            for last in 0xa1..=0xfe_u8 {
+                let sequence = [0xa4, 0xd4, 0xa4, initial, 0xa4, vowel, 0xa4, last];
+                syllables += usize::from(read(&codec, &sequence, &mut out) == 1);
+            }
+        }
+    }
+    assert_eq!(syllables, 11172);
+    assert_eq!(
+        hexdigest(&out),
+        "8ffded4633639d835fdaa82b8572aa4fd3047bff60a33ac29f84b1fb998b0b32"
+    );
+    for syllable in 0xac00..=0xd7a3 {
+        let bytes = codec.encode(&text(&[syllable]), Handler::Strict);
+        let back = bytes.map(|bytes| codes(&codec.decode(&bytes)));
+        assert_eq!(back.ok(), Some(vec![syllable]), "U+{syllable:04X}");
+    }
+}
+
+/// Python 3.9.25 supplies each row: the code points its codec decodes the bytes to with
+/// `surrogateescape`, and the bytes or the error's words of its strict encoder.
+#[test]
+fn the_sequences_where_python_s_codec_departs_read_and_write_as_python_s() {
+    let decoded: [(&str, &[u8], &[u32]); 19] = [
+        ("BIG5", b"\xc7\xc9", &[0x431]),
+        ("BIG5", b"q\x80", &[0x71, 0xdc80]),
+        (
+            "BIG5",
+            b"\x80\x41\xa3\xe1\xa1\x45\xa4\x40\xff",
+            &[0xdc80, 0x41, 0xdca3, 0x5be3, 0x45, 0x4e00, 0xdcff],
+        ),
+        (
+            "BIG5",
+            b"\xf9\xd6\xc8\x40\xa2\x41\xa1\xfe",
+            &[0xdcf9, 0x7a8f, 0x40, 0xff0f, 0xff0f],
+        ),
+        (
+            "BIG5-HKSCS",
+            b"\x88\x62\x88\x64\x88\xa3\x88\xa5\x88\x66",
+            &[0xca, 0x304, 0xca, 0x30c, 0xea, 0x304, 0xea, 0x30c, 0xca],
+        ),
+        (
+            "BIG5-HKSCS",
+            b"\x87\x7a\x87\x40\x80",
+            &[0xdc87, 0x7a, 0x43f0, 0xdc80],
+        ),
+        (
+            "BIG5-HKSCS",
+            b"\xa1\xfe\xa2\x40\xa2\xcc\xa1\x5a",
+            &[0xff0f, 0xff3c, 0x5341, 0x2574],
+        ),
+        ("EUC-KR", b"\xa4\xd4\xa4\xa1\xa4\xbf\xa4\xa2", &[0xac02]),
+        (
+            "EUC-KR",
+            b"\xa4\xd4\xa4\xa1\xa4\xbf",
+            &[0xdca4, 0xdcd4, 0xdca4, 0xdca1, 0x314f],
+        ),
+        (
+            "EUC-KR",
+            b"\xa4\xd4\xa4\xa1\xa4\xbf\xa4",
+            &[0xdca4, 0xdcd4, 0xdca4, 0xdca1, 0x314f, 0xdca4],
+        ),
+        ("EUC-KR", b"\xa4\xd4x", &[0xdca4, 0xdcd4, 0x78]),
+        ("EUC-KR", b"\xa4\xd4", &[0xdca4, 0xdcd4]),
+        (
+            "EUC-KR",
+            b"\xa4\xd4\xa4\xa1\xa4\xbf\xa4\xd4\xb0\xa1",
+            &[0xac00, 0xac00],
+        ),
+        (
+            "EUC-KR",
+            b"\xa2\xe8\x80\x9f\xb0\xa1",
+            &[0xdca2, 0xdce8, 0xdc80, 0xdc9f, 0xac00],
+        ),
+        (
+            "EUC-KR",
+            b"\xa4\xd4\xb0\xa1\xa4\xbf\xa4\xa2",
+            &[0xdca4, 0x8e48, 0xb7, 0xc5d8, 0xdca2],
+        ),
+        (
+            "EUC-KR",
+            b"\xa4\xd4\xa4\xa3\xa4\xbf\xa4\xa2",
+            &[0xdca4, 0x6e21, 0xff04, 0xc5d8, 0xdca2],
+        ),
+        (
+            "EUC-KR",
+            b"\xa4\xd4\xa4\xa1\xa4\xd4\xa4\xa2\xb0",
+            &[0xdca4, 0x6e21, 0xb7, 0x6e21, 0x2d0],
+        ),
+        (
+            "EUC-KR",
+            b"\xa4\xd4\xa4.json",
+            &[0xdca4, 0x6e21, 0x2e, 0x6a, 0x73, 0x6f, 0x6e],
+        ),
+        ("EUC-KR", b"\xa4\xd4\xa4\xbe\xa4\xd3\xa4\xbe", &[0xd7a3]),
+    ];
+    for (codeset, bytes, wanted) in decoded {
+        assert_eq!(
+            codes(&codec(codeset).decode(bytes)),
+            wanted,
+            "{codeset} {bytes:x?}"
+        );
+    }
+    let refused = |name: &str, shown: &str, at: usize| {
+        format!(
+            "'{name}' codec can't encode character '{shown}' in position {at}: illegal multibyte sequence"
+        )
+    };
+    let encoded: [(&str, &[u32], String); 24] = [
+        ("BIG5", &[0x431], "c7c9".to_owned()),
+        ("BIG5", &[0x20ac], refused("big5", "\\u20ac", 0)),
+        (
+            "BIG5",
+            &[0xff0f, 0xff3c, 0x2215],
+            refused("big5", "\\u2215", 2),
+        ),
+        ("BIG5", &[0x80], refused("big5", "\\x80", 0)),
+        (
+            "BIG5",
+            &[0x3041, 0x30f6, 0x2460, 0x247d, 0xa5],
+            "c6a5c7b0c7e9c7fca244".to_owned(),
+        ),
+        ("BIG5", &[0xf6b1], refused("big5", "\\uf6b1", 0)),
+        ("BIG5", &[0x4e2d], "a4a4".to_owned()),
+        ("BIG5-HKSCS", &[0xca, 0x304], "8862".to_owned()),
+        (
+            "BIG5-HKSCS",
+            &[0xca, 0x30c, 0xea, 0x304, 0xea, 0x30c],
+            "886488a388a5".to_owned(),
+        ),
+        ("BIG5-HKSCS", &[0xca], "8866".to_owned()),
+        ("BIG5-HKSCS", &[0xca, 0xca, 0x304], "88668862".to_owned()),
+        ("BIG5-HKSCS", &[0x304], refused("big5hkscs", "\\u0304", 0)),
+        ("BIG5-HKSCS", &[0x3875], refused("big5hkscs", "\\u3875", 0)),
+        (
+            "BIG5-HKSCS",
+            &[0x2574, 0xffe3, 0x2cd],
+            "a15aa1c3a1c5".to_owned(),
+        ),
+        (
+            "BIG5-HKSCS",
+            &[0x20a8a],
+            refused("big5hkscs", "\\U00020a8a", 0),
+        ),
+        ("BIG5-HKSCS", &[0x2a3a9], "8940".to_owned()),
+        (
+            "BIG5-HKSCS",
+            &[0xea, 0x301],
+            refused("big5hkscs", "\\u0301", 1),
+        ),
+        ("EUC-KR", &[0xac02], "a4d4a4a1a4bfa4a2".to_owned()),
+        (
+            "EUC-KR",
+            &[0xac00, 0xd7a3],
+            "b0a1a4d4a4bea4d3a4be".to_owned(),
+        ),
+        ("EUC-KR", &[0x20a9], refused("euc_kr", "\\u20a9", 0)),
+        ("EUC-KR", &[0x327e], refused("euc_kr", "\\u327e", 0)),
+        ("EUC-KR", &[0x3164], "a4d4".to_owned()),
+        ("EUC-KR", &[0x9f], refused("euc_kr", "\\x9f", 0)),
+        ("EUC-KR", &[0x61, 0xd7a4], refused("euc_kr", "\\ud7a4", 1)),
+    ];
+    for (codeset, codes, wanted) in encoded {
+        assert_eq!(encoded_by(codeset, codes), wanted, "{codeset} {codes:x?}");
+    }
+}
+
+/// The recording of Python 3.9.25 under `hy_AM.armscii8`, `zh_TW.euctw` and `ka_GE.georgianps`
+/// supplies the lines and the exit status 1; the thread's digits change from run to run.
+#[test]
+fn a_codeset_python_holds_no_codec_for_gives_the_interpreter_s_fatal_error() {
+    for codeset in ["ARMSCII-8", "EUC-TW", "GEORGIAN-PS"] {
+        let written = Unknown(codeset.to_owned()).startup().expect("the lines");
+        let (head, tail) = written
+            .split_once("\n\nCurrent thread 0x")
+            .expect("the thread's line");
+        assert!(head.starts_with("Python path configuration:\n  PYTHONHOME = (not set)\n"));
+        let fatal = format!(
+            "  ]\nFatal Python error: init_fs_encoding: failed to get the Python codec of the \
+             filesystem encoding\nPython runtime state: core initialized\nLookupError: unknown \
+             encoding: {codeset}"
+        );
+        assert!(head.ends_with(&fatal), "{head}");
+        assert_eq!(head.lines().count(), 23, "{codeset}");
+        let (digits, rest) = tail.split_at(16);
+        assert!(digits.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        assert_eq!(rest, " (most recent call first):\n<no Python frame>\n");
+    }
+    assert_eq!(Unknown::EXIT, 1);
+    for codeset in ["SHIFT_JIS", "BIG5", ""] {
+        assert_eq!(Unknown(codeset.to_owned()).startup(), None, "{codeset}");
     }
 }
