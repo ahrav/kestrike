@@ -17,9 +17,10 @@
 //! denying access. The probe exits with 120 if it cannot write an answer line.
 //!
 //! Each command leads a session of its own with standard input on the null device. The probe reads
-//! both output streams to their end before it waits for the command, so the command stays unreaped
-//! and its PID identifies its process group until the probe reaps the command or sends SIGKILL to
-//! the group. A wait that fails with `ECHILD` counts as the command's exit 0.
+//! both output streams to EOF before the normal wait; error cleanup can wait sooner. The probe
+//! signals the command's group only while the kernel holds the command as an unreaped child, so
+//! the command's PID identifies its process group. A wait that fails with `ECHILD` counts as the
+//! command's exit 0.
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -32,11 +33,11 @@ use std::time::{Duration, Instant};
 use crate::environ::{self, Environ};
 use crate::host_stop_controller::os_error_class;
 use crate::process;
-use crate::python::is_word;
+use crate::python::{self, is_word};
 use crate::text::{is_space, strip_str};
 
 use super::files::unflushed;
-use super::stopper::{reaped_elsewhere, started};
+use super::stopper::{Reach, ended, reaped_elsewhere, started};
 
 /// All commands of one probe share this time, counted from the call of [`probe`]. The probe's
 /// caller ends the probe after 120 seconds.
@@ -226,46 +227,6 @@ fn stopped(error: &io::Error) -> String {
     format!("stopped by {}", class(error))
 }
 
-/// `ended` sends SIGKILL to the process group of `child`, then waits for `child` by its id until the
-/// kernel reports its exit or the signal that ended it. A status that reports a stop under a tracer
-/// makes `ended` wait again. The caller holds `child` unreaped, so its PID identifies the group it
-/// leads.
-///
-/// # Errors
-///
-/// The group signal's error, behind a SIGKILL to `child` alone and its reap. When that signal
-/// fails too, `ended` returns its error and leaves `child` unreaped. `ended` retries interrupted
-/// waits, takes a `waitpid` that fails with `ECHILD` as the child's end, and returns any other
-/// `waitpid` error.
-fn ended(child: &Child) -> io::Result<()> {
-    let id = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-    let sent = |sent: libc::c_int| match sent {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    };
-    // SAFETY: `killpg` takes two integers and reads no memory of the caller.
-    let group = sent(unsafe { libc::killpg(id, libc::SIGKILL) });
-    if group.is_err() {
-        // SAFETY: `kill` takes two integers and reads no memory of the caller.
-        sent(unsafe { libc::kill(id, libc::SIGKILL) })?;
-    }
-    loop {
-        let mut status = 0;
-        // SAFETY: `status` is writable storage for one integer and outlives the call.
-        let reaped = unsafe { libc::waitpid(id, &mut status, 0) };
-        if reaped == id && (libc::WIFEXITED(status) || libc::WIFSIGNALED(status)) {
-            return group;
-        }
-        let error = io::Error::last_os_error();
-        if reaped < 0 && reaped_elsewhere(&error) {
-            return group;
-        }
-        if reaped < 0 && error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
 /// `drained` reads `stream` to its end and keeps its first [`LIMIT`] + 1 bytes.
 fn drained(mut stream: impl Read) -> io::Result<Vec<u8>> {
     let mut kept = Vec::new();
@@ -303,13 +264,16 @@ impl Probe {
     }
 
     /// `run` returns the command's exit, negative for a signal and 0 for a wait that fails with
-    /// `ECHILD`, with its standard output and standard error.
+    /// `ECHILD`, with its standard output and standard error. A wait that reports a stop under a
+    /// tracer gives the negated number of the stop's signal, the script's exit for it, once the
+    /// probe has killed the command's group and waited for the command.
     ///
     /// # Errors
     ///
     /// The cause line of a passed deadline, a failed start, read or wait, more than [`LIMIT`]
     /// bytes on a stream, and output that is no UTF-8. `run` kills the command's group and reaps the
-    /// command before it returns the deadline's or a read's cause.
+    /// command on a post-start timeout, read failure or wait failure, and returns
+    /// `stopped by <class>` of the kill or the reap that fails.
     fn run(&self, words: &[&str]) -> Result<(i32, String, String), String> {
         let program = words[0];
         let seconds = self.deadline.as_secs();
@@ -332,7 +296,7 @@ impl Probe {
             child.stderr.take().map(|stream| Box::new(stream) as _),
         ];
         let late = || format!("{program} ran past the probe's {seconds} s");
-        let cut = |child: &Child, cause: String| match ended(child) {
+        let cut = |child: &Child, cause: String| match ended(child, Reach::Group) {
             Ok(()) => cause,
             Err(error) => stopped(&error),
         };
@@ -359,16 +323,15 @@ impl Probe {
             return Err(cut(&child, cause));
         }
         let code = match process::exited_by(&mut child, Some(cutoff)) {
-            Ok(Some(status)) => status
-                .code()
-                .or_else(|| status.signal().map(|signal| -signal)),
+            Ok(Some(status)) => {
+                if status.stopped_signal().is_some() {
+                    ended(&child, Reach::Group).map_err(|error| stopped(&error))?;
+                }
+                python::returncode(status)
+            }
             Ok(None) => return Err(cut(&child, late())),
-            Err(error) if reaped_elsewhere(&error) => Some(0),
-            Err(error) => return Err(stopped(&error)),
-        };
-        let Some(code) = code else {
-            let cause = format!("{program} stopped under a tracer with no exit");
-            return Err(cut(&child, cause));
+            Err(error) if reaped_elsewhere(&error) => 0,
+            Err(error) => return Err(cut(&child, stopped(&error))),
         };
         if outputs.iter().any(|bytes| bytes.len() > LIMIT) {
             return Err(format!("{program} printed more than {LIMIT} bytes"));

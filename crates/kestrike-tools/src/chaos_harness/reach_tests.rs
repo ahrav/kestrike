@@ -1045,8 +1045,6 @@ fn the_search_tries_each_entry_of_path_and_fails_as_the_script_does() {
         ("/nonexistent:<W>/ok/id", refused("NotADirectoryError")),
         ("<W>/ok/id:/nonexistent", refused("FileNotFoundError")),
         ("<W>/dirs:/nonexistent", refused("PermissionError")),
-        ("<W>/ns", refused("OSError")),
-        ("<W>/ns:<W>/noexec", refused("OSError")),
         (
             "<W>/odd",
             (2, "", "reach: cannot read the Unix user from id -un\n"),
@@ -1062,23 +1060,21 @@ fn the_search_tries_each_entry_of_path_and_fails_as_the_script_does() {
     }
 }
 
+/// For the `PATH` values `<W>/ns` and `<W>/ns:<W>/noexec` the frozen script gave exit 2 and
+/// `reach: cannot run id: OSError` under `python3 -I -B`: its search ends at the `ENOEXEC` of
+/// `ns/id`. The probe starts a command through the standard library, whose search in the C
+/// library runs such a file through `/bin/sh`, so `id` answers and the probe stops at `gh`,
+/// which `ns` lacks.
 #[test]
-fn a_program_without_a_slash_is_searched_in_path_or_in_the_interpreters_default() {
-    let listed = |path: Option<&str>, program: &str| {
-        let environ: Environ = path
-            .map(|path| (OsString::from("PATH"), OsString::from(path)))
-            .into_iter()
-            .collect();
-        let found = super::super::stopper::candidates(program.as_ref(), &environ);
-        let found = found.expect("the candidates");
-        let shown = |path: &std::ffi::CString| path.to_string_lossy().into_owned();
-        found.iter().map(shown).collect::<Vec<String>>()
-    };
-    assert_eq!(listed(None, "id"), ["/bin/id", "/usr/bin/id"]);
-    assert_eq!(listed(Some(""), "id"), ["id"]);
-    assert_eq!(listed(Some(":/a:b/:"), "id"), ["id", "/a/id", "b/id", "id"]);
-    assert_eq!(listed(Some("/a"), "./id"), ["./id"]);
-    assert_eq!(listed(None, "/usr/bin/id"), ["/usr/bin/id"]);
+fn a_text_with_no_interpreter_line_runs_through_the_shell_where_the_script_refuses_it() {
+    for path in ["<W>/ns", "<W>/ns:<W>/noexec"] {
+        let cause = "reach: cannot run gh: FileNotFoundError\n";
+        assert_eq!(
+            searched(path),
+            (2, String::new(), cause.to_owned()),
+            "{path}"
+        );
+    }
 }
 
 #[test]
@@ -1095,4 +1091,36 @@ fn a_probe_under_an_ignored_sigchld_reads_each_exit_as_0_as_the_script_does() {
     // SAFETY: as above; the case sets back the disposition it found.
     unsafe { libc::signal(libc::SIGCHLD, previous) };
     assert_eq!((code, out.as_str(), err.as_str()), (0, ANSWER, ""));
+}
+
+/// With `id`, and then `aws`, stopped by SIGSTOP under its parent's trace behind the close of its
+/// output streams, the frozen script gave exit 2 under `python3 -I -B` with
+/// `reach: cannot read the Unix user from id -un` for `identity` and
+/// `reach: aws exit -19, which is no answer of the service` for `aws s3api list-buckets`: its
+/// wait reports the SIGSTOP as exit -19. The probe kills the command's process group and reaps
+/// the command.
+#[test]
+fn a_command_stopped_under_a_tracer_is_the_scripts_negative_exit_and_is_killed_and_reaped() {
+    let stopped = "exec 1>&- 2>&-\necho $$ > \"$STAND/pid\"\nexec /usr/bin/sleep 30";
+    let rows = [
+        (
+            "id",
+            &["identity"][..],
+            "reach: cannot read the Unix user from id -un\n",
+        ),
+        (
+            "aws",
+            &["aws", "s3api", "list-buckets"][..],
+            "reach: aws exit -19, which is no answer of the service\n",
+        ),
+    ];
+    for (program, args, cause) in rows {
+        let stand = Stand::new();
+        stand.program(program, stopped);
+        let tracer = crate::chaos_harness::tests::Tracer::attach(stand.0.0.join("pid"));
+        let answer = stand.probe(args);
+        let pid = tracer.release();
+        assert_eq!(answer, (2, String::new(), cause.to_owned()), "{program}");
+        assert!(absent(&pid), "the probe reaped {program}");
+    }
 }

@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -24,7 +25,7 @@ use crate::text::text;
 
 use super::files::{at, create_new, parsed_below, read_bounded, sha256, text_of, write_new};
 use super::settings::{Judge, Judged};
-use super::stopper::{reaped_elsewhere, started};
+use super::stopper::{Reach, ended, reaped_elsewhere, started};
 use super::sweep::Fault;
 
 pub use crate::chaos_replay::JUDGE_WAIT;
@@ -199,12 +200,17 @@ pub fn result(scenario: &str, codes: &[Decided]) -> u8 {
 
 impl Judges<'_> {
     /// `started` runs one judge to its end and returns its exit, negative for a signal, and 0
-    /// where the wait finds no child, as under an ignored SIGCHLD.
+    /// where the wait finds no child, as under an ignored SIGCHLD. A wait that reports a stop
+    /// under a tracer gives the negated number of the stop's signal, the script's exit for it,
+    /// once [`ended`] has killed the judge and waited for it.
     ///
     /// # Errors
     ///
-    /// On timeout, `started` kills and reaps the judge and returns an error note. `started` also
-    /// returns an error note if setup, spawning, waiting, or timeout cleanup fails.
+    /// On timeout and on a wait that fails, `started` kills the judge and waits for it whatever
+    /// the kill returned. It returns the timeout's note, or the note of the kill or the reap
+    /// that first reports an error other than `ESRCH` or one matching `reaped_elsewhere`. If the
+    /// initial wait fails, `started` returns that wait's error note. `started` also returns an
+    /// error note if setup or spawning fails, and if [`ended`] fails behind a stop under a tracer.
     fn started(&self, row: &Judged, places: &Places<'_>) -> Result<i32, Text> {
         let name = row.id.as_str();
         let unrun = |fault: Fault| {
@@ -230,12 +236,23 @@ impl Judges<'_> {
         let gone = |error: &io::Error| {
             reaped_elsewhere(error) || error.raw_os_error() == Some(libc::ESRCH)
         };
+        let reaped = |child: &mut std::process::Child| {
+            let killed = child.kill();
+            let waited = child.wait().map(drop);
+            [killed, waited]
+                .into_iter()
+                .find_map(|step| step.err().filter(|error| !gone(error)))
+        };
         match process::exited_within(&mut child, self.wait, None) {
-            Ok(Some(status)) => Ok(python::returncode(status)),
+            Ok(Some(status)) => {
+                if status.stopped_signal().is_some() {
+                    ended(&child, Reach::Child).map_err(unrun)?;
+                }
+                Ok(python::returncode(status))
+            }
             Ok(None) => {
-                match child.kill().and_then(|()| child.wait()) {
-                    Err(error) if !gone(&error) => return Err(unrun(error)),
-                    _ => {}
+                if let Some(error) = reaped(&mut child) {
+                    return Err(unrun(error));
                 }
                 let seconds = self.wait.as_secs().to_string();
                 let head = text!(
@@ -247,7 +264,7 @@ impl Judges<'_> {
             }
             Err(error) if reaped_elsewhere(&error) => Ok(0),
             Err(error) => {
-                let _ = child.kill().and_then(|()| child.wait());
+                let _the_waits_error_is_the_note = reaped(&mut child);
                 Err(unrun(error))
             }
         }

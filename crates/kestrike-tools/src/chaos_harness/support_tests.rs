@@ -55,3 +55,42 @@ pub(crate) fn alone(module: &str, name: &str) -> bool {
     rerun(launcher, module, name, STARTED);
     false
 }
+
+/// A `Tracer` owns a thread of this process that traces one process.
+pub(crate) struct Tracer {
+    release: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<String>,
+}
+
+impl Tracer {
+    /// `attach` starts a thread that reads the process id a stand-in writes as one line into
+    /// `file`, attaches to that process with `PTRACE_ATTACH`, which stops it by SIGSTOP, and
+    /// traces it until [`Tracer::release`]. A wait of any thread of this process on that id
+    /// then reports the stop.
+    pub(crate) fn attach(file: std::path::PathBuf) -> Self {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let cutoff = Instant::now() + Duration::from_secs(30);
+            let id = loop {
+                match fs::read_to_string(&file) {
+                    Ok(line) if line.ends_with('\n') => break line.trim().to_owned(),
+                    _ if Instant::now() >= cutoff => panic!("the stand-in wrote no id"),
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            let pid: libc::pid_t = id.parse().expect("a process id");
+            // SAFETY: `PTRACE_ATTACH` takes the process id and reads no memory of the caller.
+            let attached = unsafe { libc::ptrace(libc::PTRACE_ATTACH, pid, 0, 0) };
+            assert_eq!(attached, 0, "{}", io::Error::last_os_error());
+            let _ = held.recv();
+            id
+        });
+        Self { release, thread }
+    }
+
+    /// `release` ends the tracing thread and returns the process id it traced.
+    pub(crate) fn release(self) -> String {
+        drop(self.release);
+        self.thread.join().expect("the tracer attached")
+    }
+}
