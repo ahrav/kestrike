@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -751,7 +751,9 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
 }
 
 /// `snapshot` returns each entry below `scratch` by its path from there: `directory`, `link` with
-/// its target, or `file` with the SHA-256 of its bytes.
+/// its target, `file` with the SHA-256 of its bytes for a regular file, or `other` for an entry of
+/// any other kind, which it does not open. A regular file is opened without blocking and without
+/// following a link, and read where the opened descriptor is a regular file.
 fn snapshot(scratch: &Path) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
     let mut pending = vec![scratch.to_owned()];
@@ -765,11 +767,13 @@ fn snapshot(scratch: &Path) -> BTreeMap<String, String> {
             } else if kind.is_dir() {
                 pending.push(path.clone());
                 "directory".to_owned()
-            } else {
-                format!(
-                    "file {}",
-                    hexdigest(&fs::read(&path).expect("the file reads"))
+            } else if kind.is_file() {
+                regular(&path).map_or_else(
+                    || "other".to_owned(),
+                    |bytes| format!("file {}", hexdigest(&bytes)),
                 )
+            } else {
+                "other".to_owned()
             };
             let relative = path
                 .strip_prefix(scratch)
@@ -778,6 +782,26 @@ fn snapshot(scratch: &Path) -> BTreeMap<String, String> {
         }
     }
     found
+}
+
+/// `regular` returns the bytes of the regular file at `path`, or `None` where the entry opened
+/// there is of another kind.
+fn regular(path: &Path) -> Option<Vec<u8>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file
+        .metadata()
+        .expect("the opened file's kind reads")
+        .is_file()
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).expect("the file reads");
+    Some(bytes)
 }
 
 /// The lane's files that stand as regular files in the evidence directory and in each directory
@@ -1034,7 +1058,7 @@ fn started(row: &Row, document: &Document) -> Given {
         );
     }
     for path in lane_files(scratch) {
-        let read = fs::read(scratch.join(&path)).expect("the lane's file reads");
+        let read = regular(&scratch.join(&path)).expect("the lane's file reads");
         named(hexdigest(&read), format!("<sha256:{path}>"));
     }
     let text = |bytes: &[u8]| normalized(&String::from_utf8_lossy(bytes), scratch, row, &digests);
@@ -1044,7 +1068,7 @@ fn started(row: &Row, document: &Document) -> Given {
             continue;
         }
         if state.starts_with("file ") {
-            let read = fs::read(scratch.join(path)).expect("the written file reads");
+            let read = regular(&scratch.join(path)).expect("the written file reads");
             written.insert(path.clone(), text(&read));
         } else {
             other.push(format!("{path} is a {state}"));
@@ -1330,6 +1354,59 @@ fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
 fn text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED);
     fs::read_to_string(path).expect("the recorded document reads")
+}
+
+/// A queue with no writer blocks an open for reading. The snapshot runs on a thread of its own;
+/// where it gives no answer within ten seconds, the case opens the queue for writing and closes
+/// it, which ends a blocked open and the read behind it, and fails.
+#[test]
+fn a_snapshot_hashes_regular_files_alone_and_opens_no_entry_of_another_kind() {
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let made =
+        Scratch(make_temp_dir("judge-quint-snapshot-", &root).expect("the directory is made"));
+    let scratch = made.0.clone();
+    put(&scratch.join("file"), "made\n");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.join("directory"))
+        .expect("the directory is made");
+    symlink("file", scratch.join("link")).expect("the link is made");
+    let queue = scratch.join("queue");
+    let fifo = Command::new("/usr/bin/mkfifo")
+        .arg("-m")
+        .arg("600")
+        .arg(&queue)
+        .status()
+        .expect("mkfifo starts");
+    assert!(fifo.success());
+    let (sender, answers) = std::sync::mpsc::channel();
+    let walked = std::thread::spawn(move || {
+        let _ = sender.send(snapshot(&scratch));
+    });
+    let found = answers.recv_timeout(Duration::from_secs(10));
+    if found.is_err() {
+        drop(OpenOptions::new().write(true).open(&queue));
+        let _ = walked.join();
+        panic!("the snapshot opened the queue");
+    }
+    walked.join().expect("the snapshot ends");
+    let found: Vec<(String, String)> = found.expect("an answer").into_iter().collect();
+    let pairs: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(path, state)| (path.as_str(), state.as_str()))
+        .collect();
+    let file = format!("file {}", hexdigest(b"made\n"));
+    assert_eq!(
+        pairs,
+        [
+            ("directory", "directory"),
+            ("file", file.as_str()),
+            ("link", "link file"),
+            ("queue", "other"),
+        ]
+    );
 }
 
 #[test]
