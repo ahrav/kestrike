@@ -1,12 +1,16 @@
 //! The cases exercise `kestrike-tools <top> chaos-validate-contract` and its Git child where
-//! memory runs out and where SIGCHLD is ignored. Each case holds the standard output, the
+//! memory runs out, where SIGCHLD is ignored and where a link's target has two spellings under
+//! the locale's codec. Each case holds the standard output, the
 //! standard error and the exit status of `chaos/tools/validate_contract.py` at the commit
 //! `7592e8ab22ec6810fe3fce64e2ad1d23224842c1` under
 //! Python 3.9.25, started as `python3 -I -B` in a directory with the ledger and the project file
-//! of `chaos_contract_streams`, under `LC_ALL=C.UTF-8`.
+//! of `chaos_contract_streams`, under `LC_ALL=C.UTF-8` or the locale the case names.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -174,4 +178,37 @@ fn a_git_child_s_exit_reads_as_0_where_sigchld_is_ignored() {
     let run = finished(command.spawn().expect("the tool starts"), "sigchld");
     let line = format!("validate_contract: {ABSENT} is no commit of this repository\n");
     assert_eq!(run, (String::new(), line, Some(2)));
+}
+
+/// Python's EUC-JP codec decodes the bytes 8F A2 B7 to U+007E, which it encodes to the byte 7E.
+/// The script holds the resolved receipts directory as text, so under `ja_JP.eucjp` it tries to
+/// list `rec~` instead of the target `rec\x8f\xa2\xb7`. The lookup fails with
+/// `FileNotFoundError`. The script reports up to 200 code points of the exception message and
+/// exits with status 2.
+#[test]
+fn a_receipts_link_is_listed_by_the_bytes_the_codec_encodes_its_decoded_target_to() {
+    assert!(
+        super::contract_host::installed("ja_JP.eucjp"),
+        "the case needs the locale ja_JP.eucjp installed"
+    );
+    let scratch = Scratch::new();
+    let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    let chaos = scratch.0.join("chaos");
+    fs::create_dir(&chaos).expect("the contract's directory is made");
+    let target = OsStr::from_bytes(b"rec\x8f\xa2\xb7");
+    fs::create_dir(chaos.join(target)).expect("the link's target is made");
+    symlink(target, chaos.join("receipts")).expect("the link is made");
+    let args = ["ledger.json", "--root", ".", "--receipts", "chaos/receipts"];
+    let mut command = tool(&scratch.0, "/usr/bin:/bin", &args);
+    command.env("LC_ALL", "ja_JP.eucjp");
+    let run = finished(command.spawn().expect("the tool starts"), "spelling");
+    let words = format!(
+        "[Errno 2] No such file or directory: '{}/chaos/rec~'",
+        top.to_str().expect("a UTF-8 path")
+    );
+    let cut: String = words.chars().take(200).collect();
+    let expected = format!(
+        "validate_contract: cannot read receipts under chaos/receipts: FileNotFoundError: {cut}\n"
+    );
+    assert_eq!(run, (String::new(), expected, Some(2)));
 }

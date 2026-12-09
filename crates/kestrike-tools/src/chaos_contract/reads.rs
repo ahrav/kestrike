@@ -289,11 +289,16 @@ fn pure(path: &OsStr) -> PathBuf {
 /// pure path for a failed open and for a directory, and `MemoryError` for a read whose
 /// reservation fails. A `read` that the system fails with `ENOMEM` is a system's error.
 pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
-    let name = locale::encode(path)?;
+    bytes_at(&locale::encode(path)?)
+}
+
+/// `bytes_at` is [`bytes_of`] for a path given as its bytes. A caller that listed a directory or
+/// asked a path's status passes those bytes, so its read opens the file its status call named.
+pub(super) fn bytes_at(name: &OsStr) -> Result<Vec<u8>, Raised> {
     if name.as_bytes().contains(&0) {
         return Err(python_text::embedded_nul());
     }
-    let name = pure(&name);
+    let name = pure(name);
     let shown = locale::decode(name.as_os_str());
     let named = |error: io::Error| system(&error, Some(&shown));
     let mut file = File::open(&name).map_err(named)?;
@@ -322,7 +327,12 @@ fn read_failed(error: &io::Error) -> Raised {
 ///
 /// `text_of` propagates errors from [`bytes_of`] and returns `UnicodeDecodeError` for invalid UTF-8.
 pub(super) fn text_of(path: &Text) -> Result<String, Raised> {
-    String::from_utf8(bytes_of(path)?)
+    text_at(&locale::encode(path)?)
+}
+
+/// `text_at` is [`text_of`] for a path given as its bytes, read by [`bytes_at`].
+pub(super) fn text_at(name: &OsStr) -> Result<String, Raised> {
+    String::from_utf8(bytes_at(name)?)
         .map(newlines)
         .map_err(|error| {
             undecodable(error.as_bytes())
@@ -615,7 +625,7 @@ impl Files {
         if !status.is_file() {
             return Ok(None);
         }
-        let data = match bytes_of(&locale::decode(name.as_os_str())).map_err(unread) {
+        let data = match bytes_at(name.as_os_str()).map_err(unread) {
             Ok(data) => data,
             Err(Ok(refusal)) => return Err(refusal),
             Err(Err(_)) => return Ok(None),
