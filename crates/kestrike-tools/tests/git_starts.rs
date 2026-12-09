@@ -32,10 +32,10 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 33] = [
+const MAKERS: &[(&str, &str)] = &[
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
-    ("src/fixtures/quint.rs", "run"),
+    ("src/fixtures/quint.rs", "start"),
     ("src/fis_controller/aws.rs", "child"),
     ("src/guest_binder/check.rs", "version"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
@@ -48,10 +48,8 @@ const MAKERS: [(&str, &str); 33] = [
     ("src/hardware_run/controller.rs", "ask"),
     ("src/peak_rss/run.rs", "start"),
     ("src/plants/child.rs", "logged"),
-    ("src/quint_check/bridge.rs", "made"),
-    ("src/quint_check/bridge.rs", "run"),
     ("src/red_green/legs.rs", "run_leg"),
-    ("src/test_run/supervise.rs", "start_leader"),
+    ("src/test_run/supervise.rs", "start_session"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -224,7 +222,7 @@ fn refusals(sources: &[(String, String)]) -> Vec<String> {
 /// `stale` names each row of [`MAKERS`] whose function names no `Command::new` in `sources`.
 fn stale(sources: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
-    for (file, name) in MAKERS {
+    for &(file, name) in MAKERS {
         let held = sources.iter().any(|(path, text)| {
             if path != file {
                 return false;

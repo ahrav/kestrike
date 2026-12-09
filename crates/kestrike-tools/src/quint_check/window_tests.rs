@@ -1,4 +1,6 @@
 //! The tests compare window cases with the rows of `window_recorded.json`.
+//! The document holds the blob of `quint/window_check.py`,
+//! `33773d5af23c384a0954c8fc4727bd5607cfe60a`, which the tests compare with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;

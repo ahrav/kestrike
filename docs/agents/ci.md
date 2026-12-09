@@ -857,14 +857,10 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins; `quint/check.py` and
-  `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
-  the runner as `bash scripts/tool.sh quint-check`, which replaces its own
-  process with `quint/check.py` and the same operands, so the lane's
-  deadline signals the script as before, and the judge credits a run
-  recorded under that command alone; the first start of the launcher builds
-  the tool inside that deadline. Its self-tests
-  run in the fast tier. Schedule and dispatch split every declared case
+  pins. `bash scripts/tool.sh quint-check` runs all families through the
+  Rust runner. The launcher builds the runner within the lane's deadline.
+  `scripts/judge-quint.py` still reads the Python reference for its credit
+  rule, and the Python self-tests run in the fast tier. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. In each job the lane step gives the runner a 360-minute
   deadline inside the step's own 450-minute limit, and the job's limit is 475

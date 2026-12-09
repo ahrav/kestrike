@@ -10,7 +10,6 @@ use super::super::recorded_tests;
 use super::super::{Case, DISPATCH, InputTexts, forms};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("extent_recorded.json");
 
@@ -23,7 +22,7 @@ pub(in super::super) fn source() -> PathBuf {
 }
 
 fn member(family: &str, document: &str, name: &str) -> Vec<Value> {
-    let read = |path: &str| fs::read(top().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let read = |path: &str| crate::quint_check::sweep_tests::source_blob(&top(), path).unwrap();
     let pairs = recorded_tests::blobs(document).unwrap();
     let paths: Vec<&str> = pairs.iter().map(|(path, _)| path.as_str()).collect();
     let model = format!("quint/{family}.qnt");
@@ -36,7 +35,7 @@ fn member(family: &str, document: &str, name: &str) -> Vec<Value> {
         (&model, pairs[1].1.as_str()),
     ];
     for (path, id) in held {
-        assert_eq!(blob_id::<sha1::Sha1>(&read(path)), id, "{path}");
+        assert_eq!(read(path), id, "{path}");
     }
     recorded_tests::rows(document, name).unwrap()
 }

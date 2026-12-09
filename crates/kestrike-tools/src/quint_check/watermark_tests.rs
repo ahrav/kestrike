@@ -1,4 +1,6 @@
 //! The tests compare watermark cases with the rows of `watermark_recorded.json`.
+//! The document holds the blob of `quint/watermark_check.py`,
+//! `28f7b2e46f1ae3bb8be1e7d6bc89430a4876f075`, which the tests compare with the frozen module's blob.
 
 use super::super::recorded_tests::control;
 use super::*;
