@@ -130,18 +130,127 @@ fn a_capture_file_that_stands_and_a_program_that_cannot_start_are_refused_by_the
             program.display()
         )
     );
+}
+
+/// With fresh capture paths, `Stopper.run` sets the deadline and creates both files even when
+/// `argv` is empty. An expired deadline returns `Ok(None)`; reaching program startup with empty
+/// `argv` produces `IndexError: list index out of range`. With an `argv` of one word, a capture
+/// file that stands and a program that cannot start produce the same fault.
+#[test]
+fn a_vector_of_no_word_or_one_is_the_scripts_index_error_behind_the_deadline_and_the_files() {
+    let bench = Bench::new("exit 0");
+    let interrupt = Interrupt::new();
+    let fault = "IndexError: list index out of range";
     let (out, err) = (bench.path("none.out"), bench.path("none.err"));
     let mut stopper = Stopper::new(&interrupt, &seconds(3600));
     let refused = stopper.run(&[], &Vec::new(), &bench.0.0, &out, &err);
-    refused.expect_err("no program and no word");
+    assert_eq!(refused.expect_err("no program").shown().to_string(), fault);
     assert!(
-        stopper.deadline.is_none(),
-        "an empty argument vector starts no deadline"
+        stopper.deadline.is_some(),
+        "an empty argument vector starts the deadline"
     );
+    assert_eq!(
+        (bench.file("none.out"), bench.file("none.err")),
+        Default::default()
+    );
+    for path in [&out, &err] {
+        let mode = fs::metadata(path)
+            .expect("a capture file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o600, "{}", path.display());
+    }
+    let refused = stopper.run(&[], &Vec::new(), &bench.0.0, &out, &err);
+    assert_eq!(
+        refused.expect_err("a standing file").shown().to_string(),
+        fault
+    );
+    let one = [bench.path("campaign").into_os_string()];
+    let refused = stopper.run(&one, &Vec::new(), &bench.0.0, &out, &err);
+    assert_eq!(
+        refused.expect_err("a standing file").shown().to_string(),
+        fault
+    );
+    let absent = [bench.path("absent").into_os_string()];
+    let (out, err) = (bench.path("one.out"), bench.path("one.err"));
+    let refused = stopper.run(&absent, &Vec::new(), &bench.0.0, &out, &err);
+    assert_eq!(refused.expect_err("no program").shown().to_string(), fault);
+    assert!(out.exists() && err.exists());
+    let (out, err) = (bench.path("ran.out"), bench.path("ran.err"));
+    let ran = stopper.run(&one, &Vec::new(), &bench.0.0, &out, &err);
+    assert_eq!(ran, Ok(Some(0)), "a vector of one word runs its program");
+    let mut stopper = Stopper::new(&interrupt, &seconds(0));
+    let (out, err) = (bench.path("late.out"), bench.path("late.err"));
+    let late = stopper.run(&[], &Vec::new(), &bench.0.0, &out, &err);
+    assert_eq!(late, Ok(None), "the deadline passed behind the files");
+    assert!(stopper.deadline_fired() && out.exists() && err.exists());
+}
+
+/// `sleeping` starts `sleep` for `seconds` as the leader of a session of its own.
+fn sleeping(seconds: &str) -> Started {
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg(seconds).stdin(Stdio::null());
+    started(command, &Vec::new(), true).expect("the start")
+}
+
+#[test]
+fn ended_waits_for_a_command_whose_signals_fail_and_returns_the_first_error() {
+    let mut command = sleeping("0.5");
+    let id = command.child.id();
+    command.descriptor = File::open("/dev/null").expect("a descriptor").into();
+    let began = Instant::now();
+    let refused = ended(&command, Reach::Group).expect_err("no signal went");
+    assert_eq!(refused.raw_os_error(), Some(libc::EBADF), "{refused}");
     assert!(
-        !out.exists() && !err.exists(),
-        "an empty argument vector makes no capture file"
+        began.elapsed() >= Duration::from_millis(400),
+        "the wait lasted to the command's own end"
     );
+    assert_eq!(
+        process::held(id).ok(),
+        Some(Held::Gone),
+        "the command is reaped behind the failed signals"
+    );
+}
+
+#[test]
+fn a_signal_behind_the_commands_reap_is_sent_to_no_process() {
+    let command = sleeping("30");
+    assert_eq!(signalled(&command, 0, Reach::Child).ok(), Some(true));
+    assert_eq!(signalled(&command, 0, Reach::Group).ok(), Some(true));
+    ended(&command, Reach::Group).expect("the command is killed and reaped");
+    for reach in [Reach::Child, Reach::Group] {
+        let sent = signalled(&command, libc::SIGKILL, reach);
+        assert_eq!(sent.ok(), Some(false), "{reach:?}");
+    }
+}
+
+/// Under an ignored SIGCHLD the frozen script's `Stopper.run` reads exit 0 for a command its
+/// SIGKILL ends, and its `killpg` reaches the group of a command that runs.
+#[test]
+fn under_an_ignored_sigchld_the_stop_kills_the_group_reads_exit_0_and_keeps_the_action() {
+    let name =
+        "under_an_ignored_sigchld_the_stop_kills_the_group_reads_exit_0_and_keeps_the_action";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
+    let (bench, quick) = (Bench::new(SLEEPER), Bench::new("exit 7"));
+    // SAFETY: this process runs the case alone, and the call sets one disposition.
+    assert_ne!(
+        unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) },
+        libc::SIG_ERR
+    );
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(400));
+    assert_eq!(bench.run(&mut stopper, "sweep"), Ok(Some(0)));
+    assert_eq!(bench.file("terms"), "term\n");
+    assert!(
+        wait_gone(&bench.file("sleeper")),
+        "the command's group got SIGKILL"
+    );
+    let found = action().expect("SIGCHLD's action reads");
+    assert_eq!(found.sa_sigaction, libc::SIG_IGN);
+    let mut stopper = Stopper::new(&interrupt, &seconds(3600));
+    assert_eq!(quick.run(&mut stopper, "listing"), Ok(Some(0)));
 }
 
 #[test]
@@ -495,7 +604,7 @@ fn a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_a
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
         let judge = started(command, &Vec::new(), false).expect("the start");
-        let output = judge.wait_with_output().expect("the child ends");
+        let output = judge.child.wait_with_output().expect("the child ends");
         let output = String::from_utf8_lossy(&output.stdout).into_owned();
         match word {
             "fds" => assert!(held(&output), "{output}"),
