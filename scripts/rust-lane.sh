@@ -1588,7 +1588,7 @@ kani() {
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
-  judged batches python3 scripts/judge-kani.py batches --profile "$profile"
+  judged batches bash scripts/tool.sh judge-kani batches --profile "$profile"
   [ -n "${batches[0]:-}" ] || fail "the $profile profile names no Kani harness"
   # The scheduled profile runs at four workers, the CPUs of a runner
   # service's quota: a worker is one single-threaded CBMC process. The
@@ -1631,7 +1631,7 @@ kani() {
     export KANI_TOTAL="${KANI_TOTAL:-$((2 * KANI_MEASURED_SECONDS))s}"
   fi
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
-  step identity python3 scripts/judge-kani.py identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
+  step identity bash scripts/tool.sh judge-kani identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
   (cd crates/kestrike && cargo "+$NIGHTLY" -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
@@ -1642,10 +1642,10 @@ kani() {
   mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
-  python3 scripts/judge-kani.py inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
+  bash scripts/tool.sh judge-kani inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
   # The declaration's CBMC arguments close each command: Kani passes everything
   # after --cbmc-args through, so no Kani option may follow them.
-  judged cbmc python3 scripts/judge-kani.py arguments
+  judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   # Each batch is one `cargo kani` process, so kani-driver releases the parsed
   # CBMC output of a batch's harnesses when the batch exits. The batches run in
@@ -1662,20 +1662,20 @@ kani() {
   # the record began beside the total: the measure the total is judged by.
   count=${#batches[@]}
   [ "$listed" -eq 1 ] || count=0
-  python3 scripts/judge-kani.py record begin --profile "$profile" --evidence "$EVIDENCE" --workers "$jobs" \
+  bash scripts/tool.sh judge-kani record begin --profile "$profile" --evidence "$EVIDENCE" --workers "$jobs" \
     --cap "${CARGO_BUILD_JOBS:-}" --total "$total"
   opened=$SECONDS
   for ((index = 0; index < count; index++)); do
     stem=kani
     [ "$count" -eq 1 ] || stem=kani-$((index + 1))
-    judged left python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE"
+    judged left bash scripts/tool.sh judge-kani record remaining --evidence "$EVIDENCE"
     # The judge prints the whole seconds the total leaves and the seconds since `begin`, with three decimals. The
     # first is the batch's limit and the second its recorded start, so any other answer fails the lane here,
     # before a batch's argv is written.
     [[ "${left[0]:-}" =~ ^[0-9]+\ [0-9]+\.[0-9]+$ ]] || fail "record remaining printed no deadline: ${left[0]:-}"
     read -r remaining begun <<< "${left[0]:-}"
     if [ "$remaining" -le 0 ]; then
-      python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
+      bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
     read -ra names <<< "${batches[index]}"
@@ -1689,19 +1689,19 @@ kani() {
     deadline --drain "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
     echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
-    python3 scripts/judge-kani.py record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
+    bash scripts/tool.sh judge-kani record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
     if [ "$code" -eq 124 ]; then
-      python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
+      bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
-  python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
+  bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
   lock_check
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
-  python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
+  bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1716,7 +1716,7 @@ kani_compare() {
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
-  judged cbmc python3 scripts/judge-kani.py arguments
+  judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
@@ -1732,7 +1732,7 @@ kani_compare() {
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
   done
   code=0
-  python3 scripts/judge-kani.py compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
+  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
 }
@@ -1757,12 +1757,12 @@ genmc() {
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
-  step identity python3 scripts/judge-genmc.py identity --toolchain "$prefix" --evidence "$EVIDENCE"
+  step identity bash scripts/tool.sh judge-genmc identity --toolchain "$prefix" --evidence "$EVIDENCE"
   std=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["genmc_std"]["path"])' "$EVIDENCE/identity.json")
   toolchain=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["rustc"]["toolchain"])' "$EVIDENCE/identity.json")
   ln -sfn "$std" "$package/genmc-std"
-  mapfile -t options < <(python3 scripts/judge-genmc.py options)
-  mapfile -t cases < <(python3 scripts/judge-genmc.py cases --profile "$profile")
+  mapfile -t options < <(bash scripts/tool.sh judge-genmc options)
+  mapfile -t cases < <(bash scripts/tool.sh judge-genmc cases --profile "$profile")
   [ "${#cases[@]}" -gt 0 ] || fail "the $profile profile names no GenMC case"
   for case in "$@"; do
     member=0
@@ -1793,7 +1793,7 @@ genmc() {
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
   (cd "$package/kernels" && cargo -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
-  step config python3 scripts/judge-genmc.py config --evidence "$EVIDENCE"
+  step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
   rm -f "$EVIDENCE"/genmc-*
@@ -1819,7 +1819,7 @@ genmc() {
   [ "$#" -eq 0 ] || return 0
   lock_check
   code=0
-  python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
+  bash scripts/tool.sh judge-genmc judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
