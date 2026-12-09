@@ -303,4 +303,7 @@ fn the_listing_reads_each_entry_s_kind_through_the_open_descriptor() {
     let file = File::open(moved.join("file")).expect("the file opens");
     let refused = listed_under(file.as_fd()).expect_err("a file is no directory");
     assert_eq!(refused.raw_os_error(), Some(libc::ENOTDIR));
+    let unreserved = crate::heap::limited(4, || listed_under(opened.as_fd()));
+    let kind = unreserved.map_err(|error| error.kind()).err();
+    assert_eq!(kind, Some(io::ErrorKind::OutOfMemory));
 }

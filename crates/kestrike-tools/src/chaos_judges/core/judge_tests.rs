@@ -10,8 +10,8 @@ use super::super::{BROKEN, Code, Evidence, HELD, INCOMPLETE, INVALID, Verdict, r
 use super::{Family, Section, Start, Unhashed, rows_of};
 use crate::json::{Object, Text, Value};
 
-/// `judge` is [`super::judge_hashed`] with the build's digest as the digest of the judged tree: the
-/// scratch trees supply the ledger and the receipts, and the build supplies the source digest.
+/// `judge` is [`super::judge_within`] with the build's digest as the digest of the judged tree and
+/// a usage block wrapped at 78 columns.
 fn judge(
     start: &Start<'_>,
     args: &[OsString],
@@ -21,7 +21,7 @@ fn judge(
 ) -> u8 {
     let compiled = crate::judges::digest("chaos_judges").expect("the build's digest");
     let hashed = || Ok(compiled.to_owned());
-    super::judge_hashed(start, args, family, out, err, &hashed)
+    super::judge_within(start, args, family, out, err, &hashed, 78)
 }
 
 /// A tree with a ledger and a receipt directory for the run `r-one`, beside the run's evidence.
@@ -1156,17 +1156,20 @@ fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_d
 /// writes `<row>: cannot read the judge: PermissionError: [Errno 13] Permission denied:
 /// 'extra.py'` on standard error, writes no verdict line and exits 2. The tool reads its sources
 /// below `crates/kestrike-tools` of the judged tree, so a tree without them gives the same line
-/// with the read error's class and message.
+/// with the read error's class and message. The script reads its sources ahead of the receipt
+/// path and the ledger, so the source-read error takes precedence over receipt-path and ledger
+/// errors.
 #[test]
 fn a_tree_without_the_judge_s_sources_is_refused_before_the_ledger_is_read() {
     let tree = Tree::sound();
+    fs::remove_file(tree.top.join("chaos/ledger.json")).expect("the ledger leaves");
     let mut family = Fixed::new(Section::Invariants, HELD, "d");
     let args: Vec<OsString> = vec![
         "i-one".into(),
         "--evidence".into(),
         tree.run.directory().into(),
         "--receipt".into(),
-        tree.receipt("new.json").into(),
+        tree.top.join("chaos/outside.json").into(),
     ];
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let exit = super::judge(&tree.start(), &args, &mut family, &mut out, &mut err);
@@ -1178,7 +1181,7 @@ fn a_tree_without_the_judge_s_sources_is_refused_before_the_ledger_is_read() {
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
     assert_eq!((exit, text(out), text(err)), (2, String::new(), line));
     assert_eq!(family.decided, 0);
-    assert!(!tree.receipt("new.json").exists());
+    assert!(!tree.top.join("chaos/outside.json").exists());
 
     fs::create_dir_all(tree.top.join("crates/kestrike-tools/src")).expect("the package");
     std::os::unix::fs::symlink("/", tree.top.join("crates/kestrike-tools/src/chaos_judges"))
@@ -1371,4 +1374,47 @@ fn the_deepest_values_the_reads_take_are_printed_filed_and_hashed_as_the_scripts
     );
     let filed = fs::read_to_string(tree.receipt("row.json")).expect("a receipt");
     assert!(filed.contains(&digest));
+}
+
+/// A family that reads the findings at the depths it names.
+struct Reading(super::Frames);
+
+impl Family for Reading {
+    fn section(&self) -> Section {
+        Section::Invariants
+    }
+
+    fn frames(&self) -> super::Frames {
+        self.0
+    }
+
+    fn decide(
+        &mut self,
+        _: &Object,
+        _: &Object,
+        evidence: &mut Evidence,
+    ) -> Result<(Code, Text), Verdict> {
+        evidence.findings().map(|_| (HELD, Text::from("read")))
+    }
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/invariant.py`, whose `recorded` runs at depth 5, read a
+/// findings document with 987 nested arrays under `zz`, and `chaos/judges/core/validity.py`, whose
+/// `recorded` runs at depth 6, gave the sentence of `deep` for it.
+#[test]
+fn the_judge_reads_at_the_depths_its_family_names() {
+    let findings = format!(
+        r#"{{"findings": [], "zz": {}{}}}"#,
+        "[".repeat(987),
+        "]".repeat(987)
+    );
+    let deep = "i-one: invalid: findings.json is unreadable: ValueError: the document nests deeper \
+                than the parser reads\n";
+    for (recorded, exit, line) in [(5, 0, "i-one: held: read\n"), (6, 2, deep)] {
+        let tree = Tree::sound();
+        tree.run.write("findings.json", findings.as_bytes());
+        let mut family = Reading(super::Frames::under(recorded));
+        let (gave, out, err) = tree.judge(&mut family, "i-one", None);
+        assert_eq!((gave, out.as_str(), err.as_str()), (exit, line, ""));
+    }
 }

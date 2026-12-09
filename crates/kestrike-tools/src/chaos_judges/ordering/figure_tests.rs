@@ -22,6 +22,7 @@ fn decided(planted: &Planted<'_>) -> (Code, String, Object) {
     let (_run, mut evidence) = sweep(planted.record, planted.status, planted.suspects);
     let row = merged(&row(), &object(planted.row));
     let mut figure = Figure::default();
+    evidence.read_as(figure.frames());
     let (code, detail) = match figure.decide(&row, &scenario(), &mut evidence) {
         Ok((code, detail)) => (code, detail.to_string()),
         Err(verdict) => told(&verdict),

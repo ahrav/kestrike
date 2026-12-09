@@ -362,6 +362,24 @@ fn an_entry_that_left_before_its_kind_was_read_has_no_kind_and_another_failure_p
     }
 }
 
+/// The script's `_json` gives its missing-file verdict for a `FileNotFoundError` of the open and
+/// of a call behind the open alike.
+#[test]
+fn a_file_not_found_behind_the_open_reads_as_absent_too() {
+    use super::super::ReadError;
+    let error = |kind: io::ErrorKind| io::Error::from(kind);
+    assert!(super::absent(&ReadError::System(error(
+        io::ErrorKind::NotFound
+    ))));
+    assert!(super::absent(&ReadError::Opened(error(
+        io::ErrorKind::NotFound
+    ))));
+    assert!(!super::absent(&ReadError::Opened(error(
+        io::ErrorKind::PermissionDenied
+    ))));
+    assert!(!super::absent(&ReadError::Memory));
+}
+
 #[test]
 fn lines_are_framed_by_line_feeds_and_blank_frames_are_left_out() {
     let run = Run::new("r-one");

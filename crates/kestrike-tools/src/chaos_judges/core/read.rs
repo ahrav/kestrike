@@ -119,11 +119,12 @@ pub(super) fn kind(read: io::Result<libc::mode_t>) -> io::Result<Option<Kind>> {
     }
 }
 
-/// `clear_errno` sets the calling thread's `errno` to zero, so that a null answer of `readdir`
-/// with `errno` still zero is the end of the directory.
-fn clear_errno() {
+/// `clear_errno` sets the calling thread's `errno` to zero and returns `true`, so that a null
+/// answer of `readdir` with `errno` still zero is the end of the directory. On a target other than
+/// Linux, macOS, iOS and FreeBSD, `clear_errno` leaves `errno` as it is and returns `false`.
+fn clear_errno() -> bool {
     // SAFETY: `__errno_location` returns a writable pointer to the calling thread's `errno`.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     unsafe {
         *libc::__errno_location() = 0;
     }
@@ -132,6 +133,12 @@ fn clear_errno() {
     unsafe {
         *libc::__error() = 0;
     }
+    cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd"
+    ))
 }
 
 /// `listed_under` lists the directory that `directory` holds open through a copy of the
@@ -142,8 +149,13 @@ fn clear_errno() {
 /// # Errors
 ///
 /// `listed_under` returns the error of the copy, of `fdopendir`, of `readdir` or of a status call
-/// other than `ENOENT`.
+/// other than `ENOENT`. When [`clear_errno`] returns `false`, `listed_under` reads no entry and
+/// returns an error of kind `Unsupported`, since it could not tell a failed `readdir` from the
+/// end of the directory.
 pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsString, Option<Kind>)>> {
+    if !clear_errno() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     // SAFETY: `directory` is an open descriptor, and `F_DUPFD_CLOEXEC` takes an integer minimum
     // descriptor as its third argument.
     let copy = unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
@@ -166,8 +178,8 @@ pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsStrin
         if entry.is_null() {
             let error = io::Error::last_os_error();
             break match error.raw_os_error() {
-                Some(0) | None => Ok(()),
-                Some(_) => Err(error),
+                Some(code) if code != 0 => Err(error),
+                _ => Ok(()),
             };
         }
         // SAFETY: `readdir` returned a live entry whose `d_name` is NUL-terminated. The raw place
@@ -184,8 +196,17 @@ pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsStrin
             libc::DT_UNKNOWN => kind(mode_under(directory, name)),
             _ => Ok(Some(Kind::Other)),
         };
-        match named {
-            Ok(named) => entries.push((OsString::from_vec(name.to_bytes().to_vec()), named)),
+        let unreserved = |_| io::Error::from(io::ErrorKind::OutOfMemory);
+        let copied = named.and_then(|named| {
+            let bytes = name.to_bytes();
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(bytes.len()).map_err(unreserved)?;
+            copy.extend_from_slice(bytes);
+            entries.try_reserve(1).map_err(unreserved)?;
+            Ok((OsString::from_vec(copy), named))
+        });
+        match copied {
+            Ok(entry) => entries.push(entry),
             Err(error) => break Err(error),
         }
     };

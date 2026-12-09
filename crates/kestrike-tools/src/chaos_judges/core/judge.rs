@@ -51,7 +51,10 @@ impl Section {
 pub trait Family {
     fn section(&self) -> Section;
 
-    /// `judge` calls `decide` on evidence that has passed [`Evidence::check`] against `scenario`.
+    /// `judge` calls `decide` on evidence that has passed [`Evidence::check`] against `scenario`
+    /// and that reads at [`Family::frames`]. Another caller installs those depths first with
+    /// [`Evidence::read_as`]; evidence as [`Evidence::open`] gives it reads at the depths of
+    /// `chaos/judges/core/validity.py`.
     ///
     /// # Errors
     ///
@@ -162,7 +165,8 @@ fn usage(tool: &str, width: usize) -> String {
     format!("{prefix}{}\n", wrapped.join(&pad))
 }
 
-/// `columns` gives the width `argparse` wraps its usage at, minus two with a floor of zero. For
+/// `columns` gives the width at which `argparse` wraps its usage: the columns it takes, minus two
+/// with a floor of zero. For
 /// a `set` that [`integer`] reads as a positive number, the width is that number, capped at
 /// `usize::MAX`. For any other `set`, the width is the columns of `terminal`, or 80 for `None`.
 fn columns(set: Option<&OsStr>, terminal: Option<u16>) -> usize {
@@ -330,7 +334,7 @@ fn decided(
         return Err(fault(words));
     };
     let evidence = parts.evidence.insert(Evidence::open(directory)?);
-    evidence.frames = family.frames();
+    evidence.read_as(family.frames());
     evidence.file_descriptor = descriptors.1;
     let names = held(evidence.run(), "scenario").clone();
     let unhashable = match &names {
@@ -430,10 +434,10 @@ pub struct Unhashed {
     pub words: Text,
 }
 
-/// `judge` runs one judgement of the row that `args` name and returns the exit code: the verdict's, or
-/// 2 for a rejected start or a reporting failure. When the argument reader refuses the arguments,
-/// `judge` writes the reader's `<tool>: error: <words>` line and then the start line to `err`, each
-/// refusal line in one write. `judge` reads the digest of the judges' sources under `start.top`
+/// `judge` runs one judgement of the row that `args` name and returns the exit code: the verdict's,
+/// 2 for a rejected start or a reporting failure, the exit of [`refused_usage`] for a command
+/// line the argument reader refuses, or 1 where a reservation for an evidence file's read
+/// fails in the digest pass ([`traced`]). `judge` reads the digest of the judges' sources under `start.top`
 /// ahead of the ledger: a failed read, and a digest other than the build's, end the start with
 /// `<row>: cannot read the judge: <class>: <words>` on `err` and exit 2. When `args` request a
 /// receipt, `judge` creates it exclusively, writes it
