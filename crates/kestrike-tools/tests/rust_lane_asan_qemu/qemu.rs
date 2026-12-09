@@ -1,5 +1,4 @@
 use std::ffi::OsString;
-use std::fs::OpenOptions;
 
 use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::Object;
@@ -126,11 +125,8 @@ fn measured(fx: &Fixture, case: Case) -> Value {
     );
     let text = if guest_starts
         && string(member(&measurement, "host"), "accel") == "kvm"
-        && OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/kvm")
-            .is_err()
+        // SAFETY: The path is a NUL-terminated static string and the mask is passed by value.
+        && unsafe { libc::access(c"/dev/kvm".as_ptr(), libc::R_OK | libc::W_OK) != 0 }
     {
         fallback()
     } else {
