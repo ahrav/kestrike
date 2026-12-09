@@ -1009,6 +1009,34 @@ fn a_cited_name_that_is_no_utf8_names_the_file_of_its_bytes() {
     reads(&tree, &[], 1);
 }
 
+/// The file `crates/planted/\xff.rs` holds a byte outside UTF-8. The line that ends the check
+/// carries U+DCFF for the name's byte in the cited path and in the resolved path.
+#[test]
+fn the_line_of_a_rust_file_that_is_no_utf8_keeps_the_bytes_of_its_resolved_path() {
+    let mut tree = Tree::new("bytes-undecoded");
+    tree.file("file-bytes-name-undecoded");
+    let cited = super::support::text(&["crates/planted/", ".rs"], 0xdcff);
+    let anchor = anchor_at(Value::String(cited.clone()), "fn bytes(", None);
+    let at = append(&tree, "CAbandon", anchor);
+    let name = cited.to_os().expect("the cited path names bytes");
+    let resolved = Text::from_os(tree.root.join(name).as_os_str());
+    assert!(
+        resolved.to_str().is_none(),
+        "the resolved path holds U+DCFF"
+    );
+    let line = Text::join(
+        "",
+        [
+            &Text::from(format!("{at}: ").as_str()),
+            &cited,
+            &Text::from(" cannot be read: "),
+            &resolved,
+            &Text::from(" is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"),
+        ],
+    );
+    assert_eq!(tree.check(), Outcome::Ended(line));
+}
+
 #[test]
 fn a_quote_of_characters_of_several_bytes_counts_once_and_keeps_its_digest() {
     let digest = "5b53c5f77388cbb52865f1e96551060cb333002a8596429ee9def4b666561ae8";
