@@ -1,8 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::process::{Command, Stdio};
 
 use kestrike_tools::json::{Object, Value};
@@ -745,6 +744,41 @@ fn a_cited_name_whose_status_fails_is_no_file_of_the_tree() {
         assert_eq!(status.raw_os_error(), Some(errno), "{path}");
         let at = add_anchor(&tree, &path, "one", None);
         holds(&tree, &[&format!("{at}: {path} is no file of the tree")]);
+    }
+}
+
+#[test]
+fn a_nonsearchable_parent_reports_permission_denied_and_exits_two() {
+    for path in ["docs/locked/cited.txt", "docs/locked/cited.rs"] {
+        let tree = Tree::new("status-permission");
+        let file = tree.path(path);
+        let parent = file.parent().unwrap();
+        fs::create_dir(parent).unwrap();
+        fs::File::create_new(&file)
+            .unwrap()
+            .write_all(b"one")
+            .unwrap();
+        let label = add_anchor(&tree, path, "one", None);
+        let original = fs::metadata(parent).unwrap().permissions();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o600)).unwrap();
+        let lookup = fs::symlink_metadata(&file);
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+            .arg(&tree.root)
+            .args(["model-links", "check"])
+            .output();
+        fs::set_permissions(parent, original).unwrap();
+        let Err(permission) = lookup else {
+            eprintln!("search permission is not enforced for this process");
+            return;
+        };
+        assert_eq!(permission.raw_os_error(), Some(libc::EACCES));
+        let output = output.unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("model-links: {label}: {path} cannot be read: {permission}\n")
+        );
     }
 }
 

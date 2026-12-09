@@ -68,7 +68,7 @@ fn judge(
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
-        let Some((name, file)) = inside(root, path) else {
+        let Some((name, file)) = inside(root, path)? else {
             refusals.push(text!(
                 path,
                 ": an enrolled model must be named tla/<file> and lie in tla/ of the tree, where \
@@ -196,13 +196,18 @@ pub(super) fn live(stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
     if stop() { Err(End::Stopped) } else { Ok(()) }
 }
 
-fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
+fn inside(root: &Path, path: &Text) -> Result<Option<(Text, OsString)>, End> {
     let (head, name) = path.rpartition(b'/');
     if head != "tla" || name.is_empty() || name == "." {
-        return None;
+        return Ok(None);
     }
-    resolved_under(root, path)?;
-    Some((name, path.to_os()?))
+    if resolved_under(root, path)
+        .map_err(|error| End::Line(text!(path.repr(), " cannot be read: ", error.to_string())))?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    Ok(path.to_os().map(|file| (name, file)))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);

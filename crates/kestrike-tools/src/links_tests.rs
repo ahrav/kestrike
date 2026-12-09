@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::{Duration, Instant};
 
 use crate::host_stop::{Disk, Files};
@@ -55,6 +55,38 @@ fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_
 #[path = "../tests/links/deadline.rs"]
 mod deadline;
 
+#[test]
+fn a_status_lookup_failure_preserves_the_os_error() {
+    use super::anchor::{Opened, opened};
+
+    let scratch = Scratch::new("links-unsearchable-parent");
+    let dir = scratch.0.join("locked");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("cited.txt");
+    std::io::Write::write_all(&mut fs::File::create_new(&path).unwrap(), b"one\n").unwrap();
+    let original = fs::metadata(&dir).unwrap().permissions();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).unwrap();
+    let lookup = fs::symlink_metadata(&path);
+    let mut reached_open = false;
+    let result = opened(&path, &mut || false, &mut |_, _| reached_open = true);
+    fs::set_permissions(&dir, original).unwrap();
+    let Err(error) = lookup else {
+        eprintln!("search permission is not enforced for this process");
+        return;
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+    assert_eq!(result, Opened::Failed(error.to_string()));
+    assert!(!reached_open);
+    assert_eq!(
+        opened(
+            &dir.join("missing.txt"),
+            &mut || false,
+            &mut |_, _| unreachable!()
+        ),
+        Opened::NoFile
+    );
+}
+
 fn cited_text(label: &str) -> (Scratch, std::path::PathBuf) {
     let scratch = Scratch::new(label);
     let path = scratch.0.join("cited.txt");
@@ -88,7 +120,7 @@ fn the_anchor_resolve_refuses_a_walk_that_stops_at_a_looping_link() {
     for (cited, whole, resolved) in rows {
         let walked = crate::paths::walks_whole(root.join(cited).as_os_str().as_bytes());
         assert_eq!(walked.expect("the path is walked"), whole, "{cited}");
-        let found = super::anchor::resolved_under(&root, &Text::from(cited));
+        let found = super::anchor::resolved_under(&root, &Text::from(cited)).unwrap();
         assert_eq!(found, resolved, "{cited}");
     }
 }
