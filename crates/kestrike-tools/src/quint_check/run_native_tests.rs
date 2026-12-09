@@ -12,7 +12,7 @@ use regex::Regex;
 use super::super::super::run::{CASE_SECONDS, Runner};
 use super::super::super::{Case, DISPATCH, End, LoadedCases};
 use super::live::compare;
-use super::{DOCUMENT, Evidence, check_provenance, compare_evidence, read_rows};
+use super::{DOCUMENT, Evidence, check_provenance, compare_evidence, read_rows, recorded_status};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Object, Value};
@@ -175,7 +175,7 @@ fn native(
     let log = out.join(&name).join("quint.log");
     let mut lines = Vec::new();
     let workers = Integer::from(2u64);
-    let (end, stderr) = observed_stderr(&scratch.0.join("stderr"), || {
+    let ((end, status), stderr) = observed_stderr(&scratch.0.join("stderr"), || {
         let end = std::thread::scope(|scope| {
             if let Some(signal) = signal {
                 let (log, interrupt) = (&log, &interrupt);
@@ -189,9 +189,10 @@ fn native(
                     interrupt.record(signal);
                 });
             }
-            Runner::new(&environ, &interrupt, &mut lines)
-                .with_bounds(seconds, Duration::from_secs(1))
-                .run_case(loaded, &case, source, &out, quint.as_os_str(), &workers)
+            let mut runner = Runner::new(&environ, &interrupt, &mut lines)
+                .with_bounds(seconds, Duration::from_secs(1));
+            let end = runner.run_case(loaded, &case, source, &out, quint.as_os_str(), &workers);
+            (end, recorded_status(runner.child_status()))
         });
         observe();
         end
@@ -218,6 +219,7 @@ fn native(
         files.insert("quint.log", Value::String(declared.into()));
     }
     let evidence = Evidence {
+        status,
         stdout: masked(&String::from_utf8(lines).unwrap(), &scratch.0, top),
         stderr: masked(&stderr, &scratch.0, top),
         made: directory.exists(),
@@ -264,7 +266,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "malformed-trace",
     "missing-trace",
     "short-trace",
-    "standbys-replay",
     "unreadable-trace",
 ];
 
@@ -294,7 +295,8 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
             );
             refused.push(label);
         } else {
-            compare(row, &end).unwrap_or_else(|error| panic!("{label}: {error}: {end:?}"));
+            compare(row, &end, &evidence.status)
+                .unwrap_or_else(|error| panic!("{label}: {error}: {end:?}"));
             compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
             if STATED.contains(&label.as_str()) {
                 stated.push(label);
@@ -324,7 +326,7 @@ fn the_observed_stderr_refuses_extra_output_from_a_case() {
     let (end, evidence) = native(row, &loaded, &source, || {
         std::io::stderr().write_all(b"case diagnostic\n").unwrap();
     });
-    compare(row, &end).unwrap();
+    compare(row, &end, &evidence.status).unwrap();
     assert_eq!(evidence.stderr, "case diagnostic\n");
     assert_eq!(
         compare_evidence(row, evidence),
