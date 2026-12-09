@@ -165,9 +165,9 @@ as `selection-refused`); the fuzz lanes add `violation` for a crash input.
 checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
-lanes are checker lanes: `scripts/judge-rc11.py`, `scripts/judge-genmc.py`,
-`scripts/judge-verus.py`, `scripts/judge-kani.py`, `scripts/judge-tlc.py` and
-`scripts/judge-quint.py` write their receipts, and their tests are the litmus
+lanes are checker lanes: `scripts/judge-rc11.py`, the tool `judge-genmc`,
+`scripts/judge-verus.py`, the tool `judge-kani`, the tool `judge-tlc` and the tool
+`judge-quint` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
 profile's tests. `credit` writes that receipt, or reads
@@ -206,8 +206,8 @@ judged, and a receipt whose provenance is empty or differs from `pins.txt` is
 `missing-provenance`. Under Actions, `credit` appends its verdict to
 `GITHUB_STEP_SUMMARY`. `credit --receipt R --read-only` judges the same way and
 prints the same report, but leaves the evidence directory and the step summary
-as they were: it creates no directory and writes neither `credit.json` nor a
-summary line. A bound receipt names a digest for the inventory, the
+as they were: it creates no directory there and writes neither `credit.json` nor a
+summary line; a start of `judge-genmc` builds under `target/tools` where that build is stale. A bound receipt names a digest for the inventory, the
 registry and the catalog, a checker lane's receipt also names one for its
 declaration and every input the declaration binds (each litmus test the RC11
 declaration lists; the recipe, patches and kernel package the GenMC
@@ -216,7 +216,7 @@ lane receipt also names one for the evidence its counts come from (`run.txt`,
 `report.json` and `pins.txt` for a cargo lane, `unheld.txt` as well for the workspace lane,
 and `controls.txt` and each control's `control-N.txt` as well
 for the Miri lane, `kani-run.json` and each declared batch's command, output and exit code for a Kani
-profile, as `scripts/judge-kani.py` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
+profile, as the tool `judge-kani` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
 `campaign-control.txt` for the fuzz lanes, a qualified test lane a cargo
 lane judged under the `qualified` cfg for its own lane, and `list.txt`, `ignored.txt` and `exit.txt` as well for every
 lane whose report `select-tests.py` writes, and `contract.txt`, the output of its protocol contract step, and
@@ -334,8 +334,10 @@ gaps of its declared callers' run from the tool scan-tag-compare's `callers-gaps
 refused, a saved positive report that differs from the judgment is `raw-scan-mismatch`, a missing or malformed
 `extents.json` is `unbound-input`, and so is a `receipt.json` other than the receipt derived from the evidence.
 `credit --job barriers` writes and judges that receipt the same way, and `credit --job barriers --receipt R` judges
-an imported one. A checker lane's credit is judged again in this process by its judge with host false, as an
-imported checker receipt's is: the RC11, GenMC, Kani and TLC judges then check the toolchain identity from the
+an imported one. A checker lane's credit is judged again by its judge with host false, in this process or, for GenMC, by
+the started `judge-genmc derive` from the shared binary under `target/tools`, or by the tool `judge-tlc`'s `derive` from
+the fresh binary for TLC, as an imported checker receipt's is: the
+RC11, GenMC, Kani and TLC judges then check the toolchain identity from the
 record alone and take the lane's recorded command paths by their names. A tag comparison lane's judge is the tool
 scan-tag-compare, whose `derive` prints the report and receipt the evidence supports. The lane's `report.json` must
 be the report that judgment produces and its receipt the derived one, or it is `unbound-input`, and the credit is
@@ -473,12 +475,13 @@ CHECKER_JOBS = {
     "tlc": ROOT / "verification/tlc/expected.json", "quint": ROOT / "verification/quint/expected.json",
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
-CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE}
-TLC_RUNNER = ROOT / "tla/check.py"
+CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name not in ("genmc", "kani", "tlc", "quint")}
+QUINT_JUDGE = ("bash", str(ROOT / "scripts/tool.sh"))
+TLC_SHARED, TOOL_DEADLINE = True, None
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
-HOSTED = ("rc11", "genmc", "kani", "tlc")
+HOSTED = ("rc11",)
 
 
 def lane_evidence(job, module):
@@ -486,7 +489,7 @@ def lane_evidence(job, module):
     profile also the run record and every batch's command, output and exit code, as its judge declares them, and for
     the Miri lane each inventory control's log `control-N.txt`."""
     if job == "kani" and module in checker_declaration("kani")["profiles"]:
-        return (*LANE_EVIDENCE[job], *judge_call("kani", lambda judge: judge.evidence_files(judge.declaration(), module)))
+        return (*LANE_EVIDENCE[job], *kani_tool("evidence-files", "--profile", module).splitlines())
     if job == "miri":
         controls = read_json(COMMITTED[0])["miri"]["controls"]
         return (*LANE_EVIDENCE[job], *(control_log(index) for index in range(1, len(controls) + 1)))
@@ -586,26 +589,47 @@ def scan_tool_binary():
     """Build the tools binary once, into a fresh directory of this process's own under the checkout's `target/` that
     `atexit` removes, and return its path, or the `Crash` of a failed setup or build, with the last line of the
     launcher's last 64 KiB of output for a build. The launcher runs in a session of its own, whose group this process
-    kills past 900 seconds. In a fork of `contained` the call returns the parent's cached result, a failure included,
-    and a `Crash` where the parent built none."""
-    if getattr(contained, "forked", False):
-        return Crash("the tools binary is built by the aggregate's parent, which built none")
+    kills past 900 seconds and at a SIGTERM or SIGINT, which stay blocked, in this process alone, from ahead of the
+    start until the handlers that kill the group stand. In a fork of `contained` the call returns the parent's cached
+    result, a failure included, and a `Crash` where the parent built none."""
+    if getattr(contained, "forked", False): return Crash("the tools binary is built by the aggregate's parent, which built none")
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
     try:
         built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
         atexit.register(lambda maker=os.getpid(): os.getpid() == maker and shutil.rmtree(built, ignore_errors=True))
         with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
-                                                                "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
-            group = done.pid
+                                                                "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask)) as done:
+            group, maker = done.pid, os.getpid()
+
+            def stop():
+                if os.getpid() == maker and done.poll() is None:
+                    os.killpg(group, signal.SIGKILL)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        done.wait(timeout=10)
+
+            def ended(number, frame):
+                stop()
+                signal.signal(number, held[number])
+                os.kill(os.getpid(), number)
+
+            atexit.register(stop)
+            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT) if signal.getsignal(number) is not signal.SIG_IGN}
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
             try:
-                done.wait(timeout=getattr(scan_tool_binary, "seconds", 900))
+                seconds = getattr(scan_tool_binary, "seconds", 900)
+                done.wait(timeout=seconds if TOOL_DEADLINE is None else min(seconds, TOOL_DEADLINE - time.monotonic()))
             except subprocess.TimeoutExpired:
                 os.killpg(group, signal.SIGKILL)
                 done.wait()
+            finally:
+                for number, prior in held.items(): signal.signal(number, prior)
             log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
             tail = log.read()
         binary = next(built.glob("*/debug/kestrike-tools"), None)
     except OSError as error:
         return Crash(f"the tools binary is not built: {error}")
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     if done.returncode or binary is None:
         return Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
@@ -646,26 +670,50 @@ def scan_tool_document(tool, words, accepted=(0,), decode=None):
     raise Crash(f"{tool} exited {done.returncode}: {last}")
 
 
-def load_tlc_runner(fault=Crash):
-    """Return `TLC_RUNNER` executed as the module `tlc_check`, which `sys.modules` holds ahead of the execution: the
-    runner's dataclasses resolve their postponed annotations through that entry. A `.py` path always has a loader, so
-    an absent file raises `FileNotFoundError` as it executes; an `Exception` there raises `fault` with its repr."""
-    spec = importlib.util.spec_from_file_location("tlc_check", TLC_RUNNER)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+def tla_reply(words, seconds):
+    done, label = None, f"tla-check {' '.join(words)}"
+    if TLC_SHARED:
+        target = os.environ.get("KESTRIKE_ADMIT_TOOLS_TARGET")
+        start = ["bash", str(ROOT / "scripts/tool.sh"), *(("--guarded-build", target) if target else ())]
+    else:
+        binary = scan_tool_binary()
+        if isinstance(binary, Crash): raise binary
+        start = [str(binary), str(ROOT)]
     try:
-        spec.loader.exec_module(module)
-    except Exception as error:
-        raise fault(f"{TLC_RUNNER} fails to load: {error!r}") from error
-    return module
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, subprocess.Popen(
+                [*start, "tla-check", *words], stdin=subprocess.DEVNULL, stdout=output, stderr=errors) as done:
+            try:
+                done.wait(timeout=seconds + 15 + (REJUDGE_SECONDS if TLC_SHARED else 0))
+            except subprocess.TimeoutExpired as error:
+                done.kill()
+                raise Crash(f"{label}: the start deadline elapsed, including launcher preparation") from error
+            output.seek(0)
+            out, err = output.read(RESULT_BYTES + 1), errors.seek(0, os.SEEK_END)
+            if len(out) > RESULT_BYTES:
+                raise Crash(f"{label} exited {done.returncode}: the document exceeded the byte limit")
+            if done.returncode == 0 and not err and out.endswith(b"\n") and b"\n" not in out[:-1]:
+                return strict_json(out.decode("utf-8"))
+            errors.seek(max(0, err - 4096))
+            last = (errors.read(4096).decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+            raise Crash(f"{label} exited {done.returncode}: {last}")
+    except (OSError, ValueError, RecursionError) as error:
+        raise Crash(f"{label} gave no JSON document (exit {getattr(done, 'returncode', None)}): {error}") from error
+
+
+def tla_document(word, *args):
+    if (seconds := REJUDGE_SECONDS if TOOL_DEADLINE is None else int(TOOL_DEADLINE - time.monotonic()) - 15) <= 0:
+        raise Crash(f"tla-check {word} exited 125: the remaining deadline cannot start the tool")
+    doc = tla_reply([word, *args], seconds)
+    texts = lambda values: isinstance(values, list) and all(isinstance(value, str) for value in values)
+    if ((word == "profiles" and texts(doc)) or (word == "cases" and isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()))
+            or (word == "properties" and isinstance(doc, dict) and (doc.keys() == {"unreadable"} and isinstance(doc["unreadable"], str)
+                or doc.keys() == {"properties", "sha256"} and texts(doc["properties"]) and isinstance(doc["sha256"], str) and re.fullmatch(r"[a-f0-9]{64}", doc["sha256"])))):
+        return doc
+    raise Crash(f"tla-check {word} exited 0: the document has the wrong shape")
 
 
 def judge_call(job, call):
-    """Return `call(judge)` for the loaded judge of checker lane `job`.
-
-    Each judge's `Refusal` derives from `Exception` alone, so it is raised here as `Crash`, which `main` reports as
-    a JSON crash report; the refusal is caught against the class of the same load that raised it.
-    """
+    """Return `call(judge)` for the loaded judge of checker lane `job`; a judge's `Refusal`, caught against the class of the same load that raised it, is raised as `Crash`, which `main` reports as a JSON crash report."""
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     try:
         return call(judge)
@@ -673,14 +721,197 @@ def judge_call(job, call):
         raise Crash(str(error)) from error
 
 
+def quint_tool(*words, run=None):
+    """Return the standard output of `judge-quint <words>`, started through `bounded-start` under `REJUDGE_SECONDS`
+    and `RESULT_BYTES`, at its clean end: exit 0 with standard error empty. Every other end is a `Crash` that names
+    the command, its exit and its standard error. With `run`, the tool reads that GitHub run and attempt from its
+    environment and no host run. The image `KESTRIKE_TOOLS_IMAGE` names starts in place of `QUINT_JUDGE`, the
+    launcher of the checkout this file was loaded from, with `ROOT` as its top level. `bounded-start` ends its tool
+    once its standard input closes, so this process holds that pipe's write end until `communicate` has read both
+    streams to their end."""
+    command = [*([image, str(ROOT)] if (image := os.environ.get("KESTRIKE_TOOLS_IMAGE")) else QUINT_JUDGE), "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--", "judge-quint", *words]
+    environ = dict(os.environ) if run is None else {**{key: value for key, value in os.environ.items()
+                                                        if key != "QUINT_HOST_RUN"}, **run}
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environ)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
+
+
+# The words ahead of `bounded-start` in each start of the tool `judge-genmc`.
+GENMC = ["bash", str(ROOT / "scripts/tool.sh")]
+
+
+def genmc_tool(*words):
+    """Return the standard output of `judge-genmc <words>`, started through `bounded-start` under `REJUDGE_SECONDS`
+    and `RESULT_BYTES`, at its clean end: exit 0 with standard error empty. Every other end is a `Crash` that names
+    the command, its exit and its standard error. `bounded-start` ends its tool once its standard input closes, so
+    this process holds that pipe's write end until `communicate` has read both streams to their end."""
+    command = [*GENMC, "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--",
+               "judge-genmc", *words]
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
+
+
+def quint_json(*words, run=None):
+    """Return the one JSON value `judge-quint <words>` prints, decoded by `strict_json`; any other output is a crash."""
+    try:
+        return strict_json(quint_tool(*words, run=run))
+    except (ValueError, RecursionError) as error:
+        raise Crash(f"judge-quint {' '.join(words)} printed no JSON value: {error}") from error
+
+
+def quint_outcomes():
+    """Return the cases `judge-quint outcomes` gives by name, each with its `expected` word and its `invariant` and
+    `temporal` properties."""
+    outcomes = quint_json("outcomes")
+    members = {"expected", "invariant", "temporal"}
+    if not isinstance(outcomes, dict) or not all(isinstance(case, dict) and case.keys() == members and
+                                                 case["expected"] in ("ok", "violation") and
+                                                 all(case[key] is None or isinstance(case[key], str) for key in members)
+                                                 for case in outcomes.values()):
+        raise Crash("judge-quint outcomes printed no object of cases")
+    return {name: QuintCase(**case) for name, case in outcomes.items()}
+
+
+QuintCase = collections.namedtuple("QuintCase", "expected invariant temporal")
+
+
+def quint_properties(file, text):
+    """Return the properties `judge-quint properties` gives for the model `file`, whose `sha256` is the digest of
+    `text`, the text this process read; an answer of `unreadable` raises Unreadable with its sentence."""
+    answer = quint_json("properties", file.name)
+    if isinstance(answer, dict) and answer.keys() == {"unreadable"}:
+        raise Unreadable(str(answer["unreadable"]))
+    names = answer.get("properties") if isinstance(answer, dict) else None
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names) \
+            or answer.get("sha256") != hashlib.sha256(text.encode()).hexdigest():
+        raise Crash(f"judge-quint properties {file.name} printed no properties of the model text this checkout holds")
+    return set(names)
+
+
+def genmc_json(*words):
+    """Return the one JSON value `judge-genmc <words>` prints, decoded by `strict_json`; any other output is a crash."""
+    try:
+        return strict_json(genmc_tool(*words))
+    except (ValueError, RecursionError) as error:
+        raise Crash(f"judge-genmc {' '.join(words)} printed no JSON value: {error}") from error
+
+
+def genmc_cases(profile, declared):
+    """Return the cases `judge-genmc cases` prints for `profile`: lines that each end in a line feed, each a case of
+    `declared`, the GenMC declaration its caller read before the start, none twice."""
+    out = genmc_tool("cases", f"--profile={profile}")
+    cases = out[:-1].split("\n") if out[:-1] else []
+    if not out.endswith("\n") or len(set(cases)) != len(cases) or not set(cases) <= set(declared["cases"]):
+        raise Crash(f"judge-genmc cases --profile {profile} printed {out!r}, which is no list of declared cases")
+    return cases
+
+
+def kani_prepare(seconds):
+    """Build the tools crate once into a new private directory ahead of the first contained judgment of a Kani lane,
+    so every start of `judge-kani` in a contained child execs that binary and no child builds; a caller that has set
+    `KANI_BUILD` starts no build. The build runs in a process group of its own, which receives SIGKILL once `seconds`
+    pass; a build that fails leaves `KANI_BUILD` empty and its reason in `KANI_UNBUILT`."""
+    if KANI_BUILD:
+        return
+    directory = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-"))
+    atexit.register(shutil.rmtree, directory, True)
+    try:
+        built = subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(directory), "judge-kani", "-h"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as error:
+        KANI_UNBUILT[:] = [f"the private build of judge-kani cannot start: {error}"]
+        return
+    try:
+        err = built.communicate(timeout=max(seconds, 0))[1]
+    except subprocess.TimeoutExpired:
+        os.killpg(built.pid, signal.SIGKILL)
+        built.communicate()
+        KANI_UNBUILT[:] = [f"the private build of judge-kani ran past the aggregate's {int(seconds)} s left"]
+        return
+    binaries = sorted(directory.glob("*/debug/kestrike-tools"))
+    if built.returncode or len(binaries) != 1:
+        KANI_UNBUILT[:] = [f"the private build of judge-kani ended with exit {built.returncode}: {err.decode('utf-8', 'replace')[-2000:]}"]
+        return
+    KANI_BUILD[:] = [str(binaries[0]), str(ROOT)]
+
+
+def kani_run(*words):
+    """Return the standard output of `judge-kani WORDS`, started through `bounded-start` under `RESULT_BYTES` and
+    `REJUDGE_SECONDS`, or in a contained child under its deadline's seconds less `KANI_MARGIN`, at its clean end:
+    exit 0 with standard error empty. Every other end is a `Crash`, and a contained child with no private build or
+    under a second left starts nothing. `bounded-start` ends its tool once its standard input closes, so this
+    process holds that pipe's write end until `communicate` has read both streams to their end."""
+    seconds = REJUDGE_SECONDS if CHILD_DEADLINE is None else int(CHILD_DEADLINE - time.monotonic()) - KANI_MARGIN
+    if CHILD_DEADLINE is not None and (not KANI_BUILD or seconds < 1):
+        raise Crash(f"judge-kani {' '.join(words)} has {seconds} s and {len(KANI_BUILD) and 'a' or 'no'} private build in a contained child"
+                    + "".join(f": {reason}" for reason in KANI_UNBUILT))
+    command = [*(KANI_BUILD or ["bash", str(ROOT / "scripts/tool.sh")]), "bounded-start", "--seconds", str(seconds),
+               "--bytes", str(RESULT_BYTES), "--", "judge-kani", *words]
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')[-2000:]!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
+kani_tool = cache(kani_run)
+
+
+def judge_tlc(*words):
+    """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
+    return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
+
+
+def judge_tlc_names(*words):
+    """Return the strings of the JSON array `judge_tlc(*words)` prints; any other document is a `Crash`."""
+    names = judge_tlc(*words)
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise Crash(f"judge-tlc {words[0]} printed no array of strings")
+    return names
+
+
 def load_select_tests():
     return load_script("select_tests", ROOT / "scripts/select-tests.py")
 
 
 def checker_declaration(job):
-    """Return a checker lane's declaration; the Kani judge expands its band families into harnesses."""
+    """Return a checker lane's declaration; for Kani, the profiles the tool `judge-kani` expands from it."""
     if job == "kani":
-        return judge_call("kani", lambda judge: judge.declaration())
+        return {"profiles": json.loads(kani_tool("profiles"))}
     return read_json(CHECKER_JOBS[job])
 
 
@@ -689,36 +920,50 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     `report.json` is the report that judgment produces; the tool scan-tag-compare derives a tag comparison lane's.
 
     A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away from the
-    lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that the evidence's
-    identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's
-    recorded paths by their names under its checkout and evidence directory. The toolchain files are checked by the lane's
-    own judge step, on the host that ran them. The quint join judges the shard runs of `ci`, the run and attempt the caller
-    expects, and with no `ci` those of the run the environment names, a GitHub run and attempt or a host run.
+    lane's host on import and at aggregation alike: GenMC's is the started `judge-genmc derive`, Kani's the started `judge-kani derive`, and a `HOSTED` judge runs
+    no tool and reads no file that the evidence's identity names (Kani's judgment runs the judging checkout's Git to list
+    its tracked sources and starts `judge-genmc config`), and takes the lane's recorded paths by their names under its
+    checkout and evidence directory. The toolchain files are checked by the lane's own judge step, on the host that ran
+    them. The quint join judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of
+    the run the environment names, a GitHub run and attempt or a host run.
     """
     if job in TAG_COMPARE:
         return (document := scan_tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
             same_json(document["report"], read_json(Path(evidence) / "report.json"))
-    judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-    report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
-                                   **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
+    if job == "quint":
+        pair = quint_json("derive", f"--evidence={evidence}", f"--revision={revision or ''}", run=ci)
+        if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
+            raise Crash(f"judge-quint derive printed {pair!r}, which is no report and receipt")
+        return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
+    if job == "genmc":
+        pair = genmc_json("derive", f"--profile={module}", f"--evidence={evidence}", f"--revision={revision or ''}")
+        if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
+            raise Crash(f"judge-genmc derive printed {pair!r}, which is no report and receipt")
+        return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
+    if job == "kani":
+        derived = json.loads(kani_run("derive", f"--evidence={evidence}", *(["--revision", revision] if revision else []), "--profile", module))
+        return derived["receipt"], same_json(derived["report"], read_json(Path(evidence) / "report.json"))
+    if job == "tlc":
+        pair = judge_tlc("derive", "--profile", module, f"--evidence={evidence}", f"--revision={revision}")
+        if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
+            raise Crash("judge-tlc derive printed no report and receipt pair")
+        report, derived = pair["report"], pair["receipt"]
+    else:
+        judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
+        report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
+                                       **({"host": False} if job in HOSTED else {}))
     return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
 def credited_modules(job, module):
-    """Return the modules whose records a receipt for `module` credits.
-
-    A GenMC, Kani or TLC run judges every test of `profile_cases(module)`, so its receipt also credits each profile
-    whose declared tests that run judges: a `scheduled` receipt credits the `pr` records, and a `pr` receipt
-    never credits the scheduled domain. A TLC profile that the runner defines and the declaration omits credits the
-    declared tiers whose cases that run judges. Every other lane credits its own module.
-    """
+    """Credit each declared tier whose cases the profiled run covers; other lanes credit their own module."""
     if job not in PROFILED:
         return {module}
     expected = checker_declaration(job)
     if module not in expected["profiles"] and not (
-            job == "tlc" and module in load_tlc_runner().PROFILES):
+            job == "tlc" and module in tla_document("profiles")):
         return {module}
-    judged = set(judge_call(job, lambda judge: judge.profile_cases(expected, module)))
+    judged = set(genmc_cases(module, expected) if job == "genmc" else kani_tool("cases", "--profile", module).splitlines() if job == "kani" else judge_tlc_names("profile-cases", "--profile", module))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -762,29 +1007,35 @@ def checker_inputs(job):
 
     An RC11 declaration lists litmus tests beside it. A GenMC declaration's cases name RC11 litmus tests, so its inputs
     include `verification/rc11/expected.json`, and it names the kernel package it builds under the recipe and patches beside
-    it; the sources are the ones `judge-genmc.py` digests: the package's, the production sources its `#[path]` attributes
+    it; the sources are the ones `judge-genmc declared-sources` prints: the package's, the production sources its `#[path]` attributes
     include, and the production sources the declaration lists as transcribed. A Verus lane's judge names its inputs: the
-    declaration, the trust inventory, the package sources and the production sources the declaration lists. A Kani lane's
-    judge names its inputs: the declaration, the Verus declaration and trust inventory its gap closures are checked against,
-    the workspace and package manifests, which can configure Kani, and every tracked file of `kestrike` and its path
-    dependency `spdk-sys`, which the harness build compiles. A TLC lane binds its declaration and every model,
-    configuration and the runner under `tla/`, and a Quint lane its declaration, the model and the runner under `quint/`,
+    declaration, the trust inventory, the package sources and the production sources the declaration lists. A Kani lane binds the tool's committed list: the
+    declarations, the manifests, the tracked files of the compiled packages and the judge's own hashed sources.
+    A TLC lane binds its declaration and every model, configuration and the runner's hashed Rust sources,
+    and a Quint lane its declaration, the model and the runner under `quint/`,
     the manifests and tracked package files the Kani judge lists, which its replay cases compile, and the build inputs
     of the binder replay's writer. A tag comparison lane binds its declaration and `scripts/scan-barriers.py`."""
     if job in ("verus", "kani"):
-        return judge_call(job, lambda judge: judge.committed())
-    if job in ("tlc", "quint"):
-        return [CHECKER_JOBS[job], *judge_call(job, lambda judge: judge.model_files())]
+        return [ROOT / path for path in json.loads(kani_tool("committed"))] if job == "kani" else judge_call(job, lambda judge: judge.committed())
+    if job == "quint":
+        out = quint_tool("model-files")
+        paths = out[:-1].split("\n")
+        if not out.endswith("\n") or len(set(paths)) != len(paths) or not all(repo_relative(path) and not {"", ".", ".."} & set(path.split("/")) for path in paths):
+            raise Crash(f"judge-quint model-files printed {out[:200]!r}, which is no list of repository paths")
+        return [CHECKER_JOBS[job], *(ROOT / path for path in paths)]
+    if job == "tlc":
+        return [CHECKER_JOBS[job], *map(ROOT.joinpath, judge_tlc_names("model-files"))]
     if job in TAG_COMPARE:
         return [CHECKER_JOBS[job]]
     declaration = CHECKER_JOBS[job]
-    declared = read_json(declaration)
-    if "tests" in declared:
-        return [declaration, *(declaration.parent / "litmus" / f"{name}.litmus" for name in sorted(declared["tests"]))]
-    sources = judge_call(job, lambda judge: judge.declared_sources(declared))
+    if job == "rc11":
+        return [declaration, *(declaration.parent / "litmus" / f"{name}.litmus" for name in sorted(read_json(declaration)["tests"]))]
+    sources = genmc_json("declared-sources")
+    if not isinstance(sources, list) or not all(isinstance(source, str) for source in sources):
+        raise Crash(f"judge-genmc declared-sources printed {sources!r}, which is no list of paths")
     return [
         declaration, ROOT / "verification/rc11/expected.json", declaration.parent / "provision.sh",
-        *sorted((declaration.parent / "patches").glob("*.patch")), *sources,
+        *sorted((declaration.parent / "patches").glob("*.patch")), *map(Path, sources),
     ]
 
 
@@ -1198,36 +1449,30 @@ def control_text(test, job=None, crate="*"):
     return texts.pop()
 
 
-# The cases of each checker runner that the running `admit` pass has read, keyed by job, or None outside a pass.
-# The sources stay unchanged for the length of a pass, so a pass loads each runner at most once. A later pass loads
-# a runner only for a control that the process-wide `control_text` cache has yet to answer.
 PASS_CASES = None
 
 
 def runner_cases(job):
-    """Return the cases of checker lane `job`'s runner keyed by name, read at most once per `admit` pass and on
-    every call outside one. Callers read the map and its cases. A runner load that raises an `Exception` is a `Crash`."""
     if PASS_CASES is not None and job in PASS_CASES:
         return PASS_CASES[job]
-    cases = ({case.name: case for case in load_tlc_runner().cases()} if job == "tlc" else
-             judge_call(job, lambda judge: {case.name: case for case in judge.runner().cases()}))
+    cases = {name: argparse.Namespace(expected=outcome) for name, outcome in tla_document("cases").items()} if job == "tlc" else quint_outcomes()
     if PASS_CASES is not None:
         PASS_CASES[job] = cases
     return cases
 
 
-def admit(catalog, inventory, jobs):
+def admit(catalog, inventory, jobs, check_tlc=True):
     """Return the catalog's refusals against the inventory and the workflow jobs. For the length of this call,
     `PASS_CASES` holds each checker runner's cases once loaded; it is None again when the call returns or raises."""
     global PASS_CASES
     PASS_CASES = {}
     try:
-        return catalog_refusals(catalog, inventory, jobs)
+        return catalog_refusals(catalog, inventory, jobs, check_tlc)
     finally:
         PASS_CASES = None
 
 
-def catalog_refusals(catalog, inventory, jobs):
+def catalog_refusals(catalog, inventory, jobs, check_tlc=True):
     """Return the refusals `admit` reports, census refusals excluded."""
     refusals, seen, covered = [], set(), set()
 
@@ -1269,10 +1514,10 @@ def catalog_refusals(catalog, inventory, jobs):
         for control in record["controls"]:
             if not isinstance(control["violation"], str) or not control["violation"].strip():
                 refuse("missing-violation", name, f"control {control['test']} names no violation text")
-            elif control["test"] in declared and (control["violation"] != control_text(control["test"], record["job"])
-                                                  if record["job"] == "quint"
-                                                  else control["violation"] not in control_text(
-                                                      control["test"], record["job"], derived.get(control["test"], "*"))):
+            elif control["test"] in declared and (control["violation"] != control_text(control["test"], "quint")
+                    if record["job"] == "quint" else control["violation"] not in (
+                        checker_declaration("tlc")["cases"].get(control["test"], {}).get("outcome", "") if not check_tlc and record["job"] == "tlc"
+                        else control_text(control["test"], record["job"], derived.get(control["test"], "*")))):
                 refuse("missing-violation", name, f"{control['violation']!r} differs from the outcome of {control['test']}"
                        if record["job"] == "quint" else
                        f"{control['violation']!r} is absent from the attributes and body of {control['test']}")
@@ -1998,12 +2243,10 @@ CATCH_FIELDS = ("history", "rule", "tally")
 FIX_STATES = ("merged", "not-delivered")
 ACTION_PLACES = ("obligation", "rule", "model")
 MODEL_SUFFIXES = {"tla": ".tla", "quint": ".qnt"}
-MODEL_JOBS = {"tla": "tlc", "quint": "quint"}
 WORLD_TESTS = ROOT / "crates/kestrike/src/net/world_tests"
 TEST_ID = re.compile(r"[A-Za-z_]\w{0,199}(?:::[A-Za-z_]\w{0,199})*")
 DIGEST = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{64}(?![0-9A-Za-z])")
 RUN_RANGE = re.compile(r"([0-9]{1,18})\.\.([0-9]{1,18})")
-NAME = re.compile(r"[A-Za-z_]\w*")
 
 
 def nonblank(value):
@@ -2113,146 +2356,7 @@ def history_names():
 
 
 @cache
-def model_runner(root):
-    """Return the runner `root/check.py` of the models under `root`, `tla` or `quint`, as the judge of its lane loads
-    it, once; a runner that cannot load is a crash."""
-    job = MODEL_JOBS[root]
-    try:
-        return load_tlc_runner(RuntimeError) if job == "tlc" else load_script(f"judge_{job}", CHECKER_JUDGES[job]).runner()
-    except Crash:
-        raise
-    except (Exception, SystemExit) as error:
-        raise Crash(f"{root}/check.py cannot be loaded: {error}") from error
-
-
-QUINT_LEXEME = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
-QUINT_DEFINITION = r"^ {2}(?:pure )?(?:val|temporal) (\w+)\b"
-# A definition's body runs to the next line that opens at an indent of two spaces or less with a character other
-# than a closing brace, or to a closing brace at column 0, which ends the module.
-QUINT_BODY = re.compile(r"^ {2}(?:pure )?(?:val|temporal) (\w+)(?:\s*:[^=\n]*)? = (.*?)(?=^(?:\}| ?[^\s}]| {2}[^\s}])|\Z)",
-                        re.M | re.S)
-
-
-def quint_code(source):
-    """Return Quint `source` with each `//` and `/* */` comment blanked to spaces, newlines kept; a comment marker
-    inside a string literal stays."""
-    return QUINT_LEXEME.sub(lambda token: token[0] if token[0][0] == '"' else re.sub(r"[^\n]", " ", token[0]), source)
-
-
-def top_level(text, separator):
-    """Return the pieces of `text` between each `separator` outside parentheses, brackets and braces, stripped."""
-    pieces, depth, start, at = [], 0, 0, 0
-    while at < len(text):
-        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(text[at], 0)
-        if depth == 0 and text.startswith(separator, at):
-            pieces.append(text[start:at].strip())
-            start = at = at + len(separator)
-            continue
-        at += 1
-    return [*pieces, text[start:].strip()]
-
-
-def outside(text):
-    """Return `text` without what its parentheses, brackets and braces enclose."""
-    kept, depth = [], 0
-    for char in text:
-        depth += {"(": 1, "[": 1, "{": 1}.get(char, 0)
-        if depth == 0:
-            kept.append(char)
-        depth -= {")": 1, "]": 1, "}": 1}.get(char, 0)
-    return "".join(kept)
-
-
-def quint_conjuncts(body):
-    """Return the bare-name operands of a definition body that is a conjunction: a chain `a and b and ...`, whose
-    top level holds no other connective, conditional or binding, or a block `and { a, b, ... }`. Qualified,
-    parenthesized and other operands are skipped."""
-    block = re.fullmatch(r"and \{(.*)\}", body)
-    if block:
-        pieces = top_level(block[1], ",")
-    else:
-        pieces = top_level(body, " and ")
-        if any(re.search(r"\b(?:or|implies|iff|xor|if|else|match|val|def|nondet|pure|all|any)\b", outside(piece))
-               for piece in pieces):
-            return []
-    return [piece for piece in pieces if NAME.fullmatch(piece)]
-
-
-def quint_reached(scope, extra, name):
-    """Return the names `name` reaches through the conjunctions of the definitions of `extra`, a case's added
-    definitions, and `scope`, the model text the case checks, each comment-blanked."""
-    bodies = {}
-    for text in (scope, extra):
-        bodies.update((match[1], " ".join(match[2].split())) for match in QUINT_BODY.finditer(text))
-    found, pending = set(), [name]
-    while pending:
-        name = pending.pop()
-        if name not in found:
-            found.add(name)
-            pending += quint_conjuncts(bodies.get(name, ""))
-    return found
-
-
-def unmutated(runner, case, source):
-    """Whether the Quint case runs on committed text: it applies no mutation, and every model copy its inputs hold
-    equals the committed file of that name."""
-    if case.mutations:
-        return False
-    copies = runner.inputs(case, source)
-    return all(text == bounded_text(source / name, source)[0] for name, text in copies.items() if (source / name).is_file())
-
-
-def quint_properties(file, text):
-    """Return the properties the Quint runner checks in a passing `tlc` or `simulate` case on committed text, each a
-    definition of the model `file`: the case's invariant or temporal property and the conjuncts it reaches. A case of
-    family F checks `F.qnt`, and a `join` case its projection's module of `joins.qnt`."""
-    runner, source, code = model_runner("quint"), file.parent, quint_code(text)
-    found = set()
-    for case in runner.cases():
-        if case.command not in ("tlc", "simulate") or case.expected != "ok" or not (
-                case.family == file.stem or (case.family == "join" and file.name == "joins.qnt")):
-            continue
-        if not unmutated(runner, case, source):
-            continue
-        scope = runner.join_checks.module_text(code, runner.join_checks.projection(case)[1]["module"]) \
-            if case.family == "join" else code
-        defined = set(re.findall(QUINT_DEFINITION, scope, re.M))
-        found |= quint_reached(scope, quint_code(case.extra), case.invariant or case.temporal) & defined
-    return found
-
-
-def tla_properties(file, text):
-    """Return the properties the TLC runner checks in a completing case on committed text whose target or root
-    module is the model `file`, each a definition of `file` as the runner reads them: the invariants and
-    properties of the case's configuration, with the conjuncts of the file's `Safety` when the case checks it, less
-    every name a `<-` of that configuration rebinds."""
-    runner, source = model_runner("tla"), file.parent
-    defined = runner.definitions(text)
-    found, conjuncts = set(), None
-    for case in runner.cases():
-        if case.mutation or not runner.completes(case) or file.name not in (case.target, f"{case.module}.tla"):
-            continue
-        bounded_text(source / case.base, source)
-        config = runner.configuration(case, source)
-        checked = runner.checked(config)
-        rebound = {operands[at - 1] for keyword, operands in runner.statements(config)
-                   if keyword in ("CONSTANT", "CONSTANTS") for at, word in enumerate(operands) if word == "<-" and at}
-        names = {*checked["invariants"], *checked["properties"]} - rebound
-        if "Safety" in names and "Safety" in defined:
-            if conjuncts is None:
-                conjuncts = set(runner.safety(text) or ())
-            names |= conjuncts - rebound
-        found |= names
-    return {name for name in found if name in defined}
-
-
-@cache
 def model_properties(model):
-    """Return the properties the runner checks for the model file `model`, a path `<root>/<file>` of a `.tla` file
-    of `tla/` or a `.qnt` file of `quint/`, in a case that passes on the committed text; None when `model` names no
-    such file. A definition a case adds, a reachability witness a case expects to be violated, a property only a
-    mutated or reduced copy is checked against, and a definition no passing case checks are no properties. A cited
-    file that cannot be read as UTF-8 text raises Unreadable; a runner that cannot list its cases is a crash."""
     parts = Path(model).parts if repo_relative(model) else ()
     if len(parts) != 2 or parts[0] not in MODEL_SUFFIXES or Path(parts[1]).suffix != MODEL_SUFFIXES[parts[0]]:
         return None
@@ -2262,8 +2366,15 @@ def model_properties(model):
     text, file = bounded_text(root / parts[1], root)
     if file.parent != root.resolve():
         return None
+    if parts[0] == "tla":
+        answer = tla_document("properties", parts[1])
+        if "unreadable" in answer:
+            raise Unreadable(answer["unreadable"])
+        if answer["sha256"] != hashlib.sha256(text.encode("utf-8")).hexdigest():
+            raise Unreadable(f"{model} changed between the verifier and runner reads")
+        return frozenset(answer["properties"])
     try:
-        return frozenset((tla_properties if parts[0] == "tla" else quint_properties)(file, text))
+        return frozenset(quint_properties(file, text))
     except Crash:
         raise
     except (Exception, SystemExit) as error:
@@ -3349,12 +3460,10 @@ def build_receipt(select, job, module, evidence, revision):
 
 def quint_blocks(catalog):
     """Quint obligation records withheld by the manifest's named external gates."""
-    declared = read_json(CHECKER_JOBS["quint"])
-    judge = load_script("quint_gates", CHECKER_JUDGES["quint"])
-    try:
-        blocked = judge.blocked_cases(declared)
-    except judge.Refusal as error:
-        raise Crash(str(error)) from error
+    document = quint_json("blocked-cases")
+    blocked = document.get("blocked") if isinstance(document, dict) else None
+    if not isinstance(blocked, dict) or document.get("sha256") != sha256(CHECKER_JOBS["quint"]):
+        raise Crash("judge-quint blocked-cases printed no blocked mapping of the registry this checkout holds")
     result = {}
     for record in catalog["records"]:
         if record["job"] == "quint":
@@ -4063,7 +4172,7 @@ def lane_domains(event, inventory):
     for module, declared in inventory["loom"].items():
         domains[("loom", module)] = (set(declared["tests"]) - set(declared["ignored"]), None)
     profile = "scheduled" if event == "schedule" else "pr"
-    cases = judge_call("genmc", lambda judge: judge.profile_cases(checker_declaration("genmc"), profile))
+    cases = genmc_cases(profile, checker_declaration("genmc"))
     domains[("genmc", profile)] = (set(cases), None)
     for job in ("fuzz", "verus", "asan"):
         domains[(job, None)] = (None, None)
@@ -4209,7 +4318,7 @@ def saved_join_only(catalog):
 def recredit(select, catalog, inventory, receipt, evidence, expected):
     """Return the refusals credit gives a lane at aggregation, judged in this process from the lane's evidence at the
     expected revision against the committed catalog, inventory and registry, with no admission. A checker lane's
-    receipt is its judge's derive, run with host false and, for quint, over the shard runs of the expected run and
+    receipt is its judge's derive, run with host false (for GenMC the started `judge-genmc derive`) and, for quint, over the shard runs of the expected run and
     attempt; a fuzz lane's and a selection lane's is `build_receipt`'s. The derived receipt carries the saved receipt's
     `ci`, the run identity the lane recorded, and the lane's `report.json` must be the derived report and the saved
     receipt the derived one, or it is `unbound-input`; a refusing report.json therefore stays refused. Evidence that
@@ -4290,6 +4399,10 @@ RESULT_BYTES = 64 << 20
 # The wall time one aggregate spends reading and judging lanes: the rust-gate job's 15 minutes less five for the
 # checkout, the artifact download and the steps after it.
 AGGREGATE_SECONDS = 600
+# The seconds a contained child keeps behind its last start of `judge-kani`, so the tool's own limit ends ahead of
+# the parent's kill of the child; the private build every such start execs, the reason a private build failed, and
+# the contained child's deadline on the monotonic clock, None outside one.
+KANI_MARGIN, KANI_BUILD, KANI_UNBUILT, CHILD_DEADLINE = 15, [], [], None
 
 
 def contained(call, what, seconds=None):
@@ -4298,9 +4411,13 @@ def contained(call, what, seconds=None):
     `REJUDGE_BYTES` of address space beyond this process's, or raise `Crash` with the reason it returned none: an
     exception of any class, a child that ran past the deadline or wrote more than `RESULT_BYTES` and was killed, or
     one that ended without a result."""
+    global CHILD_DEADLINE, TOOL_DEADLINE
+    seconds = REJUDGE_SECONDS if seconds is None else seconds
+    deadline = time.monotonic() + seconds
     reader, writer = os.pipe()
     pid = os.fork()
     if pid == 0:
+        CHILD_DEADLINE = TOOL_DEADLINE = deadline
         code = 1
         try:
             os.close(reader)
@@ -4319,8 +4436,7 @@ def contained(call, what, seconds=None):
         finally:
             os._exit(code)
     os.close(writer)
-    seconds = REJUDGE_SECONDS if seconds is None else seconds
-    chunks, read, deadline = [], 0, time.monotonic() + seconds
+    chunks, read = [], 0
     with os.fdopen(reader, "rb") as pipe, selectors.DefaultSelector() as waiting:
         waiting.register(pipe, selectors.EVENT_READ)
         while True:
@@ -4394,14 +4510,13 @@ def ingest(evidence, expected, selected, judge=True):
 
 
 def rejudged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
-    """`recredit`'s refusals for one lane, run under `contained`'s bounds for at most `seconds`; a judgment that
-    returns none, or no time left to judge, is the lane's own `unbound-input`."""
+    """Recredit one lane in a bounded child; a missing result is the lane's own `unbound-input`."""
     if seconds is not None and seconds <= 0:
         return [{"code": "unbound-input", "record": None, "reason": f"the aggregate's {AGGREGATE_SECONDS} s ran out before the lane was judged"}]
     try:
         return contained(lambda: recredit(select, catalog, inventory, receipt, evidence, expected), f"judging {evidence.name}",
                          None if seconds is None else min(REJUDGE_SECONDS, seconds))
-    except Crash as error:
+    except (Crash, OSError) as error:
         return [{"code": "unbound-input", "record": None, "reason": f"the lane's evidence cannot be judged again: {error}"}]
 
 
@@ -4422,7 +4537,7 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    tools = TAG_COMPARE
+    tools = ("tlc", *TAG_COMPARE)
 
     def built(ends):
         """Build the tools binary once in this process, cached, within the seconds left before `ends`, ahead of the
@@ -4470,6 +4585,8 @@ def aggregate(lanes, event, expected, inventory):
                         "reason": f"the artifact {evidence.name} is not of the run and attempt its receipt records"}]
         key = (receipt.get("job"), receipt.get("module"))
         found.setdefault(key, []).append((evidence, receipt, refusals))
+    if any(job == "kani" for job, _ in found):
+        kani_prepare(ends - time.monotonic())
     lanes_out, complete = [], True
     barred = [] if ("barriers", None) in domains else [name for name in refused if name in marked or name.startswith("evidence-barriers-")]
     for key in sorted(set(domains) | set(found) | {("barriers", None) for _ in barred[:1]}, key=lambda key: (key[0] in tools, key[0] or "", key[1] or "")):
@@ -4560,6 +4677,7 @@ def emit(command, refusals, extra=None):
 
 
 def main(argv=None):
+    global TLC_SHARED
     parser = argparse.ArgumentParser(
         description="Admit obligation records and credit them from lane receipts.",
         formatter_class=partial(argparse.HelpFormatter, width=78),
@@ -4578,6 +4696,7 @@ def main(argv=None):
     parser.add_argument("--read-only", action="store_true")
     parser.add_argument("--base")
     args = parser.parse_args(argv)
+    TLC_SHARED = not (args.command == "aggregate" or args.command == "credit" and args.job == "tlc")
     if args.base is not None and args.command != "admit":
         parser.error("--base names the commit admit compares the catalog with")
     if args.command == "gate":
@@ -4609,7 +4728,7 @@ def main(argv=None):
         inventory = select.load_inventory(select.INVENTORY)
         admission, reported = [], []
         if args.command != "receipt":
-            admission = admit(catalog, inventory, workflow_jobs(WORKFLOW.read_text()))
+            admission = admit(catalog, inventory, workflow_jobs(WORKFLOW.read_text()), args.command != "credit" or args.job == "tlc")
             census, reported = census_judgment(catalog, inventory)
             admission += census
         if args.command == "admit":

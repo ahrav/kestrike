@@ -191,6 +191,17 @@ fn seconds_check(text: &Text) -> Result<(), String> {
 /// usage and option rows. `read` rejects both levels' leftover arguments together under the top
 /// usage.
 pub fn read(top: &Path, environ: &Environ, args: &[OsString]) -> Parsed<Command> {
+    read_with_lane(top, environ, args, None)
+}
+
+/// `read_with_lane` reads as [`read`]. When the arguments omit `--lane`, the command's lane is
+/// `lane`, and `bash <top>/scripts/tool.sh hardware-lane` for `None`.
+pub fn read_with_lane(
+    top: &Path,
+    environ: &Environ,
+    args: &[OsString],
+    lane: Option<Text>,
+) -> Parsed<Command> {
     let head = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &[HELP_ROW]);
     let mut leftover = Vec::new();
     let mut word = None;
@@ -240,17 +251,26 @@ pub fn read(top: &Path, environ: &Environ, args: &[OsString]) -> Parsed<Command>
     if !leftover.is_empty() {
         return head.refuse(unrecognized(&leftover));
     }
-    Parsed::Run(command(top, environ, chosen, &values))
+    Parsed::Run(command(top, environ, chosen, &values, lane))
 }
 
-fn command(top: &Path, environ: &Environ, word: Word, values: &Values) -> Command {
+fn command(
+    top: &Path,
+    environ: &Environ,
+    word: Word,
+    values: &Values,
+    lane: Option<Text>,
+) -> Command {
     let given = |name: &str| values.get(name).map(OsStr::to_owned);
     let text = |name: &str| values.get(name).map(Text::from_os);
     let scripts = top.join("scripts");
-    let lane = shell::join(&[
-        Text::from("python3"),
-        Text::from_os(scripts.join("hardware-lane.py").as_os_str()),
-    ]);
+    let lane = lane.unwrap_or_else(|| {
+        shell::join(&[
+            Text::from("bash"),
+            Text::from_os(scripts.join("tool.sh").as_os_str()),
+            Text::from("hardware-lane"),
+        ])
+    });
     let seconds = |name: &str, default: f64| {
         text(name).map_or(default, |given| {
             spelled_seconds(&given).expect("the reader admitted the seconds")

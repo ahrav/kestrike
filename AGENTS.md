@@ -38,7 +38,9 @@ block device.
   receipt validation scripts, run
   `bash scripts/tool.sh select-tests check` and
   `python3 scripts/verify-receipts.py admit`. Both must pass; Cargo checks do
-  not exercise these contracts. `check` runs the selector's rules and none of
+  not exercise these contracts. `admit` starts the Quint judge's tool, which
+  runs on Linux alone: from another host, run `admit` on a Linux host before
+  the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
   change to the inventory or under `crates/kestrike-tools/src/selector/`, also
   run
@@ -92,7 +94,7 @@ block device.
   check or the replay. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
-  enrolls, a file one of its rows names, `tla/check.py`,
+  enrolls, a file one of its rows names,
   `scripts/judge-verus.py`, `scripts/judge-rc11.py` or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run
   `bash scripts/tool.sh model-links check`. After a change to the links module

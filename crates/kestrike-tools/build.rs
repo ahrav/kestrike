@@ -96,12 +96,14 @@ fn write_lists() -> Result<(), String> {
 }
 
 /// The judges in ascending order of their names' bytes, which is the order of `OUT_DIR/judges.rs`.
-const JUDGES: [&str; 12] = [
+const JUDGES: [&str; 16] = [
     "acceptance",
     "chaos_harness",
     "chaos_judges",
     "hardware_lane",
     "hit_gate",
+    "judge_quint",
+    "kani",
     "measurement_frame",
     "readiness",
     "recovery_packages",
@@ -109,6 +111,8 @@ const JUDGES: [&str; 12] = [
     "scan_tag_compare",
     "selector",
     "sizing_worksheet",
+    "test_run",
+    "tla_check",
 ];
 
 /// Files that test code alone reads, named `*.rs` or `*.json`, for which `test_named` is false.
@@ -122,7 +126,7 @@ const TEST_ONLY: &[&str] = &[
 
 /// Production files that the name rule of `judges` leaves out: `test_named` holds for the name, or the
 /// name ends in neither `.rs` nor `.json`.
-const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json"];
+const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json", "src/test_run/help.md"];
 
 /// The judges of the chaos tools. Each one's digest covers its own directory, the directories of
 /// `CHAOS_DIRECTORIES` with the same `.rs` and `.json` filter and the same `test_named`, `TEST_ONLY`

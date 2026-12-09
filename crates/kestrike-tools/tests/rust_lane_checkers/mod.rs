@@ -1,13 +1,6 @@
-//! The cases of the checker lanes of `scripts/rust-lane.sh`: `tlc`, `genmc`, `kani`, `kani-compare`
-//! and `rc11`. Each case but one builds a [`Lane`] and starts the lane script from the checkout's top
-//! (the TLC and rc11 cases), from a [`private_top`] (the GenMC and Kani cases) or from a fixture tree
-//! under the `Lane`'s scratch directory, with stand-ins in that directory
-//! ahead of the host's `PATH`; the Kani deadline case runs the script's `seconds_of` alone under
-//! `bash -c`. The lane script starts `python3` for its judges and its inline programs: the host's,
-//! or in the TLC and lock cases a stand-in that answers the judge commands and starts the host's for
-//! the rest. The GenMC case list also starts the host's `python3` for the judge's list of cases. The
-//! `Lane` lives to the case's last assertion, so its drop runs behind every read and sends `SIGKILL`
-//! to each process its scans find carrying its marker.
+//! Checker lane cases for `scripts/rust-lane.sh`. [`private_top`] gives a lane its own copy of
+//! the inputs at their checkout-relative paths. Each [`Lane`] owns the stand-ins, evidence and
+//! process marker in its scratch directory.
 
 #![cfg(target_os = "linux")]
 
@@ -23,7 +16,6 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Integer, Object, Value};
@@ -41,13 +33,11 @@ use crate::rust_lane_workflows::workflow::{
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
-/// The paths a lane run from a [`private_top`] reads relative to its top: the lane script and the
-/// judges, the declarations, the Kani crate's sources and the manifests and lock the judges digest.
 const COPIED: [&str; 6] = [
     "scripts",
     "verification",
     "crates/kestrike",
-    "crates/spdk-sys/Cargo.toml",
+    "crates/spdk-sys",
     "Cargo.toml",
     "Cargo.lock",
 ];
@@ -106,6 +96,36 @@ fn made(path: &Path) {
 
 fn digest(path: &Path) -> String {
     hexdigest(&fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
+}
+
+fn refuse_evidence_aliases(lane: &Lane, name: &str, contents: &[u8], check: impl Fn()) {
+    use std::os::unix::fs::symlink;
+    use std::os::unix::net::UnixListener;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let artifact = lane.path(name);
+    let same = lane.path("same-artifact-bytes");
+    check();
+    written(&same, contents);
+    fs::remove_file(&artifact).unwrap();
+    symlink(&same, &artifact).unwrap();
+    let link = catch_unwind(AssertUnwindSafe(&check)).expect_err("accepted matching linked bytes");
+    let link = link
+        .downcast_ref::<String>()
+        .expect("the read names the link");
+    let loop_error = io::Error::from_raw_os_error(libc::ELOOP);
+    assert_eq!(*link, format!("{name}: {loop_error}"));
+    fs::remove_file(&artifact).unwrap();
+    fs::remove_file(same).unwrap();
+
+    let _socket = UnixListener::bind(lane.tree().for_child().join(name)).unwrap();
+    let special = catch_unwind(AssertUnwindSafe(&check)).expect_err("accepted a socket");
+    let special = special
+        .downcast_ref::<String>()
+        .expect("the read names the socket");
+    assert_eq!(*special, format!("{name}: expected a bounded regular file"));
+    fs::remove_file(&artifact).unwrap();
+    written(&artifact, contents);
 }
 
 fn checkout(relative: &str) -> PathBuf {
@@ -213,7 +233,7 @@ fn cleared(path: &Path) {
 /// `private_top` panics where `git ls-files` fails or a listed file cannot be copied.
 fn private_top(lane: &Lane) -> PathBuf {
     let root = lane.path("top");
-    let mut listing = Command::new("git");
+    let mut listing = lane.command("git");
     listing
         .args(["ls-files", "-z", "--"])
         .args(COPIED)

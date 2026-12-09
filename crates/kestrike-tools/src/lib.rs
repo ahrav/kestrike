@@ -45,12 +45,12 @@ pub mod host_stop;
 pub mod host_stop_controller;
 pub mod install_digest;
 pub mod json;
+#[cfg(target_os = "linux")]
 pub mod judge_quint;
 pub mod judge_tlc;
 pub mod judges;
 #[cfg(target_os = "linux")]
 pub mod kani;
-#[cfg(target_os = "linux")]
 pub mod links;
 pub mod measure;
 #[cfg(target_os = "linux")]
@@ -75,6 +75,8 @@ pub mod python;
 pub mod python_errors;
 pub mod qualified_envelope;
 pub mod quint_check;
+#[cfg(target_os = "linux")]
+pub mod rc11;
 #[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]

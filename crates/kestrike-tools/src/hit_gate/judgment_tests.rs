@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use super::{Cell, Placed, Revisions, judge, judge_runs, judged, render, shaped};
+use super::{Cell, Placed, Revisions, judge, judge_runs, judged, parse, render, shaped};
 use crate::heap::limited;
 use crate::hit_gate::campaign::tests::numbers;
 use crate::hit_gate::run_support::{
@@ -1667,7 +1667,17 @@ fn granted_in_idle(arranged: &Arranged, campaign: &Value, grants: usize) -> (Val
     let digest = Text::from(DIGEST);
     let used = std::cell::Cell::new(0);
     let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
-        let judge = || judge_runs(&stand_in, &arranged.document, &digest, cell, runs, pair);
+        let judge = || {
+            judge_runs(
+                &stand_in,
+                &arranged.document,
+                &digest,
+                cell,
+                runs,
+                pair,
+                parse,
+            )
+        };
         if (cell.0.to_str(), cell.1.to_str(), cell.2) != (Some(CELL.0), Some(CELL.1), CELL.2) {
             return judge();
         }
@@ -2926,7 +2936,15 @@ const PLACE_0_NO_TEXT: &str = "the identity entry of the role at place 0 of qual
 fn unchecked(arranged: &Arranged, campaign: &Value, open: Vec<Text>) -> Value {
     let digest = Text::from(DIGEST);
     let cells = |cell: &Cell, runs: &[Placed<'_>], pair: &Revisions<'_>| {
-        judge_runs(&stand_in, &arranged.document, &digest, cell, runs, pair)
+        judge_runs(
+            &stand_in,
+            &arranged.document,
+            &digest,
+            cell,
+            runs,
+            pair,
+            parse,
+        )
     };
     let campaign_shape =
         shaped(campaign).unwrap_or_else(|refusal| panic!("a shaped campaign: {refusal}"));

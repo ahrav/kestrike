@@ -24,6 +24,38 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+if [ "${1:-}" = tlc ]; then
+  if [[ $# != 2 || ( $2 != pr && $2 != scheduled ) ]]; then
+    printf 'usage: rust-lane.sh tlc pr|scheduled\n' >&2
+    exit 2
+  fi
+  : "${STABLE:?tlc needs the pinned toolchain}"
+  while [[ $EVIDENCE != / && ( $EVIDENCE == */ || $EVIDENCE == */. ) ]]; do
+    EVIDENCE=${EVIDENCE%/*}
+    : "${EVIDENCE:=/}"
+  done
+  if [[ $EVIDENCE/ == */../* || -L $EVIDENCE || ( -e $EVIDENCE && ! -d $EVIDENCE ) ]]; then
+    printf 'tlc: the evidence path is not a plain directory: %s\n' "$EVIDENCE" >&2
+    exit 2
+  fi
+  old_tlc=("$EVIDENCE"/{results.json,tlc.argv,tlc.exit,tlc.txt,tlctools.txt,identity.txt,identity.json,pins.txt,report.json,receipt.json,credit.json,exit.txt,failure.txt})
+  for old in "${old_tlc[@]}"; do
+    if [[ -L $old || ( -e $old && ! -f $old ) ]]; then
+      printf 'tlc: an old evidence record is not a regular file: %s\n' "$old" >&2
+      exit 2
+    fi
+  done
+  if [[ -L $EVIDENCE/tlc || ( -e $EVIDENCE/tlc && ! -d $EVIDENCE/tlc ) ]]; then
+    printf 'tlc: the old TLC output is not a directory: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  if [[ -d $EVIDENCE/tlc ]] && mountpoint -q -- "$EVIDENCE/tlc"; then
+    printf 'tlc: the old TLC output is a mount point: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  rm -f -- "${old_tlc[@]}"
+  rm -rf --one-file-system -- "$EVIDENCE/tlc"
+fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
@@ -1556,7 +1588,7 @@ kani() {
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
-  judged batches python3 scripts/judge-kani.py batches --profile "$profile"
+  judged batches bash scripts/tool.sh judge-kani batches --profile "$profile"
   [ -n "${batches[0]:-}" ] || fail "the $profile profile names no Kani harness"
   # The scheduled profile runs at four workers, the CPUs of a runner
   # service's quota: a worker is one single-threaded CBMC process. The
@@ -1599,7 +1631,7 @@ kani() {
     export KANI_TOTAL="${KANI_TOTAL:-$((2 * KANI_MEASURED_SECONDS))s}"
   fi
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
-  step identity python3 scripts/judge-kani.py identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
+  step identity bash scripts/tool.sh judge-kani identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
   (cd crates/kestrike && cargo "+$NIGHTLY" -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
@@ -1610,10 +1642,10 @@ kani() {
   mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
-  python3 scripts/judge-kani.py inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
+  bash scripts/tool.sh judge-kani inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
   # The declaration's CBMC arguments close each command: Kani passes everything
   # after --cbmc-args through, so no Kani option may follow them.
-  judged cbmc python3 scripts/judge-kani.py arguments
+  judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   # Each batch is one `cargo kani` process, so kani-driver releases the parsed
   # CBMC output of a batch's harnesses when the batch exits. The batches run in
@@ -1630,20 +1662,20 @@ kani() {
   # the record began beside the total: the measure the total is judged by.
   count=${#batches[@]}
   [ "$listed" -eq 1 ] || count=0
-  python3 scripts/judge-kani.py record begin --profile "$profile" --evidence "$EVIDENCE" --workers "$jobs" \
+  bash scripts/tool.sh judge-kani record begin --profile "$profile" --evidence "$EVIDENCE" --workers "$jobs" \
     --cap "${CARGO_BUILD_JOBS:-}" --total "$total"
   opened=$SECONDS
   for ((index = 0; index < count; index++)); do
     stem=kani
     [ "$count" -eq 1 ] || stem=kani-$((index + 1))
-    judged left python3 scripts/judge-kani.py record remaining --evidence "$EVIDENCE"
+    judged left bash scripts/tool.sh judge-kani record remaining --evidence "$EVIDENCE"
     # The judge prints the whole seconds the total leaves and the seconds since `begin`, with three decimals. The
     # first is the batch's limit and the second its recorded start, so any other answer fails the lane here,
     # before a batch's argv is written.
     [[ "${left[0]:-}" =~ ^[0-9]+\ [0-9]+\.[0-9]+$ ]] || fail "record remaining printed no deadline: ${left[0]:-}"
     read -r remaining begun <<< "${left[0]:-}"
     if [ "$remaining" -le 0 ]; then
-      python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
+      bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
     read -ra names <<< "${batches[index]}"
@@ -1657,19 +1689,19 @@ kani() {
     deadline --drain "$remaining" "${argv[@]}" > "$EVIDENCE/$stem.txt" 2>&1 || code=$?
     echo "$stem took $((SECONDS - started)) s of its ${remaining}s deadline"
     printf '%s\n' "$code" > "$EVIDENCE/$stem.exit"
-    python3 scripts/judge-kani.py record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
+    bash scripts/tool.sh judge-kani record batch --evidence "$EVIDENCE" --index $((index + 1)) --start "$begun"
     if [ "$code" -eq 124 ]; then
-      python3 scripts/judge-kani.py record timeout --evidence "$EVIDENCE" --index $((index + 1))
+      bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
     [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
-  python3 scripts/judge-kani.py record complete --evidence "$EVIDENCE"
+  bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
   lock_check
   cp Cargo.lock "$EVIDENCE/Cargo.lock"
   code=0
-  python3 scripts/judge-kani.py judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
+  bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1684,7 +1716,7 @@ kani_compare() {
   [ "$#" -gt 0 ] || fail "usage: rust-lane.sh kani-compare HARNESS..."
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
-  judged cbmc python3 scripts/judge-kani.py arguments
+  judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   rm -f "$EVIDENCE"/compare-* "$EVIDENCE/compare.json"
   for arm in without with; do
@@ -1700,7 +1732,7 @@ kani_compare() {
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
   done
   code=0
-  python3 scripts/judge-kani.py compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
+  bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
 }
@@ -1725,12 +1757,12 @@ genmc() {
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
-  step identity python3 scripts/judge-genmc.py identity --toolchain "$prefix" --evidence "$EVIDENCE"
+  step identity bash scripts/tool.sh judge-genmc identity --toolchain "$prefix" --evidence "$EVIDENCE"
   std=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["genmc_std"]["path"])' "$EVIDENCE/identity.json")
   toolchain=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["rustc"]["toolchain"])' "$EVIDENCE/identity.json")
   ln -sfn "$std" "$package/genmc-std"
-  mapfile -t options < <(python3 scripts/judge-genmc.py options)
-  mapfile -t cases < <(python3 scripts/judge-genmc.py cases --profile "$profile")
+  mapfile -t options < <(bash scripts/tool.sh judge-genmc options)
+  mapfile -t cases < <(bash scripts/tool.sh judge-genmc cases --profile "$profile")
   [ "${#cases[@]}" -gt 0 ] || fail "the $profile profile names no GenMC case"
   for case in "$@"; do
     member=0
@@ -1761,7 +1793,7 @@ genmc() {
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
   (cd "$package/kernels" && cargo -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
-  step config python3 scripts/judge-genmc.py config --evidence "$EVIDENCE"
+  step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
   rm -f "$EVIDENCE"/genmc-*
@@ -1787,7 +1819,7 @@ genmc() {
   [ "$#" -eq 0 ] || return 0
   lock_check
   code=0
-  python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
+  bash scripts/tool.sh judge-genmc judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -1905,13 +1937,12 @@ tlc() {
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
   export PATH="$prefix/jdk/bin:$PATH"
-  # The jar and output are recorded canonical, the form tla/check.py prints
+  # The TLC runner prints the canonical output path
   # on its `Evidence:` line, so the judge compares them as written.
   jar=$(realpath "$prefix/tla2tools.jar") && output=$(realpath -m "$EVIDENCE/tlc") || fail "the TLC paths do not resolve"
-  step identity python3 scripts/judge-tlc.py identity --java "$prefix/jdk/bin/java" --jar "$jar" \
+  step identity bash scripts/tool.sh judge-tlc identity --java "$prefix/jdk/bin/java" --jar "$jar" \
     --evidence "$EVIDENCE"
-  rm -rf "$EVIDENCE/tlc" "$EVIDENCE/results.json"
-  argv=(python3 tla/check.py --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
+  argv=(bash scripts/tool.sh tla-check --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/tlc.argv"
   # The run's limit is what the tool check and identity left of the lane's
   # allowance, twice TLC_MEASURED_SECONDS, since the lane started, so a cold
@@ -1930,7 +1961,7 @@ tlc() {
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
-  python3 scripts/judge-tlc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   echo "tlc-lane took $SECONDS s of its ${allowance}s allowance"
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1964,7 +1995,7 @@ for tool, name in (("java", "jdk.tar.gz"), ("node", "node.tar.xz"), ("apalache",
   # The declared digest covers the installed packages alone, without npm's hidden lockfile.
   rm "$staging/npm/node_modules/.package-lock.json" "$staging/npm/quint.tgz"
   rm "$staging/jdk.tar.gz" "$staging/node.tar.xz" "$staging/apalache.tgz" "$staging/archives.sha256"
-  step trees python3 scripts/judge-quint.py trees --node "$staging/node" --modules "$staging/npm/node_modules"
+  step trees bash scripts/tool.sh judge-quint trees --node "$staging/node" --modules "$staging/npm/node_modules"
   mv "$staging" "$prefix"
 }
 
@@ -1991,12 +2022,12 @@ quint_tools() {
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
 quint_judge() {
   local verdict=0
-  python3 scripts/judge-quint.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
 
-# The Quint models' cases under the pinned tools, judged by scripts/judge-quint.py. With a shard's index it runs
+# `quint` runs model cases with pinned tools; `judge-quint` evaluates the evidence. Given a shard index, `quint` runs
 # that shard's cases under the run the environment names, GitHub's run and attempt or a host run's name, and
 # leaves the judgment to the join. With `join` it runs no case: EVIDENCE/shards holds a copy of each shard's
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
@@ -2072,9 +2103,9 @@ quint() {
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
-    judged artifact python3 scripts/judge-quint.py artifact --shard "$shard"
+    judged artifact bash scripts/tool.sh judge-quint artifact --shard "$shard"
     echo "Quint shard $shard's evidence joins as shards/${artifact[0]}"
-    names=$(python3 scripts/judge-quint.py shard --shard "$shard") || fail "could not select Quint shard $shard"
+    names=$(bash scripts/tool.sh judge-quint shard --shard "$shard") || fail "could not select Quint shard $shard"
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
   fi
@@ -2090,7 +2121,7 @@ quint() {
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   target_dir
-  step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
+  step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
@@ -2426,7 +2457,7 @@ PY
 
 # Runs the hardware roles this host is provisioned for, each case once by exact
 # ID; every other role is listed unrun. The lane stays outside the Rust gate:
-# a profile credits only through `hardware-lane.py judge` over every role's
+# a profile credits only through `hardware-lane judge` over every role's
 # receipt.
 hardware() {
   local code=0
@@ -2437,7 +2468,7 @@ hardware() {
   # An interruption still summarizes the roles the sweep reported.
   trap 'summary "### Hardware: interrupted" "$(cat "$EVIDENCE/hardware.txt")"; on_signal' TERM INT
   # The step allows 240 minutes; the budget leaves ten for the build and the summary.
-  python3 scripts/hardware-lane.py sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
+  bash scripts/tool.sh hardware-lane sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
     > "$EVIDENCE/hardware.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### Hardware: provisioned roles by exact ID" "$(cat "$EVIDENCE/hardware.txt")"
@@ -2452,13 +2483,14 @@ hardware() {
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
 # effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
-# the seconds of the build timer, which runs from the start of the kestrike library's test build
-# to the end of the `fis-controller` tool's build through `scripts/tool.sh`. That set fits the
-# budget while the timer counts at most 480 s. The checks ahead of the library's build and the
+# the seconds of the build timer, which runs from the start of the platform check, whose launcher
+# builds the tools binary, to the end of the `fis-controller` tool's build through
+# `scripts/tool.sh`. That set fits the
+# budget while the timer counts at most 480 s. The operator check ahead of the platform check and the
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
-# 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
-# of that deadline. The
+# 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
+# build and the tool's build each get what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
 # processors; each run started with an empty build directory. These timings apply only to the
 # tool build on that host.
@@ -2479,32 +2511,29 @@ fis() {
     summary "### FIS: unrun"
     fail "this kestrike-fis host carries no operator contract; set KESTRIKE_FIS_OPERATOR"
   fi
-  local refusal
-  if ! refusal=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("lane", "scripts/hardware-lane.py")
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-try:
-    platforms = lane.read_manifest(lane.MANIFEST)[0]
-except (lane.Stop, OSError) as error:
-    sys.exit(str(error))
-row = os.environ.get("KESTRIKE_HARDWARE_PLATFORM")
-if row not in platforms:
-    sys.exit(lane.platform_refusal(row, "KESTRIKE_HARDWARE_PLATFORM"))
-' 2>&1); then
+  local refusal begun=$SECONDS budget left
+  local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
+  # The check's launcher builds the tools binary, so a hung compile fails when the builds' allowance expires.
+  deadline "${allowance}s" bash scripts/tool.sh hardware-lane platform > "$EVIDENCE/fis-platform.txt" 2>&1 \
+    || code=$?
+  refusal=$(cat "$EVIDENCE/fis-platform.txt")
+  rm -f "$EVIDENCE/fis-platform.txt"
+  if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
+    [ "$code" -ne 124 ] \
+      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir fis
-  local begun=$SECONDS budget
-  # The build is bounded by the allowance the step leaves it, so a hung compile fails here rather than run the
-  # step to its timeout.
-  deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
+  # The allowance reserves FIS_LEAST_BUDGET_SECONDS for the campaign and 120 s for the summary.
+  left=$((allowance - (SECONDS - begun)))
+  [ "$left" -gt 0 ] \
+    || fail "the platform check took the builds' allowance; the kestrike library tests did not build"
+  deadline "${left}s" \
     "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run > "$EVIDENCE/fis-build.txt" 2>&1 \
     || fail "the kestrike library tests did not build before the campaign; see fis-build.txt"
-  local left=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS - (SECONDS - begun)))
+  left=$((allowance - (SECONDS - begun)))
   [ "$left" -gt 0 ] \
     || fail "the kestrike library tests took the build's allowance; the fis-controller tool did not build"
   deadline "${left}s" bash scripts/tool.sh fis-controller --help >> "$EVIDENCE/fis-build.txt" 2>&1 \

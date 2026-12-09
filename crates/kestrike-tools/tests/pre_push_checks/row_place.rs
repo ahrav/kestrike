@@ -338,6 +338,24 @@ fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
 }
 
 #[test]
+fn an_admit_tip_builds_only_when_its_verifier_takes_the_target() {
+    let fx = Fixture::new();
+    let script = "scripts/verify-receipts.py";
+    let plain = fx.commit(&[(script, &format!("# env\n{STUB}"))]);
+    let tlc = fx.commit(&[(
+        script,
+        &format!("# env\n# KESTRIKE_ADMIT_TOOLS_TARGET\n{STUB}"),
+    )]);
+    for (head, lock) in [(&plain, "no"), (&tlc, "yes")] {
+        fx.clear();
+        let run = fx.push(&[(head, &fx.base)]);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(fx.lines(".fds"), [lock], "{}", run.stderr);
+        assert_eq!(fx.worktrees(), 1);
+    }
+}
+
+#[test]
 fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout() {
     let fx = Fixture::new();
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);

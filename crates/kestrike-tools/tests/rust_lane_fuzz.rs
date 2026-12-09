@@ -67,9 +67,6 @@ struct Answers {
 fn campaign(lane: &Lane, answers: Answers, env: &[(&str, &OsStr)]) -> (Run, String) {
     let mut git = lane.command("git");
     git.current_dir(top())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .args(["-C", "crates/kestrike/fuzz", "ls-files", "corpus/frame"]);
     let listed = lane.run_within(git, LIMIT);
     assert_eq!(listed.code, Some(0), "{listed:?}");
@@ -113,9 +110,6 @@ esac
     let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &["fuzz"]);
     command
         .envs(env.iter().copied())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .env("STUB_RUN", run)
         .env("STUB_BUILD_ENV", &record);
     let step = lane.run_within(command, LIMIT);
