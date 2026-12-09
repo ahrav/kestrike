@@ -17,6 +17,7 @@ pub mod command;
 mod coverage;
 mod creation;
 mod custody;
+mod detect_route;
 mod dispatch;
 pub mod endbind;
 mod episode;
