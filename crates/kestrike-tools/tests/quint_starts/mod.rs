@@ -138,11 +138,17 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_claims_row() {
 }
 
 /// A family of `RUN_TABLE` runs through the native runner alone, so a command-level replay holds
-/// it: this module's for a family of [`FAMILIES`], and for each other one the document of exactly
-/// one directory `tests/quint_replay*/`, whose cases that directory's module runs.
+/// it: this module's for a family of [`FAMILIES`], and for each other one exactly one of the run
+/// document of a directory `tests/quint_replay*/`, whose cases that directory's module runs, and
+/// the family's own test file `tests/quint_<family>_replay.rs` or `tests/quint_<family>_cli.rs`.
 #[test]
 fn each_family_of_the_run_table_has_one_command_level_replay() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let file = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(entry) => entry.is_file(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
     let mut replays = Vec::new();
     for entry in fs::read_dir(&tests).unwrap() {
         let entry = entry.unwrap();
@@ -157,18 +163,17 @@ fn each_family_of_the_run_table_has_one_command_level_replay() {
     assert!(replays.len() > 1, "{replays:?}");
     for family in RUN_TABLE {
         let document = format!("{family}_run_recorded.json");
-        let holders: Vec<&str> = replays
+        let mut holders: Vec<String> = replays
             .iter()
-            .map(String::as_str)
-            .filter(|replay| {
-                let path = tests.join(replay).join(&document);
-                match fs::symlink_metadata(&path) {
-                    Ok(entry) => entry.is_file(),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                    Err(error) => panic!("{}: {error}", path.display()),
-                }
-            })
+            .filter(|replay| file(&tests.join(replay).join(&document)))
+            .cloned()
             .collect();
+        for form in ["replay", "cli"] {
+            let own = format!("quint_{family}_{form}.rs");
+            if file(&tests.join(&own)) {
+                holders.push(own);
+            }
+        }
         let own = FAMILIES.iter().any(|own| own.name == *family);
         assert_eq!(holders.len(), 1, "{family}: {holders:?}");
         assert_eq!(holders[0] == "quint_starts", own, "{family}: {holders:?}");
