@@ -468,13 +468,25 @@ fn row_replayed(row: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn git(words: &[&str]) -> std::process::Output {
-    Command::new("git")
+/// `git_with` builds a Git command on the checkout whose environment is `inherited` less each
+/// variable whose name starts with `GIT_`, plus `GIT_NO_LAZY_FETCH=1`. The command reads the
+/// checkout's own object store and reports a blob that store lacks as absent.
+fn git_with(inherited: impl Iterator<Item = (OsString, OsString)>, words: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
         .arg("--no-replace-objects")
         .arg("-C")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .args(words)
-        .stdin(Stdio::null())
+        .env_clear()
+        .envs(inherited.filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_")))
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(Stdio::null());
+    command
+}
+
+fn git(words: &[&str]) -> std::process::Output {
+    git_with(std::env::vars_os(), words)
         .output()
         .expect("git starts")
 }
@@ -572,6 +584,45 @@ fn the_listing_names_a_created_a_removed_and_a_rewritten_file() {
         assert!(names.contains(&string(name)), "{name} in {names:?}");
     }
 }
+/// The unfiltered command serves as a control: its failure shows that the inherited Git variables
+/// would redirect the tree lookup.
+#[test]
+fn the_replay_s_git_reads_the_checkout_under_inherited_git_variables() {
+    let scratch = Tree::new("git");
+    let elsewhere = scratch.scratch.0.join("elsewhere").into_os_string();
+    let inherited = || {
+        let made = ["GIT_DIR", "GIT_OBJECT_DIRECTORY"]
+            .map(|name| (OsString::from(name), elsewhere.clone()))
+            .into_iter();
+        std::env::vars_os()
+            .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_"))
+            .chain(made)
+    };
+    let words = ["cat-file", "-e", "HEAD^{tree}"];
+    let mut ours = git_with(inherited(), &words);
+    let set: Vec<_> = ours
+        .get_envs()
+        .filter(|(name, _)| name.as_encoded_bytes().starts_with(b"GIT_"))
+        .map(|(name, value)| (name.to_owned(), value.map(std::ffi::OsStr::to_owned)))
+        .collect();
+    assert_eq!(
+        set,
+        [(
+            OsString::from("GIT_NO_LAZY_FETCH"),
+            Some(OsString::from("1"))
+        )]
+    );
+    let found = ours.stderr(Stdio::null()).status().expect("git starts");
+    assert_eq!(found.code(), Some(0), "the helper reads the checkout");
+    let mut whole = git_with(std::iter::empty(), &words);
+    let lost = whole
+        .envs(inherited())
+        .stderr(Stdio::null())
+        .status()
+        .expect("git starts");
+    assert_ne!(lost.code(), Some(0), "the made variables reach Git");
+}
+
 type Damage = Box<dyn Fn(&mut Value)>;
 
 fn items<'a>(document: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
