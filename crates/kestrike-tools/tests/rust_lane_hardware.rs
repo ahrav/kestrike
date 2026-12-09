@@ -4,16 +4,16 @@ use std::fs;
 use std::path::Path;
 
 use crate::pre_push_checks::push::top;
-use crate::restart::executable;
 use crate::rust_lane::fixture::{INIT, git, git_env};
 use crate::rust_lane::tree::EVIDENCE_LIMIT;
 use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_hosts::{new_dir, new_file};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
+const LAUNCHER: &str = "scripts/tool.sh";
 const ROLE: &str = concat!(
     "#!/usr/bin/env bash\nset -eu\n",
-    "[ \"$#\" -eq 6 ] && [ \"$1 $2 $3\" = 'scripts/hardware-lane.py sweep --artifacts' ] || exit 80\n",
+    "[ \"$#\" -eq 6 ] && [ \"$1 $2 $3\" = 'hardware-lane sweep --artifacts' ] || exit 80\n",
     "[ \"$5\" = --budget-seconds ] && [ \"$6\" = 13800 ] || exit 81\n",
     "artifacts=$(realpath --relative-to=\"$PWD\" -- \"$4\")\n",
     "git rev-parse --absolute-git-dir > evidence/observed-git-dir\n",
@@ -37,14 +37,14 @@ const ROLE: &str = concat!(
 #[test]
 fn the_hardware_step_writes_only_under_the_artifacts_directory_the_roles_accept() {
     let lane = Lane::new();
-    executable(&lane.bin().join("python3"), ROLE);
     for linked in [false, true] {
         let root = lane.path(if linked { "linked-root" } else { "root" });
         new_dir(&root);
         new_dir(&root.join("scripts"));
         new_file(&root.join(SCRIPT), &fs::read(top().join(SCRIPT)).unwrap());
+        new_file(&root.join(LAUNCHER), ROLE.as_bytes());
         git(&lane, &root, &INIT);
-        git(&lane, &root, &["add", "--", SCRIPT]);
+        git(&lane, &root, &["add", "--", SCRIPT, LAUNCHER]);
         git(&lane, &root, &["commit", "--quiet", "-m", "lane"]);
         let named = if linked {
             let alias = lane.path("alias");
