@@ -427,6 +427,10 @@ pub(crate) fn check_with(
     refusals: &[Refusal<'_>],
     document: &str,
 ) {
+    assert!(
+        !document.contains("/home/") && !document.contains("/data/"),
+        "{family}: the recording contains a worker path"
+    );
     check_at(&tree(), family, count, sources, refusals, document);
 }
 
