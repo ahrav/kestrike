@@ -274,7 +274,7 @@ fn replay_environment(
     Ok(environ)
 }
 
-fn clean_apalache(directory: &Path) -> Result<(), String> {
+pub(super) fn clean_apalache(directory: &Path) -> Result<(), String> {
     let path = directory.join("_apalache-out");
     match path.symlink_metadata() {
         Ok(meta) if meta.is_symlink() => Err(at(&path, "is a symbolic link")),
