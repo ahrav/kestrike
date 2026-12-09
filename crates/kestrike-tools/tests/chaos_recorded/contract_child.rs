@@ -5,6 +5,16 @@
 //! `7592e8ab22ec6810fe3fce64e2ad1d23224842c1` under
 //! Python 3.9.25, started as `python3 -I -B` in a directory with the ledger and the project file
 //! of `chaos_contract_streams`, under `LC_ALL=C.UTF-8` or the locale the case names.
+//!
+//! The script collects its Git child's output as `subprocess.run` does: one `bytes` object for
+//! each read of up to 32,768 bytes, held in a list while the child runs, then the wait for the
+//! child, then one joined copy of each stream. For a stream of `n` bytes, the chunks hold `n`
+//! payload bytes before the join; the chunks and the joined copy together hold `2n` payload
+//! bytes, excluding object and list overhead. Each row of [`SIZED`] holds the script's result
+//! for one size of output under one address space limit. The interpreter sets its character-type
+//! locale at its start, and the C library maps the host's locale archive for `C.UTF-8` where the
+//! archive holds it; a row whose `archive` is `Some` holds a result that rests on that mapping
+//! and is eligible where the host's archive has that size, as the rows of `limits` are.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -27,6 +37,51 @@ const PROJECT: &str = include_str!("../chaos_contract_streams/project.yaml");
 
 /// The address space limit of the cases that run out of memory, in bytes.
 const SPACE: libc::rlim_t = 512 << 20;
+
+/// The locale archive the C library maps on a host that holds one.
+const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
+
+/// The size in bytes of the locale archive of the host the rows of [`SIZED`] were recorded on.
+const RECORDED_ARCHIVE: u64 = 223_542_144;
+
+struct Sized {
+    name: &'static str,
+    /// The address space limit in kibibytes, the unit of the shell's `ulimit -v`.
+    limit: libc::rlim_t,
+    /// The bytes the stand-in of [`sized`] writes to standard output.
+    size: u64,
+    /// The size of the recorder's locale archive where the result rests on its mapping.
+    archive: Option<u64>,
+    /// Whether the script ends with [`EXHAUSTED`]; otherwise it ends with [`unresolved`].
+    exhausted: bool,
+}
+
+/// The script's results for the stand-in of [`sized`], each with exit 2 and an empty standard
+/// output. Two copies of the third row's 640 MiB payload require 1,280 MiB, exceeding its
+/// 1,024 MiB limit regardless of the host's locale archive size.
+const SIZED: [Sized; 3] = [
+    Sized {
+        name: "join-refused",
+        limit: 442_368,
+        size: 117_440_512,
+        archive: Some(RECORDED_ARCHIVE),
+        exhausted: true,
+    },
+    Sized {
+        name: "join-held",
+        limit: 425_984,
+        size: 83_886_080,
+        archive: Some(RECORDED_ARCHIVE),
+        exhausted: false,
+    },
+    Sized {
+        name: "join-refused-under-any-archive",
+        limit: 1_048_576,
+        size: 671_088_640,
+        archive: None,
+        exhausted: true,
+    },
+];
 
 /// The script's line for an uncaught `MemoryError`, exit 2.
 const EXHAUSTED: &str =
@@ -77,15 +132,15 @@ fn tool(scratch: &Path, path: &str, args: &[&str]) -> Command {
     command
 }
 
-/// `limited` starts `command` under the address space limit [`SPACE`].
-fn limited(mut command: Command) -> Child {
+/// `limited` starts `command` under an address space limit of `space` bytes.
+fn limited(mut command: Command, space: libc::rlim_t) -> Child {
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit` with
     // a stack-local `rlimit`; on failure, it returns `io::Error::last_os_error()`.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             let limit = libc::rlimit {
-                rlim_cur: SPACE,
-                rlim_max: SPACE,
+                rlim_cur: space,
+                rlim_max: space,
             };
             if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
                 return Err(io::Error::last_os_error());
@@ -139,10 +194,114 @@ fn a_git_child_whose_output_no_buffer_holds_is_killed_and_reaped_at_the_memory_e
     let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
     let mut command = tool(&scratch.0, &path, &args);
     command.args(["--freeze-commit", ABSENT]);
-    let run = finished(limited(command), "flood");
+    let run = finished(limited(command, SPACE), "flood");
     assert_eq!(run, (String::new(), EXHAUSTED.to_owned(), Some(2)));
     let stand_in = process_id(&bin.join("git.pid"));
     assert!(!alive(stand_in), "the Git child {stand_in} is reaped");
+}
+
+/// The script's `subprocess.run` kills the flooding stand-in by its process id at the
+/// `MemoryError` with SIGCHLD ignored: the status check finds the child running, and the
+/// subsequent wait fails with `ECHILD`. The stand-in is gone when the script has ended.
+#[test]
+fn a_flooding_git_child_is_killed_at_the_memory_error_where_sigchld_is_ignored() {
+    let scratch = Scratch::new();
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the stand-in's directory is made");
+    let flood = "#!/bin/sh\necho $$ > \"$0.new\" && mv \"$0.new\" \"$0.pid\"\ntrap '' PIPE\nyes\n\
+                 sleep 90\n";
+    executable(&bin.join("git"), flood);
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
+    let mut command = tool(&scratch.0, &path, &args);
+    command.args(["--freeze-commit", ABSENT]);
+    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal`, and an
+    // ignored signal stays ignored across `execve`.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGCHLD, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let run = finished(limited(command, SPACE), "flood-ignored");
+    assert_eq!(run, (String::new(), EXHAUSTED.to_owned(), Some(2)));
+    let stand_in = process_id(&bin.join("git.pid"));
+    assert!(!alive(stand_in), "the Git child {stand_in} is gone");
+}
+
+/// `sized` returns the shell script used as the `git` stand-in: it writes `size` bytes to
+/// standard output and a line to standard error and exits 1. It writes one byte, then 32,767
+/// bytes by one `write` call, and pauses 0.2 seconds after each of the two before it writes the
+/// rest.
+fn sized(size: u64) -> String {
+    let rest = size
+        .checked_sub(32_768)
+        .expect("a size of 32,768 bytes or more");
+    format!(
+        "#!/bin/sh\nprintf x\nsleep 0.2\ndd if=/dev/zero bs=32767 count=1 2>/dev/null\nsleep 0.2\n\
+         head -c {rest} /dev/zero\necho reason >&2\nexit 1\n"
+    )
+}
+
+/// The script's line for a `git rev-parse` of [`ABSENT`] that exits 1 with `reason` on standard
+/// error, exit 2.
+fn unresolved() -> String {
+    format!("validate_contract: {ABSENT} is no commit of this repository: reason\n")
+}
+
+/// `replayed` selects the rows of [`SIZED`] where `row.archive.is_some() == archive`, runs the
+/// tool on each eligible one and compares its streams and exit with the script's. It returns the
+/// count of the selected rows and of those that ran: a row that names an archive is eligible
+/// where the host's archive has that size.
+fn replayed(archive: bool) -> (usize, usize) {
+    let (mut listed, mut ran) = (0, 0);
+    let mut faults = Vec::new();
+    for row in SIZED.iter().filter(|row| row.archive.is_some() == archive) {
+        listed += 1;
+        let eligible = row
+            .archive
+            .is_none_or(|size| fs::metadata(ARCHIVE).is_ok_and(|held| held.len() == size));
+        if !eligible {
+            continue;
+        }
+        ran += 1;
+        let scratch = Scratch::new();
+        let bin = scratch.0.join("bin");
+        fs::create_dir(&bin).expect("the stand-in's directory is made");
+        executable(&bin.join("git"), &sized(row.size));
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
+        let mut command = tool(&scratch.0, &path, &args);
+        command.args(["--freeze-commit", ABSENT]);
+        let space = row.limit.checked_mul(1024).expect("a limit in bytes");
+        let run = finished(limited(command, space), row.name);
+        let line = if row.exhausted {
+            EXHAUSTED.to_owned()
+        } else {
+            unresolved()
+        };
+        let expected = (String::new(), line, Some(2));
+        if run != expected {
+            faults.push(format!("{}: {run:?} for {expected:?}", row.name));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+    (listed, ran)
+}
+
+#[test]
+fn a_git_output_is_refused_at_the_join_and_held_below_it_under_the_recorder_s_locale_archive() {
+    let (listed, ran) = replayed(true);
+    assert_eq!(listed, 2);
+    assert!(ran == 0 || ran == listed);
+    println!("{ran} of {listed} rows ran: the others rest on a locale archive of another size");
+}
+
+#[test]
+fn a_git_output_that_fits_once_and_not_twice_ends_with_the_memory_error_line() {
+    assert_eq!(replayed(false), (1, 1));
 }
 
 /// The sparse ledger matches the address space limit, so buffering it alongside the script's
@@ -153,7 +312,7 @@ fn a_ledger_past_the_address_space_limit_ends_with_the_memory_error_line() {
     let ledger = File::create(scratch.0.join("big.json")).expect("the ledger is made");
     ledger.set_len(SPACE).expect("the ledger is sized");
     let command = tool(&scratch.0, "/usr/bin:/bin", &["big.json"]);
-    let run = finished(limited(command), "big-ledger");
+    let run = finished(limited(command, SPACE), "big-ledger");
     assert_eq!(run, (String::new(), EXHAUSTED.to_owned(), Some(2)));
 }
 
