@@ -5,7 +5,7 @@
 //! descriptor that was closed at startup denotes an unavailable validator stream, as the
 //! script's interpreter holds `None` for it. On Linux, `record` identifies standard descriptors
 //! closed at startup; on other targets, each standard descriptor reads as open. `run` sets the
-//! validator's codec at startup after arming its allocator. On Linux, `locale::of_environment` reads the
+//! validator's codec at startup after arming its allocator and catching SIGXFSZ. On Linux, `locale::of_environment` reads the
 //! codeset of the
 //! locale the environment names; on other targets, and where the environment names no installed
 //! locale or names `C` or `POSIX`, the codec stays UTF-8. Under ARMSCII-8, EUC-TW or
@@ -482,10 +482,10 @@ pub fn codec_at_start(tool: &str, holder: &str) -> Result<Option<Codec>, u8> {
     Err(fixed.unwrap_or_else(|| written.map_or(120, |()| 2)))
 }
 
-/// `run` arms the allocator, then calls [`codec_at_start`] and returns its exit status for a
-/// codeset without a codec, as the script's interpreter ends before the script starts. Where
-/// SIGXFSZ cannot be caught, `run` writes one line on standard error and returns 2, or 120
-/// if `emit` returns an error. Where [`closed_at_start`] holds for descriptor 0, `run` marks the
+/// `run` arms the allocator and catches SIGXFSZ. Where SIGXFSZ cannot be caught, `run` writes
+/// one line on standard error and returns 2, or 120 if `emit` returns an error. `run` then
+/// calls [`codec_at_start`] and returns its exit status for a codeset without a codec, as the
+/// script's interpreter ends before the script starts. Where [`closed_at_start`] holds for descriptor 0, `run` marks the
 /// null device the runtime opened there close-on-exec, so a Git child starts without the
 /// descriptor, as under the script; where the mark fails, `run` ends as for SIGXFSZ.
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
@@ -496,14 +496,14 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 
     arm(EXHAUSTED);
+    if let Err(error) = catch_file_size_signal() {
+        let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
+        return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
+    }
     match codec_at_start(NAME, "validator") {
         Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
         Ok(None) => {}
         Err(exit) => return exit,
-    }
-    if let Err(error) = catch_file_size_signal() {
-        let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
-        return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
     // SAFETY: `fcntl` with `F_SETFD` takes a descriptor number and a flag and reads no memory of
     // the caller.
