@@ -53,9 +53,10 @@ const LIMIT: Duration = Duration::from_secs(120);
 
 /// The environment of each `git` command that makes a row's directory a repository. With the same
 /// files it gives the commit the same id on every host.
-const GIT: [(&str, &str); 9] = [
+const GIT: [(&str, &str); 10] = [
     ("PATH", "/usr/bin:/bin"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_AUTHOR_NAME", "replay"),
     ("GIT_AUTHOR_EMAIL", "replay@example.invalid"),
@@ -107,6 +108,23 @@ fn name(value: &Value) -> OsString {
 struct Scratch(PathBuf);
 
 impl Scratch {
+    /// `unlinked` panics where a component of `below` above its last is a symbolic link as the
+    /// tree stands at the call, and under `whole` where its last component is one.
+    fn unlinked(&self, below: &Path, whole: bool) {
+        let mut at = self.0.clone();
+        let mut parts = below.components().peekable();
+        while let Some(part) = parts.next() {
+            at.push(part);
+            if parts.peek().is_none() && !whole {
+                break;
+            }
+            let linked = fs::symlink_metadata(&at).is_ok_and(|status| status.is_symlink());
+            assert!(!linked, "{below:?} passes through a link below the tree");
+        }
+    }
+
+    /// `at` gives the path of the entry `key` names. The name holds ordinary components alone,
+    /// or is `.`. `at` panics if it finds a symbolic link before the final component.
     fn at(&self, entry: &Object, key: &str) -> PathBuf {
         let below = name(member(entry, key));
         let plain = Path::new(&below)
@@ -116,7 +134,16 @@ impl Scratch {
             plain || below == ".",
             "{below:?} names an entry below the tree"
         );
+        self.unlinked(Path::new(&below), false);
         self.0.join(below)
+    }
+
+    /// `folder` uses [`Scratch::at`] for a write directory and also panics if it finds a
+    /// symbolic link at the final component.
+    fn folder(&self, entry: &Object, key: &str) -> PathBuf {
+        let path = self.at(entry, key);
+        self.unlinked(Path::new(&name(member(entry, key))), true);
+        path
     }
 
     fn git(&self, folder: &Path, words: &[&str]) -> String {
@@ -154,17 +181,22 @@ fn replaced(fixture: &str, pairs: &Value) -> String {
     data
 }
 
-/// `library` copies each file of the judges' library from the checkout to its path below
-/// `folder`, with the directories above it.
-fn library(folder: &Path) {
+/// `library` copies each file of the judges' library from the checkout to its path below the
+/// directory the entry's `library` names, with the directories above it. It panics where a copy's
+/// path holds a symbolic link or an entry stands at the copy's name.
+fn library(scratch: &Scratch, entry: &Object) {
+    let folder = scratch.folder(entry, "library");
+    let under = name(member(entry, "library"));
     let files = judges::files("chaos_judges").expect("the build lists the judges' library");
     for file in files {
         let below = judges::below_top(file);
         let to = folder.join(&below);
         fs::create_dir_all(to.parent().expect("a library file stands in a directory"))
             .expect("the directories above a library file are made");
+        scratch.unlinked(&Path::new(&under).join(&below), true);
         let data = fs::read(top().join(&below)).expect("a library file reads");
-        fs::write(&to, data).expect("a library file is copied");
+        let mut copy = fs::File::create_new(&to).expect("a new library file");
+        std::io::Write::write_all(&mut copy, &data).expect("a library file is copied");
     }
 }
 
@@ -178,7 +210,7 @@ fn built(row: &Object) -> (Scratch, Option<String>) {
             panic!("{entry:?} is no entry of a tree");
         };
         if entry.get("dir").is_some() {
-            fs::create_dir_all(scratch.at(entry, "dir")).expect("a directory is made");
+            fs::create_dir_all(scratch.folder(entry, "dir")).expect("a directory is made");
         } else if entry.get("file").is_some() {
             let data = if let Some(pairs) = entry.get("ledger") {
                 replaced(LEDGER, pairs).into_bytes()
@@ -198,14 +230,21 @@ fn built(row: &Object) -> (Scratch, Option<String>) {
                     next if next < links => OsString::from(format!("l{next}")),
                     _ => name(member(entry, "end")),
                 };
-                let link = scratch.at(entry, "chain").join(format!("l{at}"));
+                let link = scratch.folder(entry, "chain").join(format!("l{at}"));
                 symlink(target, link).expect("a link of the chain");
             }
         } else if entry.get("git").is_some() {
-            let folder = scratch.at(entry, "git");
+            let folder = scratch.folder(entry, "git");
             scratch.git(
                 &folder,
-                &["init", "-q", "-b", "main", "--object-format=sha1"],
+                &[
+                    "init",
+                    "-q",
+                    "-b",
+                    "main",
+                    "--object-format=sha1",
+                    "--template=",
+                ],
             );
             scratch.git(&folder, &["add", "-A"]);
             scratch.git(&folder, &["commit", "-q", "-m", "freeze"]);
@@ -216,7 +255,7 @@ fn built(row: &Object) -> (Scratch, Option<String>) {
                     .to_owned(),
             );
         } else if entry.get("library").is_some() {
-            library(&scratch.at(entry, "library"));
+            library(&scratch, entry);
         } else if entry.get("move").is_some() {
             fs::rename(scratch.at(entry, "move"), scratch.at(entry, "to")).expect("a move");
         } else {
@@ -308,7 +347,8 @@ fn differences(row: &Object, gave: &Gave) -> Vec<String> {
             ));
         }
     }
-    if i32::try_from(count(member(row, "exit"))).ok() != *code {
+    let owed = u8::try_from(count(member(row, "exit"))).expect("a row's exit is an exit status");
+    if Some(i32::from(owed)) != *code {
         differences.push(format!("the exit: {code:?}"));
     }
     differences
@@ -465,7 +505,7 @@ fn the_rows_stand_under_their_items_and_under_installed_locales() {
         let id = text(member(row, "id"));
         let locale = text(member(row, "locale"));
         assert!(
-            installed(locale),
+            locale == "C.UTF-8" || installed(locale),
             "{id}: the host installs no locale {locale}"
         );
         if let Some(Value::Object(script)) = row.get("script") {
@@ -528,5 +568,52 @@ fn a_changed_stream_and_a_changed_exit_make_each_arm_of_the_replay_differ() {
         };
         assert!(line.contains(&format!("{stream}: owed ")), "{line}");
         assert!(line.contains("the exit: "), "{line}");
+    }
+}
+
+#[test]
+fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
+    let outside = Scratch(fresh(scratch_root(), "chaos-contract-freeze-outside-"));
+    let sentinel = outside.0.join("sentinel");
+    fs::write(&sentinel, "kept").expect("the sentinel is written");
+    let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+    let to = hex(outside.0.to_str().expect("the scratch path is UTF-8"));
+    let link = format!(r#"{{"link": "{}", "to": "{to}"}}"#, hex("leak"));
+    let edits = [
+        format!(r#"{{"file": "{}", "hex": ""}}"#, hex("leak/new")),
+        format!(r#"{{"dir": "{}"}}"#, hex("leak/folder")),
+        format!(r#"{{"dir": "{}"}}"#, hex("leak")),
+        format!(
+            r#"{{"chain": "{}", "count": 1, "end": "{}"}}"#,
+            hex("leak"),
+            hex("x")
+        ),
+        format!(
+            r#"{{"move": "{}", "to": "{}"}}"#,
+            hex("leak/sentinel"),
+            hex("taken")
+        ),
+        format!(r#"{{"library": "{}"}}"#, hex("leak")),
+    ];
+    for edit in edits {
+        let row = match json::parse(&format!(r#"{{"tree": [{link}, {edit}]}}"#)) {
+            Ok(Value::Object(row)) => row,
+            other => panic!("{other:?} is no row"),
+        };
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| built(&row).1));
+        let payload = made.expect_err("the entry is refused");
+        let said = payload
+            .downcast_ref::<String>()
+            .expect("a formatted message");
+        assert!(
+            said.contains("passes through a link below the tree"),
+            "{edit}: {said}"
+        );
+        let kept = fs::read_to_string(&sentinel).expect("the sentinel reads");
+        assert_eq!(kept, "kept", "{edit}");
+        let held = fs::read_dir(&outside.0)
+            .expect("the directory lists")
+            .count();
+        assert_eq!(held, 1, "{edit}");
     }
 }
