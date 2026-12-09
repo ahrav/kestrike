@@ -3,7 +3,8 @@
 //!
 //! A family's recording names the blob of its module `quint/<family>_check.py`. For a family of
 //! [`RUN_TABLE`], the tests compare that blob with the frozen module's blob, which
-//! `sweep_recorded.json` records, and read the family's model alone from the tree.
+//! `sweep_recorded.json` records, and the files they read from the tree are the models. For every
+//! other family they compare it with the blob of the module in the tree.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -1021,34 +1022,54 @@ fn each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its
     assert!(early.contains(&"watermark-run-restart-keeps-the-mark-from-empty-mark".into()));
 }
 
-#[test]
-fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
-    let documents = [
-        ("burst", include_str!("burst_recorded.json"), 33),
-        ("custody", include_str!("custody_recorded.json"), 40),
-        ("escrow", include_str!("escrow_recorded.json"), 43),
-        ("gate", include_str!("gate_recorded.json"), 39),
-        ("grace", include_str!("grace_recorded.json"), 36),
-        ("lookup", include_str!("lookup_recorded.json"), 35),
-        ("marklog", include_str!("marklog_recorded.json"), 33),
-        ("mempool", include_str!("mempool_recorded.json"), 26),
-    ];
-    let named = documents.iter().map(|(name, ..)| *name);
-    assert!(named.eq(RUN_TABLE.iter().copied()), "{RUN_TABLE:?}");
-    let dir = Scratch::new("retired-module");
-    let quint = dir.0.join("quint");
+/// `copied` copies the regular file `file` of the checkout's `quint/` into `quint`.
+fn copied(file: &str, quint: &Path) {
+    let source = tree().join(file);
+    let kind = fs::symlink_metadata(&source).unwrap().file_type();
+    assert!(kind.is_file(), "{} is no regular file", source.display());
+    fs::copy(source, quint.join(file)).unwrap();
+}
+
+/// `modelled` makes `quint/` under `dir` with each witness model and each file of `own`.
+fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
+    let quint = dir.join("quint");
     fs::create_dir(&quint).unwrap();
     let witnessed = DISPATCH
         .0
         .iter()
         .filter_map(|(_, f)| f.module.witness_model);
-    let own = documents.map(|(name, ..)| format!("{name}.qnt"));
-    let mut models: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
-    models.sort_unstable();
-    models.dedup();
-    for file in models {
-        fs::copy(tree().join(file), quint.join(file)).unwrap();
+    let mut files: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
+    files.sort_unstable();
+    files.dedup();
+    for file in files {
+        copied(file, &quint);
     }
+    quint
+}
+
+#[test]
+fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
+    let documents = [
+        ("burst", include_str!("burst_recorded.json"), 33),
+        ("custody", include_str!("custody_recorded.json"), 40),
+        ("episode", include_str!("episode_recorded.json"), 47),
+        ("escrow", include_str!("escrow_recorded.json"), 43),
+        ("gate", include_str!("gate_recorded.json"), 39),
+        ("grace", include_str!("grace_recorded.json"), 36),
+        ("identity", include_str!("identity_recorded.json"), 32),
+        ("lookup", include_str!("lookup_recorded.json"), 35),
+        ("marklog", include_str!("marklog_recorded.json"), 33),
+        ("mempool", include_str!("mempool_recorded.json"), 26),
+        ("parked", include_str!("parked_recorded.json"), 45),
+        ("reclaim", include_str!("reclaim_recorded.json"), 33),
+        ("register", include_str!("register_recorded.json"), 30),
+        ("settle", include_str!("settle_recorded.json"), 37),
+        ("watchdog", include_str!("watchdog_recorded.json"), 24),
+    ];
+    let named = documents.iter().map(|(name, ..)| *name);
+    assert!(named.eq(RUN_TABLE.iter().copied()), "{RUN_TABLE:?}");
+    let dir = Scratch::new("retired-module");
+    modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));
     for (name, document, rows) in documents {
         assert!(RUN_TABLE.contains(&name), "{name}");
         let module = format!("quint/{name}_check.py");
@@ -1070,18 +1091,57 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     }
 }
 
+/// The first family of the candidates that stands outside the run table shows the other branch:
+/// its recording holds beside the tree's module and refuses once that module's bytes change.
+#[test]
+fn a_family_outside_the_run_table_is_held_to_the_module_in_the_tree() {
+    let candidates = [
+        ("escrow", include_str!("escrow_recorded.json")),
+        ("marklog", include_str!("marklog_recorded.json")),
+        ("settle", include_str!("settle_recorded.json")),
+        ("watchdog", include_str!("watchdog_recorded.json")),
+        ("creation", include_str!("creation_recorded.json")),
+    ];
+    let outside = candidates
+        .iter()
+        .find(|(name, _)| !RUN_TABLE.contains(name));
+    let Some(&(name, document)) = outside else {
+        return;
+    };
+    let dir = Scratch::new("live-module");
+    let module = format!("{name}_check.py");
+    let quint = modelled(&dir.0, &[format!("{name}.qnt"), module.clone()]);
+    compare(document, name, &dir.0).unwrap();
+    let mut bytes = fs::read(quint.join(&module)).unwrap();
+    bytes.push(b'\n');
+    fs::write(quint.join(&module), &bytes).unwrap();
+    let pairs = blobs(document).unwrap();
+    let path = format!("quint/{module}");
+    let (_, id) = pairs.iter().find(|(named, _)| *named == path).unwrap();
+    assert_eq!(
+        compare(document, name, &dir.0).unwrap_err(),
+        format!(
+            "{path} is blob {}, recorded {id}",
+            blob_id::<sha1::Sha1>(&bytes)
+        )
+    );
+}
+
+#[test]
+fn the_run_table_names_families_of_the_dispatch_in_name_order() {
+    assert!(RUN_TABLE.is_sorted_by(|a, b| a < b), "{RUN_TABLE:?}");
+    for name in RUN_TABLE {
+        assert!(
+            DISPATCH.0.iter().any(|(family, _)| family == name),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
     let dir = Scratch::new("drifted-model");
-    let quint = dir.0.join("quint");
-    fs::create_dir(&quint).unwrap();
-    let models = DISPATCH
-        .0
-        .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
-    for file in models {
-        fs::copy(tree().join(file), quint.join(file)).unwrap();
-    }
+    let quint = modelled(&dir.0, &[]);
     let document = include_str!("burst_recorded.json");
     let model = fs::read_to_string(tree().join("burst.qnt")).unwrap();
     let mutant = DISPATCH

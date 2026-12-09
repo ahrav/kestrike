@@ -907,8 +907,9 @@ when the step's test selection or the nightly pin changes.
   the runner as `bash scripts/tool.sh quint-check`, which runs each case of a
   family in its run table in its own process and each other case in a
   `python3` child that loads `quint/check.py`. The lane's deadline signals
-  the tool, which stops the running case's processes and writes
-  `results.json`, and the judge credits a run
+  the tool: where a case is running, the tool stops that case's processes
+  and writes `results.json`, and a deadline that ends the launcher's build
+  or the tool's start leaves no record. The judge credits a run
   recorded under that command alone; the first start of the launcher builds
   the tool inside that deadline. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's

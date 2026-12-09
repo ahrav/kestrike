@@ -1883,8 +1883,12 @@ fn a_family_with_a_mutant_without_a_recipe_holds_two_more_refusing_rows_on_it() 
     );
 }
 
-/// The families of `tests/quint_replay/`, which stands beside this module.
-const BESIDE: [&str; 4] = ["burst", "gate", "grace", "lookup"];
+/// The families of `tests/quint_replay/`, `tests/quint_replay_1555/` and `tests/quint_replay_reclaim/`,
+/// which stand beside this module.
+const BESIDE: [&str; 11] = [
+    "burst", "gate", "grace", "lookup", "episode", "identity", "parked", "reclaim", "register",
+    "settle", "watchdog",
+];
 
 #[test]
 fn each_family_of_the_run_table_has_its_replay_here_or_beside() {
