@@ -17,7 +17,6 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
             let line = format!("{NAME}: error: cases takes no operands\n");
             emit(io::stderr().as_fd(), &line).map_or(120, |()| 2)
         }
-        _ if crate::quint_check::RUN_TABLE.is_empty() => crate::quint_check::bridge::run(top, args),
         _ => crate::quint_check::command::main(top, args),
     }
 }

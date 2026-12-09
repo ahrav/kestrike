@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::bridge::{self, LegacyCase};
 use super::run::{CASE_SECONDS, KILL_GRACE, Runner, run_case as native_case};
 use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
@@ -243,10 +242,9 @@ fn run(
         .load_cases(&source)
         .map_err(|refusal| Stop::Failed(Text::from(refusal.0)))?;
     let chosen = values.all("--case");
-    let roster = roster(&loaded, chosen, run_case.is_some(), RUN_TABLE, || {
-        bridge::roster(top)
-    })?;
+    let roster = roster(&loaded)?;
     let selected = selected(reader, chosen, roster)?;
+    registered(&selected, run_case.is_some(), RUN_TABLE)?;
     let made = match values.get("--output") {
         Some(given) => {
             let path = pure(given);
@@ -271,16 +269,13 @@ fn run(
         seconds: CASE_SECONDS,
         grace: KILL_GRACE,
     };
-    for plan in &selected {
-        let name = plan.key().0;
-        let end = match plan {
-            Planned::Native(case) => match &mut run_case {
-                Some(callback) => callback(&loaded, case, &source, &output, &quint, &workers),
-                None => native_case(
-                    &runner, &loaded, case, &source, &output, &quint, &workers, out,
-                ),
-            },
-            Planned::Legacy(case) => case.run(&runner, &source, &output, &quint, &workers),
+    for case in &selected {
+        let name = case.fields().name.as_str();
+        let end = match &mut run_case {
+            Some(callback) => callback(&loaded, case, &source, &output, &quint, &workers),
+            None => native_case(
+                &runner, &loaded, case, &source, &output, &quint, &workers, out,
+            ),
         };
         let (reason, exit) = match end {
             End::Passed(result) => {
@@ -336,57 +331,15 @@ fn run(
     }
 }
 
-enum Planned<'a> {
-    Native(&'a Case),
-    Legacy(LegacyCase),
+fn named(case: &Case, name: &OsStr) -> bool {
+    OsStr::new(&case.fields().name) == name
 }
 
-impl Planned<'_> {
-    fn key(&self) -> (&str, &str) {
-        match self {
-            Self::Native(case) => (&case.fields().name, &case.fields().family),
-            Self::Legacy(case) => (&case.name, &case.family),
-        }
-    }
-
-    fn named(&self, name: &OsStr) -> bool {
-        OsStr::new(self.key().0) == name
-    }
-}
-
-fn roster<'a>(
-    loaded: &'a LoadedCases<'_>,
-    chosen: &[OsString],
-    library_only: bool,
-    run_table: &[&str],
-    legacy: impl FnOnce() -> Result<Vec<LegacyCase>, String>,
-) -> Result<Vec<Planned<'a>>, Stop> {
-    let native: Vec<_> = loaded
-        .cases()
-        .iter()
-        .filter(|case| library_only || run_table.contains(&case.fields().family.as_str()))
-        .map(Planned::Native)
-        .collect();
-    let cases = if library_only
-        || super::run_table::all_native(run_table)
-        || (!chosen.is_empty()
-            && chosen
-                .iter()
-                .all(|name| native.iter().any(|case| case.named(name))))
-    {
-        native
-    } else {
-        let error = |sentence: String| Stop::Failed(sentence.into());
-        let legacy = legacy()
-            .map_err(|reason| Stop::Refused(2, format!("{TOOL}: error: {reason}\n")))?
-            .into_iter()
-            .map(Planned::Legacy)
-            .collect();
-        super::listing::merged_by(legacy, native, run_table, Planned::key).map_err(error)?
-    };
+fn roster<'a>(loaded: &'a LoadedCases<'_>) -> Result<Vec<&'a Case>, Stop> {
+    let cases: Vec<_> = loaded.cases().iter().collect();
     let mut names = std::collections::BTreeSet::new();
     for case in &cases {
-        let name = case.key().0;
+        let name = &case.fields().name;
         if !names.insert(name) {
             return Err(Stop::Failed(format!("duplicate case {name}").into()));
         }
@@ -394,14 +347,33 @@ fn roster<'a>(
     Ok(cases)
 }
 
+/// `registered` refuses the first case of `selected` whose family `run_table` leaves out, naming the
+/// case and its family; `library_only` admits every family.
+fn registered(selected: &[&Case], library_only: bool, run_table: &[&str]) -> Result<(), Stop> {
+    match selected
+        .iter()
+        .map(|case| case.fields())
+        .find(|f| !library_only && !run_table.contains(&f.family.as_str()))
+    {
+        Some(f) => Err(Stop::Refused(
+            2,
+            format!(
+                "{TOOL}: error: {}: family {} is in no row of the run table\n",
+                f.name, f.family
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn selected<'a>(
     reader: &Reader<'_>,
     chosen: &[OsString],
-    loaded: Vec<Planned<'a>>,
-) -> Result<Vec<Planned<'a>>, Stop> {
+    loaded: Vec<&'a Case>,
+) -> Result<Vec<&'a Case>, Stop> {
     let mut unknown: Vec<Text> = chosen
         .iter()
-        .filter(|name| !loaded.iter().any(|case| case.named(name)))
+        .filter(|name| !loaded.iter().any(|case| named(case, name)))
         .map(|name| Text::from_os(name))
         .collect();
     unknown.sort();
@@ -413,7 +385,7 @@ fn selected<'a>(
     }
     Ok(loaded
         .into_iter()
-        .filter(|case| chosen.is_empty() || chosen.iter().any(|name| case.named(name)))
+        .filter(|case| chosen.is_empty() || chosen.iter().any(|name| named(case, name)))
         .collect())
 }
 

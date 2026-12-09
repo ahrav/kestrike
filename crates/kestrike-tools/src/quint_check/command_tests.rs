@@ -1162,34 +1162,25 @@ fn a_failed_capture_ends_the_child_only_while_it_is_held() {
 }
 
 #[test]
-fn a_planted_run_table_routes_one_case_to_each_side_in_roster_order() {
+fn a_case_of_a_family_the_run_table_leaves_out_is_refused_by_name() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source = top.join("quint");
-    let loaded = DISPATCH.load_cases(&source).unwrap();
-    let native = loaded.cases().first().unwrap().fields();
-    let other = super::super::dispatch::family_names()
-        .find(|name| *name != native.family)
-        .unwrap();
-    let args = [OsString::from("bridge-probe"), OsString::from(&native.name)];
-    let table = [native.family.as_str()];
-    let made = roster(&loaded, &args, false, &table, || {
-        Ok(vec![
-            LegacyCase::planted(&native.name, &native.family),
-            LegacyCase::planted("bridge-probe", other),
-        ])
-    })
-    .unwrap_or_else(|_| panic!("the mixed roster loads"));
-    let selected: Vec<_> = made
-        .iter()
-        .filter(|case| args.iter().any(|name| case.named(name)))
-        .collect();
-    assert!(
-        matches!(selected.as_slice(), [Planned::Native(left), Planned::Legacy(right)]
-        if left.fields().name == native.name && right.name == "bridge-probe")
+    let loaded = DISPATCH.load_cases(&top.join("quint")).unwrap();
+    let cases = roster(&loaded).unwrap_or_else(|_| panic!("the roster loads"));
+    let [first, .., last] = cases.as_slice() else {
+        panic!("the roster holds two cases")
+    };
+    let (first, last) = (first.fields(), last.fields());
+    assert_ne!(first.family, last.family);
+    let selected = [cases[0], cases[cases.len() - 1]];
+    let table = [first.family.as_str(), last.family.as_str()];
+    assert!(registered(&selected, false, &table).is_ok());
+    let line = format!(
+        "quint-check: error: {}: family {} is in no row of the run table\n",
+        last.name, last.family
     );
-    let named = roster(&loaded, &args[1..], false, &table, || {
-        panic!("native selection opened the bridge")
-    })
-    .unwrap_or_else(|_| panic!("the native roster loads"));
-    assert!(named.iter().all(|case| matches!(case, Planned::Native(_))));
+    assert!(matches!(
+        registered(&selected, false, &table[..1]),
+        Err(Stop::Refused(2, text)) if text == line
+    ));
+    assert!(registered(&selected, true, &table[..1]).is_ok());
 }

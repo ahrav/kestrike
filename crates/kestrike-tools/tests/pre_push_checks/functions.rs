@@ -960,7 +960,7 @@ fn the_quint_runner_s_library_and_script_select_the_admission() {
     let admission = [Check::SelectTests, Check::Admit, Check::Links];
     for path in [
         "crates/kestrike-tools/src/quint_check",
-        "crates/kestrike-tools/src/quint_check/bridge.rs",
+        "crates/kestrike-tools/src/quint_check/command.rs",
         "crates/kestrike-tools/src/quint_check/names_recorded.json",
     ] {
         assert_eq!(selected(path, Held::default()), admission, "{path}");

@@ -6,8 +6,6 @@
 
 mod allowance;
 mod board;
-#[cfg(target_os = "linux")]
-pub mod bridge;
 mod burst;
 mod capture;
 mod case;

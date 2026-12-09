@@ -1,8 +1,10 @@
 #![cfg(target_os = "linux")]
-//! The tools binary's `quint-check` and `python3 quint/check.py` each run the case `typecheck` under
-//! `sh` stand-ins for Quint and Java, in a scratch directory of their own; each case that runs both holds
-//! the two runs' exits, standard streams and output trees equal, with the scratch path written `{dir}`, the
-//! seconds of a `PASS` line and of each result left out, and `date` of `results.json` left out.
+//! The tools binary's `quint-check` runs the case `typecheck` under `sh` stand-ins for Quint, Java and
+//! `python3`, in a scratch directory of its own. `quint_check_recorded.json` holds the runs of
+//! `quint/check.py` on the same arrangements; each case holds the tool's exit, standard streams and
+//! output tree to a recorded run's, with the scratch path written `{dir}`, the seconds of a `PASS` line
+//! and of each result left out, `date`, `revision` and `dirty` of `results.json` left out, and each
+//! `.qnt` file by its SHA-256.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -14,7 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::quint_check::RUN_TABLE;
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::restart::{executable, waitable};
@@ -26,7 +28,7 @@ const WITHIN: Duration = Duration::from_secs(120);
 /// The Quint stand-in that ends the case at once; `typecheck` passes on its empty log.
 const PASSES: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nexit 0\n";
 /// The Quint stand-in that makes `started` beside itself and then sleeps, so the case can stop the
-/// run while the script runs `typecheck`.
+/// run during `typecheck`.
 const HANGS: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\n: > \"${0%/*}/started\"\nexec sleep 30\n";
 
 pub(super) fn tree() -> PathBuf {
@@ -222,138 +224,280 @@ fn timeless(text: &str) -> String {
     json::line(&Value::Object(record))
 }
 
-/// `both` runs the tool and the script on stand-ins of the text `quint` with `workers`, calling `stop`
-/// on each child and its scratch directory before the wait, and returns the two outcomes.
-fn both(quint: &str, workers: &str, stop: impl Fn(&mut Child, &Path)) -> (Outcome, Outcome) {
-    let mut script = Command::new("python3");
-    script.arg(tree().join("quint/check.py"));
-    let [tool, script] = [tool(&tree()), script].map(|command| {
-        let dir = scratch(quint);
-        let mut child = start(command, &dir.0, workers);
-        stop(&mut child, &dir.0);
-        ended(child, &dir.0)
-    });
-    (tool, script)
-}
+/// The labels of the rows of `quint_check_recorded.json`, in their order.
+const LABELS: [&str; 3] = ["passed", "refused", "stopped"];
+/// The blob of `quint/check.py` that every row was recorded from.
+const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
+/// The `python3` stand-in creates `python-started` in the scratch directory when started.
+const PYTHON3: &str = "#!/bin/sh\n: > \"${0%/*}/../python-started\"\nexit 97\n";
 
-#[test]
-fn a_passed_run_ends_0_with_the_script_s_streams_and_output() {
-    let (tool, script) = both(PASSES, "1", |_, _| ());
-    assert_eq!(tool, script);
-    assert_eq!(tool.code, Some(0));
-    assert!(
-        tool.out
-            .ends_with("PASS typecheck\nAll 1 expected outcomes verified.\n"),
-        "{tool:?}"
-    );
-    assert!(
-        tool.files["out/results.json"].contains(r#""complete": true"#),
-        "{tool:?}"
-    );
-}
-
-#[test]
-fn a_refused_argument_ends_2_with_the_script_s_usage_and_no_output() {
-    let (tool, script) = both(PASSES, "0", |_, _| ());
-    for run in [tool, script] {
-        assert_eq!(run.code, Some(2));
-        assert!(run.err.starts_with("usage: "), "{run:?}");
-        assert!(
-            run.err.ends_with("error: --workers must be positive\n"),
-            "{run:?}"
-        );
-        assert!(
-            run.out.is_empty() && run.files.is_empty() && !run.made,
-            "{run:?}"
-        );
+fn text<'a>(row: &'a json::Object, key: &str) -> &'a str {
+    match row.get(key) {
+        Some(Value::String(text)) => text.to_str().unwrap_or(""),
+        _ => "",
     }
 }
 
-/// The child's `PATH` contains only the Java stand-in, so starting `python3` fails.
-#[test]
-fn a_start_with_no_python3_ends_2_with_one_line_and_no_output() {
-    let dir = scratch(PASSES);
-    let child = started(tool(&tree()), &dir.0, "1", dir.0.join("bin").as_os_str());
-    let tool = ended(child, &dir.0);
-    assert_eq!(tool.code, Some(2), "{tool:?}");
-    assert_eq!(tool.out, "");
-    assert_eq!(tool.err.lines().count(), 1, "{tool:?}");
-    assert!(
-        tool.err
-            .starts_with("quint-check: error: python3 cannot be started: "),
-        "{tool:?}"
-    );
-    assert!(!tool.made, "{tool:?}");
+/// `rows` requires `recorded.blob` to equal [`RUNNER`], `recorded.python` to equal `3.9.25`, and the
+/// rows' labels to equal [`LABELS`].
+fn rows(document: &str) -> Result<Vec<json::Object>, String> {
+    let Ok(Value::Object(document)) = json::parse_unique(document) else {
+        return Err("the recording is no JSON object".into());
+    };
+    let Some(Value::Object(head)) = document.get("recorded") else {
+        return Err("the recording holds no head".into());
+    };
+    if text(head, "blob") != RUNNER || text(head, "python") != "3.9.25" {
+        return Err("the head names another runner blob or interpreter".into());
+    }
+    let Some(Value::Array(rows)) = document.get("rows") else {
+        return Err("the recording holds no rows".into());
+    };
+    let rows = rows
+        .iter()
+        .map(|row| match row {
+            Value::Object(row) => Ok(row.clone()),
+            _ => Err("a row is no object".to_owned()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let labels: Vec<_> = rows.iter().map(|row| text(row, "label")).collect();
+    if labels != LABELS {
+        return Err(format!("the rows are {labels:?}"));
+    }
+    Ok(rows)
 }
 
-#[test]
-fn the_runner_takes_the_tool_s_process_directory_and_words() {
-    let dir = scratch(PASSES);
-    let recorder = if RUN_TABLE.is_empty() {
-        "#!/bin/sh\nprintf '%s\\n' \"$$\" \"$PWD\" \"$@\" > ran\nexit 7\n"
-    } else {
-        "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$1\" \"$2\" \"$3\" \"$5\" \"$#\" > ran\nexit 7\n"
-    };
-    executable(&dir.0.join("bin/python3"), recorder);
-    std::os::unix::fs::symlink(tree(), dir.0.join("-top")).expect("the link is made");
-    let child = start(tool(Path::new("-top")), &dir.0, "1");
-    let pid = child.id();
-    let tool = ended(child, &dir.0);
-    let place = dir.0.display();
-    let words = if RUN_TABLE.is_empty() {
-        assert_eq!(tool.code, Some(7), "{tool:?}");
-        format!(
-            "{pid}\n{place}\n./-top/quint/check.py\n--quint\n{place}/quint\n--workers\n1\n--case\ntypecheck\n--output\n{place}/out\n"
-        )
-    } else {
-        assert_eq!(tool.code, Some(2), "{tool:?}");
-        assert_eq!(
-            tool.err,
-            "quint-check: error: the script's cases end with exit 7\n"
-        );
-        format!("{place}\n-I\n-B\n-c\n-top/quint/check.py\n5\n")
-    };
-    assert!(!tool.made && tool.out.is_empty());
-    let ran = fs::read_to_string(dir.0.join("ran")).expect("the stand-in ran");
-    assert_eq!(ran, words);
+fn recorded() -> Vec<json::Object> {
+    rows(include_str!("quint_check_recorded.json")).expect("the recording holds its rows")
 }
 
-#[test]
-fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
-    let (tool, script) = both(HANGS, "1", |child, dir| {
-        let deadline = Instant::now() + WITHIN;
-        while !dir.join("started").exists() {
-            if let Some(status) = child.try_wait().expect("the run is waited on") {
-                panic!("the run ended before the stand-in started: {status}");
+/// `run` starts the tool with `top`, the Quint stand-in `row.quint` and the workers `row.workers`,
+/// with [`PYTHON3`] on the search path, and calls `stop` on the child ahead of the wait. It returns
+/// the [`Outcome`] and whether `python-started` exists.
+fn run(row: &json::Object, top: &Path, stop: impl Fn(&mut Child, &Path)) -> (Outcome, bool) {
+    let quint = match text(row, "quint") {
+        "passes" => PASSES,
+        "hangs" => HANGS,
+        other => panic!("the row names the stand-in {other:?}"),
+    };
+    let dir = scratch(quint);
+    executable(&dir.0.join("bin/python3"), PYTHON3);
+    if top.is_relative() {
+        std::os::unix::fs::symlink(tree(), dir.0.join(top)).expect("the link is made");
+    }
+    let mut child = start(tool(top), &dir.0, text(row, "workers"));
+    stop(&mut child, &dir.0);
+    let outcome = ended(child, &dir.0);
+    let started = match fs::symlink_metadata(dir.0.join("python-started")) {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => panic!("the marker cannot be read: {error}"),
+    };
+    (outcome, started)
+}
+
+/// `files` normalizes `found.files` for comparison with a row: it removes `revision` and `dirty` from
+/// `out/results.json` and replaces each `.qnt` file's text by its SHA-256.
+fn files(found: &Outcome) -> Result<BTreeMap<String, String>, String> {
+    let mut files = BTreeMap::new();
+    for (name, body) in &found.files {
+        let body = if name == "out/results.json" {
+            let Ok(Value::Object(mut record)) = json::parse_unique(body) else {
+                return Err("results.json is no JSON object".into());
+            };
+            let revision = record.remove("revision");
+            let dirty = record.remove("dirty");
+            if !matches!(
+                (revision, dirty),
+                (Some(Value::String(_)), Some(Value::Array(_)))
+            ) {
+                return Err("results.json holds no revision text and no dirty array".into());
             }
-            assert!(
-                Instant::now() < deadline,
-                "the stand-in starts within {WITHIN:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
+            json::line(&Value::Object(record))
+        } else if name.ends_with(".qnt") {
+            hexdigest(body.as_bytes())
+        } else {
+            body.clone()
+        };
+        files.insert(name.clone(), body);
+    }
+    Ok(files)
+}
+
+/// `compared` checks `found` against `row`: the exit code, both streams, whether `out` exists, and
+/// every entry under `out`.
+fn compared(row: &json::Object, found: &Outcome, started: bool) -> Result<(), String> {
+    if started {
+        return Err("python3 started".into());
+    }
+    let code = row.get("code").map(json::text);
+    if code != Some(found.code.map_or("null".into(), |code| code.to_string())) {
+        return Err(format!(
+            "the exit {:?} is not the recorded {code:?}",
+            found.code
+        ));
+    }
+    if found.out != text(row, "out") {
+        return Err(format!("the standard output differs: {:?}", found.out));
+    }
+    let err = text(row, "err");
+    let reason = |err: &str| {
+        let last = err.lines().last()?;
+        last.split_once(": error: ")
+            .map(|(_, reason)| reason.to_owned())
+    };
+    let same = if err.starts_with("usage: check.py ") {
+        found.err.starts_with("usage: quint-check ") && reason(&found.err) == reason(err)
+    } else {
+        found.err == err
+    };
+    if !same {
+        return Err(format!("the standard error differs: {:?}", found.err));
+    }
+    if row.get("made") != Some(&Value::Bool(found.made)) {
+        return Err(format!("out is made: {}", found.made));
+    }
+    let Some(Value::Object(recorded)) = row.get("files") else {
+        return Err("the row holds no files".into());
+    };
+    let written = files(found)?;
+    for (name, _) in recorded.iter() {
+        let name = name.to_str().unwrap_or_default();
+        match written.get(name) {
+            None => return Err(format!("{name} is not written")),
+            Some(body) if body != text(recorded, name) => {
+                return Err(format!("{name} differs: {body}"));
+            }
+            Some(_) => (),
         }
-        let line = fs::read(format!("/proc/{}/cmdline", child.id())).expect("the line reads");
-        let script = tree().join("quint/check.py");
-        let mut words = line.split(|byte| *byte == 0);
-        let executable = words.next();
-        let top_or_script = words.next();
+    }
+    match written.keys().find(|name| recorded.get(name).is_none()) {
+        Some(name) => Err(format!("{name} is not recorded")),
+        None => Ok(()),
+    }
+}
+
+/// `stopped` waits for `dir/started`, checks that the child's argument vector begins with [`BINARY`],
+/// `tree()` and `quint-check`, and sends SIGTERM to the child.
+fn stopped(child: &mut Child, dir: &Path) {
+    let deadline = Instant::now() + WITHIN;
+    while !dir.join("started").exists() {
+        if let Some(status) = child.try_wait().expect("the run is waited on") {
+            panic!("the run ended before the stand-in started: {status}");
+        }
         assert!(
-            if !RUN_TABLE.is_empty() && executable == Some(BINARY.as_bytes()) {
-                top_or_script == Some(tree().as_os_str().as_encoded_bytes())
-                    && words.next() == Some(b"quint-check")
-            } else {
-                top_or_script == Some(script.as_os_str().as_encoded_bytes())
-            },
-            "{}",
-            String::from_utf8_lossy(&line)
+            Instant::now() < deadline,
+            "the stand-in starts within {WITHIN:?}"
         );
-        let pid = libc::pid_t::try_from(child.id()).expect("a process id");
-        // SAFETY: `kill` takes two integers; `child` stands unreaped, so `pid` names it.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-    });
-    assert_eq!(tool, script);
-    assert_eq!(tool.code, Some(143));
-    let record = &tool.files["out/results.json"];
-    let named = r#""failure": {"case": "typecheck", "reason": "typecheck: the runner stopped on a signal (exit 143)"}"#;
-    assert!(record.contains(named), "{record}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let line = fs::read(format!("/proc/{}/cmdline", child.id())).expect("the line reads");
+    let mut words = line.split(|byte| *byte == 0);
+    assert_eq!(words.next(), Some(BINARY.as_bytes()));
+    assert_eq!(words.next(), Some(tree().as_os_str().as_encoded_bytes()));
+    assert_eq!(words.next(), Some(&b"quint-check"[..]));
+    let pid = libc::pid_t::try_from(child.id()).expect("a process id");
+    // SAFETY: `kill` takes two integers; `child` stands unreaped, so `pid` names it.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+}
+
+#[test]
+fn each_recorded_run_of_the_script_is_the_tool_s_run() {
+    let rows = recorded();
+    for row in &rows {
+        let stop = if text(row, "label") == "stopped" {
+            stopped
+        } else {
+            |_: &mut Child, _: &Path| ()
+        };
+        let (found, started) = run(row, &tree(), stop);
+        let label = text(row, "label");
+        assert_eq!(compared(row, &found, started), Ok(()), "{label}: {found:?}");
+    }
+}
+
+/// The tool resolves a relative top below its working directory; `-top` reads as a file name.
+#[test]
+fn a_top_named_by_a_relative_path_runs_as_the_recorded_pass() {
+    let rows = recorded();
+    let (found, started) = run(&rows[0], Path::new("-top"), |_, _| ());
+    assert_eq!(compared(&rows[0], &found, started), Ok(()), "{found:?}");
+}
+
+#[test]
+fn an_altered_row_or_a_python3_start_fails_the_comparison() {
+    let rows = recorded();
+    let row = &rows[0];
+    let (found, started) = run(row, &tree(), |_, _| ());
+    assert_eq!(compared(row, &found, started), Ok(()));
+    assert_eq!(compared(row, &found, true), Err("python3 started".into()));
+    let altered = |key: &str, value: Value| {
+        let mut row = row.clone();
+        row.insert(key, value);
+        compared(&row, &found, false).expect_err(key)
+    };
+    assert!(altered("code", Value::Integer(1u64.into())).starts_with("the exit "));
+    assert!(altered("out", Value::String("".into())).starts_with("the standard output "));
+    assert!(altered("err", Value::String("x\n".into())).starts_with("the standard error "));
+    assert_eq!(altered("made", Value::Bool(false)), "out is made: true");
+    let Some(Value::Object(files)) = row.get("files") else {
+        panic!("the row holds files");
+    };
+    let results =
+        text(files, "out/results.json").replace("\"complete\": true", "\"complete\": false");
+    let mut changed = files.clone();
+    changed.insert("out/results.json", Value::String(results.as_str().into()));
+    assert!(altered("files", Value::Object(changed)).starts_with("out/results.json differs: "));
+    let mut extra = files.clone();
+    extra.insert("out/extra", Value::String("".into()));
+    assert_eq!(
+        altered("files", Value::Object(extra)),
+        "out/extra is not written"
+    );
+    let mut fewer = files.clone();
+    fewer.remove("out/typecheck/quint.log");
+    assert_eq!(
+        altered("files", Value::Object(fewer)),
+        "out/typecheck/quint.log is not recorded"
+    );
+}
+
+/// A start of `python3` through the run's search path reaches [`PYTHON3`], which makes the marker
+/// that [`run`] reads.
+#[test]
+fn the_python3_of_the_search_path_makes_the_marker() {
+    let dir = scratch(PASSES);
+    executable(&dir.0.join("bin/python3"), PYTHON3);
+    let mut searched = dir.0.join("bin").into_os_string();
+    searched.push(":/usr/bin:/bin");
+    let status = Command::new("/bin/sh")
+        .args(["-c", "python3"])
+        .env("PATH", searched)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("sh runs");
+    assert_eq!(status.code(), Some(97));
+    assert!(dir.0.join("python-started").is_file());
+}
+
+#[test]
+fn a_recording_of_another_runner_or_with_a_missing_row_is_refused() {
+    let document = include_str!("quint_check_recorded.json");
+    let other = document.replace(RUNNER, "0000000000000000000000000000000000000000");
+    assert_eq!(
+        rows(&other),
+        Err("the head names another runner blob or interpreter".into())
+    );
+    let older = document.replace("\"3.9.25\"", "\"3.12.0\"");
+    assert_eq!(
+        rows(&older),
+        Err("the head names another runner blob or interpreter".into())
+    );
+    let missing = document.replace("\"label\": \"refused\"", "\"label\": \"passed\"");
+    assert_eq!(
+        rows(&missing),
+        Err(r#"the rows are ["passed", "passed", "stopped"]"#.into())
+    );
 }
