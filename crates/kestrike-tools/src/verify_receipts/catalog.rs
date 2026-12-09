@@ -17,7 +17,7 @@ use super::report::Refusal;
 use super::shapes::check_shape;
 use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
-use super::values::{member, members};
+use super::values::{holds, member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::Reader;
@@ -402,9 +402,9 @@ impl<'a> Catalog<'a> {
     }
 
     /// `control_text` returns the text a control's violation is judged against: a TLC or Quint
-    /// runner case's declared outcome, a tag comparison site's `flags`, or the attributes,
-    /// signature and body of the one `fn` the test's module path reaches in `krate`, `*` for any
-    /// crate. An unmatched name yields an empty string.
+    /// runner case's declared outcome, or the attributes, signature and body of the one `fn` the
+    /// test's module path reaches in `krate`, `*` for any crate. An unmatched name yields an
+    /// empty string. A tag comparison control is judged against its site's [`Self::flags`].
     ///
     /// # Errors
     ///
@@ -426,20 +426,6 @@ impl<'a> Catalog<'a> {
             }
             return Ok(Text::default());
         }
-        if TAG_COMPARE.contains(&job) {
-            let declared = self.checker_declaration(job)?;
-            for site in super::values::items(member(declared, "sites")?, "sites")? {
-                if python::equal(member(site, "site")?, &Value::String(test.clone())) {
-                    let flags = members(site)?.get("flags").cloned();
-                    return Ok(match flags {
-                        Some(Value::String(flags)) => flags,
-                        Some(other) => Text::from(python::repr_3_9(&other)),
-                        None => Text::default(),
-                    });
-                }
-            }
-            return Ok(Text::default());
-        }
         let key = (
             name.to_owned(),
             krate.to_str().unwrap_or_default().to_owned(),
@@ -450,6 +436,20 @@ impl<'a> Catalog<'a> {
         let text = self.reader.control_text(name, OsStr::new(&key.1))?;
         self.texts.insert(key, text.clone());
         Ok(Text::from(text))
+    }
+
+    /// `flags` returns the `flags` of the first site named `test` in the declaration of the
+    /// tag comparison job `job`, and an empty text for a site without the member and for a name
+    /// that no site holds.
+    fn flags(&mut self, test: &Text, job: &str) -> Result<Value, Fault> {
+        let declared = self.checker_declaration(job)?;
+        for site in super::values::items(member(declared, "sites")?, "sites")? {
+            if python::equal(member(site, "site")?, &Value::String(test.clone())) {
+                let flags = members(site)?.get("flags").cloned();
+                return Ok(flags.unwrap_or_else(|| Value::String(Text::default())));
+            }
+        }
+        Ok(Value::String(Text::default()))
     }
 
     fn declares_test(&mut self, test: &Text, krate: &Text) -> Result<bool, Fault> {
@@ -693,7 +693,12 @@ impl Catalog<'_> {
                 (*written != self.control_text(&test, word, &any)?)
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
             } else {
-                (!self.control_text(&test, word, krate)?.contains(written)).then(|| {
+                let stands = if TAG_COMPARE.contains(&word) {
+                    holds(&self.flags(&test, word)?, written)?
+                } else {
+                    self.control_text(&test, word, krate)?.contains(written)
+                };
+                (!stands).then(|| {
                     text!(
                         written.repr(),
                         " is absent from the attributes and body of ",

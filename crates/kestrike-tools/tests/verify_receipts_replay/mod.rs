@@ -80,7 +80,7 @@ const ADMIT: &str = include_str!("admit_replay_recorded.json");
 
 #[test]
 fn admit_replays_its_recorded_rows_through_the_command_line() {
-    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(51));
+    assert_eq!(replayed(&CommandLine, "admit", &document(ADMIT)), Ok(56));
 }
 
 #[test]

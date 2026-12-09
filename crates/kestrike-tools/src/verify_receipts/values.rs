@@ -71,6 +71,29 @@ pub(super) fn items<'a>(value: &'a Value, what: &str) -> Result<&'a [Value], Fau
     }
 }
 
+/// `holds` is Python's `text in container`: `text` stands in a string as a run of its code
+/// points, in an array as an item equal to it and in an object as one of its names.
+///
+/// # Errors
+///
+/// `holds` returns a `TypeError` fault for a container that is a number, a boolean or `null`.
+pub(super) fn holds(container: &Value, text: &Text) -> Result<bool, Fault> {
+    match container {
+        Value::String(held) => Ok(held.contains(text)),
+        Value::Array(items) => Ok(items
+            .iter()
+            .any(|item| matches!(item, Value::String(item) if item == text))),
+        Value::Object(members) => Ok(members.get_text(text).is_some()),
+        other => Err(Fault::new(
+            "TypeError",
+            format!(
+                "argument of type '{}' is not iterable",
+                python::type_name(other)
+            ),
+        )),
+    }
+}
+
 /// `key` is `value` where Python takes it as a key of a dictionary: a string, a number, a boolean
 /// or `null`.
 pub(super) fn key(value: &Value) -> Result<&Value, Fault> {
