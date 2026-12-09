@@ -7,9 +7,7 @@ use super::workflow::{
     HARDWARE_WORKFLOW, WORKFLOW, job_keys, lane_calls, read, runner, steps, workflow_jobs,
     workflow_keys,
 };
-use super::{
-    EVENTS, assert_in, assert_not_in, before, compiled, find_all, matched, number, sorted,
-};
+use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, sorted};
 
 const HEAVY_EVENTS: &str =
     "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'";
@@ -961,6 +959,8 @@ fn lane_key(key: &Value) -> Option<(&str, Option<&str>)> {
 #[cfg(target_os = "linux")]
 fn lanes_agree(workflow: &str, aggregate: &Value) -> Result<(), String> {
     use std::collections::BTreeSet;
+
+    use super::compiled;
 
     let Value::Object(whole) = aggregate else {
         return Err("the verifier's lanes are one object".into());
