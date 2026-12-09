@@ -3902,13 +3902,12 @@ changed Rust path that holds a line feed runs the selection and admission
 checks. The first two apply on any nonempty diff from the comparison base,
 whatever path changed, and the third to `.rs` paths alone. A line with a
 comparison base reads the inventory and the registry each with one
-`git -c core.precomposeUnicode=false cat-file blob TIP:PATH`. A line whose
-checks hold the admission reads the admission script, and a line with a
-comparison base the Rust files it changes, with one `git cat-file --batch`
-each. Where `git cat-file blob` exits nonzero, or the batch gives no bytes for
+`git -c core.precomposeUnicode=false cat-file blob TIP:PATH`. A line with a
+comparison base reads the Rust files it changes with one `git cat-file --batch`.
+Where `git cat-file blob` exits nonzero, or the batch gives no bytes for
 a file, the tool lists the entry at the file's path in that commit's tree with
 `git -c core.precomposeUnicode=false ls-tree -z --full-tree COMMIT -- :(literal)PATH`.
-The inventory, the registry and the admission script each get a listing of
+The inventory and the registry each get a listing of
 their own; the Rust files get one listing for each of the line's two commits
 with every such path of that commit, the base's ahead of the tip's, and where
 those paths pass the count one listing for each run, in runs of at most 65,536
@@ -3916,8 +3915,8 @@ bytes of path arguments, each path counted with its `:(literal)` prefix and a
 longer path listed alone. Both commands carry `core.precomposeUnicode=false`, so Git on macOS
 asks for a path in the spelling the batch read's name has. A path with no
 entry in that tree reads as an absent file, and so do a submodule's entry
-whose id names no blob of this clone and a directory at the path of the
-admission script or of a Rust file; a submodule's entry whose id names a blob
+whose id names no blob of this clone and a directory at the path of
+a Rust file; a submodule's entry whose id names a blob
 of this clone reads as that blob, since both reads print by the entry's id. A
 directory at the path of the inventory or the registry gives no bytes, on
 which a line with a nonempty diff selects reconciliation or the links check.
@@ -3926,12 +3925,10 @@ A listed blob that Git fails to print ends the push with the
 nonzero, Git
 that cannot start,
 output that cannot be read and a recorded signal end the plan too: an absent inventory names no
-source, an absent registry names the registry alone at every tip, an absent
-admission script admits with no base, and an absent Rust file reads as an
+source, an absent registry names the registry alone at every tip, and an absent Rust file reads as an
 empty text. A line so starts one more Git command for each file it reads this
 way that the commit lacks: the inventory and the registry on a line with a
-comparison base, the admission script on a line whose checks hold the
-admission, and for the Rust files one listing for each run of each commit's
+comparison base, and for the Rust files one listing for each run of each commit's
 missed paths, as where the push adds or removes one. A line with no comparison
 base lists the registry once and reads neither file's bytes, and a changed
 Rust path that holds a line feed selects the checks ahead of the batch read. The
@@ -3947,15 +3944,17 @@ escape whose fix is not delivered, and, for a model reference, the `tla/` and
 moving or renaming such a file, run `bash scripts/tool.sh verify-receipts admit`
 yourself; CI runs the selection and reconciliation checks on every PR.
 
-Where a tip's checks hold the admission, the tool starts
+A tip's checks hold the admission only where the tip holds the tool's root,
+`crates/kestrike-tools/src/tools/verify_receipts.rs`: the row is the hook's own
+image, and a tip cut ahead of the tool and of the workflow that starts it runs
+no admission. Where a tip's checks hold the admission, the tool starts
 `bash scripts/tool.sh verify-receipts admit --base BASE`, BASE the full id of
 the tip's merge base with `origin/main`, also where the files are listed
 against the remote commit, and prints it so. `admit` then refuses a record
 whose `invariant` differs from the text at that merge base unless a
 `contract-change` row new since that merge base names it, as
 [Intake](#intake) states. The tool starts
-`bash scripts/tool.sh verify-receipts admit` with no base where the tip's
-`crates/kestrike-tools/src/verify_receipts/arguments.rs` holds no text `"--base"`, where the clone lists
+`bash scripts/tool.sh verify-receipts admit` with no base where the clone lists
 no ref under `refs/remotes/origin/main`, and where the remote-tracking ref
 of that name shares no history with the tip. The tool reads the merge base with `origin/main`, for
 the comparison base and for BASE alike, in two Git commands: it lists the

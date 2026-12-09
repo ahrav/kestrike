@@ -59,7 +59,10 @@ const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
 /// The committed test inventory, whose presence at a tip runs the test selection's check there.
 const INVENTORY: &str = "scripts/test-inventory.json";
 
-pub(super) const ADMISSION: &str = "crates/kestrike-tools/src/verify_receipts/arguments.rs";
+/// The root of the tool `verify-receipts`, whose presence at a tip runs the receipt admission there.
+/// The file arrives with the tool and with the workflow whose credit steps start it, so a tip cut
+/// ahead of them runs no admission of this image.
+pub(super) const ADMISSION: &str = "crates/kestrike-tools/src/tools/verify_receipts.rs";
 /// The root of the TLC runner's library module, whose presence at a tip says the tip holds the module's
 /// unit cases.
 const TLA_CHECK: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
@@ -286,9 +289,12 @@ const CENSUS_READS: [&str; 5] = [
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
 
-const VERIFIER_PREFIXES: [&str; 2] = [
+/// The receipt verifier's sources by the start of their paths: its two library directories and its
+/// two tool roots, `tools/verify_receipts.rs` and `tools/verify_receipts_child.rs`.
+const VERIFIER_PREFIXES: [&str; 3] = [
     "crates/kestrike-tools/src/verify_receipts/",
     "crates/kestrike-tools/src/control_text/",
+    "crates/kestrike-tools/src/tools/verify_receipts",
 ];
 
 /// A judge script or a checker's `expected.json`. A name part is one or more word characters or `-`, and

@@ -369,7 +369,7 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
             (Check::SelectTests, Some("scripts/test-inventory.json")),
             (
                 Check::Admit,
-                Some("crates/kestrike-tools/src/verify_receipts/arguments.rs"),
+                Some("crates/kestrike-tools/src/tools/verify_receipts.rs"),
             ),
             (Check::Reconcile, None),
             (

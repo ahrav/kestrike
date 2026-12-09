@@ -3,6 +3,7 @@
 
 use std::fs;
 
+use super::admit_base::words;
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN, JUDGES_TEST};
 #[cfg(target_os = "linux")]
 use super::push::STUB;
@@ -142,8 +143,9 @@ fn an_inventory_change_runs_selection_checks_and_a_failure_blocks() {
     let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    run.admitted(&[ADMIT]);
-    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    let admit = words(&fx.base);
+    run.admitted(&[&admit]);
+    assert_eq!(run.failures(), [admit.as_str()], "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     let documents: Vec<&str> = run.stdout.lines().collect();
     assert!(
@@ -187,8 +189,13 @@ fn a_tip_that_holds_the_test_inventory_starts_the_selection_check_with_the_tool_
     fx.git(&["commit", "-q", "-m", "remove"]);
     let lacking = fx.git(&["rev-parse", "HEAD"]);
     let announced = format!("pre-push: {}: {SELECT_TESTS}\n", &held[..12]);
-    let admission = format!("pre-push: {}: {ADMIT}\n", &held[..12]);
     for based in [true, false] {
+        let admit = if based {
+            words(&fx.base)
+        } else {
+            ADMIT.to_owned()
+        };
+        let admission = format!("pre-push: {}: {admit}\n", &held[..12]);
         if !based {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
             tracks_an_unrelated_root(|args| fx.git(args));
@@ -215,19 +222,19 @@ fn a_tip_that_holds_the_test_inventory_starts_the_selection_check_with_the_tool_
         );
         assert_eq!(
             run.failures(),
-            [SELECT_TESTS, ADMIT],
+            [SELECT_TESTS, admit.as_str()],
             "{based}: {}",
             run.stderr
         );
-        run.admitted(&[ADMIT]);
+        run.admitted(&[&admit]);
         assert!(answered(&run), "{based}: {} {}", run.stdout, run.stderr);
         assert!(fx.ran().is_empty(), "{based}: {:?}", fx.ran());
         assert_eq!(run.reconciled(&held), !based, "{based}: {}", run.stderr);
         fx.clear();
         let run = fx.push(&[(&lacking, over_lacking)]);
         assert_eq!(run.code, Some(1), "{based}: {}", run.stderr);
-        assert_eq!(run.failures(), [ADMIT], "{based}: {}", run.stderr);
-        run.admitted(&[ADMIT]);
+        assert_eq!(run.failures(), [admit.as_str()], "{based}: {}", run.stderr);
+        run.admitted(&[&admit]);
         assert!(
             !run.stderr.contains("select-tests") && !run.stdout.contains("select-tests"),
             "{based}: {} {}",
@@ -239,16 +246,18 @@ fn a_tip_that_holds_the_test_inventory_starts_the_selection_check_with_the_tool_
     }
 }
 
-/// A registry change at a tip that holds the receipt verifier's argument rules announces the admission
-/// once and starts the tool's own image with the words `verify-receipts admit`. The image refuses the
-/// fixture's tree, so the push exits 1 with the admission as its one failure. The control arm pushes
-/// the same change at a tip that lacks the file: the push passes and neither stream names
-/// `verify-receipts`. Both arms run with a comparison base and then as new branches in a clone without
+/// A registry change at a tip that holds the root of the tool `verify-receipts` announces the
+/// admission once and starts the tool's own image with the words `verify-receipts admit`. The image
+/// refuses the fixture's tree, so the push exits 1 with the admission as its one failure. The control
+/// arm pushes the same change at a tip that lacks the root and holds the verifier's argument rules,
+/// as a tip cut ahead of the tool does: the push passes and neither stream names `verify-receipts`. Both arms run with a comparison base and then as new branches in a clone without
 /// `origin/main`, where the image reconciles each tip as well.
 #[test]
 fn a_tip_that_holds_the_verifier_s_argument_rules_starts_the_admission_with_the_tool_s_image() {
     let fx = Fixture::new();
     let registry = ("scripts/test-registry.json", r#"{"rows": []}"#);
+    let rules = "crates/kestrike-tools/src/verify_receipts/arguments.rs";
+    let ruled = fx.commit(&[(rules, ARGUMENTS)]);
     let lacking = fx.commit(&[registry]);
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let with = fx.commit(&[(ADMISSION, ARGUMENTS)]);
@@ -259,15 +268,20 @@ fn a_tip_that_holds_the_verifier_s_argument_rules_starts_the_admission_with_the_
             tracks_an_unrelated_root(|args| fx.git(args));
         }
         let (over_held, over_lacking) = if based {
-            (with.as_str(), fx.base.as_str())
+            (with.as_str(), ruled.as_str())
         } else {
             (ZERO, ZERO)
         };
         fx.clear();
+        let admit = if based {
+            words(&fx.base)
+        } else {
+            ADMIT.to_owned()
+        };
         let run = fx.push(&[(&held, over_held)]);
         assert_eq!(run.code, Some(1), "{based}: {}", run.stderr);
-        run.admitted(&[ADMIT]);
-        assert_eq!(run.failures(), [ADMIT], "{based}: {}", run.stderr);
+        run.admitted(&[&admit]);
+        assert_eq!(run.failures(), [admit.as_str()], "{based}: {}", run.stderr);
         assert!(fx.ran().is_empty(), "{based}: {:?}", fx.ran());
         assert_eq!(run.reconciled(&held), !based, "{based}: {}", run.stderr);
         fx.clear();
@@ -299,7 +313,7 @@ fn an_intake_row_change_runs_selection_checks() {
         let head = fx.commit(&[(path, "{}\n")]);
         let run = fx.push(&[(&head, &fx.base)]);
         assert_eq!(run.code, Some(1), "{path:?}: {}", run.stderr);
-        run.admitted(&[ADMIT]);
+        run.admitted(&[&words(&fx.base)]);
         assert!(fx.ran().is_empty(), "{path:?}: {:?}", fx.ran());
     }
     fx.clear();
@@ -329,8 +343,9 @@ fn a_verus_source_change_runs_reconciliation() {
     let reviewed = fx.commit(&[(VERUS_INVENTORY, &verus_inventory(b"edited\n"))]);
     let run = fx.push(&[(&reviewed, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    run.admitted(&[ADMIT]);
-    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    let admit = words(&fx.base);
+    run.admitted(&[&admit]);
+    assert_eq!(run.failures(), [admit.as_str()], "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(run.reconciled(&reviewed), "{}", run.stderr);
 }
@@ -359,11 +374,9 @@ fn a_new_branch_compares_against_origin_main() {
 }
 
 fn ahead(run: &super::push::Run, tip: &str) -> bool {
-    let announced = |command: &str| {
-        run.stderr
-            .find(&format!("pre-push: {}: {command}\n", &tip[..12]))
-    };
-    let admission = announced(ADMIT);
+    let admission = run
+        .stderr
+        .find(&format!("pre-push: {}: {ADMIT}", &tip[..12]));
     admission.is_some() && admission < run.stderr.find(&reconcile_line(tip))
 }
 
@@ -510,7 +523,7 @@ fn each_links_input_runs_its_checks() {
         let head = fx.commit(&[(path, &format!("{text}\n"))]);
         let run = fx.push(&[(&head, &base)]);
         assert_eq!(run.code, Some(i32::from(admits)), "{path}: {}", run.stderr);
-        run.admitted(&[ADMIT][..usize::from(admits)]);
+        run.admitted(&[words(&fx.base).as_str()][..usize::from(admits)]);
         assert_eq!(
             run.failures().len(),
             usize::from(admits),
@@ -725,13 +738,14 @@ fn the_diff_starts_at_the_remote_commit() {
 }
 
 /// `admitted_alone` asserts that the receipt admission is the one check of the push `run`: the hook
-/// announced it once, the image's refusal of the fixture's tree is the push's one failure, the push
-/// exits 1 and the stand-ins logged no check.
+/// announced it once with the fixture's base, the image's refusal of the fixture's tree is the
+/// push's one failure, the push exits 1 and the stand-ins logged no check.
 #[track_caller]
 fn admitted_alone(fx: &Fixture, run: &super::push::Run) {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    run.admitted(&[ADMIT]);
-    assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
+    let admit = words(&fx.base);
+    run.admitted(&[&admit]);
+    assert_eq!(run.failures(), [admit.as_str()], "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
@@ -801,8 +815,9 @@ fn each_admission_input_runs_its_checks() {
         let head = fx.commit(&[(path, content)]);
         let run = fx.push(&[(&head, &fx.base)]);
         assert_eq!(run.code, Some(1), "{path}: {}", run.stderr);
-        run.admitted(&[ADMIT]);
-        assert_eq!(run.failures(), [ADMIT], "{path}: {}", run.stderr);
+        let admit = words(&fx.base);
+        run.admitted(&[&admit]);
+        assert_eq!(run.failures(), [admit.as_str()], "{path}: {}", run.stderr);
         assert_eq!(ahead(&run, &head), reconciles, "{path}: {}", run.stderr);
         assert_eq!(run.reconciled(&head), reconciles, "{path}: {}", run.stderr);
         assert!(fx.ran().is_empty(), "{path}: {:?}", fx.ran());
@@ -816,8 +831,9 @@ fn each_admission_input_runs_its_checks() {
         let head = fx.commit(&[(path, "fn x() {}\n")]);
         let run = fx.push(&[(&head, &base)]);
         assert_eq!(run.code, Some(1), "{path}: {}", run.stderr);
-        run.admitted(&[ADMIT]);
-        assert_eq!(run.failures(), [ADMIT], "{path}: {}", run.stderr);
+        let admit = words(&fx.base);
+        run.admitted(&[&admit]);
+        assert_eq!(run.failures(), [admit.as_str()], "{path}: {}", run.stderr);
         assert_eq!(fx.ran(), LINKS, "{path}");
     }
 }
@@ -891,7 +907,7 @@ fn a_malformed_verus_inventory_runs_reconciliation() {
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    run.admitted(&[ADMIT]);
+    run.admitted(&[&words(&fx.base)]);
     assert_eq!(run.failures().len(), 2, "{}", run.stderr);
     assert!(run.stderr.contains(RECONCILE_FAILED), "{}", run.stderr);
     assert!(ahead(&run, &head), "{}", run.stderr);

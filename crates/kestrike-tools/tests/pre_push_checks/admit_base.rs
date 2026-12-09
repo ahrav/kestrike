@@ -6,7 +6,7 @@ use kestrike_tools::text::Text;
 use super::lines::{fixture, line};
 use super::push::{
     ADMISSION, ADMIT, ARGUMENTS, Fixture, Run, VERUS_PACKAGE, ZERO, executable, fresh,
-    reconcile_line, top, which,
+    reconcile_line, which,
 };
 use super::repository::{child, id};
 use super::sent::tracks_an_unrelated_root;
@@ -14,8 +14,8 @@ use super::sent::tracks_an_unrelated_root;
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REFUSED: &str = "echo 'fatal: refused by the stand-in' >&2; exit 128";
 
-/// The pre-push tool reads the quoted `"--base"` in these argument rules as the sign that the tool's
-/// `admit` takes `--base`.
+/// `taught` is a second text of the tool's root, which a case commits to change [`ADMISSION`] at a
+/// tip. The hook names a base whatever the file holds.
 pub(super) fn taught() -> String {
     format!("{ARGUMENTS}const BASE: &str = \"--base\";\n")
 }
@@ -45,13 +45,13 @@ fn first_and_head(fx: &Fixture) -> (String, String) {
 #[test]
 fn admit_names_the_tips_merge_base_with_origin_main_at_a_tip_whose_script_takes_a_base() {
     let fx = Fixture::admitting();
+    let based = words(&fx.base);
     let plain = fx.commit(&[("verification/control-less.json", "{}")]);
-    admits(&fx.push(&[(&plain, &fx.base)]), &[ADMIT]);
+    admits(&fx.push(&[(&plain, &fx.base)]), &[&based]);
     let bare = fx.commit(&[(ADMISSION, &format!("{ARGUMENTS}// edited\n"))]);
-    admits(&fx.push(&[(&bare, &fx.base)]), &[ADMIT]);
+    admits(&fx.push(&[(&bare, &fx.base)]), &[&based]);
     let (first, head) = first_and_head(&fx);
     let lacked = "2".repeat(40);
-    let based = words(&fx.base);
     for remote in [fx.base.as_str(), &first, ZERO, &lacked] {
         admits(&fx.push(&[(&head, remote)]), &[&based]);
     }
@@ -105,10 +105,10 @@ fn admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_tak
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let first = fx.commit(&[(ADMISSION, &taught())]);
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), first);
-    admits(&fx.push(&[(&untaught, &fx.base)]), &[ADMIT]);
+    admits(&fx.push(&[(&untaught, &fx.base)]), &[&words(&fx.base)]);
     admits(&fx.push(&[(&first, &untaught)]), &[&words(&fx.base)]);
     assert_eq!(fx.git(&["rev-parse", "HEAD"]), first);
-    admits(&fx.push(&[(&single, &untaught)]), &[ADMIT]);
+    admits(&fx.push(&[(&single, &untaught)]), &[&words(&fx.base)]);
     let root = fx.git(&["commit-tree", EMPTY_TREE, "-m", "an unrelated root"]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &root]);
     admits(&fx.push(&[(&first, &untaught)]), &[ADMIT]);
@@ -219,7 +219,7 @@ fn the_admission_s_image_starts_with_the_tip_s_worktree_the_tool_s_words_and_the
         std::fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves"),
     ];
     let rows = [
-        (&bare, &fx.base, vec![]),
+        (&bare, &fx.base, vec!["--base", fx.base.as_str()]),
         (&head, &first, vec!["--base", fx.base.as_str()]),
     ];
     for (tip, remote, based) in rows {
@@ -259,7 +259,6 @@ fn the_admission_s_image_starts_with_the_tip_s_worktree_the_tool_s_words_and_the
 #[test]
 fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
     let rows = [
-        (Some("cat-file --batch"), "git cat-file --batch: "),
         (
             Some("for-each-ref"),
             "git for-each-ref --format=%(refname) refs/remotes/origin/main: ",
@@ -289,29 +288,13 @@ fn a_failed_read_of_the_base_ends_the_push_before_any_check() {
         admits(&fx.push(&[(&child, &head)]), &[]);
         assert!(fx.ran().is_empty(), "{failed:?}: {:?}", fx.ran());
     }
-    let fx = Fixture::admitting();
-    let (first, head) = first_and_head(&fx);
-    let read = fx.logged(".batch");
-    fx.wrap_git_around(&format!(
-        "case \" $* \" in *' cat-file --batch '*) if [ -e \"$STUB_LOG.batch\" ]; then {REFUSED}; fi; : > \"$STUB_LOG.batch\";; esac"
-    ));
-    admits(&fx.push(&[(&head, &first)]), &[&words(&fx.base)]);
-    std::fs::remove_file(&read).expect("the first batch read left its mark");
-    let run = fx.push(&[(&head, &first), (&head, ZERO)]);
-    assert_eq!(run.code, Some(2), "{}", run.stderr);
-    let last = run.stderr.lines().last().unwrap_or_default();
-    assert!(
-        last.starts_with("pre-push: git cat-file --batch: fatal: refused by the stand-in"),
-        "{}",
-        run.stderr
-    );
-    run.admitted(&[]);
-    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
 #[test]
 fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_origin_main() {
     let fx = Fixture::admitting();
+    let plain = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let untaught = fx.commit(&[("verification/obligations.json", "{}")]);
     fx.git(&["checkout", "-q", "--detach", &fx.base]);
     let t = fx.commit(&[(ADMISSION, &taught())]);
@@ -319,7 +302,8 @@ fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_origin_main()
     fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
     let listed = "for-each-ref --format=%(refname) refs/remotes/origin/main";
     let rows = [
-        (vec![(untaught.as_str(), fx.base.as_str())], None),
+        (vec![(plain.as_str(), fx.base.as_str())], None),
+        (vec![(untaught.as_str(), fx.base.as_str())], Some(&untaught)),
         (vec![(t.as_str(), fx.base.as_str())], Some(&t)),
         (
             vec![
@@ -332,12 +316,8 @@ fn only_an_admitting_line_at_a_tip_whose_script_takes_a_base_reads_origin_main()
     for (pairs, read) in rows {
         fx.clear();
         let run = fx.push(&pairs);
-        let expected = if read.is_some() {
-            words(&fx.base)
-        } else {
-            ADMIT.to_owned()
-        };
-        admits(&run, &[&expected]);
+        let based = words(&fx.base);
+        admits(&run, &[based.as_str()][..usize::from(read.is_some())]);
         assert!(fx.ran().is_empty(), "{pairs:?}: {:?}", fx.ran());
         let reads: Vec<String> = fx
             .lines(".git")
@@ -481,16 +461,5 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
             ("PATH", path.as_os_str()),
             ("REAL_GIT", which("git").as_os_str()),
         ],
-    );
-}
-
-#[test]
-fn the_checkouts_admission_script_holds_the_quoted_option_the_tool_reads() {
-    let rules = std::fs::read(top().join(ADMISSION)).expect("the checkout's argument rules read");
-    assert!(
-        rules.windows(8).any(|window| window == b"\"--base\""),
-        "{ADMISSION} of the checkout holds no \"--base\", so the pre-push tool names no base for its \
-         admission; `admission_base` of crates/kestrike-tools/src/hook/reads.rs reads that text \
-         at the pushed tip"
     );
 }

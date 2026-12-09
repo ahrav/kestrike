@@ -70,7 +70,7 @@ pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwi
 
 /// The file of the receipt verifier's argument rules. A tip that holds it runs the receipt admission,
 /// and the admission of a tip whose file holds `--base` between double quotes takes a base.
-pub const ADMISSION: &str = "crates/kestrike-tools/src/verify_receipts/arguments.rs";
+pub const ADMISSION: &str = "crates/kestrike-tools/src/tools/verify_receipts.rs";
 
 /// [`Fixture::admitting`] commits this text at [`ADMISSION`]. The hook announces the admission of a
 /// tip that holds it as [`ADMIT`] alone.

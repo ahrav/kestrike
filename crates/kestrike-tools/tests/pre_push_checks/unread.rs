@@ -13,8 +13,7 @@ use kestrike_tools::hook::{Check, Failure, Plan};
 use super::admit_base::{taught, words};
 use super::lines::{fixture, line};
 use super::push::{
-    ADMISSION, ADMIT, ARGUMENTS, Fixture, LINKS_REGISTRY, STUB, ZERO, directory, finished,
-    spawn_with_input,
+    ADMISSION, ADMIT, Fixture, LINKS_REGISTRY, STUB, ZERO, directory, finished, spawn_with_input,
 };
 use super::repository::{Repository, child, id};
 use super::sent::tracks_an_unrelated_root;
@@ -153,8 +152,8 @@ type Unread<'a> = (
 /// name that starts with a colon, which Git reads as a path. A worktree entry named
 /// `<tip>:<path>` stands beside each read, in a checkout of the fixture's first commit, which names no
 /// object the row moves away, and no read takes it for the tip's file. The control puts
-/// the object back, and the same line plans the row's checks, with the admission's base where the
-/// tip's argument rules take one.
+/// the object back, and the same line plans the row's checks, with the merge base with `origin/main`
+/// as the admission's base where the checks hold the admission.
 #[test]
 fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
     if child().is_some() {
@@ -164,9 +163,8 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
         module_path!(),
         "a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error",
     );
-    let rules = taught();
     let admitted = [Check::SelectTests, Check::Admit];
-    let rows: [Unread<'_>; 6] = [
+    let rows: [Unread<'_>; 5] = [
         (
             "row",
             JUDGES,
@@ -193,15 +191,6 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
             "verification/verus",
             true,
             &[Check::Reconcile],
-        ),
-        (
-            "rules",
-            ADMISSION,
-            &[(ADMISSION, &rules)],
-            ["scripts/test-inventory.json", "[]", "{}"],
-            ADMISSION,
-            false,
-            &admitted,
         ),
         (
             "rust",
@@ -244,7 +233,7 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
         let refused = sentence(repository.command("git"), &read);
         plans(&repository, &test, &[(&head, &base)], &refused);
         fs::rename(&away, &lost).expect("the object is put back");
-        let named = (name == "rules").then_some(main.as_str());
+        let named = checks.contains(&Check::Admit).then_some(main.as_str());
         let control = planned(&head, checks, named);
         plans(&repository, &test, &[(&head, &base)], &control);
     }
@@ -329,9 +318,9 @@ fn the_entry_at_a_path_and_not_its_bytes_decides_what_a_tip_holds() {
 }
 
 /// A file a tip or its base lacks plans as a file Git read as absent, in the clone of the rows above
-/// with every object in place. For a change to `scripts/test-inventory.json`, a tip whose argument
-/// rules take a base names that base, and a tip without the rules plans the test selection's check
-/// alone. A Rust file that the tip adds with an ignored test, and one that the tip
+/// with every object in place. For a change to `scripts/test-inventory.json`, a tip that holds the
+/// tool's root names its merge base with `origin/main`, and a tip without the root plans the test
+/// selection's check alone. A Rust file that the tip adds with an ignored test, and one that the tip
 /// removes, select the selection checks, and an added Rust file without an ignore selects nothing.
 #[test]
 fn a_file_absent_at_the_tip_or_at_its_base_plans_as_an_absent_file() {
@@ -444,7 +433,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     fx.clear();
     let run = fx.push(&[(&added, &older)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    run.admitted(&[ADMIT]);
+    run.admitted(&[&words(&fx.base)]);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(naming(&["crates/t.rs"]), [listing(&older, "crates/t.rs")]);
     fx.clear();
@@ -715,7 +704,7 @@ fn a_rust_file_the_batch_read_misses_is_read_again_and_its_ignore_selects_the_ch
         fx.clear();
         let run = fx.push(&[(tip, base)]);
         assert_eq!(run.code, Some(i32::from(admits)), "{}", run.stderr);
-        run.admitted(&[ADMIT][..usize::from(admits)]);
+        run.admitted(&[words(&fx.base).as_str()][..usize::from(admits)]);
         assert!(fx.ran().is_empty(), "{:?}", fx.ran());
         let log = fx.lines(".git");
         let at = |line: String| log.iter().position(|logged| *logged == line);
@@ -723,50 +712,4 @@ fn a_rust_file_the_batch_read_misses_is_read_again_and_its_ignore_selects_the_ch
         let again = at(printing(tip, "crates/plain.rs"));
         assert!(missed.is_some() && missed < again, "{log:?}");
     }
-}
-
-/// `stored` is `bytes` as a zlib stream of one stored block, the form of a loose object's file.
-fn stored(bytes: &[u8]) -> Vec<u8> {
-    let length = u16::try_from(bytes.len()).expect("the object fits one stored block");
-    let (mut low, mut high) = (1u32, 0u32);
-    for byte in bytes {
-        low = (low + u32::from(*byte)) % 65521;
-        high = (high + low) % 65521;
-    }
-    let mut stream = vec![0x78, 0x01, 0x01];
-    stream.extend(length.to_le_bytes());
-    stream.extend((!length).to_le_bytes());
-    stream.extend(bytes);
-    stream.extend(((high << 16) | low).to_be_bytes());
-    stream
-}
-
-/// Argument rules whose loose object ends before the size its header declares, at a point ahead
-/// of the quoted base option, end the push with exit 2 and the batch read's refusal of the short
-/// reply, and no check starts. The control is the same push with the object whole, which admits with
-/// the base.
-#[test]
-fn an_admission_script_shorter_than_its_declared_size_ends_the_push() {
-    let fx = Fixture::admitting();
-    let rules = taught();
-    let taught = fx.commit(&[(ADMISSION, &rules)]);
-    let head = fx.commit(&[("scripts/test-registry.json", "[]")]);
-    let based = words(&fx.base);
-    let run = fx.push(&[(&head, &taught)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
-    run.admitted(&[&based]);
-    let blob = fx.git(&["rev-parse", &format!("{head}:{ADMISSION}")]);
-    let [file, away] = lost(&fx.repo, &blob);
-    let mut object = format!("blob {}\0", rules.len()).into_bytes();
-    object.extend(ARGUMENTS.as_bytes());
-    assert!(rules.starts_with(ARGUMENTS) && !ARGUMENTS.contains("--base"));
-    fs::write(&file, stored(&object)).expect("the short object is written");
-    let run = fx.push(&[(&head, &taught)]);
-    assert_eq!(run.code, Some(2), "{}", run.stderr);
-    let last = run.stderr.lines().last().unwrap_or_default();
-    let refused = "pre-push: git cat-file --batch: the reply ends before its answer";
-    assert!(last.starts_with(refused), "{}", run.stderr);
-    run.admitted(&[]);
-    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
-    fs::rename(&away, &file).expect("the object is put back");
 }
