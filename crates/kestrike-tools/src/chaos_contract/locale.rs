@@ -150,6 +150,9 @@ impl Unknown {
             // SAFETY: `pthread_self` takes no argument, reads no memory of the caller and
             // always succeeds.
             let thread = unsafe { libc::pthread_self() };
+            // The C library's thread identifier is an unsigned long on glibc and a pointer on
+            // musl; either reads as an address-sized integer.
+            let thread = thread as usize;
             let tail = " (most recent call first):\n<no Python frame>\n";
             format!("{STARTUP}{codeset}\n\nCurrent thread 0x{thread:016x}{tail}")
         })
