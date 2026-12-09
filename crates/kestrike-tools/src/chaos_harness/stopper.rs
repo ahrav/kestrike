@@ -78,10 +78,19 @@ fn store_last(signal: i32) {
 /// calls `started`, the mask a child of the script starts with. The caller sets the program, the
 /// arguments, the working directory and the standard streams of `command`.
 ///
+/// Where SIGCHLD is ignored or carries `SA_NOCLDWAIT`, `started` holds it at its default action
+/// for the length of the standard library's spawn and sets the caller's action again in the
+/// child's hook and in this process once the spawn has returned. The standard library waits for
+/// a child whose start failed, and that wait needs the child held. A child that ends before
+/// this process sets the caller's action again stays held, and its wait then reports its own
+/// status where the script reads exit 0.
+///
 /// # Errors
 ///
-/// `started` returns the error of the mask's read with no child started, and the standard
-/// library's error of a start that fails, a failed call of the hook included.
+/// `started` returns the error of the mask's read or of SIGCHLD's read or change with no child
+/// started, and the standard library's error of a start that fails, a failed call of the hook
+/// included. Where SIGCHLD's action cannot be set again behind a start that succeeded,
+/// `started` kills the child, waits for it and returns that error.
 pub(super) fn started(mut command: Command, environ: &Environ, session: bool) -> io::Result<Child> {
     command.env_clear();
     environ::give(&mut command, environ);
@@ -94,12 +103,34 @@ pub(super) fn started(mut command: Command, environ: &Environ, session: bool) ->
             status => return Err(io::Error::from_raw_os_error(status)),
         }
     };
+    // SAFETY: zero is a valid `sigaction`, which the query overwrites; a null new action makes
+    // `sigaction` only write SIGCHLD's action into `reaping`, which outlives the call.
+    let reaping = unsafe {
+        let mut reaping: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut reaping) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        reaping
+    };
+    let released =
+        reaping.sa_sigaction == libc::SIG_IGN || reaping.sa_flags & libc::SA_NOCLDWAIT != 0;
+    let set = |action: &libc::sigaction| {
+        // SAFETY: `action` is an initialized `sigaction` that outlives the call, and a null old
+        // action makes `sigaction` write nothing back. The call is async-signal-safe.
+        match unsafe { libc::sigaction(libc::SIGCHLD, action, std::ptr::null_mut()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
     // SAFETY: the hook runs in the forked child before `exec`. It calls `setsid`, `sigaction`,
     // `signal` and `sigprocmask`, each async-signal-safe by its contract, and reads `errno` on
     // a failure. Zero is a valid `sigaction`, which the query overwrites. The closure owns the
-    // initialized signal set.
+    // initialized signal set and SIGCHLD's action.
     unsafe {
         command.pre_exec(move || {
+            if released {
+                set(&reaping)?;
+            }
             if session {
                 if libc::setsid() == -1 {
                     return Err(io::Error::last_os_error());
@@ -125,7 +156,23 @@ pub(super) fn started(mut command: Command, environ: &Environ, session: bool) ->
             Ok(())
         });
     }
-    command.spawn()
+    if !released {
+        return command.spawn();
+    }
+    // SAFETY: all-zero bytes are a valid `sigaction`: the default action, an empty mask and no
+    // flags.
+    let mut held: libc::sigaction = unsafe { std::mem::zeroed() };
+    held.sa_sigaction = libc::SIG_DFL;
+    set(&held)?;
+    let spawned = command.spawn();
+    match (spawned, set(&reaping)) {
+        (spawned, Ok(())) => spawned,
+        (Err(unstarted), Err(_)) => Err(unstarted),
+        (Ok(mut child), Err(unset)) => {
+            let _the_unset_action_is_the_error = child.kill().and(child.wait().map(drop));
+            Err(unset)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +187,11 @@ pub(super) enum Reach {
 /// kernel for the child first and leaves it unreaped. Behind a reap, and under an ignored
 /// SIGCHLD once the child has ended, the id can name another process, and `signalled` returns
 /// `Ok(false)` with zero signals sent.
+///
+/// The question and the signal are two calls by the child's id. With SIGCHLD at its default
+/// action and this process as the child's one waiter, the child stays held between them. Under
+/// an ignored SIGCHLD, `SA_NOCLDWAIT` or a second waiter, the kernel can release the id between
+/// the two calls, and another child of this process that took the id reads as held.
 ///
 /// # Errors
 ///

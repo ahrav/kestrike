@@ -26,7 +26,7 @@ use crate::text::text;
 
 use super::files::{at, create_new, parsed_below, read_bounded, sha256, text_of, write_new};
 use super::settings::{Judge, Judged};
-use super::stopper::{Reach, ended, reaped_elsewhere, started};
+use super::stopper::{Reach, ended, reaped_elsewhere, signalled, started};
 use super::sweep::Fault;
 
 pub use crate::chaos_replay::JUDGE_WAIT;
@@ -238,7 +238,7 @@ impl Judges<'_> {
             reaped_elsewhere(error) || error.raw_os_error() == Some(libc::ESRCH)
         };
         let reaped = |child: &mut std::process::Child| {
-            let killed = child.kill();
+            let killed = signalled(child, libc::SIGKILL, Reach::Child).map(drop);
             let waited = child.wait().map(drop);
             [killed, waited]
                 .into_iter()
