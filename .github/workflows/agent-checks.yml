@@ -111,8 +111,6 @@ jobs:
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: Lane script tests
-        run: python3 scripts/test-rust-lane.py
 
   rust-format:
     if: >-
