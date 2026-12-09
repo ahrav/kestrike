@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::{self, ErrorKind, Read};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -125,15 +126,9 @@ pub(super) fn ended(mut child: Child, dir: &Path) -> Outcome {
     };
     assert_eq!(status.signal(), None, "a signal ended the run: {status}");
     let place = dir.to_str().expect("the scratch path is text");
-    let read = |stream: Option<&mut dyn Read>| {
-        let mut text = String::new();
-        stream
-            .expect("the stream is piped")
-            .read_to_string(&mut text)
-            .expect("the stream reads");
-        text.replace(place, "{dir}")
-    };
-    let out = read(child.stdout.as_mut().map(|s| s as &mut dyn Read));
+    let out = read_finished(child.stdout.as_mut().expect("stdout is piped"))
+        .expect("stdout closes with the run")
+        .replace(place, "{dir}");
     let out = out
         .split_inclusive('\n')
         .map(|line| {
@@ -151,7 +146,9 @@ pub(super) fn ended(mut child: Child, dir: &Path) -> Outcome {
             }
         })
         .collect();
-    let err = read(child.stderr.as_mut().map(|s| s as &mut dyn Read));
+    let err = read_finished(child.stderr.as_mut().expect("stderr is piped"))
+        .expect("stderr closes with the run")
+        .replace(place, "{dir}");
     let made = match fs::symlink_metadata(dir.join("out")) {
         Ok(_) => true,
         Err(error) if error.kind() == ErrorKind::NotFound => false,
@@ -193,6 +190,49 @@ pub(super) fn ended(mut child: Child, dir: &Path) -> Outcome {
         made,
         files,
     }
+}
+
+fn read_finished(stream: &mut (impl Read + AsFd)) -> io::Result<String> {
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let fd = stream.as_fd().as_raw_fd();
+    // SAFETY: the borrow keeps fd open for both calls, and the flag word uses F_SETFL's type.
+    let configured = unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags != -1 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+    };
+    if !configured {
+        return Err(io::Error::last_os_error());
+    }
+    let mut text = String::new();
+    stream.take(LIMIT + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > LIMIT {
+        return Err(io::Error::other("the stream exceeds the capture limit"));
+    }
+    Ok(text)
+}
+
+#[test]
+fn a_finished_stream_reader_refuses_a_pipe_still_held_open() {
+    let (mut read, mut write) = io::pipe().unwrap();
+    std::thread::scope(|scope| {
+        let (sent, received) = std::sync::mpsc::sync_channel(1);
+        let reader = scope.spawn(move || {
+            sent.send(read_finished(&mut read)).unwrap();
+            read
+        });
+        let observed = received.recv_timeout(Duration::from_secs(3));
+        io::Write::write_all(&mut write, b"closed\n").unwrap();
+        drop(write);
+        let mut read = reader.join().unwrap();
+        assert_eq!(
+            observed
+                .expect("the read ends while the pipe is open")
+                .unwrap_err()
+                .kind(),
+            ErrorKind::WouldBlock
+        );
+        assert_eq!(read_finished(&mut read).unwrap(), "closed\n");
+    });
 }
 
 /// `timeless` is the record `text` with `date` and each result's `seconds` removed, as one line.
