@@ -645,6 +645,43 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
     controlled(document, name, count, same, &tree_model, compared);
 }
 
+/// `retired` holds the recording of the [`RUN_TABLE`] family `name` in a tree that holds the
+/// models and no family module: the comparison passes over `count` rows, and a recording that names
+/// another module blob is refused with the frozen blob.
+pub(super) fn retired(document: &str, name: &str, count: usize) {
+    assert!(RUN_TABLE.contains(&name), "{name}");
+    let dir = Scratch::new(&format!("retired-{name}"));
+    let quint = dir.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    let own = format!("{name}.qnt");
+    let witnessed = DISPATCH
+        .0
+        .iter()
+        .filter_map(|(_, f)| f.module.witness_model);
+    let mut models: Vec<&str> = witnessed.chain([own.as_str()]).collect();
+    models.sort_unstable();
+    models.dedup();
+    for file in models {
+        fs::copy(tree().join(file), quint.join(file)).unwrap();
+    }
+    let module = format!("quint/{name}_check.py");
+    assert!(!dir.0.join(&module).exists(), "{module}");
+    assert_eq!(
+        compare(document, name, &dir.0).unwrap().rows,
+        count,
+        "{name}"
+    );
+    let frozen = super::sweep_tests::frozen_blob(&module);
+    let other = flipped(document, &format!("\"{module}\": \""));
+    let pairs = blobs(&other).unwrap();
+    let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
+    assert_ne!(id, frozen, "{name}");
+    assert_eq!(
+        compare(&other, name, &dir.0).unwrap_err(),
+        format!("{module} is blob {frozen}, recorded {id}")
+    );
+}
+
 fn changed_words(name: &str) -> (&'static str, &'static str) {
     if name == "saturation" {
         (r#""--init", "init""#, r#""--init", "initX""#)
