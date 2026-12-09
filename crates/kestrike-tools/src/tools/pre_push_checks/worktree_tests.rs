@@ -696,12 +696,7 @@ fn the_tlc_library_s_row_alone_carries_advice_for_its_failure() {
     let line = advice(Check::TlaCheck).expect("the row carries advice");
     assert_eq!(
         line,
-        "a change of tla/check.py records each *_recorded.json under \
-         crates/kestrike-tools/src/tla_check/ and crates/kestrike-tools/src/judge_tlc/ again, and a \
-         change of scripts/judge-tlc.py each under crates/kestrike-tools/src/judge_tlc/, with the \
-         recorder that document's head holds under command (python3 -I -B, from the top of a clean \
-         checkout); where a row's answer changes, the Rust module owes the same change in this pull \
-         request"
+        "check the TLC registry, model inputs and recorded answers against the runner and judge"
     );
 }
 
@@ -3309,8 +3304,21 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::LinksSelfTest
                 | Check::TlaCheck
         );
-        assert_eq!(placed(row.check, true), cargo, "{:?}", row.check);
-        assert!(!placed(row.check, false), "{:?}", row.check);
+        for admission_builds in [false, true] {
+            let admit = admission_builds && row.check == Check::Admit;
+            assert_eq!(
+                placed(row.check, true, admission_builds),
+                cargo || admit,
+                "{:?}",
+                row.check
+            );
+            assert_eq!(
+                placed(row.check, false, admission_builds),
+                admit,
+                "{:?}",
+                row.check
+            );
+        }
     }
 }
 

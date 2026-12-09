@@ -1,0 +1,449 @@
+{
+  "recorded": {
+    "script": "tla/check.py",
+    "blob": "1521b2fd7e6c2be603b87d437dbb395de44a2742",
+    "inputs": {
+      "tla/Device.cfg": "8e5f5a0954ebadcd933d629edb696227d8545d52",
+      "tla/Device.tla": "11e193ac6c217c11c0f40800d01f2b33b4aaa81a",
+      "tla/DeviceMC.tla": "521c842148ee9e278098710f690bafe9863e9f8a",
+      "tla/Identity.cfg": "00d85d35901fa6f8683e956f12bfad719ad750c1",
+      "tla/Identity.tla": "762b59a5e0a599a23a711d342abd67c183e6ad60",
+      "tla/IdentityMC.tla": "229aa627baa7d0349b6807850f347c913ae3fceb",
+      "tla/Lifecycle.cfg": "67dc6cb7c17a60ba9f3cc0d381c2c5d53f5eb13f",
+      "tla/Lifecycle.tla": "878c2b2ad58065730b32920e070ae683cd723037",
+      "tla/LifecycleMC.tla": "beae76383667042410aa4184a0e96f36ad5d6700",
+      "tla/Recovery.cfg": "9a7bed251b63603064f302a529c921d6d6888262",
+      "tla/Recovery.tla": "802e391adb29c5ff1635f686702e0cfb99142a19",
+      "tla/RecoveryMC.tla": "944cbe0ad0b17bbb985848dd9787d8e8688786fd"
+    },
+    "python": "3.9.25",
+    "command": "\"\"\"Record the case runner in a clean checkout under Python 3.9.25 and C.UTF-8.\"\"\"\n\nimport contextlib\nimport dataclasses\nimport hashlib\nimport importlib.util\nimport io\nimport json\nimport locale\nimport os\nfrom pathlib import Path\nimport re\nimport shlex\nimport subprocess\nimport sys\nimport tempfile\n\n\ndef git(*args):\n    return subprocess.check_output([\"git\", *args], text=True).strip()\n\n\nassert sys.version_info[:3] == (3, 9, 25)\nassert locale.setlocale(locale.LC_ALL, \"C.UTF-8\") == \"C.UTF-8\"\nassert not git(\"status\", \"--porcelain=v1\")\nassert not git(\"rev-parse\", \"--show-prefix\")\nscript = Path(\"tla/check.py\").resolve()\nspec = importlib.util.spec_from_file_location(\"case_runner\", script)\nrunner = importlib.util.module_from_spec(spec)\nsys.modules[spec.name] = runner\nspec.loader.exec_module(runner)\nregistered = {case.name: case for case in runner.cases()}\nrows = []\ntrace = \"Error: The behavior up to this point is:\\nState 1: <Initial predicate>\\n\"\n\n\ndef add(name, replacements, after, code, *, sany=None, sany_code=0, files=None):\n    case = dataclasses.replace(registered[name], **replacements)\n    if files is not None:\n        case = runner.Case(**replacements)\n    say = sany if sany is not None else f\"Semantic processing of module {case.module}\\r\\n\"\n    log = case.expected + \"\\n\" + after\n    standin = \"#!/bin/sh\\ncase $5 in\\n  tla2sany.SANY) printf 'SANY args: %s\\\\n' \\\"$*\\\"; printf '%s' \" + shlex.quote(say)\n    standin += f\"; exit {sany_code} ;;\\n  tlc2.TLC) printf '%s' \" + shlex.quote(log) + f\"; exit {code} ;;\\n  *) exit 99 ;;\\nesac\\n\"\n    standin = standin.replace(\"\\x00\", \"'$(printf '\\\\377')'\")\n    with tempfile.TemporaryDirectory(prefix=\"tla-replay-\") as temp:\n        top = Path(temp)\n        output = top / \"out\"\n        output.mkdir()\n        java = top / \"java\"\n        java.write_text(standin, encoding=\"utf-8\")\n        java.chmod(0o700)\n        source = script.parent\n        if files is not None:\n            source = top / \"source\"\n            source.mkdir()\n            for file, text in files.items():\n                (source / file).write_text(text, encoding=\"utf-8\")\n        out = io.StringIO()\n        with contextlib.redirect_stdout(out), contextlib.ExitStack() as restore:\n            path = os.environ[\"PATH\"]\n            restore.callback(os.environ.__setitem__, \"PATH\", path)\n            os.environ[\"PATH\"] = temp + os.pathsep + path\n            try:\n                result = runner.run_case(case, source, output, Path(\"recording.jar\"), 1)\n                result[\"seconds\"] = None\n            except (ValueError, RuntimeError, OSError) as error:\n                sentence = str(error).replace(str(output), \"<output>\")\n                sentence = re.sub(r\"tlc\\.log is not UTF-8 \\([^\\n]*\\); see\", \"tlc.log is not UTF-8 (<decoder>); see\", sentence)\n                result = {\"class\": type(error).__name__, \"sentence\": sentence}\n        directory = output / case.name\n        held = {entry.name: hashlib.sha256(entry.read_bytes()).hexdigest() if entry.suffix == \".tla\" else entry.read_bytes().hex()\n                for entry in sorted(directory.iterdir())}\n        printed = re.sub(r\"(?m)(^PASS .*) \\([0-9.]+s\\)$\", r\"\\1 (<seconds>s)\", out.getvalue())\n    args = [name, replacements, standin, 1] if files is None else [None, dataclasses.asdict(case), standin, 1, files]\n    rows.append(dict(function=\"run_case\", arguments=args, returned=dict(result=result, stdout=printed, files=held)))\n\n\ndef step(number, body, model):\n    return f\"State {number}: <{body} line 1, col 1 to line 1, col 2 of module {model}>\\n\"\n\n\ndef declared(name, after, code=None, replacements=None):\n    case = registered[name]\n    add(name, replacements or {}, after, runner.exit_status(case.expected) if code is None else code)\n\n\nduplicate = \"duplicate-credit\"\ndeclared(duplicate, \"\", 255)\nfor failure in (\"Error: TLC threw an unexpected exception.\",\n                \"Error: Java ran out of memory.  Running Java with a larger memory allocation\",\n                \"Error: This was a Java StackOverflowError. It was probably the result\",\n                \"Error: Evaluating invariant TypeOK failed.\"):\n    declared(duplicate, failure + \"\\n\")\ndeclared(duplicate, trace + step(2, \"CBegin\", \"Lifecycle\"))\ndeclared(duplicate, trace + step(2, \"OData\", \"Lifecycle\"))\ndeclared(\"admit-over-share\", trace + step(2, 'Refuse(1,1,1,\"GET\")', \"Identity\"))\nlose = step(2, \"Lose(2)\", \"Device\")\ndecide = step(3, \"Decide(2)\", \"Device\")\nfor suffix in (\"\", lose + decide, lose + \"State 3: <Decide(2)>\\n\",\n               lose.rstrip(\"\\n\") + decide, lose + decide.replace(\"State 3\", \"Back to state 1\"),\n               lose, lose.replace(\"\\n\", \"\\r\\n\"), lose.replace(\"Lose(2)\", \"Lose(2\\x00)\")):\n    declared(\"DevNoRaceLoss\", trace + suffix)\ndeclared(\"admit-over-share\", \"\", replacements={\"expected\": \"Error: Invariant TypeOK is violated by the initial state:\"})\ndeclared(\"admit-over-share\", \"\", replacements={\"mutation\": (\"    \\\\/ CAttach\\n\", \"    \\\\/ CAttach \\\\/ Tick\\n\")})\n\nfiles = {\"Small.tla\": \"---- MODULE Small ----\\nSpec == TRUE\\nTypeOK == TRUE\\n====\\n\", \"Small.cfg\": \"SPECIFICATION Spec\\nINVARIANT TypeOK\\n\"}\nmade = dataclasses.asdict(runner.Case(\"made\", \"Small.cfg\", \"Small\", \"Small.tla\", (\"Act\",)))\ncovered = \"<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\\n2 states generated, 1 distinct states found, 0 states left on queue.\\n\"\nfor ref, after, code, sany, source in ((made, covered, 0, None, files), (made, \"\", 0, None, files),\n                                        (made, \"\", 0, \"*** Errors:\\n\", files),\n                                        (made, covered, 4, None, files),\n                                        (dict(made, mutation=(\"MISSING\", \"new\")), \"\", 0, None, files),\n                                        (made, \"\", 0, None, dict(files, **{\"Small.cfg\": \"SPECIFICATION Other\\n\"}))):\n    add(duplicate, ref, after, code, sany=sany, files=source)\nadd(duplicate, made, covered, 0, sany_code=5, files=files)\nadd(duplicate, dict(made, liveness=True), covered, 0, files=files)\ninputs = {path.as_posix(): git(\"hash-object\", path.as_posix()) for path in sorted(Path(\"tla\").iterdir()) if path.suffix in (\".tla\", \".cfg\")}\nhead = dict(script=\"tla/check.py\", blob=git(\"hash-object\", \"tla/check.py\"), inputs=inputs,\n            python=\"3.9.25\", command=Path(__file__).read_text(encoding=\"utf-8\"))\nprint(json.dumps(dict(recorded=head, rows=rows), indent=2))\n"
+  },
+  "rows": [
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\n2 states generated, 1 distinct states found, 0 states left on queue.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "case": "made",
+          "tier": "pr",
+          "expected": "Model checking completed. No error has been found.",
+          "returncode": 0,
+          "coverage": [
+            "Act"
+          ],
+          "liveness": false,
+          "seconds": null,
+          "command": [
+            "java",
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            "recording.jar",
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-coverage",
+            "1",
+            "-config",
+            "model.cfg",
+            "Small.tla"
+          ],
+          "states": [
+            "2",
+            "1"
+          ],
+          "inputs": {
+            "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+            "model.cfg": "d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d"
+          },
+          "logs": {
+            "sany.log": "28d7a39abb9cc3f915ce907f97bf77e0673b4f1b0e819dbe102ea2d1c9965e9b",
+            "tlc.log": "89bf7e7a04da0192cbf76b5d54fd3be9f7320ef25ef0dfcb266e79b80877ea5a"
+          }
+        },
+        "stdout": "RUN  made\nPASS made (<seconds>s)\n",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a",
+          "tlc.log": "4d6f64656c20636865636b696e6720636f6d706c657465642e204e6f206572726f7220686173206265656e20666f756e642e0a3c416374206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c6520536d616c6c3e3a20313a310a32207374617465732067656e6572617465642c20312064697374696e63742073746174657320666f756e642c203020737461746573206c656674206f6e2071756575652e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "made: no coverage for Act"
+        },
+        "stdout": "RUN  made\n",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a",
+          "tlc.log": "4d6f64656c20636865636b696e6720636f6d706c657465642e204e6f206572726f7220686173206265656e20666f756e642e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' '*** Errors:\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "made: SANY failed; see <output>/made/sany.log"
+        },
+        "stdout": "",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a2a2a2a204572726f72733a0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\n2 states generated, 1 distinct states found, 0 states left on queue.\n'; exit 4 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "made: unexpected TLC outcome or exit 4; see <output>/made/tlc.log"
+        },
+        "stdout": "RUN  made\n",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a",
+          "tlc.log": "4d6f64656c20636865636b696e6720636f6d706c657465642e204e6f206572726f7220686173206265656e20666f756e642e0a3c416374206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c6520536d616c6c3e3a20313a310a32207374617465732067656e6572617465642c20312064697374696e63742073746174657320666f756e642c203020737461746573206c656674206f6e2071756575652e0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": [
+            "MISSING",
+            "new"
+          ],
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "ValueError",
+          "sentence": "made: mutation target is not unique"
+        },
+        "stdout": "",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Other\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "ValueError",
+          "sentence": "made: the configuration selects ['SPECIFICATION Other'], not SPECIFICATION Spec alone"
+        },
+        "stdout": "",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": false,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 5 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\n2 states generated, 1 distinct states found, 0 states left on queue.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "class": "RuntimeError",
+          "sentence": "made: SANY failed; see <output>/made/sany.log"
+        },
+        "stdout": "",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a"
+        }
+      }
+    },
+    {
+      "function": "run_case",
+      "arguments": [
+        null,
+        {
+          "name": "made",
+          "base": "Small.cfg",
+          "module": "Small",
+          "target": "Small.tla",
+          "coverage": [
+            "Act"
+          ],
+          "settings": {},
+          "spec": "Spec",
+          "invariant": null,
+          "extra": "",
+          "symmetry": false,
+          "expected": "Model checking completed. No error has been found.",
+          "mutation": null,
+          "ends": [],
+          "liveness": true,
+          "tier": "pr"
+        },
+        "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf '%s' 'Semantic processing of module Small\r\n'; exit 0 ;;\n  tlc2.TLC) printf '%s' 'Model checking completed. No error has been found.\n<Act line 1, col 1 to line 1, col 2 of module Small>: 1:1\n2 states generated, 1 distinct states found, 0 states left on queue.\n'; exit 0 ;;\n  *) exit 99 ;;\nesac\n",
+        1,
+        {
+          "Small.tla": "---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+          "Small.cfg": "SPECIFICATION Spec\nINVARIANT TypeOK\n"
+        }
+      ],
+      "returned": {
+        "result": {
+          "case": "made",
+          "tier": "pr",
+          "expected": "Model checking completed. No error has been found.",
+          "returncode": 0,
+          "coverage": [
+            "Act"
+          ],
+          "liveness": true,
+          "seconds": null,
+          "command": [
+            "java",
+            "-Xmx4g",
+            "-XX:+UseParallelGC",
+            "-cp",
+            "recording.jar",
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-fp",
+            "0",
+            "-seed",
+            "1",
+            "-coverage",
+            "1",
+            "-lncheck",
+            "final",
+            "-config",
+            "model.cfg",
+            "Small.tla"
+          ],
+          "states": [
+            "2",
+            "1"
+          ],
+          "inputs": {
+            "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+            "model.cfg": "d653a6add3e94b67cd6ccdc7e7473ab0a381df7931ecaf3c8760fad4bcabdc7d"
+          },
+          "logs": {
+            "sany.log": "28d7a39abb9cc3f915ce907f97bf77e0673b4f1b0e819dbe102ea2d1c9965e9b",
+            "tlc.log": "89bf7e7a04da0192cbf76b5d54fd3be9f7320ef25ef0dfcb266e79b80877ea5a"
+          }
+        },
+        "stdout": "RUN  made\nPASS made (<seconds>s)\n",
+        "files": {
+          "Small.tla": "e6fc2fa79c7d3399aa64d09022b7be0c62185d72dc68c7bdba9f808b10c59517",
+          "model.cfg": "53504543494649434154494f4e20537065630a494e56415249414e5420547970654f4b0a",
+          "sany.log": "53414e5920617267733a202d586d783467202d58583a2b557365506172616c6c656c4743202d6370207265636f7264696e672e6a617220746c613273616e792e53414e5920536d616c6c2e746c610a53656d616e7469632070726f63657373696e67206f66206d6f64756c6520536d616c6c0a",
+          "tlc.log": "4d6f64656c20636865636b696e6720636f6d706c657465642e204e6f206572726f7220686173206265656e20666f756e642e0a3c416374206c696e6520312c20636f6c203120746f206c696e6520312c20636f6c2032206f66206d6f64756c6520536d616c6c3e3a20313a310a32207374617465732067656e6572617465642c20312064697374696e63742073746174657320666f756e642c203020737461746573206c656674206f6e2071756575652e0a"
+        }
+      }
+    }
+  ]
+}

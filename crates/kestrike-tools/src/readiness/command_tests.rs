@@ -1800,11 +1800,12 @@ fn an_owning_judge_off_the_receipts_keys_ends_the_import() {
 }
 
 /// `UNOWNED` lists the judge modules of the build that are exempt from a key in `OWNING.judges`.
-const UNOWNED: [&str; 4] = [
+const UNOWNED: [&str; 5] = [
     "judge_quint",
     "readiness",
     "scan_barriers",
     "scan_tag_compare",
+    "tla_check",
 ];
 
 /// Each judge module of the build outside [`UNOWNED`] stands in [`OWNING`] under its tool's name, the
