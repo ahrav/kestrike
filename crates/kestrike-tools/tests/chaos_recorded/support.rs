@@ -602,14 +602,29 @@ impl Tree {
     /// `sources` copies each file of `judges::files(library)` from the checkout to the same path
     /// below the tree, under `judges::PACKAGE`, and makes the directories above each copy. A file
     /// already at the target stays in place; `sources` panics if its bytes differ from the
-    /// checkout copy. A tool the built binary starts on the tree then hashes the sources the
-    /// binary was built from.
+    /// checkout copy, and where [`Tree::below`] refuses the copy's path, written with each `..`
+    /// resolved against the names ahead of it. A tool the built binary starts on the tree then
+    /// hashes the sources the binary was built from.
     pub fn sources(&self, library: &str) {
         let files = judges::files(library).expect("the build hashes the library's directory");
         for file in files {
             let below = Path::new(judges::PACKAGE).join(file);
             let data = fs::read(top().join(&below)).expect("a library's source reads");
-            let target = self.root.join(&below);
+            let mut names = Vec::new();
+            for part in below.components() {
+                match part {
+                    std::path::Component::Normal(name) => {
+                        names.push(name.to_str().expect("a source's path is UTF-8"));
+                    }
+                    std::path::Component::ParentDir => {
+                        names
+                            .pop()
+                            .expect("a source stands below the checkout's top");
+                    }
+                    other => panic!("{}: {other:?}", below.display()),
+                }
+            }
+            let target = self.below(&names.join("/"));
             let folder = target.parent().expect("a source stands in a directory");
             fs::create_dir_all(folder).expect("the directories above a source are made");
             match fs::File::create_new(&target) {

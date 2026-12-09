@@ -155,13 +155,20 @@ fn placed(path: &Path, data: &[u8]) {
 /// the tree and the stand-ins into `launch` beside it, and gives the stand-in `rustup`'s directory.
 /// The tree holds both files with the checkout's bytes, which the digest of a chaos library
 /// hashes. The stand-in `rustup` lists the toolchain the workflow's one `STABLE` line pins.
+/// `launcher` takes the three paths through [`Tree::below`] ahead of its first write.
 pub(super) fn launcher(tree: &Tree) -> PathBuf {
     let root = &tree.root;
-    for directory in ["scripts", ".github/workflows"] {
-        made(&root.join(directory));
+    let binary = format!("target/tools/{HOST}/debug/kestrike-tools");
+    let [script_at, workflow_at, binary_at] =
+        ["scripts/tool.sh", WORKFLOW, binary.as_str()].map(|path| tree.below(path));
+    for path in [&script_at, &workflow_at, &binary_at] {
+        made(
+            path.parent()
+                .expect("a launcher's file stands in a directory"),
+        );
     }
     let script = fs::read(top().join("scripts/tool.sh")).expect("the checkout's launcher reads");
-    placed(&root.join("scripts/tool.sh"), &script);
+    placed(&script_at, &script);
     let workflow = fs::read_to_string(top().join(WORKFLOW)).expect("the workflow reads");
     let mut pins = workflow.lines().filter_map(|line| {
         let (pin, _) = line
@@ -177,14 +184,9 @@ pub(super) fn launcher(tree: &Tree) -> PathBuf {
         !pin.is_empty() && pin.bytes().all(named),
         "{pin:?} is no toolchain's name"
     );
-    placed(&root.join(WORKFLOW), workflow.as_bytes());
-    let built = root.join(format!("target/tools/{HOST}/debug"));
-    made(&built);
-    symlink(
-        env!("CARGO_BIN_EXE_kestrike-tools"),
-        built.join("kestrike-tools"),
-    )
-    .expect("the link to the built binary is made");
+    placed(&workflow_at, workflow.as_bytes());
+    symlink(env!("CARGO_BIN_EXE_kestrike-tools"), &binary_at)
+        .expect("the link to the built binary is made");
     let launch = root
         .parent()
         .expect("a tree stands in its scratch directory")

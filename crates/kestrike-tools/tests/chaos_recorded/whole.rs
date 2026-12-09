@@ -36,7 +36,7 @@ use kestrike_tools::chaos_contract::tools::judge_tools;
 use kestrike_tools::chaos_harness::judging::tree_sources;
 use kestrike_tools::chaos_harness::run::run_under;
 use kestrike_tools::chaos_harness::{Judge, Root, Start, on_cgroup2};
-use kestrike_tools::chaos_judges::core::forms::row_digest;
+use kestrike_tools::chaos_judges::core::forms::{row_digest, stamp};
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judges::digest;
@@ -219,7 +219,8 @@ impl Owed<'_> {
             } else if let Some((lead, end)) = line.split_once("<time>") {
                 let time = value_at(&gave, lead, end.trim_end_matches('\n'))
                     .ok_or_else(|| format!("no line gives the time of {lead}"))?;
-                if time.len() != 20 || time < self.since || time > now.as_str() {
+                let formed = stamp(&Value::String(time.into()));
+                if !formed || time < self.since || time > now.as_str() {
                     return Err(format!("{lead}{time} lies outside the replay's time"));
                 }
                 owed.push_str(&format!("{lead}{time}{end}"));
