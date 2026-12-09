@@ -659,19 +659,23 @@ fn each_changed_observation_of_a_passing_run_fails_its_own_comparison() {
             .replace(&line, &format!("PASS {safety} (86400.25s)"));
     });
     assert_eq!(printed, unequal(seconds, "86400.25"));
-    let long = with(&|run| {
-        let bytes = run.files.get_mut("results.json").and_then(Option::as_mut);
-        let bytes = bytes.expect("the run wrote the record");
-        let text = String::from_utf8(bytes.clone()).expect("the record is text");
-        *bytes = text.replace(&timed, "\"seconds\": 0.123").into_bytes();
-        run.stdout = run
-            .stdout
-            .replace(&line, &format!("PASS {safety} (0.123s)"));
-    });
-    assert_eq!(
-        long,
-        format!("results.json: {safety}: the seconds 0.123 are not those of the PASS line, None")
-    );
+    for spelled in ["0.123", "1.20"] {
+        let both = with(&|run| {
+            let bytes = run.files.get_mut("results.json").and_then(Option::as_mut);
+            let bytes = bytes.expect("the run wrote the record");
+            let text = String::from_utf8(bytes.clone()).expect("the record is text");
+            *bytes = text
+                .replace(&timed, &format!("\"seconds\": {spelled}"))
+                .into_bytes();
+            run.stdout = run
+                .stdout
+                .replace(&line, &format!("PASS {safety} ({spelled}s)"));
+        });
+        let sentence = format!(
+            "results.json: {safety}: the seconds {spelled} are not those of the PASS line, None"
+        );
+        assert_eq!(both, sentence);
+    }
     for other in [
         "2026-12-08 23:00:00",
         "2026-02-30T23:00:00+00:00",

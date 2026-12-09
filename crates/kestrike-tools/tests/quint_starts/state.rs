@@ -39,8 +39,9 @@ static ENDPOINT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^127\.0\.0\.1:([1-9][0-9]{0,4})$").unwrap());
 static PASS_SECONDS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(PASS [^\n]+ \()[0-9]+\.[0-9]+(s\))$").unwrap());
-static PASSED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^PASS ([^\n]+) \(([0-9]+\.[0-9]{1,2})s\)$").unwrap());
+static PASSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^PASS ([^\n]+) \(((?:0|[1-9][0-9]*)\.[0-9][1-9]?)s\)$").unwrap()
+});
 static SECONDS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?m)^      "seconds": ([^,\n]*),$"#).unwrap());
 static REVISION: LazyLock<Regex> =
@@ -407,7 +408,8 @@ impl State {
     /// localhost endpoint of a port from 1 to 65535 behind `--server-endpoint` or no endpoint. The
     /// record's date is a UTC time in the form the script writes. Each result's port is the port
     /// of its command's endpoint and of its case's log, or null where neither names one, and its
-    /// seconds are written as the case's `PASS` line writes them, with one or two decimals.
+    /// seconds are written as the case's `PASS` line writes them: the shortest decimal form of a
+    /// value rounded to two places, which holds one decimal or two with a last digit above 0.
     fn raw(&self, row: &Row<'_>, run: &Run) -> Result<(), String> {
         let mut endpoints = BTreeMap::new();
         for case in &row.cases {
