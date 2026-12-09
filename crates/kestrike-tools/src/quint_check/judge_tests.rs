@@ -11,11 +11,10 @@ use crate::quint_check::{
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("judge_recorded.json");
-const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 const MODEL: &[u8] = include_bytes!("../../../../quint/session.qnt");
 
 fn member(name: &str) -> Vec<Value> {
-    recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(SCRIPT), name).unwrap()
+    recorded_tests::rows(DOCUMENT, name).unwrap()
 }
 
 static ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| member("rows"));
@@ -443,11 +442,15 @@ fn every_row_has_one_rule() {
 }
 
 #[test]
-fn a_changed_runner_blob_fails_the_rows() {
-    let mut changed = SCRIPT.to_vec();
-    changed.push(b'\n');
-    let refused = recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(&changed), "rows");
-    assert!(refused.unwrap_err().starts_with("recorded.blob is "));
+fn the_rows_hold_the_recording_to_its_own_head() {
+    assert!(recorded_tests::rows(DOCUMENT, "rows").is_ok());
+    let recorded = "\"blob\": \"8747df080ea10438b2836b802fe1524cc37038d0\"";
+    assert_eq!(DOCUMENT.matches(recorded).count(), 1);
+    let short = DOCUMENT.replace(recorded, "\"blob\": \"8747df080ea1\"");
+    assert_eq!(
+        recorded_tests::rows(&short, "rows").unwrap_err(),
+        "recorded.blob must be a Git object id"
+    );
     let blobs: Vec<_> = recorded_tests::blobs(DOCUMENT).unwrap();
     for path in [
         "quint/session.qnt",

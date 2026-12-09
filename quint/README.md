@@ -130,10 +130,15 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 0.62.1 under `QUINT_HOME/apalache-dist-0.62.1`:
 
 ```sh
-python3 quint/check.py --quint "$(command -v quint)" --workers 8
+bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
-The lane, `bash scripts/rust-lane.sh quint`, installs the pinned tools itself.
+The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
+the toolchain the workflow pins, and the tool then replaces its own process
+with `python3 quint/check.py` and the operands it is given, so the script's
+exit is the run's and the script writes the output directory. The lane,
+`bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
+starts the runner through the same command.
 
 ### Registry, counts and the recipe step
 
@@ -176,7 +181,7 @@ the pin changes, with the pinned tools and worker count and an output
 directory that does not exist yet:
 
 ```sh
-python3 quint/check.py --quint BIN --workers 8 --case NAME --output DIR
+bash scripts/tool.sh quint-check --quint BIN --workers 8 --case NAME --output DIR
 ```
 
 The case's distinct count is the second element of its `states` in
@@ -191,9 +196,10 @@ python3 scripts/judge-quint.py pins --evidence evidence
 ```
 
 `pins` applies every check of `judge` except the comparisons with the `cases`
-map, the reads of the receipt's inputs included, and prints each entry, with
-each count read from the case's log, only for a run those checks credit. It
-writes no report or receipt. For any other run it prints nothing on stdout,
+map, including the receipt's inputs and the build inputs of the replay writers
+`binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures`. It prints
+each entry and its count from the case's log only for a run those checks credit.
+It writes no report or receipt. For any other run it prints nothing on stdout,
 writes the refusal to stderr and exits with the refusal's code. That is the
 code `judge` gives the same evidence when the `cases` map is current and each
 pinned count equals its log. A `cases` map that names other cases or outcomes
@@ -240,7 +246,10 @@ minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
-modified tracked file. The lane script reads the pinned toolchain's name from
+modified tracked file, and with no untracked or ignored file under the trace
+writer's sources (`crates/kestrike-tools`, `crates/kept-threads`,
+`crates/unit-test-attribute` and `scripts/tool.sh`): the lane ends at any
+such entry. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
 the script exports it first, and each host installs that toolchain. The replay
 cases build `kestrike`'s library tests, which link the pinned SPDK install, so
@@ -457,8 +466,9 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [detect_route_check.py](detect_route_check.py) declares legal reachability and
-control recipes and generates the four committed ITF fixtures. For each family,
-run `python3 quint/detect_route_check.py --quint /path/to/quint --family detect --output /path/to/new-directory`
+control recipes, and the tool `detect_route_fixtures` writes the four committed
+ITF fixtures. For each family, run
+`bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
 with `detect` or `route`. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with
@@ -5069,7 +5079,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay of the visit model
 
-`python3 quint/visit_check.py --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh visit_fixtures --quint QUINT --output DIR` writes eight
 traces with `quint run --mbt`, with `BOUND` set to each trace's length: four
 directed recipes (`three_extents`, `right_held`, `beside`, `direct`) and four
 traces of sixteen steps of the model's own `step` under pinned seeds. They

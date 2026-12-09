@@ -1,22 +1,16 @@
 //! `reclaim_cases_recorded.json` supplies the expected `prefixed` texts and every field of the arm root's and the
 //! reclaim schedule's cases, in the script's order.
 
-use std::sync::LazyLock;
-
 use super::*;
 use crate::json::{Integer, Value};
 use crate::quint_check::case_tests::{array, fields, object, text, texts};
 use crate::quint_check::recorded_tests;
 use crate::quint_check::{Case, CaseFields, Depth, Expected};
-use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("reclaim_cases_recorded.json");
 
-static SCRIPT_BLOB: LazyLock<String> =
-    LazyLock::new(|| blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py")));
-
 fn recorded(member: &str) -> Vec<CaseFields> {
-    let rows = recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, member).unwrap();
+    let rows = recorded_tests::rows(DOCUMENT, member).unwrap();
     rows.iter()
         .map(|row| {
             assert_eq!(object(row).len(), 16, "{row:?}");
@@ -111,7 +105,7 @@ fn the_reclaim_cases_equal_their_rows() {
 
 #[test]
 fn prefixed_writes_one_branch_a_turn_and_then_the_step() {
-    let rows = recorded_tests::rows(DOCUMENT, &SCRIPT_BLOB, "prefixed").unwrap();
+    let rows = recorded_tests::rows(DOCUMENT, "prefixed").unwrap();
     assert_eq!(rows.len(), 3);
     for row in &rows {
         let [prefix, step, written] = array(row) else {

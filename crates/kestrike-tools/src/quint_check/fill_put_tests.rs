@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::case_tests::{fields as recorded_fields, object, pairs, text, texts};
 use super::super::{Case, CaseFields, Command, DISPATCH, Depth, forms, recorded_tests};
-use crate::json::Value;
+use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::red_green::tree::blob_id;
@@ -18,12 +18,20 @@ fn top() -> PathBuf {
 }
 
 fn rows(member: &str) -> Vec<Value> {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/fill_check.py"));
-    recorded_tests::rows(DOCUMENT, &blob, member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 
+/// The head's `blob` is the family module `quint/fill_check.py`. The head's blob of `quint/check.py` is the
+/// recording's own.
 #[test]
-fn the_recorded_files_hold_the_trees_blobs() {
+fn the_recorded_family_files_hold_the_trees_blobs() {
+    let document = json::parse_unique(DOCUMENT).unwrap();
+    let head = object(object(&document).get("recorded").unwrap());
+    assert_eq!(
+        text(head.get("blob").unwrap()),
+        blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/fill_check.py")),
+        "quint/fill_check.py"
+    );
     let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
     assert_eq!(
         blobs
@@ -37,7 +45,10 @@ fn the_recorded_files_hold_the_trees_blobs() {
             "quint/put.qnt"
         ]
     );
-    for (path, blob) in blobs {
+    for (path, blob) in blobs
+        .into_iter()
+        .filter(|(path, _)| path != "quint/check.py")
+    {
         let bytes = fs::read(top().join(&path)).unwrap();
         assert_eq!(blob_id::<sha1::Sha1>(&bytes), blob, "{path}");
     }

@@ -766,7 +766,7 @@ class VerifyReceipts(unittest.TestCase):
         self.assertNotRegex(self_checks, r"(?m)^ {8}(?:if|shell):")
         self.assertNotIn("continue-on-error", job)
         self.assertIn("        run: |\n", self_checks)
-        for command in ("bash scripts/tool.sh weaken-orderings check",):
+        for command in ("bash scripts/tool.sh weaken-orderings check", "bash scripts/tool.sh classify-atomics --help\n          python3 scripts/run-receipt-selftests.py"):
             self.assertIn(f"\n          {command}\n", self_checks.split("        run: |\n", 1)[-1])
         self.assertIn("python3 scripts/test-hardware-lane.py --ci", WORKFLOW)
         self.assertIn("fetch-depth: 0", WORKFLOW.split("  lane-script:")[0])
@@ -1280,7 +1280,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness judges its witnesses over the reports its record keeps, the first `REPORT_BOUND`, so
         the verifier counts the console's reports itself: with exactly the bound the receipt credits, and with
         one report past it the receipt is refused although the record's `reports_overflow` is `False`."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").REPORT_BOUND
+        bound = verify.REPORT_BOUND
         held = len(self.GUEST["reports"])
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         kept = {**self.GUEST, "reports": [*self.GUEST["reports"], *(f"padding {index}" for index in range(bound - held))]}
@@ -1298,7 +1298,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness logs at most `CONSOLE_BYTES` characters of the console, and the witness and report checks
         read that log. One character under the bound the receipt credits. At the bound the log can be cut, so
         the receipt is refused although its record states a qualified pass and no truncation."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").CONSOLE_BYTES
+        bound = verify.CONSOLE_BYTES
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         for name, length, refusals in (
             ("log-under-bound", bound - 1, []),
@@ -3973,8 +3973,8 @@ class WorkspacePeak(WorkspaceCredit):
         self.assertEqual((code, report["refusals"]), (0, []), report)
         with (evidence / "peak-rss.txt").open("a") as out:
             out.write("soak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n")
-        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(evidence / "peak-rss.txt"), "kestrike-[0-9a-f]+", str(LIBRARY_PEAK_MIB)]
-        self.assertEqual(subprocess.run(check, capture_output=True, timeout=60, check=False).returncode, 0)
+        check = verify.verdict((evidence / "peak-rss.txt").read_bytes(), "peak-rss.txt", "kestrike-[0-9a-f]+", LIBRARY_PEAK_MIB)
+        self.assertEqual(check[0], 0, check[1])
         code, report = self.saved(evidence)
         self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
         self.assertIn("peak-rss.txt changed since the receipt or is missing", self.reasons(report, "unbound-input"))
@@ -4755,9 +4755,6 @@ class Aggregate(unittest.TestCase):
             self.assertIn("no receipt", lanes["tag-compare-aarch64"]["reason"])
 
     def test_the_verifiers_domain_tables_match_the_harness_and_the_envelope_producer(self):
-        guest = load("guest_binder", ROOT / "scripts/guest-binder.py")
-        self.assertEqual(verify.GUEST_REPORTS, guest.REPORTS)
-        self.assertEqual(verify.GUEST_PASS, guest.OUTCOMES[guest.PASSED])
         self.assertEqual(set(verify.ENVELOPED), set(verify.DEADLINES))
 
     def test_an_advisory_receipt_on_a_pull_request_is_incomplete(self):

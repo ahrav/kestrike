@@ -24,6 +24,7 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
@@ -567,13 +568,15 @@ judge() {
     > "$EVIDENCE/report.json"
 }
 
-# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target. A caller runs it
-# as a plain command: in a command substitution its `fail` would end the subshell alone, and the caller's ERR trap
-# would write its own line over the reason.
+# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target, and BUILT to the
+# checkout-relative path of the tools' binary that the launcher builds for that host. A caller runs
+# `runner_variable` as a plain command: in a command substitution its `fail` would end the subshell alone, and the
+# caller's ERR trap would write its own line over the reason.
 runner_variable() {
   local host
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  BUILT=target/tools/$host/debug/kestrike-tools
   host=${host^^}
   RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
 }
@@ -582,8 +585,8 @@ runner_variable() {
 # EVIDENCE opens for a change and no name there changes, and says so in the summary, where this host's kernel offers
 # such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
 # starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
-# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
-# them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
+# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
@@ -592,7 +595,7 @@ runner_variable() {
 # binaries run as the lane's own processes do, EVIDENCE theirs to write.
 suite_hold() {
   HELD=()
-  if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
+  if deadline 30s bash scripts/tool.sh peak-rss holds "$EVIDENCE"; then
     HELD=(PEAK_RSS_HOLD="$EVIDENCE")
     [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
     [ -e target ] || [ -L target ] || mkdir target || [ -d target ]
@@ -656,7 +659,7 @@ unheld_case() {
 peak_bound() {
   local process verdict
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
-    verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
+    verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
     summary "- $verdict"
   done
 }
@@ -671,7 +674,7 @@ peak_bound() {
 compiler_bound() {
   local name verdict
   for name in "$@"; do
-    if verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
+    if verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
       "the largest process of the $name step,"); then
       :
     elif [ "${CARGO_BUILD_JOBS:-}" = 2 ]; then
@@ -685,7 +688,7 @@ compiler_bound() {
 }
 
 workspace() {
-  local built record
+  local built record began status=0
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -698,7 +701,20 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
+  # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
+  # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
+  began=$SECONDS
+  deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+    || status=$?
+  echo "classify-atomics build took $((SECONDS - began)) s of its 4m deadline"
+  [ "$status" -eq 0 ] \
+    || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
+  # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
+  # that its child `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
+  # 52 s and 54 s, and the deadline holds twice that.
+  step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
@@ -729,7 +745,7 @@ workspace() {
   # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
   # deadlines of `check` and `clippy` hold above four times theirs. The lane's
   # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
-  # to 202.5 minutes, leaving 7.5 minutes in the workflow's 210-minute step.
+  # to 204.5 minutes, leaving 7.5 minutes in the workflow's 212-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -741,7 +757,7 @@ workspace() {
   # during test execution, and the case of the tools crate that runs `weaken-orderings check` on the checkout
   # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
-  built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
+  built=(bash scripts/tool.sh peak-rss run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
@@ -778,18 +794,22 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
   listings --cfg ordinary
   unheld_case
   suite_hold
-  # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
-  # in peak-rss.txt. The variable names the runner by its path from the checkout's root. Cargo splits the value at
-  # whitespace and then resolves a program path that holds a slash against its working directory, so the
-  # checkout's own path is no part of the value and may hold whitespace.
+  # Cargo starts each test binary of the run through the tool peak-rss, whose `run` records the binary's peak
+  # resident memory in peak-rss.txt. The launcher runs rustup, `rustc -vV` and a build under Cargo's lock on each
+  # call, so the runner setting names `$BUILT`, the path relative to the checkout's root where the step tool and
+  # the build steps left the tools' binary, and Cargo starts that binary directly at each test binary's start.
+  # Cargo splits the runner value at whitespace and then resolves a program path that holds a slash against its
+  # working directory, so `$BUILT` resolves even when the checkout path contains whitespace. A case of the suite
+  # that starts the launcher can build the binary again between two test binaries; Cargo runs one test binary at
+  # a time, so that build ends before Cargo starts the next one.
   runner_variable
-  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
+  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
-  # The census self-test runs after judge writes the suite's evidence, so a census break fails the lane
+  # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
-  step census deadline 5m python3 scripts/test-classify-atomics.py
+  step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
@@ -1210,7 +1230,7 @@ guest_inputs() {
 }
 
 # The guest lane: the ignored guest binder case run by exact ID inside the
-# disposable QEMU guest scripts/guest-binder.py starts from the provisioned
+# disposable QEMU guest the tool guest-binder (scripts/tool.sh) starts from the provisioned
 # inputs. The lane builds the kestrike library tests at this revision
 # against the portable install the artifact reference names (its install
 # record and archives must be the ones the reference names), with its
@@ -1271,7 +1291,9 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
     || fail "the qualified envelope was refused: $(cat "$EVIDENCE/envelope.txt")"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  RUN=(python3 scripts/guest-binder.py --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
+  [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
+    || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
+  RUN=(bash scripts/tool.sh guest-binder --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
     --artifacts "$EVIDENCE/guest" --accel "$GUEST_ACCEL" --memory-mib "$GUEST_MEMORY_MIB" --cpus "$GUEST_CPUS"
     --backing-mib "$GUEST_BACKING_MIB" --handshake-seconds $((QEMU_HANDSHAKE_MINUTES * 60))
     --deadline-seconds $((QEMU_RUN_MINUTES * 60)))
@@ -1281,6 +1303,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
   rm -rf "$EVIDENCE/guest"
   mkdir -p "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
+  [ "$code" -ne 127 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
   # The harness exits 5 for an interruption and 6 for its run deadline; both are the lane's timeout.
   [ "$code" -ne 5 ] && [ "$code" -ne 6 ] || code=124
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1980,16 +2003,73 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name
-  local -a argv identity=() artifact=()
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested refusal= held summary made
+  local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
+  export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    rm -f "$EVIDENCE/failure.txt"
     quint_judge
     return
   fi
+  if [[ $EVIDENCE == *$'\n'* ]]; then
+    refusal="a Quint run writes its records under EVIDENCE, and the name of $EVIDENCE holds a line feed"
+  elif [ -L "$EVIDENCE" ]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  elif [[ /$EVIDENCE/ == */../* ]]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+  elif [ "$EVIDENCE" -ef . ]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
+  elif ! resolved=$(cd "$EVIDENCE" && pwd -P && printf x); then
+    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+  else
+    resolved=${resolved%$'\nx'}
+    above=$resolved
+    while [ -z "$refusal" ]; do
+      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
+        if ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "$resolved"); then
+          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+        elif [ -n "$tracked" ]; then
+          refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+        fi
+      fi
+      [ -n "$above" ] || break
+      above=${above%/*}
+    done
+    if [ -z "$refusal" ]; then
+      if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+        [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+        fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+      fi
+      if ! nested=$(find "$resolved" -name .git -print -quit); then
+        refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
+      elif [ -n "$nested" ]; then
+        refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
+      fi
+    fi
+    if [ -z "$refusal" ]; then
+      for name in "${records[@]}"; do
+        [ ! -d "$resolved/$name" ] || [ -L "$resolved/$name" ] \
+          || refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE/$name is a directory"
+      done
+    fi
+  fi
+  if [ -n "$refusal" ]; then
+    echo "::error::$refusal" >&2
+    summary=.
+    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
+    held=$(CDPATH= cd -P -- "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
+    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
+    held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
+    [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
+    exit 1
+  fi
+  for name in "${records[@]}"; do rm -f "$resolved/$name"; done
+  rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
@@ -2002,8 +2082,9 @@ quint() {
   prefix=$(quint_prefix)
   step quinttools quint_tools
   if [ -n "$shard" ]; then
-    prefix=$(cd "$prefix" && pwd -P)
-    EVIDENCE=$(cd "$EVIDENCE" && pwd -P)
+    prefix=$(cd "$prefix" && pwd -P && printf x)
+    prefix=${prefix%$'\nx'}
+    EVIDENCE=$resolved
   fi
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/quint/expected.json)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
@@ -2013,14 +2094,32 @@ quint() {
   step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"
-  argv=(python3 quint/check.py --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
+  [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+  changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- crates/kestrike-tools \
+    crates/kept-threads crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
+  [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
+  hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
+    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
+  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+  unset -v QUINT_TOOLS
+  trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
+  mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
+  QUINT_TOOLS=$(mktemp -d target/quint-tools.XXXXXX) || fail "mktemp could not make the Quint lane's tools directory under target"
+  made=$(cd "$QUINT_TOOLS" && pwd -P && printf x) || fail "the Quint lane's tools directory $QUINT_TOOLS cannot be entered"
+  QUINT_TOOLS=${made%$'\nx'}
+  step quint-tools deadline 30m bash scripts/tool.sh --fresh-build "$QUINT_TOOLS" binder_fixtures --help
+  built=("$QUINT_TOOLS"/*/debug/kestrike-tools)
+  [ "${#built[@]}" -eq 1 ] && [ -x "${built[0]}" ] || fail "the tools' build left no one binary under $QUINT_TOOLS"
+  export KESTRIKE_REPLAY_TOOLS=${built[0]}
+  argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  rm -rf "$QUINT_TOOLS"
+  trap - EXIT
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true

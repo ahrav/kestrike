@@ -12,8 +12,7 @@ use crate::red_green::tree::blob_id;
 const RECORDED: &str = include_str!("roots_recorded.json");
 
 fn member(name: &str) -> Vec<Value> {
-    let blob = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/check.py"));
-    rows(RECORDED, &blob, name).unwrap()
+    rows(RECORDED, name).unwrap()
 }
 
 static TABLES: LazyLock<Vec<(String, Value)>> = LazyLock::new(|| {

@@ -143,6 +143,7 @@ fn a_game_day_judge_input_runs_its_self_test_at_a_tip_that_holds_it() {
         "crates/kestrike-tools/src/restart/guard.rs",
         "crates/kestrike-tools/tests/restart",
         "crates/kestrike-tools/tests/restart/token.rs",
+        "crates/kestrike/src/restart/token.rs",
         "crates/kestrike-tools/src/host_stop/files.rs",
         "crates/kestrike-tools/src/tools/gameday_judge.rs",
         "crates/kestrike-tools/tests/gameday_judge.rs",
@@ -975,4 +976,27 @@ fn the_ignore_spans_reuse_a_search_that_still_holds() {
     let spans = ignored_tests(&text);
     assert_eq!(spans.len(), 3000);
     assert!(spans.iter().all(|span| span.ends_with("fn f")));
+}
+
+/// A path at or under the Quint runner's library directory selects the test selection and the receipt
+/// admission beside the links check, as the runner script selects the first two; a file whose name only
+/// starts like that directory selects the links check alone.
+#[test]
+fn the_quint_runner_s_library_and_script_select_the_admission() {
+    let admission = [Check::SelectTests, Check::Admit, Check::Links];
+    for path in [
+        "crates/kestrike-tools/src/quint_check",
+        "crates/kestrike-tools/src/quint_check/bridge.rs",
+        "crates/kestrike-tools/src/quint_check/names_recorded.json",
+    ] {
+        assert_eq!(selected(path, Held::default()), admission, "{path}");
+    }
+    assert_eq!(
+        selected("crates/kestrike-tools/src/quint_check.rs", Held::default()),
+        [Check::Links]
+    );
+    assert_eq!(
+        selected("quint/check.py", Held::default()),
+        [Check::SelectTests, Check::Admit]
+    );
 }

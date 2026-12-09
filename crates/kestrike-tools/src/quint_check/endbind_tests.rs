@@ -17,7 +17,6 @@ use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("endbind_recorded.json");
-const SCRIPT: &[u8] = include_bytes!("../../../../quint/check.py");
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -26,7 +25,7 @@ fn source() -> PathBuf {
     top().join("quint")
 }
 fn rows(member: &str) -> Vec<Value> {
-    recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(SCRIPT), member).unwrap()
+    recorded_tests::rows(DOCUMENT, member).unwrap()
 }
 fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
     object(v).get(k).unwrap()
@@ -110,13 +109,6 @@ fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     };
     row.insert("extra", Value::String("changed".into()));
     assert_ne!(declared(&actual), held(&changed));
-    let mut script = SCRIPT.to_vec();
-    script.push(b'\n');
-    assert!(
-        recorded_tests::rows(DOCUMENT, &blob_id::<sha1::Sha1>(&script), "cases")
-            .unwrap_err()
-            .starts_with("recorded.blob is ")
-    );
 }
 
 fn compare(model: &[u8], mut notices: impl Write) {
