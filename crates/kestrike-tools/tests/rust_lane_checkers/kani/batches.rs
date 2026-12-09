@@ -208,16 +208,9 @@ fn the_kani_lane_runs_each_batch_in_order_in_its_own_process_and_records_it() {
         .expect("the total is a minute count")
         .checked_mul(60)
         .expect("the total fits");
-    let cap = std::env::var("CARGO_BUILD_JOBS")
-        .map_or(4, |value| value.parse::<u64>().expect("the cap is a count"));
     for (profile, planned, workers, total) in [
         ("pr", &fixture.pr, 2, pr_total),
-        (
-            "scheduled",
-            &fixture.scheduled,
-            4.min(cap),
-            scheduled_total(&script),
-        ),
+        ("scheduled", &fixture.scheduled, 4, scheduled_total(&script)),
     ] {
         let step = fixture.run(profile, &[]);
         let report = fixture.report(&step);
