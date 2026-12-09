@@ -8378,8 +8378,45 @@ pub(crate) const DIGEST_LAUNCH: &str = "KESTRIKE_CELL_CASE_DIGEST_LAUNCH";
 pub(crate) const ENDED: &str = "ENDED";
 const ERR_BYTES: u64 = 1 << 20;
 
+struct Held(std::fs::File);
+
+impl Held {
+    fn of(scratch: &Scratch) -> Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let mut options = std::fs::OpenOptions::new();
+        let opened = options.read(true).custom_flags(flags);
+        Self(opened.open(scratch.path()).unwrap())
+    }
+
+    fn at(&self, name: &str) -> std::path::PathBuf {
+        let number = std::os::fd::AsRawFd::as_raw_fd(&self.0);
+        std::path::PathBuf::from(format!("/proc/thread-self/fd/{number}/{name}"))
+    }
+
+    fn names(&self) -> Vec<String> {
+        let listed = std::fs::read_dir(self.at(".")).unwrap();
+        let name = |entry: std::io::Result<std::fs::DirEntry>| {
+            let name = entry.unwrap().file_name();
+            name.into_string().unwrap()
+        };
+        let mut names: Vec<String> = listed.map(name).collect();
+        names.sort();
+        names
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Planted {
+    Nothing,
+    /// The case plants a decoy `ended` file and renames an empty file over `err`.
+    Decoys,
+    /// The case moves the held directory aside, creates an empty directory at `scratch.path()`, and plants the `Decoys` files in the held directory.
+    DecoysBehindASubstitute,
+}
+
 fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, String)> {
-    confirmed_in_child_behind(case, loaded, |_| ())
+    confirmed_in_child_beside(case, loaded, Planted::Nothing)
 }
 
 fn digest_child_ended(loaded: &str, released: &dyn Fn()) -> String {
@@ -8453,10 +8490,11 @@ fn digest_capture_reads_at_most_one_byte_past_its_limit() {
     );
 }
 
-fn confirmed_in_child_behind(
+/// One `Held` descriptor anchors the creation of `err` and the decoys' installation, so both reach the held directory after its name moves. The case reads `ENDED` from the child's captured output and the error stream from `kept`, which refers to the created file after a decoy replaces `err`.
+fn confirmed_in_child_beside(
     case: &str,
     loaded: &str,
-    behind: impl FnOnce(&Path),
+    planted: Planted,
 ) -> Option<(String, String, String)> {
     if let Some(marker) = std::env::var_os(DIGEST_LAUNCH) {
         let root = Path::new(&marker);
@@ -8471,9 +8509,16 @@ fn confirmed_in_child_behind(
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
+    let held = Held::of(&scratch);
+    let aside = (planted == Planted::DecoysBehindASubstitute).then(|| {
+        let aside = Scratch::new();
+        std::fs::rename(scratch.path(), aside.path().join("held")).unwrap();
+        super::owner_tests::private(scratch.path());
+        aside
+    });
     let mut created = std::fs::OpenOptions::new();
     let created = created.read(true).write(true).create_new(true);
-    let err = created.open(scratch.path().join("err")).unwrap();
+    let err = created.open(held.at("err")).unwrap();
     let kept = err.try_clone().unwrap();
     let (status, out) = child_read(
         case,
@@ -8482,7 +8527,19 @@ fn confirmed_in_child_behind(
         },
         true,
     );
-    behind(scratch.path());
+    if planted != Planted::Nothing {
+        for (name, decoy) in [("ended", "0 0 [] [] true"), ("err", "")] {
+            let made = held.at(&format!("{name}.decoy"));
+            super::owner_tests::put(&made, decoy.as_bytes()).unwrap();
+            std::fs::rename(made, held.at(name)).unwrap();
+        }
+        let stand = "the decoys stand in the held directory";
+        assert_eq!(held.names(), ["ended", "err"], "{case}: {stand}");
+    }
+    if aside.is_some() {
+        let substitute = std::fs::read_dir(scratch.path()).unwrap().count();
+        assert_eq!(substitute, 0, "{case}: the substitute stays empty");
+    }
     let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
     assert!(status.success(), "{case}: {status}\n{err}");
     let [ended] = lines_of(&out, ENDED)[..] else {
@@ -8535,17 +8592,13 @@ fn a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descr
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descriptor_it_made",
     );
-    let replaced = |scratch: &Path| {
-        for (name, decoy) in [("ended", "0 0 [] [] true"), ("err", "")] {
-            let planted = scratch.join(format!("{name}.decoy"));
-            super::owner_tests::put(&planted, decoy.as_bytes()).unwrap();
-            std::fs::rename(planted, scratch.join(name)).unwrap();
-        }
-    };
     let loaded = changed_digest();
-    for behind in [None, Some(&replaced)] {
-        let between = |scratch: &Path| behind.into_iter().for_each(|replaced| replaced(scratch));
-        let Some(read) = confirmed_in_child_behind(case, &loaded, between) else {
+    for planted in [
+        Planted::Nothing,
+        Planted::Decoys,
+        Planted::DecoysBehindASubstitute,
+    ] {
+        let Some(read) = confirmed_in_child_beside(case, &loaded, planted) else {
             return;
         };
         unwound_with_no_open_line(&read);

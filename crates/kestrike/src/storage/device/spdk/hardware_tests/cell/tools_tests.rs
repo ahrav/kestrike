@@ -243,7 +243,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (NO_IOMMU_LAUNCH, 3),
         (DIGEST_MISMATCH, 1),
         (DIGEST_MATCH, 1),
-        (DIGEST_HELD, 2),
+        (DIGEST_HELD, 3),
         (STALLED_MISMATCH, 1),
         (STALLED_PRELAUNCH, 2),
         (IDENTITY, 5),
