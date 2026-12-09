@@ -180,13 +180,22 @@ fn the_pool_stops_claiming_after_failure_and_reports_the_first_declared_failure(
 
 #[test]
 fn a_later_spawn_failure_joins_a_panicking_worker_and_reports_the_start_error() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
+
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("injected panic payload destructor");
+        }
+    }
 
     let traces = ["first", "second", "third"]
         .map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
     let (entered, running) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let released = Mutex::new(released);
+    let panicked_with_payload = AtomicBool::new(false);
     let mut starts = 0;
     let result: Result<Vec<()>, _> = scheduled_with(
         &traces,
@@ -199,7 +208,8 @@ fn a_later_spawn_failure_joins_a_panicking_worker_and_reports_the_start_error() 
                 .unwrap()
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
-            panic!("injected worker panic");
+            panicked_with_payload.store(true, Ordering::Relaxed);
+            std::panic::panic_any(PanicOnDrop);
         },
         || {
             starts += 1;
@@ -212,6 +222,7 @@ fn a_later_spawn_failure_joins_a_panicking_worker_and_reports_the_start_error() 
         },
     );
     assert_eq!(starts, 2);
+    assert!(panicked_with_payload.into_inner());
     assert_eq!(
         result.unwrap_err(),
         "a Quint worker did not start: injected worker start failure"

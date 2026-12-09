@@ -265,17 +265,24 @@ fn scheduled_with<T: Send>(
                 }
             }
         }
-        let mut panicked = false;
+        let mut panics = Vec::new();
         for handle in handles {
-            panicked |= handle.join().is_err();
+            if let Err(payload) = handle.join() {
+                panics.push(payload);
+            }
         }
-        if let Some(error) = start_failed {
+        let result = if let Some(error) = start_failed {
             Err(format!("a Quint worker did not start: {error}"))
-        } else if panicked {
+        } else if !panics.is_empty() {
             Err("a Quint worker panicked".to_owned())
         } else {
             Ok(())
+        };
+        // Dropping a panic payload can run a destructor that panics.
+        for payload in panics {
+            std::mem::forget(payload);
         }
+        result
     })?;
     let Queue { mut done, .. } = queue.into_inner().expect("queue operations do not panic");
     done.sort_unstable_by_key(|(at, _)| *at);
