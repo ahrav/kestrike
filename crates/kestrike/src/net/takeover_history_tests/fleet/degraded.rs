@@ -8,7 +8,8 @@
 //! tick's request bound is its survey's reads and, for each step it logs, that step kind's row of the step table
 //! ([`Tick::allowed`]), so the steps a tick logs have a second record: the outcomes its actuation returned, one row
 //! each in the reconcilers' log (`ReconLog::outcomes`). `oracles::unplanned` compares the steps of the ticks of one
-//! round and actor, in log order, with that round's and actor's rows.
+//! round and actor, each tick's followed by its refused `End`s, in log order, with that round's and actor's rows:
+//! a plan's refused `End` ([`Tick::refused`]) is a row with no step, which the bound grants no request.
 //! Before the windows, `oracles::degraded` judges the run's cell when its scenario is a restart, takeover or
 //! successive cell (`restarting`, `successive`), and returns that cell's first failed rule. `hosts::expected` reads
 //! each scenario's witnesses from the function of its judgment: `oracles::plane_witnesses`,
@@ -44,7 +45,7 @@ use std::collections::BTreeSet;
 
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
-use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::plan::{Plan, Step};
 use crate::failover::zone_loop::tests::world::Event;
 use crate::storage::store::sim::{Counts, Sent};
 use crate::storage::store::{Key, Store};
@@ -166,16 +167,36 @@ impl Kind {
     }
 }
 
+/// What a tick logs of the plan its survey made: the kind and shard of each of the plan's steps and, apart from
+/// them, of each `End` the plan refused (`Plan::refused`), each list in the plan's order. `ZoneLoop::actuate`
+/// returns one outcome for each step, in that order, and one for each refused `End` behind them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Logged {
+    pub(crate) steps: Vec<(Kind, u32)>,
+    pub(crate) refused: Vec<(Kind, u32)>,
+}
+
+impl Logged {
+    pub(super) fn of(plan: &Plan) -> Self {
+        let logged = |step: &Step| (Kind::of(step), step.shard().get());
+        Self {
+            steps: plan.steps.iter().map(logged).collect(),
+            refused: plan.refused.iter().map(logged).collect(),
+        }
+    }
+}
+
 /// One tick of a reconciler's loop in a run that logs its ticks (`Fleet::faulted`: every drawn-cycles run, and any
 /// other run whose script holds a store fault that keeps a window of request counts, `Action::counted`, or a
 /// control-plane outage, `Action::PlaneOutage`): its round since the hosts started, the reconciler's
 /// actor id and zone, the zone's shards, each volume those shards' placements and records name with its shard,
-/// whether the tick actuated its survey, the kind and shard of each step of an actuated plan, and the requests the
-/// reconciler sent on each key from the survey's start to the actuation's end. The steps are read from the survey's
-/// plan before the actuation; the outcomes that actuation returned are the rows of this round and actor in
-/// `ReconLog::outcomes`, and `oracles::unplanned` requires the steps of the ticks of one round and actor, in log
+/// whether the tick actuated its survey, the kind and shard of each step of an actuated plan and of each `End` that
+/// plan refused, and the requests the reconciler sent on each key from the survey's start to the actuation's end.
+/// The steps and the refused `End`s are read from the survey's plan before the actuation; the outcomes that
+/// actuation returned are the rows of this round and actor in `ReconLog::outcomes`, and `oracles::unplanned`
+/// requires the steps of the ticks of one round and actor, each tick's followed by its refused `End`s, in log
 /// order, to be the kinds and shards of those rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Tick {
     pub(crate) round: u64,
     pub(crate) actor: u32,
@@ -184,14 +205,50 @@ pub(crate) struct Tick {
     pub(crate) volumes: Vec<(VolumeId, u32)>,
     pub(crate) actuated: bool,
     pub(crate) steps: Vec<(Kind, u32)>,
+    /// The `End`s the tick's plan refused (`Plan::refused`), each an outcome row with no step: the actuation sends
+    /// no request for one, so [`Tick::allowed`] grants it none, and no judgment of a tick's steps reads it as one.
+    pub(crate) refused: Vec<(Kind, u32)>,
     pub(crate) sent: Vec<(Key, Sent)>,
+}
+
+/// The form a report's closing line hashes (`Report::lines`): the tick's fields by name in their order, with
+/// `refused` named only where the tick holds a refused `End`. Two ticks that differ in a field print two forms, and
+/// the line of a run whose plans refuse no `End` does not depend on the field. The pattern names every field
+/// and no rest, so a field added to `Tick` does not build until this form names it.
+impl std::fmt::Debug for Tick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            round,
+            actor,
+            zone,
+            shards,
+            volumes,
+            actuated,
+            steps,
+            refused,
+            sent,
+        } = self;
+        let mut tick = f.debug_struct("Tick");
+        tick.field("round", round)
+            .field("actor", actor)
+            .field("zone", zone)
+            .field("shards", shards)
+            .field("volumes", volumes)
+            .field("actuated", actuated)
+            .field("steps", steps);
+        if !refused.is_empty() {
+            tick.field("refused", refused);
+        }
+        tick.field("sent", sent).finish()
+    }
 }
 
 impl Tick {
     /// The reads and writes the tick's intended operations send on `key`: one survey read of the zone's census and
     /// of each of its shards' record, volume records and receipt, and the [`Kind::footprint`] of each step, on the
     /// census for every step and on a shard's records for the steps of that shard. A key the tick's zone and shards
-    /// do not name allows nothing. `None` when the plan holds a step with no footprint.
+    /// do not name allows nothing, and so does an `End` the plan refused ([`Tick::refused`]), which is no step.
+    /// `None` when the plan holds a step with no footprint.
     pub(crate) fn allowed(&self, key: &Key) -> Option<(u64, u64)> {
         let footprints: Option<Vec<_>> = (self.steps.iter())
             .map(|(kind, shard)| Some((kind.footprint()?, *shard)))
@@ -704,12 +761,13 @@ impl Fleet<'_> {
         (self.faulted()).then(|| self.faults.store.borrow().sent_by(actor))
     }
 
-    /// Logs a tick of reconciler `r` that started at the counts `before`, with the steps of the plan it actuated.
+    /// Logs a tick of reconciler `r` that started at the counts `before`, with the steps of the plan it actuated and,
+    /// apart from them, the `End`s that plan refused.
     pub(super) fn ticked(
         &mut self,
         r: usize,
         before: Option<Vec<(Key, Sent)>>,
-        plan: Option<&[Step]>,
+        plan: Option<&Logged>,
     ) {
         let Some(before) = before else {
             return;
@@ -741,7 +799,6 @@ impl Fleet<'_> {
         });
         let mut volumes: Vec<(VolumeId, u32)> = volumes.collect();
         volumes.dedup();
-        let steps = plan.into_iter().flatten();
         let tick = Tick {
             round: self.round - self.host_start,
             actor,
@@ -749,9 +806,8 @@ impl Fleet<'_> {
             shards: cells.iter().map(shard).collect(),
             volumes,
             actuated: plan.is_some(),
-            steps: steps
-                .map(|step| (Kind::of(step), step.shard().get()))
-                .collect(),
+            steps: plan.map_or_else(Vec::new, |plan| plan.steps.clone()),
+            refused: plan.map_or_else(Vec::new, |plan| plan.refused.clone()),
             sent: sent.collect(),
         };
         self.degraded.ticks.push(tick);

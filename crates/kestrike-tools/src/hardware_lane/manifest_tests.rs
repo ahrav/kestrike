@@ -747,3 +747,43 @@ fn a_field_of_many_members_is_refused_as_one_of_ten_is_and_the_check_builds_noth
         "an object of {OBJECT} as a case: the check asked the allocator for {bytes} bytes"
     );
 }
+
+#[test]
+fn a_profile_with_two_kill_roles_is_refused_and_one_kill_role_passes() {
+    let read = fs::read_to_string(manifest_path(&top())).expect("the committed manifest is read");
+    let mut document = json::parse(&read).expect("the committed manifest is JSON");
+    check_manifest(&document).expect("the profile's one kill role passes");
+    let profile = "host-pair-two-owners-sigkill";
+    let path: Vec<Value> = ["profiles", profile, "roles"]
+        .into_iter()
+        .map(|key| Value::String(Text::from(key)))
+        .collect();
+    let mut roles = &mut document;
+    for key in &path {
+        roles = step(roles, key);
+    }
+    let Value::Object(roles) = roles else {
+        panic!("the roles are an object")
+    };
+    let kill = roles
+        .get("owner-a")
+        .and_then(|role| match role {
+            Value::Object(role) => role.get("kill").cloned(),
+            _ => None,
+        })
+        .expect("owner-a declares kill");
+    let Some(Value::Object(second)) = roles.get_mut("owner-b") else {
+        panic!("owner-b is a role")
+    };
+    second.insert("kill", kill);
+    let Err(Error::Refused(sentence)) = check_manifest(&document) else {
+        panic!("two kill roles pass")
+    };
+    assert_eq!(
+        sentence,
+        Text::from(format!(
+            "malformed hardware manifest: profile {profile} kills the roles ['owner-a', \
+             'owner-b'], which would share the episode's one kill marker"
+        ))
+    );
+}

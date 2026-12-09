@@ -20,7 +20,7 @@ use super::aws::words;
 use super::deadline::now;
 use super::episode::Episode;
 use super::failure::Failure;
-use super::replies::{ask, listed, object, paged, terminal};
+use super::replies::{admitted, ask, listed, object, paged, terminal};
 use super::seam::{Case, Seam};
 use super::seconds::whole_float;
 use super::section::{Status, Verdict};
@@ -602,9 +602,7 @@ impl<C: Case> Episode<'_, C> {
 
 /// Whether every one of `experiments` has the shape a listing admits.
 pub(super) fn listable(experiments: &[Value]) -> bool {
-    let mut reply = crate::json::Object::new();
-    reply.insert("experiments", Value::Array(experiments.to_vec()));
-    listed(&Value::Object(reply), "experiments", &["tags", "state"]).is_some()
+    admitted(experiments, &["tags", "state"])
 }
 
 /// The string `id` of a listed entry.

@@ -1,0 +1,75 @@
+{
+  "recorded": {"commit":"03158855b88a152aed10f333d5d8ad9be557997f","release":"3.9.25","judge_sha256":"58fdfedb675a041821215aba622dae290e9619c6eb485271778ff1dc82f79974","capture":"Run the frozen command in each row against its steps from a private working directory. Check unchanged input files and record both streams and exit."},
+  "rows": {
+    "an attached end marker as candidate": {
+      "args": ["schedule","--manifest","manifest.json","--obligations","catalog.json","--main","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--candidate","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","--workload","request-weighted","--phase","idle","--candidate=--"],
+      "steps": [["document","manifest.json","filled"],["catalog","catalog.json"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: the schedule needs distinct main and candidate revisions\n",
+      "after": [["catalog.json","file",null],["manifest.json","file",null]]
+    },
+    "an attached end marker as manifest": {
+      "args": ["check","--manifest=--","--obligations","catalog.json"],
+      "steps": [["document","--","filled"],["catalog","catalog.json"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: manifest [] is unreadable: open: path should be string, bytes or os.PathLike, not list\n",
+      "after": [["--","file",null],["catalog.json","file",null]]
+    },
+    "an attached end marker as catalog": {
+      "args": ["schedule","--manifest","manifest.json","--obligations","catalog.json","--main","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--candidate","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","--workload","request-weighted","--phase","idle","--obligations=--"],
+      "steps": [["document","manifest.json","filled"],["catalog","catalog.json"],["catalog","--"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: catalog [] is unreadable: open: path should be string, bytes or os.PathLike, not list\n",
+      "after": [["--","file",null],["catalog.json","file",null],["manifest.json","file",null]]
+    },
+    "an attached end marker as campaign": {
+      "args": ["judge","--manifest","manifest.json","--obligations","catalog.json","--campaign=--"],
+      "steps": [["document","manifest.json","filled"],["catalog","catalog.json"],["file","--","{\"campaign\":\"example\",\"runs\":[]}"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: campaign [] is unreadable: open: path should be string, bytes or os.PathLike, not list\n",
+      "after": [["--","file","{\"campaign\":\"example\",\"runs\":[]}",384],["catalog.json","file",null],["manifest.json","file",null]]
+    },
+    "an attached end marker as workload": {
+      "args": ["schedule","--manifest","manifest.json","--obligations","catalog.json","--main","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--candidate","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","--workload","request-weighted","--phase","idle","--workload=--"],
+      "steps": [["document","manifest.json","filled",[["set",["qualification","workloads","--"],{"records":[[8192,48],[15743,48],[241011,48],[8076,0]],"weights":[1,1,1,1],"p90_ms":1,"p99_ms":3}]]],["catalog","catalog.json"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: the qualification declares no cell ([], 'idle', 0)\n",
+      "after": [["catalog.json","file",null],["manifest.json","file",null]]
+    },
+    "an attached end marker as phase": {
+      "args": ["schedule","--manifest","manifest.json","--obligations","catalog.json","--main","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--candidate","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","--workload","request-weighted","--phase","idle","--phase=--"],
+      "steps": [["document","manifest.json","filled"],["catalog","catalog.json"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: the qualification declares no cell ('request-weighted', [], 0)\n",
+      "after": [["catalog.json","file",null],["manifest.json","file",null]]
+    },
+    "an attached end marker as permille": {
+      "args": ["schedule","--manifest","manifest.json","--obligations","catalog.json","--main","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","--candidate","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","--workload","request-weighted","--phase","idle","--permille=--"],
+      "steps": [["document","manifest.json","filled"],["catalog","catalog.json"]],
+      "mask": 18,
+      "cwd": true,
+      "exit": 2,
+      "stdout": "",
+      "stderr": "hit-gate: refused: the qualification declares no cell ('request-weighted', 'idle', [])\n",
+      "after": [["catalog.json","file",null],["manifest.json","file",null]]
+    }
+  }
+}

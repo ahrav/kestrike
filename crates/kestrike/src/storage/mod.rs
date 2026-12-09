@@ -1096,6 +1096,8 @@ mod write_right_interval_tests;
 pub use budget::{
     BudgetDimension, BudgetExhausted, BudgetShort, WorkBudget, WorkCounters, WorkKind,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use config::PREFIX_UNIT_MAX;
 pub use config::{ConfigError, StorageConfig, ValidatedConfig};
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 pub use fill::SERIAL_MAX;

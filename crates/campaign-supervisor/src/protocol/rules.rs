@@ -24,6 +24,8 @@ words! {
         World = "world",
         /// The cluster checker.
         Cluster = "cluster",
+        /// A fleet profile's judgment of the fleet's report.
+        Fleet = "fleet",
         /// A scripted history's own checks.
         History = "history",
         /// The oracle over recorded rows.

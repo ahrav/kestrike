@@ -814,7 +814,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
             .count(),
         1
     );
-    let body = &owner[owner.find("    pub(super) fn guard(&self)").unwrap()..];
+    let body = &owner[owner.find("    pub(crate) fn guard(&self)").unwrap()..];
     let body = &body[..body.find("\n    }\n").unwrap()];
     let guard = [
         "        let slots = self.keys.checked_add(1).ok_or(\"keys: past u64\")?;\n",

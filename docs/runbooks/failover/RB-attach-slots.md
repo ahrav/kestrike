@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -33,9 +33,18 @@ in `status.json`, since either hold withholds the new attach the end serves: [RB
 the operator hold, and the `fresh-held-zone-host` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
 for the zone host hold. The loop's other ends, and its detach and release of an ended entry, read no hold and
 run under both (`Zone::ends`, `Zone::unwinds`). While `holds.warm_up` reads true the plan holds no step, so none
-of them is planned (`plan`). Either end takes only an attach that `end_ready` admits (`failover/reconcile.rs`):
+of them is planned (`plan`). Either end takes an attach that `end_ready` admits (`failover/reconcile.rs`):
 the host's latest event is an attach bound to an instance, and the pair the record pins to it, if any, carries
-its own entry's key or a spent key. A spent key is the key of an entry number below the record's next number
+its own entry's key or a spent key. The end of a stuck entry also takes an attach that binds no instance, where
+the directory lists an instance for its host that no attach or ended entry of the record binds (`end_binds`):
+the write that ends the entry binds that instance to it (`Reconciler::end_attach_bound`), so the detach and
+the gone mark that follow have the instance they are judged against. Where the directory lists no entry for
+the host, or the instance is bound, the plan holds no end for the entry and names its host instead
+(`Zone::ends` and `Plan::refused` in `failover/zone_loop/plan.rs`): on every tick outside warm-up the
+outcomes read `Alarm(Binding)` on an `End` of that host (`ZoneLoop::actuate` in
+`failover/zone_loop/actuate.rs`). No step runs for that line, so it takes no store write, and the shard's
+other steps run as they do without it. Under warm-up the plan withholds every line, this one included, and
+`status.json` shows `holds.warm_up`. A spent key is the key of an entry number below the record's next number
 that no live attach holds and no retained detach or force-detach event carries (`VolumeRecord::spent_key`). A
 shard whose candidates all read closed reads `Closed` with the blocker `AttachClosed` and the bound in `closed`:
 `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` or `KeyTaken` (`Closed` in `failover/standbys.rs`). A shard whose
@@ -196,8 +205,20 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       `failover/zone_loop/plan.rs`). On this tree both ends are behind `StandbyGate`
       (`TBD - BLOCKS EXECUTION`) and no process runs them: do not wait for the end, and escalate to
       `{escalation_owner}` with the record.
-    - none of them is: each binds no instance, or its pair carries another key that is not spent. While the
-      record stands so, no loop step ends such an attach, and no operator act frees it on this tree; escalate to
+    - none of them is: each binds no instance, or its pair carries another key that is not spent. An attach
+      with no enrolled pair that binds no instance is ended once it is in the planner's stuck set
+      ([RB-host-replacement](RB-host-replacement.md) states when an entry enters it), with the instance the
+      directory lists for its host bound to it. Until then no step of the shard is planned for that attach,
+      and the shard shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
+      is no shard that reads `LiveCap`, its attach step alarms `Binding` on every tick outside warm-up.
+      Where the directory lists no entry for that host, or another attach or ended entry of the record binds
+      the instance it lists, the end is refused: the plan holds no step for it (`Zone::ends`), on every tick
+      outside warm-up the outcomes read `Alarm(Binding)` on an `End` of the host (`Plan::refused`), and the
+      attach stays live. Under warm-up the plan withholds every line, this one included, and `status.json`
+      shows `holds.warm_up`. The refusal holds back no other step of the shard: the detach and the release of
+      another host's ended entry, the shard's reservation and the capacity end run as they do without it. No
+      loop step ends an attach whose end is refused so, or an attach whose pair carries another key that is
+      not spent, while the record stands so, and no operator act frees it on this tree; escalate to
       `{escalation_owner}` with the record. This build writes neither form: `record_standby` binds an instance
       to every live entry in the write that records a standby attach, and `VolumeRecord::enroll` admits a pair
       only under its entry's key. A record retained from format 2 can hold an attach with no instance

@@ -18,7 +18,7 @@ use kestrike_tools::orderings::check::CATALOG;
 use kestrike_tools::orderings::sources::loom_site;
 use kestrike_tools::plants::{Creation, Staging, publish_staged};
 
-use super::standins::{suffixed, wrapper};
+use super::standins::{recorded, suffixed, wrapper};
 use super::{BINARY, Scratch, top};
 use crate::restart::shell_word;
 
@@ -544,6 +544,13 @@ impl Fixture {
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap_or_default());
         let mut command = Command::new(BINARY);
+        // The command clears inherited variables that the `cargo` stand-in records, so the fixture
+        // defaults and `env` overrides control the recorded environment.
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(recorded) {
+                command.env_remove(&name);
+            }
+        }
         own_git(&mut command)
             .arg(&self.repo)
             .args(["weaken-orderings", "run", "--work"])

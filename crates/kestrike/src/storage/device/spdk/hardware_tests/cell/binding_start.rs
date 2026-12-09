@@ -169,6 +169,11 @@ pub(crate) fn attach<'l>(
     SpdkDisk::attach_qualification(&host.0, &lock.0, registration, config, own, limits)
 }
 
+pub(crate) fn authority_pair(authority: &crate::storage::ServingAuthority) -> Option<Pair> {
+    let _ = authority;
+    Some(crate::storage::gate_fixture::own())
+}
+
 type Seal = Crc32c;
 
 pub(crate) fn seal(storage: &Storage<TestPlatform>) -> Option<Seal> {

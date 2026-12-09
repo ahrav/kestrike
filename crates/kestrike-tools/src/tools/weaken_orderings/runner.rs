@@ -811,6 +811,8 @@ impl Runner<'_> {
 ///
 /// A failure that is no text, where `text` holds a message literal or a candidate literal, fails with
 /// the tool's sentence that the failure is no text.
+/// If the token reader rejects `text`, `site_of` stops the run with exit code 2 and the diagnostic
+/// `{path}:{line}: {reason}`.
 fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, usize)>, Halt> {
     let refused = |refusal: crate::rust_tokens::Refusal| {
         Halt::stop(

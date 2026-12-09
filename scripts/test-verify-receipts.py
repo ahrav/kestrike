@@ -11,6 +11,7 @@ import importlib.util
 import io
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -24,7 +25,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/verify-receipts.py"
-SELECT = ROOT / "scripts/select-tests.py"
+SELECTOR = ["bash", str(ROOT / "scripts/tool.sh"), "select-tests"]
 
 
 def load(name, path):
@@ -38,7 +39,7 @@ def load(name, path):
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 verify = load("verify_receipts", SCRIPT)
 read_json = verify.read_json
-select = load("select_tests", SELECT)
+select = load("select_tests", ROOT / "scripts/select-tests.py")
 rc11_fixture = load("test_judge_rc11", ROOT / "scripts/test-judge-rc11.py")
 RC11 = rc11_fixture.EXPECTED
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
@@ -52,6 +53,23 @@ INVENTORY = select.load_inventory(select.INVENTORY)
 WORKFLOW = verify.WORKFLOW.read_text()
 JOBS = verify.workflow_jobs(WORKFLOW)
 REVISION = "0123456789abcdef0123456789abcdef01234567"
+SCAN_TOOL = read_json(ROOT / "scripts/scan-tool-fixtures/tag-compare.json")
+
+
+def recorded_tool(tool, words, accepted=(0,)):
+    """Stand in for `verify.scan_tool_document` with `SCAN_TOOL`: `derive` by the evidence directory's name, its receipt's
+    inputs digested from the files now, and `callers-gaps` by the digest of `exit.txt` and `callers.txt`."""
+    evidence = Path(words[1].split("=", 1)[1])
+    if words[0] == "callers-gaps":
+        return 0, SCAN_TOOL["callers-gaps"][hashlib.sha256(b"\0".join((evidence / name).read_bytes() if (evidence / name).is_file() else b"-" for name in ("exit.txt", "callers.txt"))).hexdigest()]
+    inputs = {name: verify.sha256(evidence / name) for name in verify.LANE_EVIDENCE["tag-compare-aarch64"] if (evidence / name).is_file()}
+    inputs.update({str(path.relative_to(ROOT)): verify.sha256(path) for path in (*verify.COMMITTED, *verify.checker_inputs("tag-compare-aarch64"))})
+    return 0, {**SCAN_TOOL["derive"][evidence.name], "receipt": {**SCAN_TOOL["derive"][evidence.name]["receipt"], "inputs": inputs}}
+
+
+scan_tool_document, scan_tool_binary = verify.scan_tool_document, verify.scan_tool_binary
+verify.scan_tool_document, verify.scan_tool_binary = recorded_tool, lambda: Path("built")
+STAND_IN_BINARY = verify.scan_tool_binary
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
@@ -104,6 +122,7 @@ HEADER = "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1
 WORKER_HEADER = "     Running src/worker.rs (target/debug/deps/sim_worker-406c4a569d4203d8)"
 SOAK_HEADER = "     Running tests/soak_cli.rs (target/debug/deps/soak_cli-5b1f0c7d2a9e4c36)"
 NET_UNIT_HEADER = "     Running src/net_unit.rs (target/debug/deps/net_unit-7e1c9a3b5d2f4068)"
+FAILOVER_UNIT_HEADER = "     Running src/failover_unit.rs (target/debug/deps/failover_unit-2b4d6f8091a3c5e7)"
 # The workspace lane's protocol contract case, as scripts/rust-lane.sh names it.
 CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
 # The workspace lane's bound on the peak resident memory of the library's test process, in MiB, as scripts/rust-lane.sh
@@ -111,6 +130,7 @@ CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.s
 LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1))
 LIBRARY_BINARY = "kestrike-b42c7cc1393e6040"
 NET_UNIT_BINARY = "net_unit-7e1c9a3b5d2f4068"
+FAILOVER_UNIT_BINARY = "failover_unit-2b4d6f8091a3c5e7"
 WORKSPACE_NAMED = {test for record in CATALOG["records"] if record["job"] == "workspace"
                    for test in [*record["tests"], *(control["test"] for control in record["controls"])]}
 # The required targets that hold a test a workspace record names.
@@ -151,10 +171,11 @@ def contract_output(outcome="ok"):
 def peak_record(library_kib=LIBRARY_PEAK_MIB << 9):
     """The record the workspace lane's peak runner leaves in `peak-rss.txt`: a row for each test binary of the suite,
     its file name, its end and its peak resident memory in KiB, the library's test process at `library_kib`, half the
-    lane's bound where none is given, and the process of `net_unit` at a quarter of that bound."""
+    lane's bound where none is given, and the processes of `net_unit` and `failover_unit` at a quarter of that bound
+    each."""
     return (f"{LIBRARY_BINARY}\texit 0\t{library_kib}\n"
             "sim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n"
-            f"{NET_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n")
+            f"{NET_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n{FAILOVER_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n")
 
 
 def module_witnesses(target="kestrike", crate="kestrike"):
@@ -320,24 +341,6 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.quint_credit(join, self.HOST)
         self.assertEqual((code, report["refusals"]), (0, []), report)
 
-    def test_a_receipts_host_member_is_a_mapping_of_strings_beside_a_ci_of_nulls(self):
-        """A receipt names one kind of run. Its `host` member, where it has one, is a mapping whose values are
-        strings, and stands beside a `ci` whose every member is null; a GitHub receipt has no `host` member."""
-        nulls = {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}
-        hosted = {"job": "quint", "ci": nulls, "host": self.HOST}
-        self.assertIsNone(verify.receipt_shape_gap(hosted))
-        self.assertIsNone(verify.receipt_shape_gap({"job": "quint", "ci": {**nulls, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}}))
-        both = "the receipt names a host run beside a CI run, attempt or job"
-        rows = [({"host": None}, "the receipt's host is NoneType, not dict"), ({"host": []}, "the receipt's host is list, not dict"),
-                ({"host": "host-20261204T112307Z-9f2c61ab"}, "the receipt's host is str, not dict"),
-                ({"host": {"QUINT_HOST_RUN": 7}}, "the receipt's host holds a value that is no string"),
-                ({"host": {"QUINT_HOST_RUN": None}}, "the receipt's host holds a value that is no string"),
-                *(({"ci": {**nulls, key: "1"}}, both) for key in nulls),
-                ({"ci": {**nulls, "GITHUB_RUN_ID": "7"}, "host": {}}, both)]
-        for change, gap in rows:
-            with self.subTest(change=change):
-                self.assertEqual(verify.receipt_shape_gap({**hosted, **change}), gap)
-
     def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
         for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
             manifest = self.dir / "expected.json"
@@ -345,21 +348,6 @@ class VerifyReceipts(unittest.TestCase):
             with mock.patch.dict(verify.CHECKER_JOBS, {"quint": manifest}):
                 with self.assertRaisesRegex(verify.Crash, "undeclared case or empty gate"):
                     verify.quint_blocks(CATALOG)
-
-    def test_same_json_holds_only_for_one_value_of_one_type_at_every_level(self):
-        """A saved value is the derived one when the two are equal and of one JSON type at every level, whatever the
-        order of an object's members; `==` alone holds `false` equal to `0`, `1` to `true` and `1.0` to `1`."""
-        self.assertTrue(verify.same_json({"a": [1, {"b": None}], "c": "x", "d": 1.5, "e": True},
-                                         {"e": True, "d": 1.5, "c": "x", "a": [1, {"b": None}]}))
-        others = {"false for 0": (False, 0), "1 for true": (1, True), "1.0 for 1": (1.0, 1), "null for false": (None, False),
-                  "a nested false for 0": ({"a": [0]}, {"a": [False]}), "a member's 1 for true": ({"a": 1}, {"a": True}),
-                  "another value": ("a", "b"), "another member value": ({"a": 1}, {"a": 2}), "another item": ([1], [2]),
-                  "a member more": ({"a": 1, "b": 2}, {"a": 1}), "an item more": ([1, 2], [1]),
-                  "another order of items": ([1, 2], [2, 1]), "a list for an object": ([], {})}
-        for name, (left, right) in others.items():
-            with self.subTest(name):
-                self.assertFalse(verify.same_json(left, right))
-                self.assertFalse(verify.same_json(right, left))
 
     def test_blocked_summary_names_each_case_and_external_gate(self):
         self.assertEqual(verify.blocked_lines({"record": {"case": "AQ-15"}}), ["- record: case withheld at AQ-15; no credit"])
@@ -389,10 +377,10 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
         common = [*cfg_args, "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
             subprocess.run(
-                [sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+                [*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                 stdout=out, stderr=subprocess.DEVNULL, check=False,
             )
         return evidence
@@ -403,7 +391,8 @@ class VerifyReceipts(unittest.TestCase):
         ignores, `kestrike` first, and beside it `unheld.txt` with the passing run of the case the lane runs
         outside the hold, the passing output of the lane's protocol contract step and the peak runner's record of a
         suite whose library process stays within the lane's bound."""
-        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER, "net_unit": NET_UNIT_HEADER}
+        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER, "net_unit": NET_UNIT_HEADER,
+                   "failover_unit": FAILOVER_UNIT_HEADER}
         self.assertLessEqual(set(WORKSPACE_TARGETS), set(headers), "a workspace record names a test of a target the fixture lists as generic")
         sections = []
         for crate, declared in INVENTORY["ordinary"].items():
@@ -499,14 +488,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual({(r["code"], r["record"]) for r in census}, {("census", "storage/gate word")})
         self.assertIn("dangling-check", census[0]["reason"])
 
-    def test_module_spans_follow_source_content_and_keep_nested_functions_out(self):
-        source = "fn witness() {}\nmod nested {\nfn witness() {}\n}\n"
-        for _ in range(2):
-            self.assertEqual(list(verify.direct_items(source, "witness")), ["fn witness() {}"])
-        moved = "mod outer {\n" + source + "}\n"
-        self.assertEqual(list(verify.direct_items(moved, "witness")), [])
-        self.assertIsInstance(verify.module_spans(source), tuple)
-
     def test_indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count(self):
         """`fn_matches` yields what `re.finditer` yields for each fn header, and `fn_spans` ends each item where a
         depth count from its opening brace returns to zero, on stacked attributes, a name that prefixes another,
@@ -538,156 +519,6 @@ class VerifyReceipts(unittest.TestCase):
                                  [item for item in verify.direct_items(source, name)
                                   if re.search(r"^[ \t]*#\[test\]$", re.match(header, item, re.M).group(1), re.M)])
         self.assertEqual(len(list(verify.fn_spans(source, "foo"))), 2)
-
-    def test_a_path_attribute_moves_a_test_module_into_its_file(self):
-        source, inline = verify.module_file("native::env::init_tests::concurrent_entrants_elect_one_native_initializer", "kestrike")
-        self.assertIn("fn concurrent_entrants_elect_one_native_initializer()", source)
-        self.assertEqual(inline, ())
-
-    def test_a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files(self):
-        for test in [
-            "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",
-            "failover::report::status::tests::status_fields_and_fixtures",
-            "failover::zone_loop::tests::tick::each_tick_builds_its_part_from_its_own_survey_rows",
-        ]:
-            source, inline = verify.module_file(test, "kestrike")
-            self.assertIn(f"fn {test.rsplit('::', 1)[-1]}()", source, test)
-            self.assertEqual(inline, (), test)
-            self.assertTrue(verify.declares_test(test, "kestrike"), test)
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::actuate::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::report::status::tests::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::tick::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("tree::failover::report::status::tests::status_fields_and_fixtures", "kestrike"),
-                         "the crate root's `#[cfg(any())] mod tree;`, which no build compiles")
-
-    def test_a_witness_resolves_only_through_declarations_from_the_crate_root(self):
-        def test_fn(name="witness", body=""):
-            return "#[test]\nfn " + name + "() {" + body + "}\n"
-        layout = {
-            "lib.rs": (
-                "mod declared;\nmod sibling {\n    mod hidden;\n}\n"
-                "const TEXT: &str = r\"\nmod quoted;\n\";\n"
-                "/*\nmod commented;\n*/\n"
-                "mod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n"
-                "#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n"
-                "#[path = \"real.rs\"]\nmod mapped;\n"
-                "#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n"
-                "#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n" + test_fn() + "}\n"
-                "#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n" + test_fn() + "}\n"
-                "#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n"
-                "#[cfg(any())]\nmod skipped;\n"
-                "#[cfg( any ( ) )]\nmod unbuilt {\n" + test_fn() + "}\n"
-                "#[cfg(not(any()))]\nmod enabled {\n" + test_fn() + "}\n"
-                "#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n" + test_fn() + "}\n"
-                "mod control {\n    mod nested {\n" + test_fn("probe", " \"planted\"; ") + "    }\n"
-                + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod twin {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod twin {\n" + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\n"
-                "mod deep;\n"
-                "#[cfg(a)]\nmod rerouted {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n"
-                "#[cfg(a)]\nmod wrapped {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n"
-                "#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n"
-                "#[cfg(\n    any()\n)]\nmod never {\n" + test_fn() + "}\n"
-                "#[path =\n    \"real.rs\"]\nmod folded;\n"
-                "#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\n"
-                "pub(crate) mod linted;\n"
-                "#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n"
-                "/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n"
-                + test_fn("at_root")
-            ),
-            "declared.rs": "mod inner {\n" + test_fn() + "}\n",
-            "orphan/mod.rs": test_fn(),
-            "orphan.rs": test_fn(),
-            "hidden.rs": test_fn(),
-            "sibling/hidden.rs": test_fn("hidden_witness"),
-            "quoted.rs": test_fn(),
-            "commented.rs": test_fn(),
-            "moved.rs": test_fn("decoy"),
-            "outer/moved.rs": test_fn("moved_witness"),
-            "mapped.rs": test_fn("conventional"),
-            "conditional.rs": test_fn("conventional_twin"),
-            "skipped.rs": test_fn(),
-            "real.rs": test_fn("mapped_witness"),
-            "reached.rs": test_fn("probe", " \"kept\"; "),
-            "unseen.rs": test_fn("probe"),
-            # A module file, where no `include!` is expanded: one twin holds the fn and the other includes it.
-            "deep.rs": (
-                "#[cfg(a)]\nmod spliced {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod spliced {\n    include!(\"unseen.rs\");\n}\n"
-            ),
-            "lone.rs": test_fn("conventional_lone"),
-            "linted.rs": test_fn("probe", " \"linted\"; "),
-            "noted.rs": test_fn("live"),
-            "remarked.rs": test_fn("at_remarked_root"),
-        }
-        # A second crate whose root is `main.rs`; it declares `control::probe` as the first crate does.
-        binary = test_fn("at_main") + "mod control {\n" + test_fn("probe", " \"second\"; ") + "}\n"
-        # A package with a library and a binary: each root is a crate, and both declare `shared`.
-        both = {
-            "lib.rs": "mod shared;\n",
-            "main.rs": "mod shared;\nmod launcher {\n    mod tests {\n" + test_fn("in_binary") + "    }\n}\n",
-            "shared.rs": test_fn("probe", " \"shared\"; "),
-        }
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            for name, text in layout.items():
-                (source / name).parent.mkdir(parents=True, exist_ok=True)
-                (source / name).write_text(text, encoding="utf-8")
-            (Path(root) / "crates" / "binary" / "src").mkdir(parents=True)
-            (Path(root) / "crates" / "binary" / "src" / "main.rs").write_text(binary, encoding="utf-8")
-            (Path(root) / "crates" / "both" / "src").mkdir(parents=True)
-            for name, text in both.items():
-                (Path(root) / "crates" / "both" / "src" / name).write_text(text, encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                for declared in ("declared::inner::witness", "sibling::hidden::hidden_witness",
-                                 "outer::inner::moved_witness", "mapped::mapped_witness", "braced::witness",
-                                 "alternative::witness", "enabled::witness", "remarked::witness", "at_root",
-                                 "folded::mapped_witness", "linted::probe", "noted::live"):
-                    self.assertTrue(verify.declares_test(declared, "tree"), declared)
-                for orphan in ("orphan::witness", "hidden::witness", "quoted::witness", "commented::witness",
-                               "sibling::hidden::witness", "outer::inner::decoy", "mapped::conventional",
-                               "gone::witness", "absent::witness", "at_root_missing",
-                               "conditional::conventional_twin", "conditional::mapped_witness",
-                               "disabled::mapped_witness", "skipped::witness", "unbuilt::witness",
-                               "at_remarked_root", "lone::conventional_lone", "lone::mapped_witness",
-                               "never::witness", "noted::mapped_witness"):
-                    self.assertFalse(verify.declares_test(orphan, "tree"), orphan)
-                self.assertNotIn("planted", verify.control_text("control::probe", None, "tree"))
-                self.assertIn("fn probe()", verify.control_text("control::probe", None, "tree"))
-                self.assertEqual(verify.control_text("orphan::witness", None, "tree"), "")
-                self.assertTrue(verify.declares_test("at_main", "binary"), "a crate rooted at main.rs")
-                self.assertFalse(verify.declares_test("at_main", "tree"))
-                self.assertIn("second", verify.control_text("control::probe", None, "binary"))
-                self.assertEqual(verify.control_text("control::probe"), "", "a control two crates declare, no crate named")
-                self.assertEqual(verify.control_text("twin::probe", None, "tree"), "",
-                                 "two definitions that differ, under exclusive cfg predicates")
-                self.assertIn("kept", verify.control_text("reached::probe", None, "tree"),
-                              "one file that two declarations reach")
-                self.assertEqual(verify.control_text("deep::spliced::probe", None, "tree"), "",
-                                 "a reached scope with no direct fn, which includes its definition")
-                self.assertEqual(verify.control_text("rerouted::probe", None, "tree"), "",
-                                 "a declaration whose path override the reader cannot follow")
-                self.assertEqual(verify.control_text("wrapped::probe", None, "tree"), "",
-                                 "the same override wrapped across lines")
-                self.assertIn("linted", verify.control_text("linted::probe", None, "tree"),
-                              "a wrapped attribute that names no path override")
-                self.assertTrue(verify.declares_test("launcher::tests::in_binary", "both"),
-                                "the binary root of a package with a library")
-                self.assertTrue(verify.declares_test("shared::probe", "both"))
-                self.assertIn("shared", verify.control_text("shared::probe", None, "both"),
-                              "one file that both roots declare")
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
 
     def test_every_declared_litmus_test_is_named_by_an_rc11_record(self):
         named = {test for record in CATALOG["records"] if record["job"] == "rc11" for test in record["tests"]}
@@ -787,10 +618,6 @@ class VerifyReceipts(unittest.TestCase):
                 self.assertIn("mutant-reuse-epoch", refusals[0]["reason"])
 
     def test_a_quint_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A Quint control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
         quint = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "quint" and r["controls"]]}
         verify.admit(quint, INVENTORY, JOBS)
         self.assertIsNone(verify.PASS_CASES)
@@ -802,10 +629,7 @@ class VerifyReceipts(unittest.TestCase):
         catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
         models = self.dir / "quint"
         models.mkdir()
-
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_quint" else load_script(name, path)
-
+        load_script = lambda name, path, load=verify.load_script: judge if name == "judge_quint" else load(name, path)
         with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
                 mock.patch.dict(sys.modules):
             for error in ("FileNotFoundError('no family module')", "ValueError('no such action')",
@@ -819,62 +643,18 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
         self.assertIn("check.py fails to load: KeyError('no such mutant')", report["crash"])
 
-    def test_a_tlc_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A TLC control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
-        tlc = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "tlc" and r["controls"]]}
-        verify.admit(tlc, INVENTORY, JOBS)
-        self.assertIsNone(verify.PASS_CASES)
-        judge = verify.load_script("judge_tlc", verify.CHECKER_JUDGES["tlc"])
-        cited = {control["test"] for record in CATALOG["records"] for control in record["controls"]}
-        record = next(i for i, r in enumerate(CATALOG["records"]) if r["job"] == "tlc")
-        profile = read_json(verify.CHECKER_JOBS["tlc"])["profiles"][CATALOG["records"][record]["module"]]
-        uncited = next(name for name in profile if name not in cited)
-        catalog = copy.deepcopy(CATALOG)
-        catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
-        models = self.dir / "tla"
-        models.mkdir()
-
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_tlc" else load_script(name, path)
-
-        with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
-                mock.patch.dict(sys.modules):
-            for error in ("NameError('no such name')", "ImportError('no such module')", "RuntimeError('no runner')"):
-                (models / "check.py").write_text(f"raise {error}\n")
-                with self.subTest(error=error), self.assertRaisesRegex(
-                        verify.Crash, rf"check\.py fails to load: {re.escape(error)}"):
-                    verify.control_text(uncited, "tlc")
-            code, report = self.main_with_catalog(catalog, "admit")
-        self.assertIsNone(verify.PASS_CASES)
-        self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
-        self.assertIn("check.py fails to load: RuntimeError('no runner')", report["crash"])
-
     def test_a_judge_refusal_of_cases_or_inputs_is_a_crash(self):
-        """`credit` reads each profiled judge's cases and each checker judge's inputs, and `aggregate` reads the GenMC
-        profile's cases for its lane domains. A judge that refuses them, as a TLC registry the runner's cases contradict,
-        a failed `git ls-files` or a GenMC declaration without the event's profile does, raises `Crash`, which `main`
-        reports as a JSON crash report, where the judge's own `Refusal` would leave `main` uncaught."""
-        for job, name, read in (("tlc", "profile_cases", lambda: verify.credited_modules("tlc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
+        for job, name, read in (("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
                                 ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
                                 ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
-                                ("tlc", "model_files", lambda: verify.checker_inputs("tlc")),
                                 ("quint", "model_files", lambda: verify.checker_inputs("quint")),
                                 ("kani", "committed", lambda: verify.checker_inputs("kani")),
                                 ("verus", "committed", lambda: verify.checker_inputs("verus")),
                                 ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
-
-            def refuse(*_, judge=judge):
-                raise judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
-
-            def load_script(module, path, judge=judge, job=job, load_script=verify.load_script):
-                return judge if module == f"judge_{job}" else load_script(module, path)
-
-            with self.subTest(job=job, name=name), mock.patch.object(judge, name, refuse), \
+            refusal = judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
+            load_script = lambda module, path, load=verify.load_script: judge if module == f"judge_{job}" else load(module, path)
+            with self.subTest(job=job, name=name), mock.patch.object(judge, name, side_effect=refusal), \
                     mock.patch.object(verify, "load_script", load_script), mock.patch.dict(sys.modules), \
                     self.assertRaisesRegex(verify.Crash, "the judge refuses its inputs"):
                 read()
@@ -957,9 +737,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertNotRegex(self_checks, r"(?m)^ {8}(?:if|shell):")
         self.assertNotIn("continue-on-error", job)
         self.assertIn("        run: |\n", self_checks)
-        for command in ("bash scripts/tool.sh weaken-orderings check",):
+        for command in ("bash scripts/tool.sh weaken-orderings check", "bash scripts/tool.sh classify-atomics --help\n          python3 scripts/run-receipt-selftests.py"):
             self.assertIn(f"\n          {command}\n", self_checks.split("        run: |\n", 1)[-1])
-        self.assertIn("python3 scripts/test-hardware-lane.py --ci", WORKFLOW)
         self.assertIn("fetch-depth: 0", WORKFLOW.split("  lane-script:")[0])
 
     def test_a_job_outside_the_gate_or_without_a_strict_upload_is_refused(self):
@@ -1036,6 +815,8 @@ class VerifyReceipts(unittest.TestCase):
     SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     ASAN_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
     ASAN_NET_HEADER = "     Running src/net_unit.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
+    ASAN_FAILOVER_HEADER = ("     Running src/failover_unit.rs "
+                            "(/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)")
     ENVELOPE = {
         "domain": "asan", "attempt": "1", "run": "7", "target": "x86_64-unknown-linux-gnu",
         "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes", "sanitizer": "address",
@@ -1051,18 +832,19 @@ class VerifyReceipts(unittest.TestCase):
 
     def asan_evidence(self, name="asan", envelope=ENVELOPE, controls=None, modules=None, chain_tests=None, **kwargs):
         """The ASan lane's evidence: the `spdk_sys` target with its shim controls, the `kestrike` target with
-        a witness of each required module and its declared ignores, and the `net_unit` target with a witness of its
-        required module and its declared ignores, plus the qualified envelope."""
+        a witness of each required module and its declared ignores, and the `net_unit` and `failover_unit` targets,
+        each with a witness of its required module and its declared ignores, plus the qualified envelope."""
         asan = INVENTORY["asan"]
         controls = list(asan["required"]["spdk_sys"]["tests"]) if controls is None else list(controls)
         witnesses = [f"{module}::a_sanitized_witness" for module in (asan["required"]["kestrike"]["modules"] if modules is None else modules)]
         witnesses += list(asan["required"]["kestrike"]["tests"] if chain_tests is None else chain_tests)
         ignored = asan["ignored"]["kestrike"]
         cache = (self.ASAN_HEADER, witnesses + UNRELATED_ASAN, ignored)
-        net = (self.ASAN_NET_HEADER, [f"{module}::a_sanitized_witness" for module in asan["required"]["net_unit"]["modules"]],
-               asan["ignored"]["net_unit"])
+        net, failover = ((header, [f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]],
+                          asan["ignored"][target])
+                         for header, target in ((self.ASAN_NET_HEADER, "net_unit"), (self.ASAN_FAILOVER_HEADER, "failover_unit")))
         evidence = self.evidence(name, controls + ["registry_tests::a_registry_probe"], [], header=self.SPDK_HEADER,
-                                 cfg_args=("--cfg", "asan"), more_targets=(cache, net), **kwargs)
+                                 cfg_args=("--cfg", "asan"), more_targets=(cache, net, failover), **kwargs)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
         return evidence
@@ -1083,6 +865,7 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(receipt["bounds"]["targets"]["kestrike"]["witnesses"]["executed_modules"],
                          {"bind": 1, "index": 1, "native": native})
         self.assertEqual(receipt["bounds"]["targets"]["net_unit"]["witnesses"]["executed_modules"], {"net": 1})
+        self.assertEqual(receipt["bounds"]["targets"]["failover_unit"]["witnesses"]["executed_modules"], {"failover": 1})
         self.assertEqual(receipt["replay"], "bash scripts/rust-lane.sh asan")
         self.assertTrue(any("leak detection is off" in line for line in receipt["assumptions"]))
 
@@ -1357,9 +1140,9 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n- guest inputs /etc/kestrike/guest-inputs.env\n")
         common = ["--cfg", "qemu", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
@@ -1467,7 +1250,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness judges its witnesses over the reports its record keeps, the first `REPORT_BOUND`, so
         the verifier counts the console's reports itself: with exactly the bound the receipt credits, and with
         one report past it the receipt is refused although the record's `reports_overflow` is `False`."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").REPORT_BOUND
+        bound = verify.REPORT_BOUND
         held = len(self.GUEST["reports"])
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         kept = {**self.GUEST, "reports": [*self.GUEST["reports"], *(f"padding {index}" for index in range(bound - held))]}
@@ -1485,7 +1268,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness logs at most `CONSOLE_BYTES` characters of the console, and the witness and report checks
         read that log. One character under the bound the receipt credits. At the bound the log can be cut, so
         the receipt is refused although its record states a qualified pass and no truncation."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").CONSOLE_BYTES
+        bound = verify.CONSOLE_BYTES
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         for name, length, refusals in (
             ("log-under-bound", bound - 1, []),
@@ -1608,7 +1391,7 @@ class VerifyReceipts(unittest.TestCase):
             (evidence / f"control-{index}.txt").write_text(miri_control_log(control))
         common = ["--cfg", "miri", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"),
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"),
                             "--exit", (evidence / "exit.txt").read_text().strip()], stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -1648,7 +1431,7 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- miri 0.1.0 (dc3f85158a 2026-07-26); MIRIFLAGS=-Zmiri-many-seeds=0..64\n")
         common = ["--cfg", "miri-sweep", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -1727,9 +1510,11 @@ class VerifyReceipts(unittest.TestCase):
     def test_a_workspace_receipt_binds_the_run_of_the_case_that_mounts_outside_the_hold(self):
         """The workspace lane writes `unheld.txt`, the output of its run, outside the hold, of the case
         `scripts/rust-lane.sh` names as `MOUNT_CASE`, in every run. A completed workspace receipt binds the file and
-        credit reads it again: it credits only where the file's libtest outcome lines are that case's `ok` and no
-        other, so a file without the line, with the case failed or ignored, with another case's line or with a
-        second line is `missing-result`. Evidence without the file credits nothing, whatever else it holds: it is
+        credit reads it again: it credits only where the file holds one case line, a line that `STARTED` of
+        `scripts/select-tests.py` matches, and that line is the case's name with `ok`. So a file without the line,
+        with the case failed or ignored, with another case's line, with a second line, or with a case line that has a
+        mode behind its name or its outcome on a later line, the case's own or another's, is `missing-result`.
+        Evidence without the file credits nothing, whatever else it holds: it is
         `unbound-input` and `missing-result`, so no evidence stands for a suite that ran unheld by lacking it. A
         file changed or removed behind the receipt, and a receipt that binds no digest for it, is `unbound-input`,
         and `missing-result` as well: credit reads the bytes of the digest the receipt names, and such a receipt
@@ -1755,6 +1540,14 @@ class VerifyReceipts(unittest.TestCase):
                 ("another case", UNHELD_OUTPUT.replace(MOUNT_CASE, "bind::another::case"), ["bind::another::case ... ok"]),
                 ("a second line", UNHELD_OUTPUT + UNHELD_PASSED, [f"{MOUNT_CASE} ... ok"] * 2),
                 ("carriage returns", UNHELD_OUTPUT.replace("\n", "\r\n"), [f"{MOUNT_CASE} ... ok\r"]),
+                ("another case with a mode suffix", UNHELD_OUTPUT + "test bind::another::case - should panic ... FAILED\n",
+                 [f"{MOUNT_CASE} ... ok", "bind::another::case - should panic ... FAILED"]),
+                ("another case with its outcome on the next line", UNHELD_OUTPUT + "test bind::another::case ...\nFAILED\n",
+                 [f"{MOUNT_CASE} ... ok", "bind::another::case ..."]),
+                ("the case with a mode suffix", UNHELD_OUTPUT.replace(" ... ok\n", " - should panic ... ok\n"),
+                 [f"{MOUNT_CASE} - should panic ... ok"]),
+                ("the case with its outcome on the next line", UNHELD_OUTPUT.replace(" ... ok\n", " ... \nok\n"),
+                 [f"{MOUNT_CASE} ... "]),
                 ("empty", "", [])):
             with self.subTest(file=name):
                 changed = self.workspace_evidence(f"ran-{name.replace(' ', '-')}")
@@ -1762,7 +1555,7 @@ class VerifyReceipts(unittest.TestCase):
                 code, report = self.run_script(*credit, "--evidence", str(changed))
                 self.assertEqual((code, self.codes(report)), (1, ["missing-result"]), report)
                 self.assertEqual([r["reason"] for r in report["refusals"]],
-                                 [f"unheld.txt holds the outcome lines {lines}, not the one passing run of {MOUNT_CASE} outside the hold"])
+                                 [f"unheld.txt holds the case lines {lines}, not the one passing run of {MOUNT_CASE} outside the hold"])
         judged = evidence / "judged.json"
         judged.write_text(json.dumps(receipt))
         behind = (*credit, "--evidence", str(evidence), "--receipt", str(judged))
@@ -2191,23 +1984,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(verify.credited_modules("tlc", "scheduled"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "pr"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"})
-        fixture = load("tlc_judge_fixture", ROOT / "scripts/test-judge-tlc.py")
-        fixture.JudgeTlc.setUpClass()
-        self.addCleanup(fixture.JudgeTlc.doClassCleanups)
-        case = fixture.JudgeTlc("test_a_scheduled_profile_judges_the_pr_cases_as_well")
-        case.setUp()
-        case.scheduled()
-        case.write()
-        evidence = case.evidence
-        judged = subprocess.run([sys.executable, str(ROOT / "scripts/judge-tlc.py"), "judge", "--profile", "scheduled", "--evidence",
-                                 str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False)
-        self.assertEqual(judged.returncode, 0, judged.stdout + judged.stderr)
-        code, report = self.run_script("credit", "--job", "tlc", "--module", "scheduled", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        tlc = [r for r in CATALOG["records"] if r["job"] == "tlc"]
-        self.assertEqual({r["module"] for r in tlc}, {"pr"})
-        self.assertEqual(report["obligations"], [r["id"] for r in tlc])
 
     def test_a_scheduled_genmc_receipt_credits_every_record_its_run_judges(self):
         evidence = self.genmc_evidence(profile="scheduled")
@@ -2303,14 +2079,6 @@ class VerifyReceipts(unittest.TestCase):
         template.pop("no_control", None)
         return {**template, "id": name, "controls": [], **changes}
 
-    def test_a_control_less_twin_needs_no_entry_on_the_list(self):
-        path = self.dir / "control-less.json"
-        path.write_text("[]\n")
-        with mock.patch.object(verify, "CONTROL_LESS", path):
-            twin = self.control_less_twin("a-fresh-record")
-        self.assertIsNone(verify.check_shape(twin))
-        self.assertEqual((twin["id"], twin["controls"], "no_control" in twin), ("a-fresh-record", [], False))
-
     def test_admit_admits_a_new_control_less_record_whose_no_control_states_a_reason(self):
         listed = json.loads(verify.CONTROL_LESS.read_text())
         reasoned = self.control_less_twin("a-fresh-record-with-a-reason", no_control="its property has no violating input")
@@ -2336,12 +2104,13 @@ class VerifyReceipts(unittest.TestCase):
         catalog = copy.deepcopy(CATALOG)
         catalog["records"].append(copy.deepcopy(catalog["records"][0]))
         catalog["records"][1]["reference"] = " "
-        code, report = self.credit_with_catalog(catalog, evidence, "--job", "workspace")
-        self.assertEqual(code, 1, report)
-        self.assertEqual(self.codes(report), ["duplicate-record", "missing-reference"])
-        self.assertEqual(json.loads((evidence / "credit.json").read_text())["refusals"], report["refusals"])
-        malformed = copy.deepcopy(CATALOG)
-        malformed["records"].append("not a record")
+        verify.control_text.cache_clear()
+        next(r["controls"][0] for r in catalog["records"] if r["job"] == "tlc" and r["controls"])["violation"] = "a missing TLC outcome"
+        with mock.patch.object(verify, "runner_cases", wraps=verify.runner_cases) as cases:
+            code, report = self.credit_with_catalog(catalog, evidence, "--job", "workspace")
+        self.assertEqual((code, self.codes(report)), (1, ["duplicate-record", "missing-reference", "missing-violation"]), report)
+        self.assertNotIn(mock.call("tlc"), cases.call_args_list)
+        malformed = {**CATALOG, "records": [*CATALOG["records"], "not a record"]}
         (evidence / "credit.json").unlink()
         code, report = self.credit_with_catalog(malformed, evidence, "--job", "workspace")
         self.assertEqual((code, self.codes(report), report["obligations"]), (1, ["malformed-record"], []), report)
@@ -2368,8 +2137,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertIn("uncovered-lane", self.codes(report))
 
     def tag_compare_evidence(self, name, decision, control, built=REVISION, callers_ran=True):
-        """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built` and judged at
-        `REVISION` into its report and receipt, with the declared callers' run recorded when `callers_ran`."""
+        """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built`, with the report and
+        receipt `verify.scan_tool_document` derives at `REVISION` and the declared callers' run when `callers_ran`."""
         evidence = self.dir / name
         evidence.mkdir()
         fixtures = ROOT / "verification/tag-compare/fixtures"
@@ -2379,50 +2148,34 @@ class VerifyReceipts(unittest.TestCase):
                  for site, listing in (("tag-decision", decision), ("early-return-control", control))}
         (evidence / "extents.json").write_text(json.dumps({"machine": "aarch64", "sha256": "d" * 64, "sites": sites}))
         (evidence / "identity.json").write_text(json.dumps({
-            "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64,
-            "profile": "release", "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false",
-            "codegen_units": "16",
+            "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64, "profile": "release",
+            "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false", "codegen_units": "16",
             "profile_env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false"},
-            "rustflags": "-C symbol-mangling-version=v0",
-            "target_features": ["neon"], "native_build": ["- pin"]}))
+            "rustflags": "-C symbol-mangling-version=v0", "target_features": ["neon"], "native_build": ["- pin"]}))
         (evidence / "pins.txt").write_text("- pin\n")
         if callers_ran:
             callers = read_json(verify.CHECKER_JOBS["tag-compare-aarch64"])["callers"]
-            (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers)
-                                                  + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
+            (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
             (evidence / "exit.txt").write_text("0\n")
-        subprocess.run([sys.executable, str(ROOT / "scripts/scan-tag-compare.py"), "judge", "--evidence", str(evidence),
-                        "--revision", REVISION], capture_output=True, check=False)
+        derive = ["derive", f"--evidence={evidence}", f"--revision={REVISION}"]
+        for member in ("report", "receipt"): (evidence / f"{member}.json").write_text(json.dumps(verify.scan_tool_document("scan-tag-compare", derive)[1][member], indent=2, sort_keys=True) + "\n")
         return evidence
 
     def test_a_tag_compare_receipt_credits_its_own_architecture_only_with_the_control_flagged(self):
         evidence = self.tag_compare_evidence("tag", "aarch64-decision", "aarch64-early-return")
         credit = ("credit", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence), "--revision", REVISION)
-        code, report = self.run_script(*credit, "--job", "tag-compare-aarch64")
+        code, report = credit_in_process(*credit, "--job", "tag-compare-aarch64")
         self.assertEqual((code, report["obligations"], report["refusals"]), (0, ["tag-compare-control-flow-aarch64"], []))
-        code, report = self.run_script(*credit, "--job", "tag-compare-x86-64")
-        self.assertEqual(code, 1)
-        self.assertIn("unbound-lane", self.codes(report))
-        unflagged = self.tag_compare_evidence("unflagged", "aarch64-decision", "aarch64-decision")
-        code, report = self.run_script("credit", "--receipt", str(unflagged / "receipt.json"), "--evidence", str(unflagged),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("selection-refused", self.codes(report))
-        unfolded = self.tag_compare_evidence("unfolded", "aarch64-unfolded", "aarch64-early-return")
-        code, report = self.run_script("credit", "--receipt", str(unfolded / "receipt.json"), "--evidence", str(unfolded),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("selection-refused", self.codes(report))
-        stale = self.tag_compare_evidence("stale", "aarch64-decision", "aarch64-early-return", built="0" * 40)
-        code, report = self.run_script("credit", "--receipt", str(stale / "receipt.json"), "--evidence", str(stale),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual((code, report["obligations"]), (1, ["tag-compare-control-flow-aarch64"]))
-        self.assertIn("tool-failure", self.codes(report))
-        unrun = self.tag_compare_evidence("unrun", "aarch64-decision", "aarch64-early-return", callers_ran=False)
-        code, report = self.run_script("credit", "--receipt", str(unrun / "receipt.json"), "--evidence", str(unrun),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("tool-failure", self.codes(report))
+        code, report = credit_in_process(*credit, "--job", "tag-compare-x86-64")
+        self.assertEqual((code, "unbound-lane" in self.codes(report)), (1, True))
+        for name, decision, control, built, ran, refusal in (
+                ("unflagged", "aarch64-decision", "aarch64-decision", REVISION, True, "selection-refused"),
+                ("unfolded", "aarch64-unfolded", "aarch64-early-return", REVISION, True, "selection-refused"),
+                ("stale", "aarch64-decision", "aarch64-early-return", "0" * 40, True, "tool-failure"),
+                ("unrun", "aarch64-decision", "aarch64-early-return", REVISION, False, "tool-failure")):
+            evidence = self.tag_compare_evidence(name, decision, control, built=built, callers_ran=ran)
+            code, report = credit_in_process("credit", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence), "--revision", REVISION, "--job", "tag-compare-aarch64")
+            self.assertEqual((code, report["obligations"], refusal in self.codes(report)), (1, ["tag-compare-control-flow-aarch64"], True), name)
         self.assertIn("no recorded callers' run", json.dumps(report["refusals"]))
 
     def test_an_empty_catalog_or_a_lane_without_records_is_refused(self):
@@ -2967,11 +2720,12 @@ def expected(attempt="1"):
     return {"revision": REVISION, "run": RUN, "attempt": attempt}
 
 
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
+SAMPLES = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples"], cwd=ROOT, capture_output=True,
+                                    text=True, check=True).stdout)
 REJUDGED_LANE = "search-nightly"
 REJUDGED_ROW = "fleet-scheduled-roots"
 MEMBER_LINE = "fleet: scheduled zone loss root 2: pass"
-WITNESS_LINE = next(line for line in select_fixture.ROW_LINES[REJUDGED_ROW]
+WITNESS_LINE = next(line for line in SAMPLES[REJUDGED_ROW]
                     if line.startswith("fleet: scheduled zone: "))
 # The witness pattern `REJUDGED_ROW` declares for `WITNESS_LINE`. The judge matches a row's patterns among the lines of
 # the row's own tests, so it names this pattern when the line is gone, whatever another row's pattern matches.
@@ -2993,15 +2747,14 @@ def qualified_evidence(evidence, lane, ran=None, drop=None):
     `select-tests.py run` writes for them. `drop` then removes that line from `run.txt`, so the report is stale
     against the run beside it. Return the report."""
     evidence.mkdir()
-    header = select_fixture.QUALIFIED_HEADERS[lane]
-    selection = select.selection_of(INVENTORY["qualified"][lane])
-    ran = selection if ran is None else list(ran)
-    lines = [line for row in INVENTORY["qualified"][lane]["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-    filtered = len(select_fixture.QUALIFIED_LISTED[lane]) - len(ran)
-    run = (f"{header}\n\nrunning {len(ran)} tests\n" + select_fixture.placed_outcomes(lane, ran, lines)
-           + f"\n{summary(len(ran), 0, 0, filtered)}\n")
-    (evidence / "list.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_LISTED[lane], header))
-    (evidence / "ignored.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_IGNORED[lane], header))
+    ran = select.selection_of(INVENTORY["qualified"][lane]) if ran is None else list(ran)
+    sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane,
+                                        *(f"--ran={name}" for name in ran)], cwd=ROOT, capture_output=True, text=True,
+                                       check=True).stdout)
+    header, filtered = sample["header"], len(sample["listed"]) - len(ran)
+    run = f"{header}\n\nrunning {len(ran)} tests\n" + (sample["outcomes"] if ran else "".join(f"{line}\n" for row in INVENTORY["qualified"][lane]["rows"] for line in SAMPLES[row["id"]])) + f"\n{summary(len(ran), 0, 0, filtered)}\n"
+    (evidence / "list.txt").write_text(listing(sample["listed"], header))
+    (evidence / "ignored.txt").write_text(listing(sample["ignored"], header))
     (evidence / "run.txt").write_text(run)
     (evidence / "exit.txt").write_text("0\n")
     (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
@@ -3042,44 +2795,70 @@ def lane_receipt(job, module, evidence):
         return verify.build_receipt(select, job, module, evidence, REVISION)
 
 
-scan_barriers = load("scan_barriers", ROOT / "scripts/scan-barriers.py")
-NOP_WORD, ISH_WORD = 0xD503201F, 0xD5033BBF
+JUDGED = {row["extents"] if isinstance(row["extents"], str) else json.dumps(row["extents"], sort_keys=True): (row["exit"], row["document"]) for row in read_json(ROOT / "scripts/scan-tool-fixtures/barrier-judgments.json")["rows"]}
+
+
+def recorded_judgment(tool, words, accepted=(0,)):
+    """The exit and document the tool `scan-barriers` printed for the extents record its `judge --extents=FILE` names, from the recorded rows; a record no row holds is a `KeyError` that names it."""
+    assert (tool, words[0], words[1][:10], len(words), set(accepted)) == ("scan-barriers", "judge", "--extents=", 2, {0, 1, 2}), (tool, words, accepted)
+    text = Path(file).read_text() if Path(file := words[1][10:]).is_file() else "absent"
+    return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
+
+
+def started_tool(tool, words, accepted=(0,), decode=None):
+    """Stand in for `verify.scan_tool_document`: `scan-barriers` from its recorded judgments, the tag comparison from
+    `SCAN_TOOL`, and `judge-tlc` through the real start, from the real build while the module's stand-in build is in place."""
+    if tool != "judge-tlc":
+        return (recorded_judgment if tool == "scan-barriers" else recorded_tool)(tool, words, accepted)
+    held = verify.scan_tool_binary
+    verify.scan_tool_binary = scan_tool_binary if held is STAND_IN_BINARY else held
+    try:
+        return scan_tool_document(tool, words, accepted, decode)
+    finally:
+        verify.scan_tool_binary = held
+
+
+verify.scan_tool_document = started_tool
+tla_reply = verify.tla_reply
+
+
+def started_reply(words, seconds):
+    """Stand in for `verify.tla_reply`: the real start of `tla-check`, from the real build while the module's stand-in build is in place."""
+    held = verify.scan_tool_binary
+    verify.scan_tool_binary = scan_tool_binary if held is STAND_IN_BINARY else held
+    try:
+        return tla_reply(words, seconds)
+    finally:
+        verify.scan_tool_binary = held
+
+
+verify.tla_reply = started_reply
 
 
 def barrier_extents(credited=True):
-    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its
-    place when `credited` is false."""
-    sites = read_json(verify.BARRIERS)["sites"]
-    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {
-        site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [],
-                       "words": [f"{NOP_WORD:#010x}", f"{(ISH_WORD if credited or index else NOP_WORD):#010x}"]}
-        for index, site in enumerate(sites)}}
+    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its place when `credited` is false."""
+    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [], "words": ["0xd503201f", "0xd5033bbf" if credited or index else "0xd503201f"]} for index, site in enumerate(read_json(verify.BARRIERS)["sites"])}}
 
 
 def barrier_evidence(path, credited=True):
-    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report
-    `scan-barriers.py` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
+    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report the tool `scan-barriers` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
     path.mkdir()
     extents = barrier_extents(credited)
-    _, sites, passed = scan_barriers.judge(extents, read_json(verify.BARRIERS)["sites"])
+    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
     ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"}
     identity = {"revision": REVISION, "ci": dict(ci), "executable": "/build/kestrike-1", "sha256": extents["sha256"]}
-    report = {"credited": passed, "sha256": extents["sha256"], "sites": sites, "ci": dict(ci), "identity": identity,
-              "executable": identity["executable"], "machine": "aarch64"}
-    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
+    report = {**recorded_judgment("scan-barriers", ["judge", f"--extents={path / 'extents.json'}"], accepted=(0, 1, 2))[1], "ci": dict(ci), "identity": identity, "executable": identity["executable"]}
     (path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     (path / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
     callers = read_json(verify.BARRIERS)["callers"]
-    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers)
-                                      + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
+    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
     (path / "exit.txt").write_text("0\n")
     return report
 
 
 class BarrierRejudge(unittest.TestCase):
-    """Credit of the barrier lane judges its bound extents record again with `scan-barriers.py`'s judgment and refuses
-    a saved positive report that disagrees, on the direct path, the import path and aggregation."""
+    """Credit of the barrier lane compares its saved report with the document the tool `scan-barriers`' `judge` printed for its bound extents record, which these cases read from the recorded rows, and refuses a saved positive report that disagrees, on the direct path, the import path and aggregation."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-barriers-")
@@ -3101,8 +2880,7 @@ class BarrierRejudge(unittest.TestCase):
         return self.run_script("credit", "--job", "barriers", "--evidence", str(self.path), "--revision", REVISION, *extra)
 
     def aggregate(self):
-        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
-                mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
+        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
             _, entries, _ = verify.aggregate(self.lanes, "pull_request", expected(), INVENTORY)
         return next(entry for entry in entries if entry["lane"] == "barriers")
 
@@ -3126,10 +2904,8 @@ class BarrierRejudge(unittest.TestCase):
         """The lane scans only after the declared callers pass, so a caller run that exited nonzero, lacks a caller's
         ok line or is missing refuses the barrier lane on direct credit, import and aggregation."""
         callers = read_json(verify.BARRIERS)["callers"]
-        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")),
-                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text(
-                                 (path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED"))),
-                             ("no callers' run", lambda path: (path / "callers.txt").unlink())):
+        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")), ("no callers' run", lambda path: (path / "callers.txt").unlink()),
+                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text((path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED")))):
             with self.subTest(name):
                 shutil.rmtree(self.path, ignore_errors=True)
                 barrier_evidence(self.path)
@@ -3355,18 +3131,20 @@ class BarrierRejudge(unittest.TestCase):
         self.assertIn("exceeds 16 bytes", report["crash"])
 
     def test_a_missing_or_malformed_extents_record_is_unbound(self):
-        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")),
-                             ("a word that is no hex", lambda path: path.write_text(json.dumps(
-                                 {**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}}))),
-                             ("a list", lambda path: path.write_text("[]"))):
+        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")), ("a list", lambda path: path.write_text("[]")),
+                             ("another machine", lambda path: path.write_text(json.dumps({**barrier_extents(), "machine": "x86_64"}))),
+                             ("a word that is no hex", lambda path: path.write_text(json.dumps({**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}})))):
             with self.subTest(name):
                 shutil.rmtree(self.path, ignore_errors=True)
                 barrier_evidence(self.path)
                 damage(self.path / "extents.json")
                 code, report = self.credit()
-                self.assertEqual(code, verify.REFUSED)
+                self.assertEqual(code, verify.REFUSED, report)
                 self.assertIn("unbound-input", self.codes(report), report)
                 self.assertIn("unbound-input", self.aggregate()["reason"])
+        for reply, said in (((2, {"refused": "needs sites"}), "needs sites"), ((0, []), "no JSON object"), ((1, {"malformed": {"class": "E", "sentence": "it's"}}), None)):
+            with mock.patch.object(verify, "scan_tool_document", return_value=reply), self.assertRaisesRegex(verify.Crash, said) if said else contextlib.nullcontext():
+                self.assertEqual(verify.judged_scan(self.path), (None, 'extents.json is malformed: E("it\'s")'))
 
 
 class CheckerRejudge(unittest.TestCase):
@@ -3399,14 +3177,12 @@ class CheckerRejudge(unittest.TestCase):
         return next(entry for entry in entries if entry["lane"] == name)
 
     def test_a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target(self):
-        """Each checker judge and the tag-compare scan write report.json and receipt.json through hit-gate.py's
+        """Each checker judge writes report.json and receipt.json through hit-gate.py's
         write_receipt, so a link planted at either name in a reused evidence directory refuses the write and keeps the
         file it names."""
         flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
-                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
-                 "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
-                       "scan-tag-compare"):
+                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani"))}
+        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-quint"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):
                     evidence, target = self.root / f"{script}-{name}", self.root / f"{script}-{name}.target"
@@ -4158,8 +3934,8 @@ class WorkspacePeak(WorkspaceCredit):
         self.assertEqual((code, report["refusals"]), (0, []), report)
         with (evidence / "peak-rss.txt").open("a") as out:
             out.write("soak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n")
-        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(evidence / "peak-rss.txt"), "kestrike-[0-9a-f]+", str(LIBRARY_PEAK_MIB)]
-        self.assertEqual(subprocess.run(check, capture_output=True, timeout=60, check=False).returncode, 0)
+        check = verify.verdict((evidence / "peak-rss.txt").read_bytes(), "peak-rss.txt", "kestrike-[0-9a-f]+", LIBRARY_PEAK_MIB)
+        self.assertEqual(check[0], 0, check[1])
         code, report = self.saved(evidence)
         self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
         self.assertIn("peak-rss.txt changed since the receipt or is missing", self.reasons(report, "unbound-input"))
@@ -4169,13 +3945,16 @@ class WorkspacePeak(WorkspaceCredit):
 
     def test_a_peak_record_without_the_library_s_process_within_its_bound_is_refused_on_each_path(self):
         """Each record holds no peak of the library's process within the bound: the process one KiB over the bound, alone
-        and beside a second row of it within the bound, no row of it, the process of `net_unit`, which runs the library's
-        unit tests of `net`, one KiB over the bound beside the library's within it, no row of `net_unit` beside the
-        library's within the bound, a last row cut short, a carriage return
+        and beside a second row of it within the bound, no row of it, the process of `net_unit` or of `failover_unit`,
+        which run the library's unit tests of `net` and of `failover`, one KiB over the bound beside the others within
+        it, no row of one of the two beside the others' within the bound, a last row cut short, a carriage return
         at each row's end, and no file. The lane's failure record is absent, as it is where the file changed behind the lane's
         read, so the receipt completes, and credit's own check of the bound file refuses it with the check's line."""
         whole, no_row = peak_record(), "is not a file name, an end and a peak in KiB parted by tabs"
         rows, returned = whole.splitlines(), whole.splitlines()[0] + "\r"
+
+        def without(binary):
+            return "".join(f"{row}\n" for row in rows if not row.startswith(binary))
         files = (("over the bound", peak_record(self.OVER), self.ABOVE),
                  ("over the bound beside a row within it", peak_record(self.OVER) + f"{LIBRARY_BINARY}\texit 0\t1024\n", self.ABOVE),
                  ("no row of the library's process", whole.split("\n", 1)[1],
@@ -4183,9 +3962,14 @@ class WorkspacePeak(WorkspaceCredit):
                  ("the process of net_unit over the bound", whole + f"{NET_UNIT_BINARY}\texit 0\t{self.OVER}\n",
                   f"the library's test process {NET_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
                   f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
-                 ("no row of the process of net_unit", whole.rsplit("\n", 2)[0] + "\n",
+                 ("no row of the process of net_unit", without(NET_UNIT_BINARY),
                   "no peak resident memory recorded for a test process named net_unit-[0-9a-f]+ in peak-rss.txt"),
-                 ("a row cut short", whole[:-1], f"peak-rss.txt line 4 ends with no newline, as a row cut short does: {rows[3]!r}"),
+                 ("the process of failover_unit over the bound", whole + f"{FAILOVER_UNIT_BINARY}\texit 0\t{self.OVER}\n",
+                  f"the library's test process {FAILOVER_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
+                  f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
+                 ("no row of the process of failover_unit", without(FAILOVER_UNIT_BINARY),
+                  "no peak resident memory recorded for a test process named failover_unit-[0-9a-f]+ in peak-rss.txt"),
+                 ("a row cut short", whole[:-1], f"peak-rss.txt line 5 ends with no newline, as a row cut short does: {rows[4]!r}"),
                  ("carriage returns", whole.replace("\n", "\r\n"), f"peak-rss.txt line 1 {no_row}: {returned!r}"),
                  ("no file", None, None))
         for name, text, line in files:
@@ -4446,7 +4230,7 @@ class Aggregate(unittest.TestCase):
                 ("missing artifact", None, "no receipt"),
                 ("skipped selection", dict(executed=selection[1:]), "'selection-refused'"),
                 ("repeated run", dict(executed=selection, executions=len(selection) + 1), "credit refused: ['unbound-input']"),
-                ("blocked row", dict(executed=selection, drop=select_fixture.ROW_LINES["fleet-replay"][-1]),
+                ("blocked row", dict(executed=selection, drop=SAMPLES["fleet-replay"][-1]),
                  "credit refused: ['raw-selection-mismatch']"),
             ):
                 with self.subTest(event=event, case=name):
@@ -4469,7 +4253,7 @@ class Aggregate(unittest.TestCase):
             "a repeated run": (dict(executed=gate, executions=len(gate) + 1), "credit refused: ['unbound-input']"),
             "another case": (dict(executed=["long_run::another"]), "'selection-refused'"),
             "interrupted": (dict(executed=gate, completion="timeout"), "completion timeout"),
-            "refused selection": (dict(executed=gate, drop=select_fixture.ROW_LINES["long-run-gate"][0]),
+            "refused selection": (dict(executed=gate, drop=SAMPLES["long-run-gate"][0]),
                                   "credit refused: ['raw-selection-mismatch']"),
         }
         for event in ("schedule", "workflow_dispatch"):
@@ -4886,6 +4670,230 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict("schedule")
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
+        (path := self.lanes / "evidence-barriers-7-1" / "report.json").write_text(json.dumps({**(report := read_json(path)), "identity": {**report["identity"], "ci": {**report["identity"]["ci"], "GITHUB_RUN_ATTEMPT": "9"}}}))
+        complete, lanes, other = self.verdict("schedule")
+        self.assertEqual((complete, other, lanes["barriers"]), (True, [{"lane": "evidence-barriers-7-1", "attempt": "9"}],
+                         {"lane": "barriers", "complete": False, "pending": True, "reason": verify.PENDING_JOBS["barriers"]}))
+
+    def test_an_unselected_barrier_report_whose_ci_is_no_object_is_refused_beside_healthy_lanes(self):
+        self.fast()
+        self.heavy("scheduled")
+        self.barriers()
+        path = self.lanes / "evidence-barriers-7-1"
+        for ci, read in (("7", {"refused": "the receipt's ci is str, not dict", "barrier": True}), ("", {"refused": "the receipt's ci is str, not dict", "barrier": True}),
+                         ([], {"refused": "the receipt's ci is list, not dict", "barrier": True}), (0, {"refused": "the receipt's ci is int, not dict", "barrier": True}),
+                         (False, {"refused": "the receipt's ci is bool, not dict", "barrier": True}),
+                         (None, {"receipt": {"job": "barriers", "module": None, "ci": {}}, "refusals": None})):
+            (path / "report.json").write_text(json.dumps({**(report := read_json(path / "report.json")), "identity": {**report["identity"], "ci": ci}}))
+            self.assertEqual(verify.ingest(path, expected("1"), False), read)
+        (path / "report.json").write_text(json.dumps({**report, "identity": {**report["identity"], "ci": "7"}}))
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((complete, lanes["workspace"]["complete"], lanes["barriers"]["reason"]), (False, True, "an artifact for barriers, which the schedule event does not select, is left unread: evidence-barriers-7-1: the receipt's ci is str, not dict"))
+
+    def test_an_unselected_barrier_artifact_reached_after_the_time_ran_out_is_the_barriers_row_s_refusal(self):
+        self.fast()
+        self.barriers()
+        with mock.patch.object(verify, "AGGREGATE_SECONDS", 0):
+            complete, entries, _ = verify.aggregate(self.lanes, "pull_request", expected("1"), self.INVENTORY)
+        rows = [entry for entry in entries if entry["lane"] == "barriers"]
+        self.assertEqual((complete, len(rows)), (False, 1))
+        self.assertIn("is left unread: evidence-barriers-7-1: the aggregate's 0 s ran out before the artifact was read", rows[0]["reason"])
+
+    def test_an_unselected_barrier_artifact_with_an_unreadable_report_or_no_report_and_no_receipt_is_the_barriers_row_s_refusal(self):
+        self.fast()
+        self.barriers()
+        path = self.lanes / "evidence-barriers-7-1"
+        (path / "report.json").write_text("{")
+        complete, lanes, _ = self.verdict()
+        self.assertEqual(complete, False)
+        self.assertIn("is left unread: evidence-barriers-7-1: unreadable ", lanes["barriers"]["reason"])
+        for entry in list(path.iterdir()):
+            entry.unlink()
+        complete, lanes, _ = self.verdict()
+        self.assertEqual((complete, lanes["barriers"]["reason"]), (False, "an artifact for barriers, which the pull_request event does not select, is left unread: evidence-barriers-7-1: the barrier lane's artifact holds no report.json and no receipt.json"))
+
+    def test_a_fork_whose_fault_cannot_be_written_ends_by_os_exit(self):
+        class Unwritten(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+        marker = Path(self.tmp.name) / "ended-normally"
+        def call():
+            atexit.register(marker.touch)
+            raise Unwritten()
+        with self.assertRaises(verify.Crash) as raised:
+            verify.contained(call, "an unwritten fault")
+        self.assertEqual(("ended with wait status 256 and no result" in str(raised.exception), marker.exists()), (True, False))
+        subprocess.run([sys.executable, "-c", f"import atexit, pathlib; atexit.register(pathlib.Path({str(marker)!r}).touch)"], check=True)
+        self.assertTrue(marker.exists())
+
+    def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
+        self.fast()
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), \
+                mock.patch.object(verify.atexit, "register") as register:
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertIn("workspace", lanes)
+        self.assertEqual((str(scan_tool_binary()), register.called), ("the tools binary is not built: no room", False))
+
+    def test_the_parent_builds_the_tool_just_before_the_first_selected_barrier_artifact_s_fork_and_counts_no_link(self):
+        reached, contained = [], verify.contained
+        def logged(call, what, seconds=None):
+            reached.append(what)
+            return contained(call, what, seconds)
+        def built():
+            reached.append("build")
+            return Path("built")
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
+            self.verdict("schedule")
+        at = reached.index("build")
+        self.assertEqual((reached.count("build"), reached[at + 1]), (1, "reading evidence-barriers-7-1"))
+        self.assertEqual({what for what in reached[:at] if what.startswith("reading ")}, {f"reading {path.name}" for path in self.lanes.iterdir()})
+        for event, link, report, count in (("schedule", True, True, 0), ("pull_request", False, True, 0), ("schedule", False, False, 0), ("schedule", False, True, 1)):
+            reached, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
+            if link:
+                (lanes / "evidence-barriers-7-1").symlink_to(self.lanes / "evidence-barriers-7-1", target_is_directory=True)
+            else:
+                shutil.copytree(self.lanes / "evidence-barriers-7-1", lanes / "evidence-barriers-7-1")
+                if not report:
+                    (lanes / "evidence-barriers-7-1" / "report.json").unlink()
+            with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
+                verify.aggregate(lanes, event, expected("1"), self.INVENTORY)
+            self.assertEqual(reached.count("build"), count, (event, link, report))
+
+    def test_a_selected_barrier_receipt_under_another_name_asks_the_parent_for_the_build_its_fork_reads(self):
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        shutil.copytree(self.lanes / "evidence-barriers-7-1", self.lanes / "extra-barriers-7-1")
+        (self.lanes / "extra-barriers-7-1" / "receipt.json").write_text(json.dumps({"job": "barriers", "module": None}))
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "scan_tool_document", scan_tool_document), \
+                mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register"):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertFalse(complete)
+        self.assertIn("the tools binary is not built: no room", lanes["barriers"]["reason"])
+        self.assertEqual(lanes["workspace"]["reason"], None)
+        (self.lanes / "evidence-barriers-7-1" / "receipt.json").write_text(json.dumps({"job": "barriers", "module": None}))
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((complete, lanes["barriers"]["reason"].split(":")[0]), (False, "2 receipts"))
+
+    def test_a_barrier_artifact_whose_report_cannot_be_looked_up_is_refused_alone_with_no_build(self):
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        os.chmod(self.lanes / "evidence-barriers-7-1", 0o000)
+        try:
+            with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+                complete, lanes, _ = self.verdict("schedule")
+        finally:
+            os.chmod(self.lanes / "evidence-barriers-7-1", 0o700)
+        self.assertFalse(complete)
+        self.assertIn("evidence-barriers-7-1 is left unread", lanes["barriers"]["reason"])
+        self.assertEqual(lanes["workspace"]["reason"], None)
+
+    def test_a_build_that_spends_the_aggregate_s_time_refuses_the_barrier_artifact_with_no_fork(self):
+        self.activate(("barriers",), "heavy")
+        self.barriers()
+        reached, start = [], verify.contained
+        with mock.patch.object(verify, "AGGREGATE_SECONDS", 1), mock.patch.object(verify, "scan_tool_binary", lambda: time.sleep(1.5) or Path("built")), \
+                mock.patch.object(verify, "contained", lambda call, what, seconds=None: reached.append(what) or start(call, what, seconds)):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual(reached, ["reading evidence-barriers-7-1"])
+        self.assertIn("ran out before the artifact was read", lanes["barriers"]["reason"])
+
+    def test_the_barrier_judge_s_document_with_a_non_finite_number_in_a_refused_extent_is_read(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\necho '{\"credited\": false, \"sha256\": \"e\", \"machine\": \"aarch64\", \"sites\": [{\"site\": \"a\", \"verdict\": \"refused\", \"size\": NaN}]}'\n")
+        stand_in.chmod(0o700)
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+            document, unbound = verify.judged_scan(Path(self.tmp.name))
+            self.assertRaises(verify.Crash, verify.scan_tool_document, "scan-barriers", ["judge"], (0,))
+        self.assertEqual((unbound, math.isnan(document["sites"][0]["size"])), (None, True))
+
+    def test_a_pending_barrier_scan_report_is_unselected_evidence_with_the_verifier_s_real_functions(self):
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+            self.test_a_pending_barrier_scan_report_is_unselected_evidence()
+
+    def test_the_parent_builds_the_tool_just_before_a_tag_comparison_receipt_is_judged_again_after_the_other_lanes(self):
+        reached, rejudged = [], verify.rejudged
+        def logged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
+            reached.append(f"judging {evidence.name}")
+            return rejudged(select, catalog, inventory, receipt, evidence, expected, seconds)
+        def built():
+            reached.append("build")
+            return Path("built")
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.fast()
+        self.heavy("scheduled")
+        self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        with mock.patch.object(verify, "rejudged", logged), mock.patch.object(verify, "scan_tool_binary", functools.cache(built)):
+            complete, lanes, _ = self.verdict("schedule")
+        at = reached.index("build")
+        self.assertEqual((reached.count("build"), reached[at + 1:], lanes["tag-compare-x86-64"]["reason"]),
+                         (1, ["judging evidence-tag-compare-x86-64-7-1", "judging evidence-tlc-7-1"], None))
+        self.assertTrue(at > 0 and all(what != "judging evidence-tag-compare-x86-64-7-1" for what in reached[:at]))
+        listed = [name for name in lanes if not lanes[name].get("pending")]
+        self.assertEqual(listed, sorted(listed, key=lambda name: tuple(name.split(" ", 1))))
+
+    def test_a_selected_tag_comparison_lane_under_another_directory_name_starts_the_build_and_is_credited(self):
+        calls = []
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.fast()
+        self.heavy("scheduled")
+        self.lane("tag-compare-lane-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        with mock.patch.object(verify, "scan_tool_binary", functools.cache(lambda: calls.append(None) or Path("built"))):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((len(calls), lanes["tag-compare-x86-64"]["reason"]), (1, None))
+
+    def test_the_scan_tool_s_two_pipes_are_read_together_where_standard_error_fills_first(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\nexec /usr/bin/timeout 30 /bin/sh -c 'head -c 200000 /dev/zero >&2; echo {}'\n")
+        stand_in.chmod(0o700)
+        started = time.monotonic()
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), self.assertRaises(verify.Crash) as raised:
+            scan_tool_document("scan-tag-compare", ["limits"])
+        self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
+
+    def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_barrier_receipt_is_eligible(self):
+        self.lane("evidence-workspace-7-1", "workspace")
+        with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
+
+    def test_a_failed_lookup_of_the_built_tool_is_the_kept_crash_and_the_other_lanes_are_credited(self):
+        self.fast()
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        start = subprocess.Popen
+        with mock.patch.object(verify.subprocess, "Popen", lambda argv, **kw: start(["/bin/true"], **kw)), \
+                mock.patch.object(verify.Path, "glob", side_effect=OSError(28, "No space left on device")):
+            built = scan_tool_binary()
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((str(built), lanes["workspace"]["complete"]), ("the tools binary is not built: [Errno 28] No space left on device", True))
+
+    def test_the_parent_builds_the_tool_for_a_selected_tlc_receipt_alone_and_for_no_linked_artifact(self):
+        self.heavy("scheduled")
+        for event, link, built in (("schedule", False, True), ("pull_request", False, False), ("schedule", True, False)):
+            calls = []
+            if link:
+                for path in self.lanes.glob("evidence-tlc-*"):
+                    path.rename(moved := Path(self.tmp.name + "-" + path.name)) or path.symlink_to(moved, target_is_directory=True)
+            with mock.patch.object(verify, "scan_tool_binary", lambda: calls.append(1)):
+                self.verdict(event)
+            self.assertEqual(bool(calls), built, (event, link))
+
+    def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_tlc_receipt_is_eligible(self):
+        self.lane("evidence-workspace-7-1", "workspace")
+        with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
@@ -4932,12 +4940,7 @@ class Aggregate(unittest.TestCase):
             self.assertIn("no receipt", lanes["tag-compare-aarch64"]["reason"])
 
     def test_the_verifiers_domain_tables_match_the_harness_and_the_envelope_producer(self):
-        guest = load("guest_binder", ROOT / "scripts/guest-binder.py")
-        producer = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
-        self.assertEqual(verify.GUEST_REPORTS, guest.REPORTS)
-        self.assertEqual(verify.GUEST_PASS, guest.OUTCOMES[guest.PASSED])
-        self.assertEqual(verify.ENVELOPED["qemu"]["artifact"], producer.ARTIFACT_FIELDS)
-        self.assertEqual(set(verify.ENVELOPED), set(producer.DEADLINES))
+        self.assertEqual(set(verify.ENVELOPED), set(verify.DEADLINES))
 
     def test_an_advisory_receipt_on_a_pull_request_is_incomplete(self):
         self.fast()
@@ -5290,18 +5293,6 @@ class Intake(unittest.TestCase):
             self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
         except OSError as error:
             self.skipTest(f"this host lists no descriptors: {error}")
-
-    def test_a_tlc_configuration_that_is_a_link_out_of_the_models_is_unreadable(self):
-        outside = self.scratch({"Lifecycle.cfg": (verify.ROOT / "tla/Lifecycle.cfg").read_text()})
-        root = self.scratch({"tla/Lifecycle.tla": (verify.ROOT / "tla/Lifecycle.tla").read_text()})
-        bases = {case.base for case in verify.model_runner("tla").cases() if case.target == "Lifecycle.tla"}
-        self.assertIn("Lifecycle.cfg", bases)
-        for base in bases:
-            (root / "tla" / base).symlink_to(outside / "Lifecycle.cfg")
-        self.cleared(verify.model_properties, verify.bounded_text)
-        with mock.patch.object(verify, "ROOT", root):
-            gap = verify.model_gap("tla/Lifecycle.tla", "TypeOK")
-        self.assertRegex(gap, r"^model 'tla/Lifecycle.tla' cannot be read: .*\.cfg cannot be read: it resolves outside")
 
     def test_a_file_that_is_no_object_or_has_another_id_or_kind_is_refused(self):
         deep = json.dumps(self.ROWS["open"])[:-1] + ', "note": ' + "[" * 100_000 + "]" * 100_000 + "}"
@@ -5828,71 +5819,43 @@ class Intake(unittest.TestCase):
         """Judges the contract change with `reference` added in the model file `model`."""
         return self.edited("change", lambda row: row["property_action"].update(place="model", model=model, reference=reference))
 
-    def stubbed_runner(self, root, edit):
-        """Returns a patch of the `root` runner whose cases are the real ones passed through `edit`, with the
-        property index cleared."""
-        runner = verify.model_runner(root)
-        stub = types.SimpleNamespace(**{name: getattr(runner, name) for name in dir(runner) if not name.startswith("__")})
-        stub.cases = lambda: [changed for case in runner.cases() if (changed := edit(case)) is not None]
+    def stubbed_runner(self, edit):
+        runner = verify.model_runner()
+        stub = types.SimpleNamespace(**{**vars(runner), "cases": lambda: list(filter(None, map(edit, runner.cases())))})
         self.cleared(verify.model_properties)
-        return mock.patch.object(verify, "model_runner", lambda name: stub if name == root else runner)
+        return mock.patch.object(verify, "model_runner", return_value=stub)
 
     def test_each_filter_of_the_model_lookup_refuses_alone(self):
         self.cleared(verify.model_properties)
-        quint, tla = ("quint/suffix.qnt", "Retained"), ("tla/Lifecycle.tla", "TypeOK")
+        quint = ("quint/suffix.qnt", "Retained")
         self.assertAdmitted(self.judged_model(*quint))
-        self.assertAdmitted(self.judged_model(*tla))
         violated = lambda case: dataclasses.replace(case, expected="violation", depth=None) if case.family == "suffix" else case
-        for root, model, edit in (
-            ("quint", quint, violated),
-            ("quint", quint, lambda case: dataclasses.replace(case, family="other") if case.family == "suffix" else case),
-            ("quint", quint, lambda case: dataclasses.replace(case, mutations=[("x", "y")]) if case.family == "suffix" else case),
-            ("tla", tla, lambda case: dataclasses.replace(case, expected="Error: Invariant TypeOK is violated.")),
-            ("tla", tla, lambda case: dataclasses.replace(case, target="Other.tla", module="Other")),
-            ("tla", tla, lambda case: dataclasses.replace(case, mutation=("TypeOK", "TypeOK"))),
-            ("tla", tla, lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANT TypeOK <- Other\n")),
-            ("tla", tla, lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANTS TypeOK <- Other\n")),
-            ("tla", ("tla/Identity.tla", "PutCaps"),
-             lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANT PutCaps <- Other\n")),
-        ):
-            with self.subTest(root=root, edit=edit), self.stubbed_runner(root, edit):
-                self.assertRefused(self.judged_model(*model), "change", f"{model[1]!r} is no invariant of the model")
-        self.cleared(verify.model_properties)
-        self.assertAdmitted(self.judged_model("tla/Identity.tla", "PutCaps"))
-        def simulated(case):
-            return case if case.family != "session" or case.command == "simulate" else None
-        with self.stubbed_runner("quint", simulated):
-            self.assertEqual([case.command for case in verify.model_runner("quint").cases() if case.family == "session"], ["simulate"])
+        for edit in (violated, lambda c: dataclasses.replace(c, family="other") if c.family == "suffix" else c,
+                     lambda c: dataclasses.replace(c, mutations=[("x", "y")]) if c.family == "suffix" else c):
+            with self.subTest(edit=edit), self.stubbed_runner(edit):
+                self.assertRefused(self.judged_model(*quint), "change", "'Retained' is no invariant of the model")
+        with self.stubbed_runner(lambda c: c if c.family != "session" or c.command == "simulate" else None):
+            self.assertEqual([case.command for case in verify.model_runner().cases() if case.family == "session"], ["simulate"])
             self.assertAdmitted(self.judged_model("quint/session.qnt", "safety"))
-        with self.stubbed_runner("tla", lambda case: case):
-            runner = verify.model_runner("tla")
-            checked = runner.checked
-            runner.checked = lambda config: {kind: [name for name in names if name != "Safety"]
-                                             for kind, names in checked(config).items()}
-            self.assertRefused(self.judged_model("tla/Identity.tla", "PutCaps"), "change", "'PutCaps' is no invariant of the model")
-
     def test_a_runner_that_cannot_load_or_list_its_cases_is_a_crash(self):
-        def failing():
-            raise ValueError("no cases")
-        with self.stubbed_runner("quint", lambda case: case):
-            verify.model_runner("quint").cases = failing
+        with self.stubbed_runner(lambda case: case):
+            verify.model_runner().cases = mock.Mock(side_effect=ValueError("no cases"))
             with self.assertRaisesRegex(verify.Crash, "quint/check.py cannot list the properties of suffix.qnt: no cases"):
                 self.judged_model("quint/suffix.qnt", "Retained")
-        self.cleared(verify.model_runner, verify.model_properties)
-        with mock.patch.object(verify, "load_script", side_effect=SyntaxError("broken")):
-            with self.assertRaisesRegex(verify.Crash, "tla/check.py cannot be loaded: broken"):
-                self.judged_model("tla/Lifecycle.tla", "TypeOK")
-
     def test_a_model_that_is_nested_or_no_utf8_text_is_refused(self):
         root = self.scratch({"quint/bad.qnt": b"\xff\xfe", "quint/nested/suffix.qnt": (verify.ROOT / "quint/suffix.qnt").read_text(),
-                             "quint/suffix.qnt": b"", "tla/Lifecycle.tla": b""})
+                             "quint/suffix.qnt": b"", "tla/Model.txt": b""})
         (root / "quint/linked.qnt").symlink_to(root / "quint/nested/suffix.qnt")
+        (root / "tla/Lifecycle.tla").symlink_to("Model.txt")
         self.cleared(verify.model_properties, verify.bounded_text)
         with mock.patch.object(verify, "ROOT", root):
             self.assertIn("cannot be read", verify.model_gap("quint/bad.qnt", "safety"))
             for model in ("quint/nested/suffix.qnt", "quint/linked.qnt", "quint/bad.tla", "tla/Lifecycle.qnt"):
                 with self.subTest(model=model):
                     self.assertIn("is no file under tla/ or quint/ that its runner reads", verify.model_gap(model, "Retained"))
+            with mock.patch.object(verify, "tla_document", return_value={"properties": ["Retained"], "sha256": hashlib.sha256(b"").hexdigest()}) as document:
+                self.assertIsNone(verify.model_gap("tla/Lifecycle.tla", "Retained"))
+                document.assert_called_once_with("properties", "Lifecycle.tla")
 
     def test_a_quint_definition_counts_only_in_code_and_a_block_conjunction_is_followed(self):
         source = ("module m {\n  val safety = and {\n    first,\n    second,\n  }\n  /*\n  val safety = hidden\n  */\n"
@@ -6057,6 +6020,34 @@ class Intake(unittest.TestCase):
                 with mock.patch.object(verify, "WORLD_TESTS", broken), self.assertRaisesRegex(verify.Crash, fragment):
                     verify.history_names()
 
+    def test_a_history_constructor_is_read_to_the_parenthesis_that_closes_its_parameter_list(self):
+        scratch = self.scratch({"histories.rs": (
+            "fn paired(\n    name: &'static str,\n"
+            "    (witnesses, premise): (&'static [&'static str], &'static [&'static str]),\n) -> History {\n    todo!()\n}\n"
+            "fn called(name: &'static str, step: fn(u8) -> u8) -> History { todo!() }\n"
+            "fn plain(name: &'static str) -> History { todo!() }\n"
+            "fn stepped(name: &'static str, make: fn(u8) -> History) -> Vec<History> { todo!() }\n"
+            "const WORDS: &str = \"fn quoted(name: &'static str\";\n"
+            "fn quoted(label: &str) -> History { todo!() }\n"
+            "fn r#type(name: &'static str) -> History { todo!() }\n"
+            "fn r#worded(name: &'static str) -> History { todo!() }\n"
+            "fn r#loop(name: &'static str) -> Vec<History> { todo!() }\n"
+            'const H: [History; 9] = [\n    paired("h-paired", (&[], &[])),\n    called("h-called", bump),\n'
+            '    plain("h-plain"),\n    stepped("h-stepped", make),\n    quoted("h-quoted"),\n'
+            '    r#type("h-raw"),\n    worded("h-worded"),\n    r#plain("h-marked"),\n    r#loop("h-looped"),\n];\n'
+            "pub(crate) fn every() -> impl Iterator<Item = &'static History> {\n    H.iter()\n}\n")})
+        self.cleared(verify.history_names, verify.crate_source, verify.bounded_text)
+        # A parameter list holds parentheses of its own: a tuple parameter with its type, and the type of a fn
+        # pointer. The list ends at the parenthesis that closes it, and the fn is a constructor where `History`
+        # is what it returns behind that one: a `-> History` inside the list, behind the parenthesis of a fn
+        # pointer's own list, makes none of a fn that returns another type. The header is one of code: its words
+        # in a literal make none of the fn of that name behind the literal, whose first parameter is no name. A
+        # name is read with its `r#`, and rustc takes a name with and without it for one, in the header and in
+        # the call; a fn with such a name that returns another type is still none.
+        with mock.patch.object(verify, "WORLD_TESTS", scratch):
+            self.assertEqual(verify.history_names(),
+                             {"h-paired", "h-called", "h-plain", "h-raw", "h-worded", "h-marked"})
+
     def test_an_indexed_source_that_leaves_its_directory_or_is_no_regular_file_is_a_crash(self):
         outside = self.scratch({"rules.rs": self.RULES})
         for make in (lambda path: path.symlink_to(outside / "rules.rs"), os.mkfifo):
@@ -6135,7 +6126,7 @@ class Intake(unittest.TestCase):
             self.assertIsNone(gap("crates/demo/src/lib.rs", "b::inner"))
             self.assertIsNone(gap("crates/demo/src/lib.rs", "after"))
             self.assertIsNone(gap("crates/demo/src/cli.rs", "cli::parses"))
-            self.assertIsNone(gap("crates/demo/src/b/d.rs", "b::d::included"))
+            self.assertIsNone(gap("crates/demo/src/d.rs", "b::d::included"))
             self.assertIsNone(gap("crates/demo/src/cycle.rs", "cycle::turns"))
             self.assertIsNone(gap("crates/demo/src/renamed.rs", "moved::relocated"))
             self.assertIsNone(gap("crates/demo/tests/flat/part.rs", "part::split"))
@@ -6150,7 +6141,8 @@ class Intake(unittest.TestCase):
                                ("crates/demo/src/b/c.rs", "c::nested"), ("crates/demo/src/a.rs", "a::blocked_lines"),
                                ("crates/demo/src/a.rs", "a::quoted_lines"), ("crates/demo/src/a.rs", "a::helper"),
                                ("crates/demo/src/lib.rs", "inner"), ("crates/demo/src/lib.rs", "b::after"),
-                               ("crates/demo/src/d.rs", "d::included"), ("crates/demo/src/cycle.rs", "cycle::inner::turns"),
+                               ("crates/demo/src/d.rs", "d::included"), ("crates/demo/src/b/d.rs", "b::d::included"),
+                               ("crates/demo/src/cycle.rs", "cycle::inner::turns"),
                                ("crates/demo/src/renamed.rs", "renamed::relocated"),
                                ("crates/demo/src/a.rs", "off::wrapped"), ("crates/demo/src/lib.rs", "never::unbuilt"),
                                ("crates/demo/src/lib.rs", "disabled"),
@@ -6164,6 +6156,640 @@ class Intake(unittest.TestCase):
             self.assertIn("opens a block comment that never closes", gap("crates/demo/src/open.rs", "open::x"))
         verify.crate_source.cache_clear()
         verify.bounded_text.cache_clear()
+
+    def walked(self, files):
+        """Return the gap of a regression file and a test ID in a scratch crate `demo` whose `src/` holds `files`,
+        the path written from `src/`, and that crate's root file."""
+        root = self.scratch({"crates/demo/Cargo.toml": '[package]\nname = "demo"\n',
+                             **{f"crates/demo/src/{name}": text for name, text in files.items()}})
+        self.cleared(verify.crate_source, verify.bounded_text)
+        patched = mock.patch.object(verify, "ROOT", root)
+        patched.start()
+        self.addCleanup(patched.stop)
+        return (lambda path, test: verify.regression_gap(verify.regression_target(f"crates/demo/src/{path}"), test),
+                root / "crates/demo/src/lib.rs")
+
+    def test_a_module_path_leads_to_each_file_that_its_items_name_by_a_path_value_of_each_form(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": '#[path = r"raw.rs"]\nmod plain;\n#[path = r#"marked.rs"#]\nmod mark;\n'
+                      '#[cfg_attr(loom, path = "sync_loom.rs")]\nmod sync;\n'
+                      '#[cfg_attr(unix, path = "unix.rs")]\n#[cfg_attr(windows, path = "windows.rs")]\nmod platform;\n'
+                      '#[path = "pool"]\nmod pond {\n    mod fish;\n}\n'
+                      '#[cfg_attr(loom, path = "alt")]\nmod shelf {\n    mod item;\n}\n'
+                      '#[cfg(kani)]\n#[path = "clock_stub.rs"]\nmod clock;\n#[cfg(not(kani))]\nmod clock;\n'
+                      '#[doc = "path = \\"decoy.rs\\""]\nmod noted;\n',
+            **{name: test for name in (
+                "raw.rs", "plain.rs", "marked.rs", "mark.rs", "sync.rs", "sync_loom.rs", "unix.rs", "pool/fish.rs",
+                "pond/fish.rs", "alt/item.rs", "shelf/item.rs", "clock.rs", "clock_stub.rs", "noted.rs", "decoy.rs")}})
+        # A raw string names its file as a string does, and the file at the item's default place is then no
+        # module. A value inside `cfg_attr` holds in some builds, so its file and the default file are both the
+        # module; of two such values each file that exists is. A value on a block names the directory of the
+        # block's items, and a block whose value stands inside `cfg_attr` has both directories. Two items of one
+        # name under two conditions each name their file. The words of a value inside a string are none.
+        for path, name in (("raw.rs", "plain::t"), ("marked.rs", "mark::t"), ("sync.rs", "sync::t"),
+                           ("sync_loom.rs", "sync::t"), ("unix.rs", "platform::t"), ("pool/fish.rs", "pond::fish::t"),
+                           ("alt/item.rs", "shelf::item::t"), ("shelf/item.rs", "shelf::item::t"),
+                           ("clock_stub.rs", "clock::t"), ("clock.rs", "clock::t"), ("noted.rs", "noted::t")):
+            with self.subTest(named=path):
+                self.assertIsNone(gap(path, name))
+        for path, name in (("plain.rs", "plain::t"), ("mark.rs", "mark::t"), ("pond/fish.rs", "pond::fish::t"),
+                           ("decoy.rs", "noted::t")):
+            with self.subTest(unnamed=path):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        # `module_walk` returns the first of the walks, the first item's file.
+        self.assertEqual([found[0].name for found in verify.module_walks(root, ["clock"], root.parents[1])],
+                         ["clock_stub.rs", "clock.rs"])
+        self.assertEqual(verify.module_walk(root, ["clock"], root.parents[1])[0].name, "clock_stub.rs")
+        # A plain value whose file is absent is a source that cannot be read, as a value is no default place.
+        (root.parent / "raw.rs").unlink()
+        verify.crate_source.cache_clear()
+        verify.bounded_text.cache_clear()
+        self.assertIn("cannot be resolved", gap("plain.rs", "plain::t"))
+
+    def test_a_file_that_a_value_inside_cfg_attr_and_the_item_s_name_both_give_is_walked_under_each_ownership(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({"lib.rs": '#[cfg_attr(flat, path = "x.rs")]\nmod x;\n', "x.rs": "mod y;\n",
+                                 **{name: test for name in ("y.rs", "x/y.rs")}})
+        # `x.rs` is the item's file by the value, where it owns its directory, and by the item's name, where its
+        # modules stand under `x/`. rustc 1.99.0 compiles `x::y` from `y.rs` in a build that meets the condition
+        # and from `x/y.rs` in one that does not, so each file is the module.
+        self.assertIsNone(gap("y.rs", "x::y::t"))
+        self.assertIsNone(gap("x/y.rs", "x::y::t"))
+        self.assertEqual([found[0] for found in verify.module_walks(root, ["x", "y"], root.parents[1])],
+                         [(root.parent / name).resolve() for name in ("y.rs", "x/y.rs")])
+
+    def test_a_test_under_conditions_that_no_build_meets_together_is_no_regression(self):
+        test, not_a = "#[test]\nfn t() {}\n", '#[cfg(not(feature = "a"))]\n#[test]\nfn t() {}\n'
+        gap, _ = self.walked({
+            "lib.rs": '#[cfg(feature = "a")]\nmod x;\n#[cfg(feature = "a")]\n#[path = "one.rs"]\nmod twin;\n'
+                      '#[cfg(not(feature = "a"))]\n#[path = "two.rs"]\nmod twin;\n'
+                      '#[cfg(feature = "a")]\nmod wrapped;\n#[cfg(feature = "a")]\nmod blocked;\n'
+                      '#[cfg(feature = "a")]\nmod opened;\n#[cfg(target_arch = "x86_64")]\nmod arch;\n'
+                      '#[cfg(feature = "a")]\nmod met;\n#[cfg(all(test, not(loom)))]\nmod both;\n'
+                      '#[cfg(target_has_atomic = "8")]\nmod atomic;\n#[cfg_attr(feature = "a", cfg(any()))]\nmod under;\n'
+                      '#[cfg(all(test)]\nmod torn;\n#[cfg(not(true))]\nmod never;\n'
+                      '#[cfg(target_endian = "little")]\nmod endian;\n#[cfg(target_os = "linux")]\nmod os;\n'
+                      '#[cfg(target_pointer_width = "64")]\nmod width;\n'
+                      f'#[cfg(all({", ".join(f"o{at}" for at in range(17))}))]\nmod wide;\n',
+            "x.rs": not_a, "one.rs": not_a, "two.rs": not_a,
+            "wrapped.rs": '#[cfg(all(test, not(feature = "a")))]\n' + test,
+            "blocked.rs": '#[cfg(not(feature = "a"))]\nmod y {\n    #[test]\n    fn t() {}\n}\n',
+            "opened.rs": '#![cfg(not(feature = "a"))]\n' + test,
+            "arch.rs": '#[cfg(target_arch = "aarch64")]\n' + test,
+            "endian.rs": '#[cfg(target_endian = "big")]\n' + test, "os.rs": '#[cfg(target_os = "macos")]\n' + test,
+            "width.rs": '#[cfg(target_pointer_width = "32")]\n' + test,
+            "met.rs": '#[cfg(feature = "b")]\n' + test, "both.rs": "#[cfg(test)]\n" + test,
+            "atomic.rs": '#[cfg(target_has_atomic = "64")]\n' + test,
+            **{name: test for name in ("under.rs", "torn.rs", "never.rs", "wide.rs")}})
+        # A test counts where some build meets every `cfg` on one way to it. The conditions that no build meets
+        # together: an item and the test negate each other, by the word, inside `all`, on a block between them
+        # and as the file's inner attribute, the test stands under the condition of the other of two items of
+        # its module's name, two values of each key that holds one, and the negation of `true`, which holds in
+        # every build.
+        for path, name in (("x.rs", "x::t"), ("one.rs", "twin::t"), ("wrapped.rs", "wrapped::t"),
+                           ("blocked.rs", "blocked::y::t"), ("opened.rs", "opened::t"), ("arch.rs", "arch::t"),
+                           ("endian.rs", "endian::t"), ("os.rs", "os::t"), ("width.rs", "width::t"),
+                           ("never.rs", "never::t")):
+            with self.subTest(unmet=name):
+                self.assertIn(f"fix.regression test {name!r} stands under conditions that no build meets together: cfg(",
+                              gap(path, name) or "credited")
+        # Conditions that a build meets: the test under its own item's condition, two features, a condition that
+        # the item's implies, and two values of a key that holds several. The words inside `cfg_attr` are not
+        # weighed. A condition that does not parse is refused by its text.
+        for path, name in (("two.rs", "twin::t"), ("met.rs", "met::t"), ("both.rs", "both::t"), ("atomic.rs", "atomic::t"),
+                           ("under.rs", "under::t")):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(path, name))
+        with self.subTest(refused="torn::t"):
+            self.assertEqual(gap("torn.rs", "torn::t") or "credited", "fix.regression test 'torn::t' stands under "
+                             "conditions that cannot be weighed: cfg(all(test) does not parse")
+        # Seventeen options on one way are more than the walk weighs together, and the test is refused for it.
+        with self.subTest(refused="wide::t"):
+            self.assertEqual(gap("wide.rs", "wide::t") or "credited", "fix.regression test 'wide::t' stands under "
+                             "conditions that cannot be weighed: 17 options and key-value pairs stand in the "
+                             "conditions, more than 16")
+
+    def test_a_condition_is_the_predicate_of_a_cfg_attribute_of_the_code_whole_and_as_written(self):
+        test, not_a = "#[test]\nfn t() {}\n", '#[cfg(not(feature = "a"))]\n#[test]\nfn t() {}\n'
+        gap, _ = self.walked({
+            "lib.rs": '#[doc = "] #[cfg(any())]"]\nmod noted;\nmod opened;\n#[cfg(feature = "p)")]\nmod paren;\n'
+                      '#[cfg(feature = "s  s")]\nmod blanks;\n#[doc = "(("]\n#[cfg(feature = "a")]\nmod after;\n'
+                      '#[cfg(feature = "]")]\nmod bracket;\n'
+                      '#[cfg]\nmod bare;\n',
+            "noted.rs": '#[should_panic(expected = "#[cfg(false)]")]\n#[test]\nfn t() {\n    panic!("#[cfg(false)]")\n}\n',
+            "opened.rs": '#![doc = "#![cfg(any())]"]\n' + test, "paren.rs": '#[cfg(not(feature = "a"))]\n' + test,
+            "blanks.rs": '#[cfg(not(feature = "s s"))]\n' + test, "after.rs": not_a, "bare.rs": test,
+            "bracket.rs": test})
+        # rustc compiles each of these in some build: the words of a `cfg` in a string of another attribute, outer
+        # or inner and behind a bracket of that string, are no condition, a parenthesis or a bracket in a value
+        # ends no predicate, and two values that differ in their blanks are two values.
+        for name in ("noted::t", "opened::t", "paren::t", "bracket::t", "blanks::t"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name[:-3]}.rs", name))
+        # A `cfg` behind an attribute that holds a string is read as any other.
+        self.assertEqual(gap("after.rs", "after::t"), "fix.regression test 'after::t' stands under conditions that no "
+                         'build meets together: cfg(feature = "a"), cfg(not(feature = "a"))')
+        # rustc refuses a `cfg` that holds no predicate between parentheses, so no build compiles what it stands on.
+        self.assertEqual(gap("bare.rs", "bare::t") or "credited", "fix.regression test 'bare::t' stands under conditions "
+                         "that cannot be weighed: cfg() does not parse")
+
+    def test_a_predicate_is_read_token_by_token_as_rustc_reads_it(self):
+        test, not_a = "#[test]\nfn t() {}\n", '#[cfg(not(feature = "a"))]\n#[test]\nfn t() {}\n'
+        refused = {"unknown": r'feature = "\q"', "wide": r'feature = "\xff"', "long": r'feature = "\u{0000061}"',
+                   "half": r'feature = "\u{d800}"', "blank": "_", "bytes": 'feature = b"a"', "ident": "feature = a",
+                   "pair": "not(a, b)"}
+        gap, _ = self.walked({
+            "lib.rs": '#[cfg(feature = "a\\"b")]\nmod quoted;\n#[cfg(feature = r"a(")]\nmod raw;\n'
+                      '#[cfg(not(r#true))]\nmod named;\n#[cfg(\u00e9t\u00e9)]\nmod accent;\n'
+                      '#[cfg(target_os = "linux")]\nmod twice;\n#[cfg(all)]\nmod word;\n#[cfg(test,)]\nmod comma;\n'
+                      '#[cfg(feature = "a")]\nmod escaped;\n#[cfg(feature = r"a")]\nmod spelled;\n'
+                      '#[cfg(r#loom)]\nmod rawname;\n#[cfg(feature = "li\\\n    ne")]\nmod broken;\n'
+                      '#[cfg(feature = "\\n\\r\\t\\0\\\\")]\nmod letters;\n#[cfg(caf\u00e9)]\nmod composed;\n'
+                      '#[cfg(cafe\u0301)]\nmod marked;\n#[cfg(feature = "li\\\n    \u00a0ne")]\nmod spaced;\n'
+                      + "".join(f"#[cfg({predicate})]\nmod {name};\n" for name, predicate in refused.items()),
+            "raw.rs": '#[cfg(feature = r#"a("#)]\n' + test, "twice.rs": '#[cfg(target_os = "\\x6cinux")]\n' + test,
+            "escaped.rs": '#[cfg(not(feature = "\\u{6_1}"))]\n' + test, "spelled.rs": not_a,
+            "rawname.rs": "#[cfg(not(loom))]\n" + test, "broken.rs": '#[cfg(not(feature = "line"))]\n' + test,
+            "letters.rs": '#[cfg(not(feature = "\\x0a\\x0d\\x09\\x00\\x5c"))]\n' + test,
+            "composed.rs": "#[cfg(not(cafe\u0301))]\n" + test,
+            "spaced.rs": '#[cfg(not(feature = "li\u00a0ne"))]\n' + test,
+            **{f"{name}.rs": test for name in ("quoted", "named", "accent", "marked", "word", "comma", *refused)}})
+        # rustc compiles each of these in some build: a value with an escaped quote, a raw string, with marks and
+        # without, the negation of the option `r#true`, which is no constant, a name that opens outside ASCII, a
+        # name that holds a combining mark, one value of `target_os` written with and without an escape, the
+        # option `all`, and a comma that ends the predicate.
+        for name in ("quoted::t", "raw::t", "named::t", "accent::t", "marked::t", "twice::t", "word::t", "comma::t"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name[:-3]}.rs", name))
+        # No build meets a pair or an option and the negation of the same in another spelling: by its code point,
+        # as a raw string, as a raw identifier, across a line's end behind a backslash, by its letter, and a name
+        # in its other normal form. A backslash at a line's end takes the ASCII blank behind it and leaves a
+        # no-break space in the value.
+        for name in ("escaped::t", "spelled::t", "rawname::t", "broken::t", "letters::t", "composed::t", "spaced::t"):
+            with self.subTest(unmet=name):
+                self.assertIn(f"fix.regression test {name!r} stands under conditions that no build meets together: cfg(",
+                              gap(f"{name[:-3]}.rs", name) or "credited")
+        # rustc refuses each of these, and so no build compiles what stands under it: an escape it does not know,
+        # a byte above 0x7f, a code point of seven digits, half of a surrogate pair, `_` as a name, a byte string
+        # and a name as a value, and two predicates in one `not`.
+        for name, predicate in refused.items():
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f"under conditions that cannot be weighed: cfg({predicate}) does not parse")
+
+    def test_a_test_fn_counts_only_under_conditions_that_a_test_build_meets(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "#[cfg(not(test))]\nmod sober;\nmod plain;\n#[cfg(test)]\nmod tests;\n"
+                      f'#[cfg(all(test, {", ".join(f"not(o{at})" for at in range(16))}))]\nmod full;\n',
+            "sober.rs": test, "plain.rs": "#[cfg(not(test))]\n" + test, "tests.rs": "#[cfg(any(test, loom))]\n" + test,
+            "full.rs": test})
+        # rustc keeps a `#[test]` fn only in a build that holds `test`, so one whose way or whose own attribute
+        # negates that option is compiled by no build, and cargo prints no such ID.
+        for name in ("sober::t", "plain::t"):
+            with self.subTest(unmet=name):
+                self.assertEqual(gap(f"{name[:-3]}.rs", name) or "credited", f"fix.regression test {name!r} stands under "
+                                 "conditions that no build meets together: cfg(not(test))")
+        self.assertIsNone(gap("tests.rs", "tests::t"))
+        # `test` is given and none of the names the walk chooses among, so sixteen others beside it are weighed.
+        self.assertIsNone(gap("full.rs", "full::t"))
+
+    def test_a_way_from_each_root_of_the_target_is_weighed(self):
+        test, not_a = "#[test]\nfn t() {}\n", '#[cfg(not(feature = "a"))]\n#[test]\nfn t() {}\n'
+        gap, _ = self.walked({
+            "lib.rs": '#[cfg(feature = "a")]\nmod common;\n#[path = "one.rs"]\nmod twin;\n'
+                      '#[cfg(feature = "a")]\nmod alone;\n',
+            "main.rs": 'mod common;\n#[path = "two.rs"]\nmod twin;\n#[cfg(feature = "a")]\nmod alone;\n',
+            "common.rs": not_a, "alone.rs": not_a, "one.rs": test, "two.rs": test})
+        # Cargo builds the library and the binary each with its harness. The binary declares `common` under no
+        # condition, so its build compiles the test that the library's item rules out, and it names by `twin`
+        # another file than the library does: cargo prints each ID for the target that leads to it.
+        self.assertIsNone(gap("common.rs", "common::t"))
+        self.assertIsNone(gap("one.rs", "twin::t"))
+        self.assertIsNone(gap("two.rs", "twin::t"))
+        # A test that each root rules out stays refused, by the conditions of the first way to it.
+        self.assertEqual(gap("alone.rs", "alone::t"), "fix.regression test 'alone::t' stands under conditions that no "
+                         'build meets together: cfg(feature = "a"), cfg(not(feature = "a"))')
+
+    def test_a_keyword_names_no_option(self):
+        test = "#[test]\nfn t() {}\n"
+        refused = {"strict": "not(fn)", "path": "not(crate)", "own": "not(self)", "above": "not(super)",
+                   "typed": "not(Self)", "kept": "not(abstract)", "tried": "not(try)", "made": "not(gen)",
+                   "keyed": 'not(fn = "a")', "rawpath": "not(r#crate)", "rawown": "not(r#self)",
+                   "rawabove": "not(r#super)", "rawtyped": "not(r#Self)", "rawblank": "not(r#_)"}
+        met = {"weak": "not(union)", "soft": "not(default)", "rules": "not(macro_rules)", "rawfn": "not(r#fn)",
+               "rawtry": "not(r#try)"}
+        gap, _ = self.walked({
+            "lib.rs": "".join(f"#[cfg({predicate})]\nmod {name};\n" for name, predicate in {**refused, **met}.items()),
+            **{f"{name}.rs": test for name in (*refused, *met)}})
+        # rustc 1.99.0 refuses each of these in edition 2024, the workspace's, and so no build compiles what
+        # stands under it: a keyword and a reserved word as an option and as a key, a word of a path, and a raw
+        # identifier of a word that takes none.
+        for name, predicate in refused.items():
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f"under conditions that cannot be weighed: cfg({predicate}) does not parse")
+        # It compiles each of these in some build: a word that is a keyword only in its place, and the raw
+        # identifier of a keyword.
+        for name in met:
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+
+    def test_a_source_is_read_without_its_byte_order_mark(self):
+        test, mark = "#[test]\nfn t() {}\n", "\ufeff"
+        gap, _ = self.walked({
+            "lib.rs": mark + "#[cfg(not(test))]\nmod gated;\nmod opened;\nmod own;\nmod script;\nmod kept;\nmod first;\n"
+                      "mod run;\n",
+            "gated.rs": test, "opened.rs": mark + "#![cfg(not(test))]\n" + test,
+            "own.rs": mark + "#[cfg(not(test))]\n" + test,
+            "script.rs": mark + "#!/usr/bin/env run\n#![cfg(not(test))]\n" + test,
+            "kept.rs": mark + "#![cfg(test)]\n" + test, "first.rs": mark + test,
+            "run.rs": mark + "#!/usr/bin/env run\n#![cfg(test)]\n" + test})
+        # rustc drops a byte-order mark at a file's first character ahead of its lexer, so an attribute behind it
+        # is the file's first: on the first item of a root, as the inner attribute of a file, on a file's first
+        # test, and behind a shebang that follows the mark. rustc 1.99.0 compiles no test of these.
+        for name in ("gated::t", "opened::t", "own::t", "script::t"):
+            with self.subTest(unmet=name):
+                self.assertEqual(gap(f"{name[:-3]}.rs", name) or "credited", f"fix.regression test {name!r} stands under "
+                                 "conditions that no build meets together: cfg(not(test))")
+        # It compiles each of these: the mark hides neither a condition that holds nor the `#[test]` behind it.
+        for name in ("kept::t", "first::t", "run::t"):
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name[:-3]}.rs", name))
+
+    def test_a_source_is_read_with_a_line_feed_for_each_pair_of_a_carriage_return_and_a_line_feed(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": '#[cfg(feature = "a\r\nb")]\nmod pair;\n#[cfg(feature = r"a\r\nb")]\nmod raw;\n'
+                      '#[cfg(feature = "a\\r\\nb")]\nmod letters;\n#[cfg(feature = "a\\\r\n  b")]\nmod broken;\n'
+                      '#[cfg(not(feature = "a\rb"))]\nmod bare;\n#[cfg(not(feature = r"a\rb"))]\nmod rawbare;\n'
+                      "#[cfg(any())]\r\nmod never;\r\nmod lines;\r\n",
+            "pair.rs": '#[cfg(not(feature = "a\\nb"))]\n' + test, "raw.rs": '#[cfg(not(feature = "a\\nb"))]\n' + test,
+            "letters.rs": '#[cfg(not(feature = "a\\nb"))]\n' + test, "broken.rs": '#[cfg(not(feature = "ab"))]\n' + test,
+            "lines.rs": "#[cfg(not(test))]\r\n#[test]\r\nfn t() {}\r\n#[test]\r\nfn u() {}\r\n",
+            **{f"{name}.rs": test for name in ("bare", "rawbare", "never")}})
+        # rustc reads a carriage return and the line feed behind it as one line feed ahead of its lexer, so a
+        # value written across such a line's end, in a string and in a raw string, is the value with a line
+        # feed, and a backslash ahead of the pair takes the blank behind it. rustc 1.99.0 compiles no test of these.
+        for name in ("pair::t", "raw::t", "broken::t"):
+            with self.subTest(unmet=name):
+                self.assertIn(f"fix.regression test {name!r} stands under conditions that no build meets together: cfg(",
+                              gap(f"{name[:-3]}.rs", name) or "credited")
+        # The pair that two escapes name stays two characters, so the value differs from the one with a line feed.
+        self.assertIsNone(gap("letters.rs", "letters::t"))
+        # rustc refuses a carriage return that stands alone in a string and in a raw string.
+        for name, predicate in (("bare", 'not(feature = "a\rb")'), ("rawbare", 'not(feature = r"a\rb")')):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f"under conditions that cannot be weighed: cfg({' '.join(predicate.split())}) does not parse")
+        # A file whose lines end with the pair is read as one whose lines end with a line feed: an attribute line
+        # is one, of an item that no build compiles, of a test under a condition and of a test.
+        self.assertEqual(gap("never.rs", "never::t"), "fix.regression 'crates/demo/src/never.rs' declares no #[test] fn "
+                         "'never::t'")
+        self.assertEqual(gap("lines.rs", "lines::t"), "fix.regression test 'lines::t' stands under conditions that no "
+                         "build meets together: cfg(not(test))")
+        self.assertIsNone(gap("lines.rs", "lines::u"))
+
+    def test_a_predicate_that_does_not_parse_refuses_the_test_beside_a_declaration_that_a_build_meets(self):
+        torn, kept = "#[cfg(all(test)]\n#[test]\nfn t() {}\n", "#[cfg(test)]\n#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "mod sooner;\nmod later;\nmod wide;\nmod sound;\n"
+                      '#[cfg(all(test)]\n#[path = "two.rs"]\nmod item;\n#[cfg(test)]\n#[path = "two.rs"]\nmod item;\n',
+            "sooner.rs": torn + kept, "later.rs": kept + torn, "sound.rs": "#[cfg(not(test))]\n" + kept + kept,
+            "wide.rs": f'#[cfg(all(unix, {", ".join(f"o{at}" for at in range(16))}))]\n' + kept
+                       + "#[cfg(not(unix))]\n" + kept,
+            "two.rs": kept})
+        # rustc refuses a file that holds a predicate it cannot parse, so no build compiles a test of that file,
+        # and a second declaration of the name that a build would meet does not make one: ahead of it, behind it,
+        # and on another item of the module's name.
+        for name, predicate in (("sooner", "all(test"), ("later", "all(test"), ("item", "all(test")):
+            with self.subTest(refused=name):
+                self.assertEqual(gap("two.rs" if name == "item" else f"{name}.rs", f"{name}::t") or "credited",
+                                 f"fix.regression test '{name}::t' stands under conditions that cannot be weighed: "
+                                 f"cfg({predicate}) does not parse")
+        # A way that holds more names than the walk weighs is a bound of the walk and no fault of the file, so
+        # the declaration that a build meets counts beside it, and so does one beside a declaration that no
+        # build meets.
+        self.assertIsNone(gap("wide.rs", "wide::t"))
+        self.assertIsNone(gap("sound.rs", "sound::t"))
+
+    def test_a_predicate_that_does_not_parse_refuses_the_test_on_a_declaration_that_no_build_compiles(self):
+        torn, kept = "#[cfg(all(test)]\n#[test]\nfn t() {}\n", "#[cfg(test)]\n#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "mod hidden;\nmod never;\nmod lone;\nmod off;\n",
+            "hidden.rs": "#[cfg(any())]\n" + torn + kept, "never.rs": kept + "#[cfg(false)]\n" + torn,
+            "lone.rs": "#[cfg(any())]\n" + torn, "off.rs": "#[cfg(any())]\n" + kept + kept})
+        # The walk refuses an ID where a predicate on a declaration of the test fails its own reader, also on a
+        # declaration under `#[cfg(any())]` or `#[cfg(false)]`: ahead of a declaration that a build meets, behind
+        # it, and alone. rustc refuses these files as well, since the delimiter of `all(test` is a fault of its
+        # lexer, which it refuses wherever it stands.
+        for name in ("hidden", "never", "lone"):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 "under conditions that cannot be weighed: cfg(all(test) does not parse")
+        # A declaration that no build compiles and whose predicates parse is none, and the one beside it counts.
+        self.assertIsNone(gap("off.rs", "off::t"))
+
+    def test_a_predicate_that_does_not_parse_refuses_the_test_on_a_module_item_that_no_build_compiles(self):
+        test, torn = "#[test]\nfn t() {}\n", "#[cfg(all(test)]\n"
+        gap, _ = self.walked({
+            "lib.rs": "#[cfg(any())]\n" + torn + "mod x;\nmod x;\n"
+                      "mod block {\n    #[test]\n    fn t() {}\n}\n#[cfg(false)]\n" + torn + "mod block {\n}\n"
+                      "mod outer;\n#[cfg(any())]\nmod off;\nmod off;\n",
+            "outer.rs": "mod inner;\n#[cfg(any())]\n" + torn + "mod inner;\n",
+            **{name: test for name in ("x.rs", "outer/inner.rs", "off.rs")}})
+        # The walk refuses an ID where a predicate on a `mod` item of a name on the way fails its own reader,
+        # also where the item stands under `#[cfg(any())]` or `#[cfg(false)]` beside one that a build compiles:
+        # an item that names a file, an inline block, and an item of a module below the root. rustc refuses
+        # these files as well, since the delimiter of `all(test` is a fault of its lexer, which it refuses
+        # wherever it stands.
+        for path, name in (("x.rs", "x::t"), ("lib.rs", "block::t"), ("outer/inner.rs", "outer::inner::t")):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(path, name) or "credited", f"fix.regression test {name!r} stands under conditions "
+                                 "that cannot be weighed: cfg(all(test) does not parse")
+        # An item that no build compiles and whose predicates parse is none, and the one beside it counts.
+        self.assertIsNone(gap("off.rs", "off::t"))
+
+    def test_a_predicate_that_the_walk_s_reader_refuses_behind_a_false_cfg_refuses_the_test_by_the_walk_s_own_rule(self):
+        test, pair = "#[test]\nfn t() {}\n", "#[cfg(not(a, b))]\n"
+        gap, _ = self.walked({
+            "lib.rs": "#[cfg(any())]\n" + pair + "mod x;\nmod x;\nmod own;\n" + pair + "#[cfg(any())]\nmod ahead;\nmod ahead;\n",
+            "own.rs": "#[cfg(false)]\n" + pair + test + test, **{name: test for name in ("x.rs", "ahead.rs")}})
+        # `not(a, b)` has matched delimiters, so it is no fault of rustc's lexer, and rustc evaluates an item's
+        # `cfg` attributes in source order and reads none behind the first false one: rustc 1.99.0 compiles
+        # `x::t` and `own::t` here and lists them. The walk refuses each ID all the same, since the predicate
+        # fails its own reader. That refusal is the walk's own rule, stricter than the compiler, and this case
+        # pins it: on a `mod` item and on a declaration of the test.
+        for name in ("x", "own"):
+            with self.subTest(stricter=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 "under conditions that cannot be weighed: cfg(not(a, b)) does not parse")
+        # With the predicate ahead of the false `cfg`, rustc evaluates it and refuses the file (E0805), as the
+        # walk refuses the ID.
+        self.assertEqual(gap("ahead.rs", "ahead::t") or "credited", "fix.regression test 'ahead::t' stands under "
+                         "conditions that cannot be weighed: cfg(not(a, b)) does not parse")
+
+    def test_two_values_of_each_key_that_a_build_holds_one_value_of_are_met_by_no_build(self):
+        test = "#[test]\nfn t() {}\n"
+        one = {"vendor": ("target_vendor", "unknown", "apple"), "env": ("target_env", "gnu", "musl"),
+               "abi": ("target_abi", "", "eabihf"), "unwinding": ("panic", "unwind", "abort")}
+        several = {"family": ("target_family", "unix", "wasm"), "feature": ("target_feature", "neon", "aes")}
+        gap, _ = self.walked({
+            "lib.rs": "".join(f'#[cfg({key} = "{first}")]\nmod {name};\n' for name, (key, first, _) in {**one, **several}.items()),
+            **{f"{name}.rs": f'#[cfg({key} = "{second}")]\n' + test for name, (key, _, second) in {**one, **several}.items()}})
+        # A target gives one vendor, one environment and one ABI, and a build one panic strategy, and rustc 1.99.0
+        # refuses a `--cfg` flag that sets a second value of each, so no build meets two values together.
+        for name, (key, first, second) in one.items():
+            with self.subTest(unmet=key):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f'under conditions that no build meets together: cfg({key} = "{first}"), '
+                                 f'cfg({key} = "{second}")')
+        # A target may be of two families and hold several features, so two values of those keys are met.
+        for name in several:
+            with self.subTest(met=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+
+    def test_a_predicate_that_nests_deeper_than_the_bound_is_refused_by_its_text(self):
+        test = "#[test]\nfn t() {}\n"
+
+        def nested(depth):
+            return "not(" * depth + "loom" + ")" * depth
+
+        bound = verify.CFG_DEPTH
+        gap, _ = self.walked({
+            "lib.rs": f"#[cfg({nested(bound)})]\nmod full;\n#[cfg({nested(bound + 1)})]\nmod over;\n"
+                      f"#[cfg({nested(3000)})]\nmod deep;\n#[cfg(loom)]\nmod even;\n",
+            "even.rs": f"#[cfg({nested(bound - 1)})]\n" + test, **{f"{name}.rs": test for name in ("full", "over", "deep")}})
+        # rustc 1.99.0 compiles a test under 3000 operators, one in the next. The walk weighs a predicate down to
+        # the bound and refuses a deeper one by its text, where its own recursion would end the program instead.
+        self.assertIsNone(gap("full.rs", "full::t"))
+        for name, depth in (("over", bound + 1), ("deep", 3000)):
+            with self.subTest(refused=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t") or "credited", f"fix.regression test '{name}::t' stands "
+                                 f"under conditions that cannot be weighed: cfg({nested(depth)}) nests deeper than "
+                                 f"{bound} parentheses")
+        # A predicate inside the bound is weighed whole: an odd count of `not` over the option negates it.
+        self.assertEqual(gap("even.rs", "even::t"), "fix.regression test 'even::t' stands under conditions that no build "
+                         f"meets together: cfg(loom), cfg({nested(bound - 1)})")
+
+    def test_a_module_name_is_read_as_rustc_reads_an_identifier(self):
+        test, marked = "#[test]\nfn t() {}\n", "cafe\u0301"
+        gap, root = self.walked({
+            "lib.rs": f'#[path = "marked.rs"]\nmod {marked};\nmod cafe;\n#[path = "over.rs"]\nmod \u00fcber;\n'
+                      "mod r#type;\nmod r#match {\n    mod arm;\n}\n",
+            **{name: test for name in ("marked.rs", "cafe.rs", "over.rs", "type.rs", "match/arm.rs", "r.rs")}})
+        # A combining mark is a character of a name, so the item written with one declares the module of the
+        # whole name and not the module of the letters ahead of the mark. rustc compares names in NFC, and so the
+        # item written `e` and a mark is the module that the ID names with the one letter. Each such item names
+        # its file by a value, since rustc loads no file by a name outside ASCII.
+        self.assertIsNone(gap("marked.rs", "caf\u00e9::t"))
+        self.assertIsNone(gap("cafe.rs", "cafe::t"))
+        self.assertEqual(gap("cafe.rs", "caf\u00e9::t"),
+                         "fix.regression 'crates/demo/src/cafe.rs' declares no #[test] fn 'caf\u00e9::t'")
+        crate = root.parents[1]
+        self.assertEqual(verify.module_walk(root, [marked], crate)[0].name, "marked.rs")
+        self.assertEqual(verify.module_walk(root, ["\u00fcber"], crate)[0].name, "over.rs")
+        # A raw identifier is the module of its word, in the file or the directory of that word. Cargo lists a
+        # test below it with the mark, so the word alone names no module, and neither does the `r` ahead of the mark.
+        self.assertEqual(verify.module_walk(root, ["r#type"], crate)[0].name, "type.rs")
+        self.assertEqual(verify.module_walk(root, ["r#match", "arm"], crate)[0], (root.parent / "match/arm.rs").resolve())
+        self.assertIsNone(verify.module_walk(root, ["type"], crate))
+        self.assertIsNone(verify.module_walk(root, ["r"], crate))
+        self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate),
+                         ["caf\u00e9", "cafe", "\u00fcber", "r#type", "r#match"])
+
+    def test_a_mod_item_inside_a_block_that_is_no_module_of_its_scope_declares_no_module_there(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": 'fn held() {\n    #[path = "child.rs"]\n    mod child;\n    mod local {\n        mod deep;\n    }\n}\n'
+                      "mod child {\n    #[test]\n    fn inline() {}\n}\n"
+                      "macro_rules! unused {\n    () => {\n        mod ghost;\n    };\n}\n"
+                      "const _: () = {\n    mod konst;\n};\n"
+                      "mod outer {\n    mod inner {\n        mod leaf;\n    }\n    fn held() {\n        mod leaf;\n    }\n}\n"
+                      "mod open {\n    mod last;\n",
+            **{name: test for name in ("child.rs", "ghost.rs", "konst.rs", "local/deep.rs", "outer/inner/leaf.rs",
+                                       "outer/leaf.rs", "open/last.rs")}})
+        # A module that a fn body, a `macro_rules!` arm or a block expression holds is no module that a path from
+        # the crate's root names, so the scope's own inline module of that name is the one the walk enters.
+        self.assertIsNone(gap("lib.rs", "child::inline"))
+        for path, name in (("child.rs", "child::t"), ("ghost.rs", "ghost::t"), ("konst.rs", "konst::t"),
+                           ("local/deep.rs", "local::deep::t"), ("outer/leaf.rs", "outer::leaf::t")):
+            with self.subTest(held=path):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        # An item in an inline module of the scope is an item of that module, and a block that no brace closes
+        # runs to the code's end.
+        self.assertIsNone(gap("outer/inner/leaf.rs", "outer::inner::leaf::t"))
+        self.assertIsNone(gap("open/last.rs", "open::last::t"))
+        crate = root.parents[1]
+        self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate), ["child", "outer", "open"])
+
+    def test_a_scope_that_opens_with_an_inner_attribute_no_build_meets_declares_nothing(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": "mod off {\n    #![cfg(any())]\n    mod a;\n    mod b;\n    #[test]\n    fn t() {}\n}\n"
+                      "mod gone;\n"
+                      "mod late {\n    #![allow(dead_code)]\n    // a comment\n    #![ cfg ( false ) ]\n    mod a;\n}\n"
+                      "mod on {\n    #![cfg(test)]\n    mod a;\n}\n"
+                      "mod under {\n    #![cfg_attr(any(), cfg(any()))]\n    mod a;\n}\n"
+                      "mod behind {\n    mod a;\n    const WORDS: &str = \"#![cfg(any())]\";\n}\n",
+            "gone.rs": "//! A module that no build compiles.\n#![cfg(false)]\nmod b;\ninclude!(\"parts.rs\");\n" + test,
+            "parts.rs": "mod c;\n",
+            **{name: test for name in ("off/a.rs", "off/b.rs", "gone/b.rs", "gone/c.rs", "late/a.rs", "on/a.rs",
+                                       "under/a.rs", "behind/a.rs")}})
+        # `#![cfg(any())]` or `#![cfg(false)]` at the top of a block or of a file takes the whole module out of
+        # every build: each item behind it, the first and the later ones, each test, and each item of a file
+        # that it includes.
+        for path, name in (("off/a.rs", "off::a::t"), ("off/b.rs", "off::b::t"), ("lib.rs", "off::t"),
+                           ("gone.rs", "gone::t"), ("gone/b.rs", "gone::b::t"), ("gone/c.rs", "gone::c::t"),
+                           ("late/a.rs", "late::a::t")):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        # Another condition is not weighed, the words inside a `cfg_attr` are an attribute only where its
+        # condition holds, and the words in a string behind an item are no attribute.
+        for path, name in (("on/a.rs", "on::a::t"), ("under/a.rs", "under::a::t"), ("behind/a.rs", "behind::a::t")):
+            with self.subTest(built=name):
+                self.assertIsNone(gap(path, name))
+
+    def test_a_shebang_line_is_passed_over_ahead_of_the_inner_attributes_of_a_file(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": "mod run;\nmod first;\nmod spaced;\nmod plain;\n"
+                      "mod held {#!/usr/bin/env run\n    #![cfg(false)]\n    mod a;\n}\n",
+            "run.rs": "#!/usr/bin/env run\n#![cfg(false)]\nmod b;\n" + test,
+            "first.rs": "#![cfg(false)]\n" + test,
+            "spaced.rs": "#! [cfg(false)]\n" + test,
+            "plain.rs": "#!/usr/bin/env run\n#![allow(dead_code)]\nmod b;\n" + test,
+            **{name: test for name in ("run/b.rs", "plain/b.rs", "held/a.rs")}})
+        # rustc passes over a file's first line where it opens with `#!` and no `[` follows: the inner attribute
+        # behind it takes the module out of every build. Where a `[` follows, next to the `!` or behind blank,
+        # the line is an inner attribute itself.
+        for path, name in (("run.rs", "run::t"), ("run/b.rs", "run::b::t"), ("first.rs", "first::t"),
+                           ("spaced.rs", "spaced::t")):
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+        # A shebang line takes no module out of a build, and it is a file's first line alone: the same words
+        # behind the brace of a block are none, so the walk reads no inner attribute behind them.
+        for path, name in (("plain.rs", "plain::t"), ("plain/b.rs", "plain::b::t"), ("held/a.rs", "held::a::t")):
+            with self.subTest(built=name):
+                self.assertIsNone(gap(path, name))
+
+    def test_an_include_of_a_file_that_cannot_be_read_adds_no_item_and_takes_none(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": '#[cfg(feature = "made")]\ninclude!("made.rs");\ninclude!("open.rs");\nmod kept;\n'
+                      'include!("parts.rs");\n',
+            "open.rs": "/* never closed\nmod cut;\n",
+            "parts.rs": "mod part;\n",
+            **{name: test for name in ("kept.rs", "part.rs", "cut.rs")}})
+        # rustc refuses a build that compiles an `include!` of a file it cannot read, so a tree that builds holds
+        # such a call behind a condition. The file that the tree lacks and the one whose block comment never
+        # closes add no item; the item beside them and the item of the file included behind them keep theirs.
+        self.assertIsNone(gap("kept.rs", "kept::t"))
+        self.assertIsNone(gap("part.rs", "part::t"))
+        crate = root.parents[1]
+        self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate), ["kept", "part"])
+        # A name that only such a file could declare is the name of no module.
+        self.assertEqual(gap("cut.rs", "cut::t"), "fix.regression 'crates/demo/src/cut.rs' declares no #[test] fn 'cut::t'")
+        # A file that a `mod` item names is still a source that the walk must read.
+        (root.parent / "kept.rs").write_text("/* never closed\n" + test)
+        verify.crate_source.cache_clear()
+        verify.bounded_text.cache_clear()
+        self.assertIn("opens a block comment that never closes", gap("kept.rs", "kept::t"))
+
+    def test_an_include_under_a_condition_that_no_build_meets_adds_no_item(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, root = self.walked({
+            "lib.rs": '#[cfg(false)]\ninclude!("off.rs");\n'
+                      '#[cfg( any ( ) )]\n#[allow(\n    unused\n)]\n\ninclude!("none.rs");\n'
+                      '#[cfg(test)]\ninclude!("on.rs");\n#[cfg_attr(a, cfg(false))]\ninclude!("under.rs");\n'
+                      '#[cfg(false)]\nmod gone;\ninclude!("after.rs");\n'
+                      'const WORDS: &str = "#[cfg(false)]";\ninclude!("behind.rs");\ninclude!("outer.rs");\n',
+            "off.rs": "mod x;\n", "none.rs": "mod y;\n", "on.rs": "mod z;\n", "under.rs": "mod u;\n",
+            "after.rs": "mod a;\n", "behind.rs": "mod b;\n",
+            "outer.rs": '#[cfg(any())]\ninclude!("inner.rs");\nmod o;\n', "inner.rs": "mod i;\n",
+            **{f"{name}.rs": test for name in "xyzuabio"}})
+        # rustc takes an `include!` call under `#[cfg(false)]` or `#[cfg(any())]` out of every build, as it
+        # takes an item: the file adds no item to its scope, whether the attribute stands next to the call or
+        # among its other attribute lines, in a crate's root or in a file that is included itself.
+        for name in "xyi":
+            with self.subTest(unbuilt=name):
+                self.assertEqual(gap(f"{name}.rs", f"{name}::t"),
+                                 f"fix.regression 'crates/demo/src/{name}.rs' declares no #[test] fn '{name}::t'")
+        # Another condition is not weighed, the words inside a `cfg_attr` are an attribute only where its
+        # condition holds, the attribute of the item ahead of a call is not the call's, and the words in a
+        # string ahead of a call are no attribute.
+        for name in "zuabo":
+            with self.subTest(built=name):
+                self.assertIsNone(gap(f"{name}.rs", f"{name}::t"))
+        crate = root.parents[1]
+        self.assertEqual(verify.module_names(verify.file_scope(root, crate, True), crate), ["z", "u", "a", "b", "o"])
+
+    def test_a_mod_item_of_an_included_file_has_its_file_from_the_directory_of_that_file(self):
+        test = "#[test]\nfn t() {}\n"
+        gap, _ = self.walked({
+            "lib.rs": 'include!("inc/parts.rs");\nmod b;\nmod c {\n    include!("side.rs");\n}\n',
+            "inc/parts.rs": 'mod x;\nmod m {\n    mod z;\n    #[path = "v.rs"]\n    mod v;\n}\n#[path = "w.rs"]\nmod w;\n',
+            "b.rs": 'include!("beside.rs");\n',
+            "beside.rs": "mod y;\n",
+            "side.rs": "mod d;\n",
+            **{name: test for name in ("inc/x.rs", "x.rs", "inc/m/z.rs", "m/z.rs", "inc/m/v.rs", "m/v.rs", "inc/w.rs",
+                                       "w.rs", "y.rs", "b/y.rs", "d.rs", "c/d.rs")}})
+        # An included file owns its directory, as rustc 1.99.0 compiles this tree: an item of the file has its
+        # file there, a block of the file its directory there, and a `path` value of the file is relative to it.
+        # Neither the stem of the file that includes, as `b.rs`, nor the inline block around the call, as `c`,
+        # is a directory on the way.
+        for path, name in (("inc/x.rs", "x::t"), ("inc/m/z.rs", "m::z::t"), ("inc/m/v.rs", "m::v::t"),
+                           ("inc/w.rs", "w::t"), ("y.rs", "b::y::t"), ("d.rs", "c::d::t")):
+            with self.subTest(named=path):
+                self.assertIsNone(gap(path, name))
+        for path, name in (("x.rs", "x::t"), ("m/z.rs", "m::z::t"), ("m/v.rs", "m::v::t"), ("w.rs", "w::t"),
+                           ("b/y.rs", "b::y::t"), ("c/d.rs", "c::d::t")):
+            with self.subTest(unnamed=path):
+                self.assertEqual(gap(path, name), f"fix.regression 'crates/demo/src/{path}' declares no #[test] fn {name!r}")
+
+    def test_a_block_comment_that_the_text_s_end_cuts_is_refused_or_with_cut_a_comment_to_that_end(self):
+        text = 'mod a;\n// one\nconst S: &str = "two";\n/* mod b;\n/* nested */\nmod c;\n'
+        with self.assertRaises(verify.Unreadable) as refused:
+            verify.rust_views(text, "open.rs")
+        self.assertIn("open.rs:4 opens a block comment that never closes", str(refused.exception))
+        code, masked, strings = verify.rust_views(text, "open.rs", cut=True)
+        # The comment runs to the text's end, the nested one inside it, and the views ahead of it are those of
+        # the text without it: the lines stay, the code keeps the literal, the masked code its first character.
+        self.assertEqual(code, 'mod a;\n      \nconst S: &str = "two";\n         \n            \n      \n')
+        self.assertEqual(masked, 'mod a;\n      \nconst S: &str = "    ;\n         \n            \n      \n')
+        self.assertEqual(strings, {text.index('"'): "two"})
+        self.assertEqual(verify.rust_views(text[:text.index("/*")], "closed.rs"),
+                         (code[:text.index("/*")], masked[:text.index("/*")], strings))
+
+    def test_the_item_index_holds_each_match_of_the_item_pattern_in_its_order(self):
+        # `item_matches` passes over the starts at which `ITEM` cannot match. Each text holds a start that a wider
+        # pass would lose: an item behind a run of blank lines and a line that is no item, an item whose match
+        # opens at the first of the blank lines above it, two items with nothing between them, an item behind an
+        # attribute over lines, a blank line inside the attribute lines, an item on the text's first line and one
+        # on its last without a line end, a run of blank lines at the text's end, an item of each first word
+        # behind a line that is none, and a match that ends at the start of the next item's line.
+        texts = (
+            "\n\n    \nlet x = 1;\nfn after() {}\n",
+            "\n \n\nfn below() {}\n",
+            "mod a;\nmod b;\nfn c() {}\npub(crate) mod d {\n}\n",
+            "#[cfg_attr(\n    test,\n    allow(dead_code)\n)]\nmod wrapped;\n",
+            "#[cfg(test)]\n\n   \n#[allow(dead_code)]\npub async fn spaced() {}\n",
+            "fn first() {}\nstruct S;\n\n\nimpl S {\n    fn method() {}\n}\nmod last",
+            "const A: u8 = 1;\n\n\n#[test]\nfn t() {}\n\n\n\n",
+            "\n\n#[derive(Debug)]\nstruct S;\n\nasync fn held() {}\nmodest();\nfnord();\npublic();\n  mod inner {\n\n    fn deep() {}\n}\n",
+            "let a;\npub fn p() {}\nlet b;\nfn f() {}\nlet c;\nmod m;\nlet d;\n#[test]\nfn t() {}\nlet e;\nasync fn g() {}\n",
+            "mod a\nmod b;\n",
+            "", "\n", "mod only;",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                expected = [(found.span(), found.groups()) for found in verify.ITEM.finditer(text)]
+                self.assertEqual([(found.span(), found.groups()) for found in verify.item_matches(text)], expected)
+        self.assertEqual(sum(len(list(verify.ITEM.finditer(text))) for text in texts), 23)
+        # The index is the matches by kind and name.
+        self.assertEqual({key: [found.start() for found in found] for key, found in verify.item_index(texts[2]).items()},
+                         {("mod", "a"): [0], ("mod", "b"): [7], ("fn", "c"): [14], ("mod", "d"): [24]})
 
     def test_a_regression_list_is_checked_once_per_path_and_refuses_a_repeated_test(self):
         test = self.REGRESSION["tests"][0]

@@ -4,16 +4,15 @@ use kestrike_tools::hook::{Failure, Plan};
 use kestrike_tools::text::Text;
 
 use super::lines::{fixture, line};
-use super::push::{Fixture, STUB, ZERO, executable, fresh, top, which};
+use super::push::{
+    Fixture, Run, STUB, VERUS_PACKAGE, ZERO, executable, fresh, reconcile_line, top, which,
+};
 use super::repository::{child, id};
+use super::sent::tracks_an_unrelated_root;
 
 pub(super) const SCRIPT: &str = "scripts/verify-receipts.py";
-const SELECTION: [&str; 2] = ["test-select-tests.py", "verify-receipts.py admit"];
-const EVERY: [&str; 3] = [
-    "test-select-tests.py",
-    "verify-receipts.py admit",
-    "judge-verus.py reconcile",
-];
+const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
+const EVERY: [&str; 1] = ["verify-receipts.py admit"];
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const REFUSED: &str = "echo 'fatal: refused by the stand-in' >&2; exit 128";
 
@@ -34,10 +33,7 @@ pub(super) fn words(base: &str) -> String {
 }
 
 pub(super) fn admitted(base: &str) -> Vec<String> {
-    vec![
-        "test-select-tests.py".to_owned(),
-        format!("verify-receipts.py admit --base {base}"),
-    ]
+    vec![format!("verify-receipts.py admit --base {base}")]
 }
 
 fn first_and_head(fx: &Fixture) -> (String, String) {
@@ -166,6 +162,7 @@ fn admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_tak
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), SELECTION);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    tracks_an_unrelated_root(|args| fx.git(args));
     fx.clear();
     let run = fx.push(&[(&first, &untaught)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -174,21 +171,30 @@ fn admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_tak
     let run = fx.push(&[(&first, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), EVERY);
+    assert!(run.reconciled(&first), "{}", run.stderr);
 }
 
 #[test]
 fn admit_with_a_base_keeps_its_place_between_selection_and_reconciliation() {
     let fx = Fixture::new();
-    let head = fx.commit(&[(SCRIPT, &taught()), ("crates/v.rs", "edited\n")]);
-    let mut every = admitted(&fx.base);
-    every.push(EVERY[2].to_owned());
+    let head = fx.commit(&[(SCRIPT, &taught()), (VERUS_PACKAGE, "// edited\n")]);
+    let every = admitted(&fx.base);
+    let ordered = |run: &Run| {
+        let admit = run
+            .stderr
+            .find(&format!("pre-push: {}: {}", &head[..12], words(&fx.base)));
+        let reconcile = run.stderr.find(&reconcile_line(&head));
+        admit.is_some() && admit < reconcile
+    };
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), every);
+    assert!(ordered(&run), "{}", run.stderr);
     fx.clear();
     let run = fx.push(&[(&head, &fx.base), (&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), every);
+    assert!(ordered(&run), "{}", run.stderr);
 }
 
 #[test]
@@ -372,7 +378,7 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
             matches!(&error, Failure::Git(_))
                 && error
                     .to_string()
-                    .starts_with("git rev-list --full-history "),
+                    .starts_with(&format!("git rev-list {head} --not ")),
             "{error}"
         );
         assert_eq!(format!("{plan:?}"), before);
@@ -395,10 +401,12 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
     let flag = wrapper.join("refuse");
     executable(
         &wrapper.join("git"),
-        &format!(
-            "#!/bin/sh\ncase \" $* \" in *' rev-list '*) if [ -e '{}' ]; then {REFUSED}; fi;; esac\nexec '{}' \"$@\"\n",
-            flag.display(),
-            which("git").display()
+        &crate::scratch_support::delegating(
+            true,
+            &format!(
+                "case \"$*\" in \"rev-list {head} --not \"*) if [ -e \"$ROW_FLAG\" ]; then {REFUSED}; fi;; esac"
+            ),
+            "REAL_GIT",
         ),
     );
     let mut path = wrapper.clone().into_os_string();
@@ -416,7 +424,10 @@ fn a_line_that_read_a_base_and_fails_at_its_last_read_leaves_the_plan_as_it_was(
             ("HEAD", &head),
             ("FLAG", &flag.to_string_lossy()),
         ],
-        &[("PATH", path.as_os_str())],
+        &[
+            ("PATH", path.as_os_str()),
+            ("REAL_GIT", which("git").as_os_str()),
+        ],
     );
 }
 

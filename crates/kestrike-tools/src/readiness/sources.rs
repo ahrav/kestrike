@@ -18,7 +18,7 @@ use super::reads::Walk;
 use super::record::{self, refused_index};
 use super::{
     INPUT_LIMIT, README, Reached, SECTION_KEYS, SOURCE_KEYS, Source, filled, lines, need_index,
-    open_beneath, section_spans, sectioned, source_citations,
+    open_beneath, section_spans, sectioned, source_readings,
 };
 use crate::classes;
 use crate::hit_gate::{Form, Refusal, read_open};
@@ -447,14 +447,16 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// `readme` (`None` where the README is absent), and returns the sources the README cites. Each
 /// section names a unique README anchor (the empty anchor covers the whole README) and the
 /// production sources it cites, each by a `{path, symbol}` anchor that [`anchored_source`] resolves
-/// with the anchors `seen` of this check. Each README line that [`source_citations`] finds citing a
-/// production source lies in a listed section that anchors that file. A README that [`sectioned`]
+/// with the anchors `seen` of this check. Each README line that a reading of [`source_readings`]
+/// finds citing a production source lies in a listed section that anchors that file. The lines
+/// returned for a source are those that the first reading cites. A README that
+/// [`sectioned`]
 /// rejects is one span, so each listed section counts as the whole README. Where such a README forms
 /// sections with each code span's two sides joined
 /// ([`sectioned_joined`](super::sections::sectioned_joined)), each listed section is held to its
 /// extent there as well, and the sections returned keep the whole README as their span. `sources`
 /// needs the root
-/// that [`anchored_source`] requires; the anchors and the citation scan of [`source_citations`] can
+/// that [`anchored_source`] requires; the anchors and the citation scan of [`source_readings`] can
 /// start Git, Cargo, the lister and the Python command on the conditions [`resolve`] states.
 ///
 /// # Errors
@@ -466,10 +468,13 @@ fn listed(sections: &Value) -> Option<Listed<'_>> {
 /// of [`anchored_source`], section by section; the README cites a Rust source that the module tree
 /// does not place, links an untracked source file, names a source file on a line read in part, or
 /// cites a path that names more than one production source; a listed source that no line of its
-/// section cites; a citing line that no listed section of that file holds. `check_sections` returns
-/// the read's refusal and each refusal and fault of [`source_citations`] unchanged, and propagates
+/// section cites; a citing line that no listed section of that file holds. The conditions on the
+/// README's citations apply to both readings: `check_sections` checks the first reading of
+/// [`source_readings`] before the second. `check_sections` returns the read's refusal and each
+/// refusal and fault of [`source_readings`] unchanged, and propagates
 /// each fault of [`anchored_source`]. A cited path with no listed anchor is a [`Refusal::fault`],
 /// which the refusal of an unanchored citing line precedes.
+/// A refusal or fault from the scan of either reading precedes both bindings.
 pub fn check_sections(
     sections: &Value,
     readme: Option<&str>,
@@ -552,15 +557,15 @@ fn sections_with(
     }
     let anchored_paths: Vec<Text> = digests.keys().cloned().collect();
     let folder = README.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let citations = source_citations(readme, &anchored_paths, folder, sources)?;
-    // The README's rule holds under each reading of its citations; the sections bound are those of
-    // the first reading.
-    let second = super::citations::second_reading(readme, &anchored_paths, folder, sources)?;
+    // Each reading must satisfy the section citation checks. A scan failure in either reading takes
+    // precedence over a binding failure. The first reading is bound ahead of the second, so its
+    // refusal stands where both bindings refuse.
+    let (first, second) = source_readings(readme, &anchored_paths, folder, sources)?;
     let bound = |citations| bound_sections(citations, &listed, &digests, &span_of, &whole);
+    let mut read = bound(first)?;
     if let Some(second) = second {
         bound(second)?;
     }
-    let mut read = bound(citations)?;
     if !formed {
         // The sections returned are those of the README as one span, which `bound_sources` reads.
         for (_, _, declared) in read.values_mut() {

@@ -12,21 +12,25 @@ use crate::json::{self, Integer, Object, Value};
 use crate::python::{self, truthy};
 use crate::text::{Text, text};
 
-/// `build` runs `<cargo> test -p <package> --lib --no-run --message-format=json` through
-/// [`supervise()`](super::supervise())
-/// into `build.stdout` and `build.stderr` of the run directory, joins the record with the command and
-/// the status, finds the one library test executable the output names, joins the record with its path
-/// and the SHA-256 of its bytes, saves and returns the path.
+/// `build` runs `<cargo> test -p <package>`, then `--lib` for the target `lib` and
+/// `--test <target>` for another, then `--release` for a release run, then
+/// `--no-run --message-format=json`, through [`supervise()`](super::supervise())
+/// into `build.stdout` and `build.stderr` of the run directory, records the command and the status,
+/// selects the target's sole test executable from the output, records its path and the SHA-256 of its
+/// bytes, saves and returns the path.
 ///
 /// A line of the output counts where it is JSON, its `reason` is `compiler-artifact`, its `executable`
-/// and its `profile.test` are truthy and its `target.kind` holds `lib`: an item of a list, a part of a
-/// text or a key of an object.
+/// and its `profile.test` are truthy, and, for the target `lib`, its `target.kind` holds `lib`, or, for
+/// another target, its `target.name` is the target's text and its `target.kind` holds `test`: an item of
+/// a list, a part of a text or a key of an object. For targets other than `lib`, `build` reads
+/// `target.kind` only after `target.name` matches.
 ///
 /// # Errors
 ///
 /// A nonzero status yields `the build exited <status>` ([`BUILD_FAILURE`]) before `build` saves the
 /// record. If the output names zero or multiple executables, or the sole path fails the regular-file
-/// check, `build` returns `the build named <n> executables for lib: <list>` ([`REJECTED`]). A
+/// check, `build` returns `the build named <n> executables for <target>: <list>` ([`REJECTED`]). A
+/// package or target name that holds a surrogate outside U+DC80 to U+DCFF, a
 /// non-object JSON value on an output line, a non-object `target` or `profile`, a `kind` of another
 /// type, a sole non-string `executable`, a Cargo process that cannot start, a failed read and a failed
 /// save are faults. When [`json::try_parse`] cannot reserve memory for a line of `build.stdout`,
@@ -34,30 +38,19 @@ use crate::text::{Text, text};
 /// saves. `build` copies each named executable's value with `clone`. Allocation failure in `clone`
 /// ends the process.
 pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
-    let request = run.request();
-    let package = request
-        .package
-        .to_os()
-        .ok_or_else(|| Stop::Fault(text!("build: the package name holds a surrogate")))?;
-    let argv: Vec<OsString> = [
-        request.cargo.clone(),
-        OsString::from("test"),
-        OsString::from("-p"),
-        package,
-        OsString::from("--lib"),
-        OsString::from("--no-run"),
-        OsString::from("--message-format=json"),
-    ]
-    .into();
+    let argv = command(run)?;
     let (status, out) = exited(run, "build", &argv)?;
+    // `build` records the package at index 3 and the `--test` target at index 5 as the run's
+    // texts: decoding their encoded bytes would join two surrogates that spell a UTF-8 sequence.
+    let mut shown: Vec<Text> = argv.iter().map(|word| Text::from_os(word)).collect();
+    shown[3] = run.request().package.clone();
+    if *run.target() != "lib" {
+        shown[5] = run.target().clone();
+    }
     let mut entry = Object::new();
     entry.insert(
         "command",
-        Value::Array(
-            argv.iter()
-                .map(|word| Value::String(Text::from_os(word)))
-                .collect(),
-        ),
+        Value::Array(shown.into_iter().map(Value::String).collect()),
     );
     entry.insert("exit", Value::Integer(integer(status)));
     run.record_mut().insert("build", Value::Object(entry));
@@ -67,7 +60,8 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
             text!("the build exited ", status),
         ));
     }
-    let executables = named(&decoded(&read("build", &out)?))?;
+    let target = run.target().clone();
+    let executables = named(&decoded(&read("build", &out)?), &target)?;
     let listed = Value::Array(executables.clone());
     let refused = || {
         Stop::refused(
@@ -75,7 +69,9 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
             text!(
                 "the build named ",
                 executables.len(),
-                " executables for lib: ",
+                " executables for ",
+                &target,
+                ": ",
                 python::repr(&listed)
             ),
         )
@@ -109,14 +105,44 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
     Ok(encoded)
 }
 
-fn integer(value: i32) -> Integer {
+fn command(run: &Run<'_>) -> Result<Vec<OsString>, Stop> {
+    let encoded = |text: &Text, what: &str| {
+        text.to_os()
+            .ok_or_else(|| Stop::Fault(text!("build: the ", what, " holds a surrogate")))
+    };
+    let request = run.request();
+    let mut argv = vec![
+        request.cargo.clone(),
+        OsString::from("test"),
+        OsString::from("-p"),
+        encoded(&request.package, "package name")?,
+    ];
+    if *run.target() == "lib" {
+        argv.push(OsString::from("--lib"));
+    } else {
+        argv.push(OsString::from("--test"));
+        argv.push(encoded(run.target(), "target name")?);
+    }
+    if run.release() {
+        argv.push(OsString::from("--release"));
+    }
+    if run.is_locked() {
+        argv.push(OsString::from("--locked"));
+    }
+    argv.push(OsString::from("--no-run"));
+    argv.push(OsString::from("--message-format=json"));
+    Ok(argv)
+}
+
+pub(super) fn integer(value: i32) -> Integer {
     Integer::from_digits(value < 0, &value.unsigned_abs().to_string())
         .expect("the digits of an i32 form an integer")
 }
 
 /// `named` skips a line that is no JSON. When [`json::try_parse`] cannot reserve memory for a line,
 /// `named` returns the fault `build: line <n> of build.stdout does not fit in memory`.
-fn named(output: &Text) -> Result<Vec<Value>, Stop> {
+fn named(output: &Text, target: &Text) -> Result<Vec<Value>, Stop> {
+    let library = *target == "lib";
     let mut executables = Vec::new();
     let whole = output
         .to_str()
@@ -162,23 +188,26 @@ fn named(output: &Text) -> Result<Vec<Value>, Stop> {
             Some(Value::Object(_)) => continue,
             Some(_) => return Err(fault("profile")),
         }
+        let holds = |found: &Object, word: &str| match found.get("kind") {
+            None => Ok(false),
+            Some(Value::Array(kinds)) => Ok(kinds
+                .iter()
+                .any(|kind| matches!(kind, Value::String(kind) if *kind == word))),
+            Some(Value::String(kind)) => Ok(kind.contains(&Text::from(word))),
+            Some(Value::Object(kinds)) => Ok(kinds.get(word).is_some()),
+            Some(_) => Err(Stop::Fault(text!(
+                "build: line ",
+                number + 1,
+                " of build.stdout names a kind that is no list, text or object"
+            ))),
+        };
         let wanted = match message.get("target") {
             None => false,
-            Some(Value::Object(target)) => match target.get("kind") {
-                None => false,
-                Some(Value::Array(kinds)) => kinds
-                    .iter()
-                    .any(|kind| matches!(kind, Value::String(kind) if *kind == "lib")),
-                Some(Value::String(kind)) => kind.contains(&Text::from("lib")),
-                Some(Value::Object(kinds)) => kinds.get("lib").is_some(),
-                Some(_) => {
-                    return Err(Stop::Fault(text!(
-                        "build: line ",
-                        number + 1,
-                        " of build.stdout names a kind that is no list, text or object"
-                    )));
-                }
-            },
+            Some(Value::Object(found)) if library => holds(found, "lib")?,
+            Some(Value::Object(found)) => {
+                matches!(found.get("name"), Some(Value::String(name)) if name == target)
+                    && holds(found, "test")?
+            }
             Some(_) => return Err(fault("target")),
         };
         if wanted {

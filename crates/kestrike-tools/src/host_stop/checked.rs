@@ -52,11 +52,3 @@ pub(super) fn object_at<'a>(object: &'a Object, key: &str) -> &'a Object {
 pub(super) fn number_at(object: &Object, key: &str) -> Number {
     number(get(object, key))
 }
-
-/// The member `key` of `object`, whatever code points the key holds.
-pub(super) fn member<'a>(object: &'a Object, key: &Text) -> Option<&'a Value> {
-    object
-        .iter()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value)
-}

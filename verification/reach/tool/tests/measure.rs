@@ -4,7 +4,19 @@
 //! script measures on an aarch64 host, from a checkout with no untracked
 //! file, and merges a batch only when each of its roots completed a run of
 //! the scheduled profile.
+//!
+//! A test signals a process in one of two ways. `Child::kill` goes to a
+//! child that the test started, and it signals only a child the test has
+//! not waited for; until then the ID stays that child's. Every other
+//! signal goes through `Process::send`, to a process that `Process::open`
+//! opened by an ID above 1. There a signal other than 0 goes to a process
+//! that was opened before the test checked whose it is: the script while
+//! it is the test's child, the pool while it is the script's child, or a
+//! process the held directory names while it carries the fixture's
+//! `REACH_FIXTURE`.
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -147,13 +159,18 @@ impl Host {
     }
 
     /// `measure` runs the script under the umask `REACH_UMASK` names, 022
-    /// unless the caller sets it.
+    /// unless the caller sets it, and with SIGINT and SIGTERM at their
+    /// default action. A test process can inherit both as ignored, and a
+    /// shell traps no signal that was ignored when it started.
     fn measure(&self, mode: &str, workers: Option<&str>) -> Command {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../measure.sh");
         let path = std::env::var("PATH").expect("a search path");
         let mut command = Command::new("sh");
         command
-            .args(["-c", "umask \"$REACH_UMASK\" && exec \"$0\" \"$@\""])
+            .args([
+                "-c",
+                "umask \"$REACH_UMASK\" && exec env --default-signal=INT,TERM \"$0\" \"$@\"",
+            ])
             .arg(script)
             .arg("storage")
             .arg(self.root.join("state"))
@@ -191,12 +208,27 @@ impl Host {
             })
             .collect()
     }
+
+    /// Whether the environment read under the ID of `process` holds this
+    /// fixture's `REACH_FIXTURE`, which each process the script starts
+    /// inherits. Once a worker has ended, the kernel may give its ID to a
+    /// process that does not hold it.
+    fn started(&self, process: &Process) -> bool {
+        let own = [b"REACH_FIXTURE=", self.root.as_os_str().as_bytes()].concat();
+        process.file("environ").is_some_and(|environment| {
+            environment
+                .split(|&byte| byte == 0)
+                .any(|entry| entry == own)
+        })
+    }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        for pid in self.held() {
-            let _ = Command::new("kill").args(["-s", "KILL", &pid]).status();
+        let held = self.held().into_iter();
+        let held = held.filter_map(|pid| Process::open(pid.parse().ok()?));
+        for process in held.filter(|process| self.started(process)) {
+            let _ = process.send(libc::SIGKILL);
         }
         if let Some(mut script) = self.script.take() {
             let _ = script.kill();
@@ -219,6 +251,95 @@ fn until(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
 
 fn running(pid: &str) -> bool {
     Path::new("/proc").join(pid).exists()
+}
+
+/// One process, held by a PID file descriptor. The descriptor names the
+/// process that had the ID `pid` when `open` ran, also after that process
+/// has ended and the kernel has given the ID to another one. `pidfd_open`
+/// needs Linux 5.3 or later.
+struct Process {
+    pid: u32,
+    descriptor: OwnedFd,
+}
+
+impl Process {
+    /// Opens the process that has the ID `pid` now. `None` for an ID below
+    /// 2, since the first process of a PID namespace has the ID 1, and for
+    /// an ID that `pidfd_open` refuses, as one that names no process.
+    fn open(pid: u32) -> Option<Self> {
+        if pid < 2 {
+            return None;
+        }
+        let id = libc::pid_t::try_from(pid).ok()?;
+        // SAFETY: `pidfd_open` takes a PID and flags by value and touches no
+        // memory.
+        let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+        let descriptor = i32::try_from(descriptor).ok().filter(|&fd| fd >= 0)?;
+        // SAFETY: `descriptor` is the open descriptor `pidfd_open` just
+        // returned, which nothing else owns.
+        let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        Some(Self { pid, descriptor })
+    }
+
+    /// Sends `signal` to the opened process and says whether the kernel
+    /// sent it. Once that process has ended and its parent has waited for
+    /// it, no process gets the signal, whichever process has the ID then.
+    fn send(&self, signal: i32) -> bool {
+        // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and
+        // the flags by value; the null pointer asks for the signal
+        // information that `kill` sends.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.descriptor.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        sent == 0
+    }
+
+    /// The file `name` of `/proc/<pid>`, read by the ID. While the kernel
+    /// keeps the ID for the opened process, the file is that process's.
+    /// Once the ID and the file are another process's, `send` reaches no
+    /// process. So a check of this file that `send` follows signals only a
+    /// process whose file the check read.
+    fn file(&self, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(format!("/proc/{}/{name}", self.pid)).ok()
+    }
+
+    /// The parent that the `PPid:` line of the status names.
+    fn parent(&self) -> Option<u32> {
+        let status = String::from_utf8(self.file("status")?).ok()?;
+        let line = status.lines().find_map(|line| line.strip_prefix("PPid:"))?;
+        line.trim().parse().ok()
+    }
+}
+
+/// Sends `signal` to the process `pid` names while its status names
+/// `parent` as its parent: the caller, or a process the caller started.
+/// The process is opened before its status is read, so a process that the
+/// kernel gives the ID to after that gets no signal.
+fn send_to_child(signal: i32, parent: u32, pid: u32) -> bool {
+    Process::open(pid)
+        .is_some_and(|process| process.parent() == Some(parent) && process.send(signal))
+}
+
+/// The IDs the kernel lists as children under each thread of `parent`.
+fn children(parent: u32) -> Vec<u32> {
+    let mut children = Vec::new();
+    let threads = std::fs::read_dir(format!("/proc/{parent}/task")).expect("the threads");
+    for thread in threads {
+        let listed = std::fs::read_to_string(thread.expect("a thread").path().join("children"))
+            .expect("the kernel lists a thread's children");
+        children.extend(
+            listed
+                .split_whitespace()
+                .map(|id| id.parse::<u32>().expect("a process id")),
+        );
+    }
+    children
 }
 
 #[test]
@@ -263,26 +384,22 @@ fn the_batches_run_within_the_worker_bound_and_the_processor_count() {
 
 #[test]
 fn a_script_that_a_signal_ends_leaves_no_batch_worker() {
-    for (signal, code) in [("TERM", 143), ("INT", 130)] {
-        let mut host = Host::new(&format!("reap-{signal}"));
+    for (name, signal, code) in [("TERM", libc::SIGTERM, 143), ("INT", libc::SIGINT, 130)] {
+        let mut host = Host::new(&format!("reap-{name}"));
         let script = host
             .measure("hold", None)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("the script starts");
-        let pid = script.id().to_string();
+        let pid = script.id();
         host.script = Some(script);
-        assert!(until(60, || host.held().len() >= 2), "{signal}: no batch");
+        assert!(until(60, || host.held().len() >= 2), "{name}: no batch");
         let held = host.held();
-        let sent = Command::new("kill")
-            .args(["-s", signal, &pid])
-            .status()
-            .expect("kill runs");
-        assert!(sent.success(), "{signal}");
+        assert!(send_to_child(signal, std::process::id(), pid), "{name}");
         assert!(
             until(10, || !held.iter().any(|pid| running(pid))),
-            "{signal}: batch workers outlive the script"
+            "{name}: batch workers outlive the script"
         );
         let status = host
             .script
@@ -290,12 +407,13 @@ fn a_script_that_a_signal_ends_leaves_no_batch_worker() {
             .expect("the script")
             .wait()
             .expect("the script ends");
-        assert_eq!(status.code(), Some(code), "{signal}");
+        assert_eq!(status.code(), Some(code), "{name}");
     }
 }
 
 /// A pool whose leader a signal kills reports that status while its
-/// batches still run; the script ends each of them before it exits.
+/// batches still run; the script ends each of them before it exits. While
+/// the script waits on its batches the pool's leader is its one child.
 #[test]
 fn a_pool_that_a_signal_kills_leaves_no_batch_worker() {
     let mut host = Host::new("pool");
@@ -305,15 +423,17 @@ fn a_pool_that_a_signal_kills_leaves_no_batch_worker() {
         .stderr(Stdio::null())
         .spawn()
         .expect("the script starts");
-    let pid = script.id().to_string();
+    let pid = script.id();
     host.script = Some(script);
     assert!(until(60, || host.held().len() >= 2), "no batch");
     let held = host.held();
-    let killed = Command::new("pkill")
-        .args(["-KILL", "-P", &pid, "-x", "xargs"])
-        .status()
-        .expect("pkill runs");
-    assert!(killed.success(), "the script has no xargs child");
+    let pool = children(pid);
+    assert_eq!(pool.len(), 1, "the script's children: {pool:?}");
+    assert!(
+        send_to_child(libc::SIGKILL, pid, pool[0]),
+        "the pool {} is gone",
+        pool[0]
+    );
     let status = host
         .script
         .take()
@@ -325,6 +445,88 @@ fn a_pool_that_a_signal_kills_leaves_no_batch_worker() {
         until(10, || !held.iter().any(|pid| running(pid))),
         "batch workers outlive the script"
     );
+}
+
+/// `Process::open` opens one process ID above 1, and a signal to a child
+/// goes only to a process whose status names that parent. `pidfd_open`
+/// refuses the ID 0 and opens the first process for a caller that may not
+/// signal it, so the refusal of the ID 1 is the bound's own. The signal 0
+/// reaches no process: the kernel only reports whether it could send one.
+#[test]
+fn a_signal_names_one_process_above_the_first_and_a_child_names_its_parent() {
+    let mut child = Command::new("sleep")
+        .arg("300")
+        .spawn()
+        .expect("a child starts");
+    let (own, id) = (std::process::id(), child.id());
+    let opened = [id, 0, 1].map(|pid| Process::open(pid).is_some());
+    let to_child = [send_to_child(0, own, id), send_to_child(0, id, own)];
+    child.kill().expect("the child is signalled");
+    child.wait().expect("the child ends");
+    assert_eq!(opened, [true, false, false], "the child, 0, 1");
+    assert_eq!(
+        to_child,
+        [true, false],
+        "to the test's child, to the child's"
+    );
+}
+
+/// A signal goes to the process that was opened and to no other. The first
+/// process ends and the test waits for it. The test then puts the second
+/// process's ID in place of the first's, which is the state after the
+/// kernel has given the first's ID to a new process: the descriptor holds
+/// an ended process and the ID names a running one. A signal sent by the
+/// ID would reach the second process; the signal 0 sent through the
+/// descriptor reaches none.
+#[test]
+fn a_signal_reaches_no_process_that_has_the_id_of_an_ended_one() {
+    let sleeper = || {
+        Command::new("sleep")
+            .arg("300")
+            .spawn()
+            .expect("a process starts")
+    };
+    let (mut first, mut second) = (sleeper(), sleeper());
+    let mut process = Process::open(first.id()).expect("the first process is open");
+    let while_it_runs = process.send(0);
+    first.kill().expect("the first process is signalled");
+    first.wait().expect("the first process ends");
+    process.pid = second.id();
+    let after_it_ended = process.send(0);
+    second.kill().expect("the second process is signalled");
+    second.wait().expect("the second process ends");
+    assert!(while_it_runs, "the opened process got no signal");
+    assert!(!after_it_ended, "a process with the ended one's ID got it");
+}
+
+/// A host that ends sends SIGKILL to a held ID only while that process
+/// carries the fixture's `REACH_FIXTURE`. The second process stands for one
+/// that got a worker's ID after the worker ended.
+#[test]
+fn a_host_that_ends_signals_only_a_process_its_fixture_started() {
+    let host = Host::new("own");
+    let sleeper = |fixture: &Path| {
+        Command::new("sleep")
+            .arg("300")
+            .env("REACH_FIXTURE", fixture)
+            .spawn()
+            .expect("a process starts")
+    };
+    let mut own = sleeper(&host.root);
+    let mut other = sleeper(&host.root.join("other"));
+    for process in [&own, &other] {
+        std::fs::write(host.root.join("held").join(process.id().to_string()), "")
+            .expect("a held name");
+    }
+    drop(host);
+    let ended = until(10, || own.try_wait().expect("the own process").is_some());
+    let left = other.try_wait().expect("the other process").is_none();
+    for process in [&mut own, &mut other] {
+        let _ = process.kill();
+        let _ = process.wait();
+    }
+    assert!(ended, "the fixture's process outlives its host");
+    assert!(left, "a process of another fixture was signalled");
 }
 
 /// Root 7 of the fixture's one profile prints the block its mode names.
