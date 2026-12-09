@@ -136,14 +136,14 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
-the toolchain the workflow pins. The tool reads the operands, selects the
-cases in the runner's order and writes the output directory with its
-`results.json`. It runs the cases of the burst, gate, grace, lookup,
-reclaim, register, settle and watchdog families in its own process, and
-each other case in a `python3` child that loads `quint/check.py` and runs
-that one case. The lane,
-`bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
-starts the runner through the same command.
+the toolchain the workflow pins. A nonempty `RUN_TABLE` selects families for
+native execution. The tool runs legacy cases in interpreter children and owns
+the output directory, `results.json` and the exit. An explicit native-only
+selection uses the native roster. With an empty table the tool replaces itself
+with the script. The separate `cases` command lists the combined roster. See
+[the tools guide](../docs/agents/tools.md) for bridge details. The lane
+`bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
+runner through the same command.
 
 ### Registry, counts and the recipe step
 
