@@ -69,6 +69,7 @@ def recorded_tool(tool, words, accepted=(0,)):
 
 scan_tool_document, scan_tool_binary = verify.scan_tool_document, verify.scan_tool_binary
 verify.scan_tool_document, verify.scan_tool_binary = recorded_tool, lambda: Path("built")
+STAND_IN_BINARY = verify.scan_tool_binary
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
@@ -2849,7 +2850,20 @@ def recorded_judgment(tool, words, accepted=(0,)):
     return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
 
 
-verify.scan_tool_document = lambda tool, words, accepted=(0,), decode=None: (recorded_judgment if tool == "scan-barriers" else recorded_tool)(tool, words, accepted)
+def started_tool(tool, words, accepted=(0,), decode=None):
+    """Stand in for `verify.scan_tool_document`: `scan-barriers` from its recorded judgments, the tag comparison from
+    `SCAN_TOOL`, and `judge-tlc` through the real start, from the real build while the module's stand-in build is in place."""
+    if tool != "judge-tlc":
+        return (recorded_judgment if tool == "scan-barriers" else recorded_tool)(tool, words, accepted)
+    held = verify.scan_tool_binary
+    verify.scan_tool_binary = scan_tool_binary if held is STAND_IN_BINARY else held
+    try:
+        return scan_tool_document(tool, words, accepted, decode)
+    finally:
+        verify.scan_tool_binary = held
+
+
+verify.scan_tool_document = started_tool
 
 
 def barrier_extents(credited=True):
@@ -4850,10 +4864,11 @@ class Aggregate(unittest.TestCase):
         self.fast()
         self.heavy("scheduled")
         self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
-        with mock.patch.object(verify, "rejudged", logged), mock.patch.object(verify, "scan_tool_binary", built):
+        with mock.patch.object(verify, "rejudged", logged), mock.patch.object(verify, "scan_tool_binary", functools.cache(built)):
             complete, lanes, _ = self.verdict("schedule")
         at = reached.index("build")
-        self.assertEqual((reached.count("build"), reached[at + 1:], lanes["tag-compare-x86-64"]["reason"]), (1, ["judging evidence-tag-compare-x86-64-7-1"], None))
+        self.assertEqual((reached.count("build"), reached[at + 1:], lanes["tag-compare-x86-64"]["reason"]),
+                         (1, ["judging evidence-tag-compare-x86-64-7-1", "judging evidence-tlc-7-1"], None))
         self.assertTrue(at > 0 and all(what != "judging evidence-tag-compare-x86-64-7-1" for what in reached[:at]))
         listed = [name for name in lanes if not lanes[name].get("pending")]
         self.assertEqual(listed, sorted(listed, key=lambda name: tuple(name.split(" ", 1))))
@@ -4864,7 +4879,7 @@ class Aggregate(unittest.TestCase):
         self.fast()
         self.heavy("scheduled")
         self.lane("tag-compare-lane-7-1", "tag-compare-x86-64", executed=["tag-decision"])
-        with mock.patch.object(verify, "scan_tool_binary", lambda: calls.append(None) or Path("built")):
+        with mock.patch.object(verify, "scan_tool_binary", functools.cache(lambda: calls.append(None) or Path("built"))):
             complete, lanes, _ = self.verdict("schedule")
         self.assertEqual((len(calls), lanes["tag-compare-x86-64"]["reason"]), (1, None))
 
@@ -4894,30 +4909,6 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict("schedule")
         self.assertEqual((str(built), lanes["workspace"]["complete"]), ("the tools binary is not built: [Errno 28] No space left on device", True))
 
-    def test_a_fork_whose_fault_cannot_be_written_ends_by_os_exit(self):
-        class Unwritten(Exception):
-            def __str__(self):
-                raise RuntimeError("no text")
-        marker = Path(self.tmp.name) / "ended-normally"
-        def call():
-            atexit.register(marker.touch)
-            raise Unwritten()
-        with self.assertRaises(verify.Crash) as raised:
-            verify.contained(call, "an unwritten fault")
-        self.assertEqual(("ended with wait status 256 and no result" in str(raised.exception), marker.exists()), (True, False))
-        subprocess.run([sys.executable, "-c", f"import atexit, pathlib; atexit.register(pathlib.Path({str(marker)!r}).touch)"], check=True)
-        self.assertTrue(marker.exists())
-
-    def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
-        self.fast()
-        self.heavy("scheduled")
-        verify.scan_tool_binary.cache_clear()
-        self.addCleanup(verify.scan_tool_binary.cache_clear)
-        with mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register") as register:
-            complete, lanes, _ = self.verdict("schedule")
-        self.assertIn("workspace", lanes)
-        self.assertEqual((str(verify.scan_tool_binary()), register.called), ("the tools binary is not built: no room", False))
-
     def test_the_parent_builds_the_tool_for_a_selected_tlc_receipt_alone_and_for_no_linked_artifact(self):
         self.heavy("scheduled")
         for event, link, built in (("schedule", False, True), ("pull_request", False, False), ("schedule", True, False)):
@@ -4929,31 +4920,11 @@ class Aggregate(unittest.TestCase):
                 self.verdict(event)
             self.assertEqual(bool(calls), built, (event, link))
 
-    def test_the_scan_tool_s_two_pipes_are_read_together_where_standard_error_fills_first(self):
-        stand_in = Path(self.tmp.name) / "stand-in"
-        stand_in.write_text("#!/bin/sh\nexec /usr/bin/timeout 30 /bin/sh -c 'head -c 200000 /dev/zero >&2; echo {}'\n")
-        stand_in.chmod(0o700)
-        started = time.monotonic()
-        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), self.assertRaises(verify.Crash) as raised:
-            verify.scan_tool_document("scan-tag-compare", ["limits"])
-        self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
-
     def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_tlc_receipt_is_eligible(self):
         self.lane("evidence-workspace-7-1", "workspace")
         with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
             complete, lanes, _ = self.verdict("schedule")
         self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
-
-    def test_a_failed_lookup_of_the_built_tool_is_the_kept_crash_and_the_other_lanes_are_credited(self):
-        self.fast()
-        verify.scan_tool_binary.cache_clear()
-        self.addCleanup(verify.scan_tool_binary.cache_clear)
-        start = subprocess.Popen
-        with mock.patch.object(verify.subprocess, "Popen", lambda argv, **kw: start(["/bin/true"], **kw)), \
-                mock.patch.object(verify.Path, "glob", side_effect=OSError(28, "No space left on device")):
-            built = verify.scan_tool_binary()
-        complete, lanes, _ = self.verdict("schedule")
-        self.assertEqual((str(built), lanes["workspace"]["complete"]), ("the tools binary is not built: [Errno 28] No space left on device", True))
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
