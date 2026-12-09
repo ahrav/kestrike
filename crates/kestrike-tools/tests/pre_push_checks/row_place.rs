@@ -339,7 +339,16 @@ fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
 
 #[test]
 fn an_admit_tip_builds_only_when_its_verifier_takes_the_target() {
-    let fx = Fixture::new();
+    let mut fx = Fixture::new();
+    let (_, private) = volumes(&fx);
+    let build = fs::canonicalize(&private).unwrap().join("volume/build");
+    directory(&build, 0o755);
+    directory(&fx.top.join("target"), 0o755);
+    let link = fx.top.join("target/tools");
+    symlink(&build, &link).expect("the build directory link is made");
+    assert_ne!(link, build);
+    const TARGET: &str = "KESTRIKE_ADMIT_TOOLS_TARGET";
+    fx.set(TARGET, "unset");
     let script = "scripts/verify-receipts.py";
     let plain = fx.commit(&[(script, &format!("# env\n{STUB}"))]);
     let tlc = fx.commit(&[(
@@ -351,15 +360,12 @@ fn an_admit_tip_builds_only_when_its_verifier_takes_the_target() {
         let run = fx.push(&[(head, &fx.base)]);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(fx.lines(".fds"), [lock], "{}", run.stderr);
-        let target = if head == &tlc {
-            fs::canonicalize(fx.top.join("target/tools"))
-                .expect("the guarded target resolves")
-                .display()
-                .to_string()
-        } else {
-            "unset".to_owned()
-        };
-        assert_eq!(fx.lines(".admit-target"), [target], "{}", run.stderr);
+        let environ = fx.lines(".env");
+        let target = environ
+            .iter()
+            .find_map(|line| line.strip_prefix("KESTRIKE_ADMIT_TOOLS_TARGET="));
+        let expected = (head == &tlc).then(|| build.to_str().unwrap());
+        assert_eq!(target, expected, "{}", run.stderr);
         assert_eq!(fx.worktrees(), 1);
     }
 }

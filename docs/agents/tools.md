@@ -142,7 +142,12 @@ call's build. The launcher then starts `<directory>/<host>/debug/kestrike-tools`
 binary, the one under `target/tools` included. The build stays in the directory, which the caller
 removes.
 
-A caller that credits a tool's result against a revision asks for this form: the shared binary follows
+The pre-push verifier uses `--guarded-build <directory>` when the hook supplies
+its resolved, locked build directory. This form accepts existing build entries
+and uses the same directory for Cargo intermediates and the binary. The hook
+owns placement checks and the lock; the launcher checks the directory's form.
+
+A caller that credits a tool's result against a revision uses a fresh build: the shared binary follows
 Cargo's fingerprint, which compares file times, and a fresh build compiles the sources that stand in the
 checkout. Its callers are the operator's run of `readiness judge` whose receipt is credited against a
 revision, which [the CI guide](ci.md#hardware-and-fis) gives as
@@ -866,9 +871,9 @@ a failed write.
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
-120 if a standard-stream write fails, and 130 or 143 on a caught interrupt or termination. A signal
-recorded when a write fails takes precedence over exit 120. A run interrupted before the evidence
-line has no `results.json`.
+120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
+SIGINT or SIGTERM, respectively. A recorded signal takes precedence over exit 120.
+An interruption before the summary write leaves no `results.json`.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
 `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT` lets the search try the next candidate. Other errors end
@@ -880,18 +885,18 @@ check, after removing configuration rebindings. It hashes the bytes it parses. A
 or base produces an `unreadable` document. Each document is one JSON line; usage and evaluation
 errors leave a line on standard error. Receipt admission starts the document through the launcher.
 For a pre-push tip the launcher builds in the guarded Cargo directory while the hook holds its lock.
-TLC credit and TLC rejudgment use a fresh build. The verifier waits on the document's direct child
-on Linux and macOS, bounds its wait and reads, and signals that child alone on expiry. A process the
-launcher started may continue. A fresh-build timeout names the retained build directory in the
-lane-local refusal.
+TLC credit and TLC rejudgment use a fresh build. The verifier limits the wait
+for the document's direct child and checks the output size after it exits. The
+child's descendants can continue after expiry. The fresh build has its own
+wait limit, capped by the time remaining when the enclosing call supplies a
+deadline.
 
 ## The TLC judge
 
 The embedded recorder in `crates/kestrike-tools/src/judge_tlc/registry_recorded.json` reproduces the
-historical Python answers at the revision in its header. It writes neither the `library` overrides
-nor their `stated` reasons. Preserve those members separately when replaying the historical
-answers. The Rust registry tests check each override against the current library and keep it
-separate from the historical answer.
+historical Python answers at the revision in its header. For rows that differ,
+it emits the embedded `library` result and `stated` reason alongside the Python
+answer. The Rust registry tests compare the current library with those results.
 
 ```sh
 bash scripts/tool.sh judge-tlc identity --java <java> --jar <jar> --evidence <directory>

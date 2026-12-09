@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::anchor::{Across, anchor, resolved_under};
+use super::anchor::{Across, anchor, line_path, resolved_under};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use crate::text::{Text, text};
@@ -82,7 +82,13 @@ fn judge(
         let read = registry::utf8(&root.join(&file));
         let model_text = match read {
             Ok(read) => read,
-            Err(reason) => return Err(End::Line(text!(path, " cannot be read: ", reason))),
+            Err(reason) => {
+                return Err(End::Line(text!(
+                    line_path(path),
+                    " cannot be read: ",
+                    reason
+                )));
+            }
         };
         live(stop)?;
         let Some((body, defined)) = actions(path, &model_text)? else {
@@ -202,7 +208,13 @@ fn inside(root: &Path, path: &Text) -> Result<Option<(Text, OsString)>, End> {
         return Ok(None);
     }
     if resolved_under(root, path)
-        .map_err(|error| End::Line(text!(path.repr(), " cannot be read: ", error.to_string())))?
+        .map_err(|error| {
+            End::Line(text!(
+                line_path(path),
+                " cannot be read: ",
+                error.to_string()
+            ))
+        })?
         .is_none()
     {
         return Ok(None);

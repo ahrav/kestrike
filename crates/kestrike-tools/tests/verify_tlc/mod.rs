@@ -432,6 +432,11 @@ fn admission_binds_a_model_citation_through_an_alias_to_the_bytes_the_runner_rea
     made(&tree);
     let mut archive = Command::new("bash");
     archive
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+        )
         .args([
             "-o",
             "pipefail",
@@ -443,6 +448,17 @@ fn admission_binds_a_model_citation_through_an_alias_to_the_bytes_the_runner_rea
         .arg(&tree);
     let copied = capture(archive, Duration::from_secs(30));
     assert_eq!(copied.code, Some(0), "{copied}");
+    for parent in ["scripts", "tla", "verification", "verification/intake"] {
+        assert!(
+            fs::symlink_metadata(tree.join(parent)).unwrap().is_dir(),
+            "{parent} is a directory in the fixture"
+        );
+    }
+    assert!(
+        fs::symlink_metadata(tree.join("tla/Lifecycle.tla"))
+            .unwrap()
+            .is_file()
+    );
     let temp = fixture.scratch("citation-temp");
     made(&temp);
 
@@ -463,11 +479,6 @@ fn admission_binds_a_model_citation_through_an_alias_to_the_bytes_the_runner_rea
     fs::remove_file(&launcher).expect("replace the scratch checkout's launcher");
     let program = format!(
         "#!/bin/bash\nset -eu\nroot=$(cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nbinary={}\n\
-        if [ \"$1\" = --fresh-build ]; then\n\
-          mkdir -m 700 \"$2/host\" \"$2/host/debug\"\n\
-          ln -s -- \"$binary\" \"$2/host/debug/kestrike-tools\"\n\
-          exit 0\n\
-        fi\n\
         if [ \"${{CITATION_DRIFT-}}\" = yes ] && [ \"$*\" = 'tla-check properties Alias.fixture.tla' ]; then\n\
           printf '\\n' >> \"$root/tla/Lifecycle.tla\"\n\
         fi\n\
@@ -486,13 +497,15 @@ fn admission_binds_a_model_citation_through_an_alias_to_the_bytes_the_runner_rea
             .args(["-B", "scripts/verify-receipts.py", "admit"]);
         capture(command, Duration::from_secs(120))
     };
+    let model = fs::read_to_string(tree.join("tla/Lifecycle.tla")).unwrap();
+    let mut unknown = String::from("FixtureNotAProperty");
+    while model.contains(&unknown) {
+        unknown.push('X');
+    }
+    let missing = format!("'{unknown}' is no invariant of the model 'tla/Alias.fixture.tla'");
     for (property, drift, reason) in [
         ("ReadHeld", "no", None),
-        (
-            "FixtureNotAProperty",
-            "no",
-            Some("'FixtureNotAProperty' is no invariant of the model 'tla/Alias.fixture.tla'"),
-        ),
+        (unknown.as_str(), "no", Some(missing.as_str())),
         (
             "ReadHeld",
             "yes",

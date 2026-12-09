@@ -237,6 +237,14 @@ fn timestamp_formats_whole_seconds_and_leading_fractional_zeroes() {
         timestamp(UNIX_EPOCH - Duration::from_nanos(1)).unwrap(),
         "1969-12-31T23:59:59.999999+00:00"
     );
+    assert_eq!(
+        timestamp(UNIX_EPOCH - Duration::from_secs(62_135_596_800)).unwrap(),
+        "0001-01-01T00:00:00+00:00"
+    );
+    assert_eq!(
+        timestamp(UNIX_EPOCH + Duration::from_secs(253_402_300_799)).unwrap(),
+        "9999-12-31T23:59:59+00:00"
+    );
     assert!(timestamp(UNIX_EPOCH + Duration::from_secs(253_402_300_800)).is_err());
     assert!(timestamp(UNIX_EPOCH - Duration::from_secs(62_135_596_801)).is_err());
 }
@@ -488,8 +496,14 @@ fn native_path_bytes_reach_java_evidence_and_json() {
     let scratch = Scratch::new("tlc-native-bytes");
     let docs = rows("command_recorded.json", DOCUMENT);
     let mut args = docs[0].arguments.clone();
-    args[1] =
-        string(text_of(&args[1]).replace("tlc2.TLC)", "tlc2.TLC) printf '%s' \"$4\" > classpath;"));
+    args[1] = string(
+        text_of(&args[1])
+            .replace(
+                "tla2sany.SANY)",
+                "tla2sany.SANY) printf '%s' \"$4\" > sany-classpath;",
+            )
+            .replace("tlc2.TLC)", "tlc2.TLC) printf '%s' \"$4\" > classpath;"),
+    );
     let Invocation { mut env, .. } = placed(&scratch.0, &args);
     let parent = scratch.0.join(OsStr::from_bytes(b"output-\xff"));
     directory(&parent);
@@ -527,10 +541,12 @@ fn native_path_bytes_reach_java_evidence_and_json() {
         .unwrap();
     assert!(line.windows(9).any(|window| window == b"output-\xff/"));
     let evidence = Path::new(OsStr::from_bytes(line));
-    assert_eq!(
-        fs::read(evidence.join("first/classpath")).unwrap(),
-        jar.as_os_str().as_bytes()
-    );
+    for classpath in ["first/classpath", "first/sany-classpath"] {
+        assert_eq!(
+            fs::read(evidence.join(classpath)).unwrap(),
+            jar.as_os_str().as_bytes()
+        );
+    }
     assert_eq!(
         fs::read(evidence.join("first").join(supplemental)).unwrap(),
         b"made module\n"
@@ -541,6 +557,16 @@ fn native_path_bytes_reach_java_evidence_and_json() {
         r#""\udcff.tla": "{}""#,
         python::hexdigest(b"made module\n")
     )));
+}
+
+thread_local! {
+    static ENTRY_WAIT: std::cell::RefCell<Option<File>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn entry_waiting() {
+    if let Some(mut marker) = ENTRY_WAIT.with(|slot| slot.take()) {
+        marker.write_all(b"waiting\n").unwrap();
+    }
 }
 
 #[test]
@@ -555,10 +581,10 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
     const FIXTURE: &str = "KESTRIKE_TLC_FULL_PIPE_FIXTURE";
     const INHERITED: &str = "KESTRIKE_TLC_FULL_PIPE_INHERITED";
     if let Ok(stream) = std::env::var(ROLE) {
-        let sink = OpenOptions::new()
-            .write(true)
-            .open(std::env::var_os(FIXTURE).unwrap())
-            .unwrap();
+        let pipe = PathBuf::from(std::env::var_os(FIXTURE).unwrap());
+        let marker = File::create_new(pipe.with_file_name("waiting")).unwrap();
+        ENTRY_WAIT.with(|slot| slot.replace(Some(marker)));
+        let sink = OpenOptions::new().write(true).open(&pipe).unwrap();
         let null = OpenOptions::new().write(true).open("/dev/null").unwrap();
         let (arg, out, err) = if stream == "stdout" {
             ("--help", &sink, &null)
@@ -570,12 +596,13 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            // SAFETY: The calls access the live `limit` struct; `setrlimit` changes the soft limit of this child.
-            unsafe {
-                assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-                limit.rlim_cur = 3;
-                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-            }
+            // SAFETY: getrlimit writes to the live limit struct.
+            let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+            assert_eq!(read, 0);
+            limit.rlim_cur = 3;
+            // SAFETY: setrlimit reads the live limit struct.
+            let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+            assert_eq!(set, 0);
             assert_eq!(
                 open_pipe(sink.as_fd()).unwrap_err().raw_os_error(),
                 Some(libc::EMFILE)
@@ -645,26 +672,9 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
                 .filter_map(Result::ok)
                 .filter(|fd| fs::read_link(fd.path()).is_ok_and(|target| target == identity))
                 .count();
-            let waiting = if inherited {
-                matches == 1
-                    && fs::read_dir(format!("/proc/{}/task", role.id()))
-                        .unwrap()
-                        .any(|task| {
-                            let path = task.unwrap().path().join("syscall");
-                            let call = fs::read_to_string(path).unwrap();
-                            let number = call
-                                .split_ascii_whitespace()
-                                .next()
-                                .and_then(|n| n.parse::<libc::c_long>().ok());
-                            #[cfg(target_arch = "x86_64")]
-                            if number == Some(libc::SYS_poll) {
-                                return true;
-                            }
-                            number == Some(libc::SYS_ppoll)
-                        })
-            } else {
-                matches >= 2
-            };
+            let reached =
+                fs::read(scratch.0.join("waiting")).is_ok_and(|bytes| bytes == b"waiting\n");
+            let waiting = reached && matches == if inherited { 1 } else { 2 };
             if waiting {
                 break;
             }

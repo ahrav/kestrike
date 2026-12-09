@@ -182,7 +182,14 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             Some("unexpected TLC outcome or exit 12"),
         ),
         ("both", &["Act"], 12, "", true, Some("tlc.log is not UTF-8")),
-        ("mutation", &["Other", "Later"], 12, "", false, None),
+        (
+            "mutation",
+            &["Other", "Later", "Other"],
+            12,
+            "",
+            false,
+            None,
+        ),
         (
             "wrong-property",
             &["Act"],
@@ -298,6 +305,18 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
                 record.get("expected"),
                 Some(&string(case.expected.as_str()))
             );
+            if case.mutation.is_some() {
+                let expected = model.replace("x' = 1", "x' = 2");
+                assert_eq!(
+                    fs::read(output.join("made/Small.tla")).unwrap(),
+                    expected.as_bytes()
+                );
+                let inputs = object_of(record.get("inputs").unwrap());
+                assert_eq!(
+                    inputs.get("Small.tla"),
+                    Some(&string(python::hexdigest(expected.as_bytes())))
+                );
+            }
             assert!(
                 std::str::from_utf8(&progress)
                     .unwrap()
@@ -536,6 +555,41 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
 }
 
 #[test]
+fn case_module_and_mutation_names_must_be_single_components() {
+    let scratch = Scratch::new("tlc-case-components");
+    let output = scratch.0.join("output");
+    directory(&output);
+    for field in ["case", "module", "target"] {
+        let mut case = Case::new("kept", "M.cfg", "M", "M.tla", &[]);
+        let bad = "../other";
+        match field {
+            "case" => case.name = bad.into(),
+            "module" => case.module = bad.into(),
+            _ => {
+                case.target = bad.into();
+                case.mutation = Some(("TRUE".into(), "FALSE".into()));
+            }
+        }
+        let error = run_case(
+            &case,
+            &scratch.0,
+            &output,
+            Path::new("made.jar"),
+            &Integer::from(1_u64),
+            &Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, RunFailure::Invalid(ref reason) if reason == "\"../other\" is no file name"),
+            "{field}: {error:?}"
+        );
+        assert!(fs::read_dir(&output).unwrap().next().is_none());
+        assert!(!scratch.0.join("other").exists());
+    }
+}
+
+#[test]
 fn copying_refuses_a_link_and_an_over_bound_model_before_configuration() {
     for changed in [None, Some("link"), Some("length")] {
         let scratch = Scratch::new("tlc-model");
@@ -743,7 +797,19 @@ fn a_changed_case_is_validated_before_creating_evidence() {
 
 #[test]
 fn the_retained_tlc_log_decides_the_verdict_and_digest() {
-    for replaced in [false, true] {
+    use std::os::unix::fs::FileTypeExt;
+
+    const ROLE: &str = "KESTRIKE_TLC_RETAINED_LOG_ROLE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "the_retained_tlc_log_decides_the_verdict_and_digest",
+            ROLE,
+        );
+        return;
+    }
+    for replacement in [None, Some("copy"), Some("link"), Some("fifo")] {
         let scratch = Scratch::new("tlc-retained-log");
         let source = scratch.0.join("source");
         let output = scratch.0.join("output");
@@ -752,10 +818,16 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
         new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
         let case = Case::new("kept", "M.cfg", "M", "M.tla", &[]);
         let content = super::super::COMPLETED;
-        let replace = if replaced {
-            " && /usr/bin/mv tlc.log original.log && /usr/bin/cp original.log tlc.log"
-        } else {
-            ""
+        let replace = match replacement {
+            Some("copy") => {
+                " && /usr/bin/mv tlc.log original.log && /usr/bin/cp original.log tlc.log"
+            }
+            Some("link") => {
+                " && /usr/bin/mv tlc.log original.log && /usr/bin/ln -s original.log tlc.log"
+            }
+            Some("fifo") => " && /usr/bin/mv tlc.log original.log && /usr/bin/mkfifo tlc.log",
+            None => "",
+            Some(other) => unreachable!("unexpected replacement {other}"),
         };
         let script = format!(
             "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{content}'{replace};; *) exit 98;; esac\n"
@@ -772,12 +844,14 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
         );
         let path = output.join("kept/tlc.log");
         let kept = format!("{content}\n");
-        assert_eq!(fs::read(&path).unwrap(), kept.as_bytes());
-        if replaced {
+        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        if let Some(replacement) = replacement {
             assert_eq!(
                 fs::read(output.join("kept/original.log")).unwrap(),
                 kept.as_bytes()
             );
+            assert_eq!(kind.is_symlink(), replacement == "link");
+            assert_eq!(kind.is_fifo(), replacement == "fifo");
             let expected = format!("{} is not the created TLC log", path.display());
             assert!(
                 matches!(&result, Err(RunFailure::Invalid(reason)) if *reason == expected),
@@ -785,6 +859,8 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
             );
             assert_eq!(written, b"RUN  kept\n");
         } else {
+            assert!(kind.is_file());
+            assert_eq!(fs::read(&path).unwrap(), kept.as_bytes());
             let result = result.unwrap();
             let logs = object_of(result.get("logs").unwrap());
             assert_eq!(

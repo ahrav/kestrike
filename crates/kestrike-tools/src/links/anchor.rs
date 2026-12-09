@@ -238,17 +238,16 @@ fn source<'a>(
             )
         })?;
         let code = rust_text::code_text(&text, resolved).map_err(|open| {
-            let line = open.line();
-            End::Line(text!(
+            unread(
                 label,
-                ": ",
                 cited,
-                " cannot be read: ",
-                cited,
-                ":",
-                line,
-                " opens a block comment that never closes"
-            ))
+                &text!(
+                    line_path(cited),
+                    ":",
+                    open.line(),
+                    " opens a block comment that never closes"
+                ),
+            )
         })?;
         let points = Points {
             masked: code_points(&rust_text::masked_literals(&code)),
@@ -281,7 +280,7 @@ fn bytes_of(
 /// take.
 fn unread(label: &Text, cited: &Text, reason: &(impl crate::text::Piece + ?Sized)) -> End {
     End::Line(text!(
-        label,
+        line_path(label),
         ": ",
         line_path(cited),
         " cannot be read: ",
@@ -289,7 +288,7 @@ fn unread(label: &Text, cited: &Text, reason: &(impl crate::text::Piece + ?Sized
     ))
 }
 
-fn line_path(path: &Text) -> Text {
+pub(super) fn line_path(path: &Text) -> Text {
     if path.code_points().any(|point| matches!(point, 10 | 13)) {
         Text::from(path.repr())
     } else {

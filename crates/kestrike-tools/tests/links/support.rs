@@ -12,6 +12,20 @@ use kestrike_tools::tla_check::{Case, cases, completes};
 pub(crate) const REGISTRY: &str = "verification/models/links.json";
 pub(super) const MODEL: &str = "tla/Lifecycle.tla";
 
+pub(super) fn line_spelling(path: &Path) -> Text {
+    let text = Text::from_os(path.as_os_str());
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .any(|byte| matches!(byte, b'\r' | b'\n'))
+    {
+        Text::from(text.repr())
+    } else {
+        text
+    }
+}
+
 fn here() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/links")
 }

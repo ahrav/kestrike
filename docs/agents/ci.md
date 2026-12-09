@@ -3733,7 +3733,8 @@ take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
-A change to that helper alone does not select the TLC hook row. The workspace test job covers it.
+A change to that helper alone does not select the TLC hook row. The workspace test job
+runs those cases when its workflow is enabled.
 TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
 its `recorded` header and run that command from the revision that holds the named inputs. At the

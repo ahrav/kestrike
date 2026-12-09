@@ -9,7 +9,7 @@ use kestrike_tools::links::Outcome;
 use kestrike_tools::text::Text;
 
 use super::deadline::{DEADLINE, within};
-use super::support::{MODEL, MODEL_PROBES, Tree, ended, lines, object, string};
+use super::support::{MODEL, MODEL_PROBES, Tree, ended, line_spelling, lines, object, string};
 
 pub(super) const PLANTED: &str = "crates/planted/item.rs";
 const BRACES: &str = "fn braces(x: u8) -> &'static str { let close = '}'; let open = \"{\"; if x > 0 { open } else { \"end\" } }";
@@ -751,6 +751,21 @@ fn a_cited_name_whose_status_fails_is_no_file_of_the_tree() {
 fn a_nonsearchable_parent_reports_permission_denied_and_exits_two() {
     for path in ["docs/locked/cited.txt", "docs/locked/cited.rs"] {
         let tree = Tree::new("status-permission");
+        let (models, registry) = super::support::declared_models(path, "one", None);
+        for (path, model) in models {
+            fs::write(tree.path(&path), model).unwrap();
+        }
+        fs::write(tree.path(super::support::REGISTRY), registry).unwrap();
+        let mut registry = tree.registry();
+        let cited = super::support::rows(&mut registry)
+            .iter_mut()
+            .map(object)
+            .find(|row| row.get("anchors").is_some())
+            .unwrap();
+        let Some(Value::String(name)) = cited.get("name") else {
+            panic!("the cited row has an action name");
+        };
+        let label = format!("{MODEL} action {name} anchor 0");
         let file = tree.path(path);
         let parent = file.parent().unwrap();
         fs::create_dir(parent).unwrap();
@@ -758,7 +773,6 @@ fn a_nonsearchable_parent_reports_permission_denied_and_exits_two() {
             .unwrap()
             .write_all(b"one")
             .unwrap();
-        let label = add_anchor(&tree, path, "one", None);
         let original = fs::metadata(parent).unwrap().permissions();
         fs::set_permissions(parent, fs::Permissions::from_mode(0o600)).unwrap();
         let lookup = fs::symlink_metadata(&file);
@@ -970,7 +984,7 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
     });
     let line = format!(
         "{MODEL} action Bogus anchor 0: docs/bad.rs cannot be read: {} is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0",
-        control.path("docs/bad.rs").display()
+        line_spelling(&control.path("docs/bad.rs"))
     );
     assert_eq!(control.probed(), (ended(&line), MODEL_PROBES + 1));
 }
@@ -1087,11 +1101,12 @@ fn the_line_of_a_rust_file_that_is_no_utf8_keeps_the_bytes_of_its_resolved_path(
     let anchor = anchor_at(Value::String(cited.clone()), "fn bytes(", None);
     let at = append(&tree, "CAbandon", anchor);
     let name = cited.to_os().expect("the cited path names bytes");
-    let resolved = Text::from_os(tree.root.join(name).as_os_str());
+    let resolved = tree.root.join(name);
     assert!(
         resolved.to_str().is_none(),
-        "the resolved path holds U+DCFF"
+        "the resolved path holds a byte outside UTF-8"
     );
+    let resolved = line_spelling(&resolved);
     let line = Text::join(
         "",
         [

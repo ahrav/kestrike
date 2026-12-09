@@ -141,11 +141,13 @@ pub(super) fn read_limited(
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(RunFailure::Limit(format!(
-            "{name} is larger than {limit} bytes"
-        )));
+        return Err(over_limit(name, limit));
     }
     Ok(bytes)
+}
+
+fn over_limit(name: &str, limit: u64) -> RunFailure {
+    RunFailure::Limit(format!("{name} is larger than {limit} bytes"))
 }
 
 fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Object, RunFailure> {
@@ -178,13 +180,12 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         let written = (&copy)
             .write_all(&bytes)
             .and_then(|()| copy.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777)));
-        let digest = python::hexdigest(&bytes);
         if written.is_ok() && case.mutation.is_some() && name == OsStr::new(&case.target) {
             target = Some((bytes, copy));
         } else {
             written.and(close(copy)).map_err(at(&output))?;
+            digests.insert(key, string(python::hexdigest(&bytes)));
         }
-        digests.insert(key, string(digest));
     }
     if let Some((old, new)) = &case.mutation {
         let (bytes, copy) = target.ok_or_else(|| {
@@ -340,9 +341,7 @@ fn drain(
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(count) if (bytes.len() as u64).saturating_add(count as u64) > limit => {
-                return Err(RunFailure::Limit(format!(
-                    "{name} is larger than {limit} bytes"
-                )));
+                return Err(over_limit(name, limit));
             }
             Ok(count) => bytes.extend_from_slice(&buf[..count]),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait_for_pipe(&reader)?,

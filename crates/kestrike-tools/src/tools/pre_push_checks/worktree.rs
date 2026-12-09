@@ -599,10 +599,11 @@ fn checks_in(
             if row.image {
                 started.arg(tree);
             }
-            if *check == Check::Admit
-                && let Some(image) = running_image()
-            {
-                started.env(IMAGE, image);
+            if *check == Check::Admit {
+                started.env_remove(ADMIT_TARGET);
+                if let Some(image) = running_image() {
+                    started.env(IMAGE, image);
+                }
             }
             started
                 .args(args)

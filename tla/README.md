@@ -134,8 +134,9 @@ reachable keeps it, and so does an added fairness conjunct.
 After a lane run, print the entries of its cases with the commands below. The
 tool `judge-tlc` runs on Linux, and `bash scripts/tool.sh` builds it with
 `rustup` and the stable toolchain that `.github/workflows/agent-checks.yml`
-pins. Before starting the lane locally, export `STABLE` with the exact value
-of the workflow's `STABLE` pin.
+pins. The pinned lane needs an environment that can run its x86-64 Linux JDK.
+Before starting it locally, export `STABLE` with the exact value of the workflow's
+`STABLE` pin.
 
 ```sh
 GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr
@@ -224,10 +225,10 @@ TLC lane alone compares a count with a run. It runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
-earns no TLC credit. The runner bounds each Java start. The lane also bounds
-the whole profile run to twice `TLC_MEASURED_SECONDS`, measured from the
-start of the lane. The constant records the longest scheduled run used to
-set the allowance.
+earns no TLC credit. The runner bounds each Java start. The lane gives the runner command the time left from twice
+`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace
+and judgment follow that command. The constant records the longest scheduled
+run used to set the allowance.
 
 ### Unreached spans
 
@@ -456,8 +457,9 @@ without abandonment (`Releases`), and `unproven-stop` (`Drains`).
 
 Every case is in the `pr` tier, so `--tier pr` and `--tier scheduled` run the
 same cases. Each TLC obligation record names the `pr` module.
-`scripts/rust-lane.sh tlc pr|scheduled` runs a profile on Linux with the
-pinned Rust toolchain and the JDK and jar from `verification/tlc/expected.json`.
+`scripts/rust-lane.sh tlc pr|scheduled` runs a profile with the pinned Rust
+toolchain and the JDK and jar from `verification/tlc/expected.json`. Run the
+lane where the pinned x86-64 Linux JDK can execute.
 The tool `judge-tlc` credits
 it when the installed JDK tree, the jar, the models and each case's generated
 configuration match that declaration and the run meets the

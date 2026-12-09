@@ -298,19 +298,29 @@ fn runner_coverage_that_names_no_action() {
 
 #[test]
 fn a_case_with_no_exit_status_ends_the_check_at_the_cases_line() {
-    let mut tree = Tree::new("unknown-status");
-    let case = tree
-        .runner_cases
-        .iter_mut()
-        .find(|case| case.target == "Lifecycle.tla")
-        .expect("a lifecycle case");
-    case.expected = "unrecognized outcome".into();
-    assert_eq!(
-        tree.check(),
-        ended(
-            "'tla/Lifecycle.tla': TLC runner case 'made-0': no exit status opens the outcome 'unrecognized outcome'"
-        )
-    );
+    for target in ["Lifecycle.tla", "Identity.tla"] {
+        let mut tree = Tree::new("unknown-status");
+        let case = tree
+            .runner_cases
+            .iter_mut()
+            .find(|case| case.target == target)
+            .unwrap();
+        case.expected = "unrecognized outcome".into();
+        assert_eq!(
+            tree.check(),
+            ended(&format!(
+                "'tla/{target}': TLC runner case 'made-0': no exit status opens the outcome 'unrecognized outcome'"
+            ))
+        );
+        let model = tree.path(&format!("tla/{target}"));
+        std::fs::write(model, b"Next == A\n").unwrap();
+        assert_eq!(
+            tree.check(),
+            ended(&format!(
+                "'tla/{target}': the TLC runner refuses the model: module line 'Next == A' precedes the module header"
+            ))
+        );
+    }
 }
 
 #[test]
@@ -342,6 +352,17 @@ fn only_completed_safety_and_liveness_cases_contribute_coverage() {
             lines(if completes { &[] } else { &missing }),
             "{liveness}: {expected}"
         );
+        if !completes {
+            let mut later = tree.runner_cases.last().unwrap().clone();
+            later.name = "made-later-coverage".into();
+            later.expected = "Model checking completed.".into();
+            tree.runner_cases.push(later);
+            assert_eq!(
+                tree.check(),
+                lines(&[]),
+                "the scan continues after {expected}"
+            );
+        }
     }
 }
 

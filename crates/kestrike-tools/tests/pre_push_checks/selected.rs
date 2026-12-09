@@ -389,12 +389,19 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     fx.clear();
     fx.git(&["checkout", "-q", "--detach", &head]);
     let model_path = "tla/Lifecycle.tla";
-    let model = fs::read_to_string(fx.repo.join(model_path))
-        .expect("the model reads")
-        .replace("Next == ", "Planted == TRUE\nNext == Planted \\/ ");
+    let model = fs::read_to_string(fx.repo.join(model_path)).expect("the model reads");
     let registry = fs::read_to_string(fx.repo.join(REGISTRY)).expect("the registry reads");
+    let mut action = String::from("Planted");
+    while model.contains(&action) || registry.contains(&action) {
+        action.push('X');
+    }
+    let model = model.replacen(
+        "Next == ",
+        &format!("{action} == TRUE\nNext == {action} \\/ "),
+        1,
+    );
     let mut registry = kestrike_tools::json::parse_unique(&registry).expect("the registry parses");
-    rows(&mut registry).push(abstraction_row(model_path, "Planted"));
+    rows(&mut registry).push(abstraction_row(model_path, &action));
     let uncovered = fx.commit(&[
         (model_path, &model),
         (REGISTRY, &kestrike_tools::json::line(&registry)),
@@ -408,9 +415,9 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
             .lines()
             .filter(|line| line.starts_with("model-links: "))
             .collect::<Vec<_>>(),
-        [
-            "model-links: tla/Lifecycle.tla: action Planted of Next is in no completing case's coverage in the TLC runner"
-        ],
+        [format!(
+            "model-links: {model_path}: action {action} of Next is in no completing case's coverage in the TLC runner"
+        )],
         "{}",
         run.stderr
     );
