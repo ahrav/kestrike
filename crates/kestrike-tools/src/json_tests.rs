@@ -397,6 +397,36 @@ fn integer(text: &str) -> Integer {
     }
 }
 
+/// An integer holds a run of 14 digits in place and a run of 15 on the heap. The reader and
+/// each function that builds an integer pick the form by the run's length alone, so a parsed
+/// integer equals the built integer of the same digits on both sides of that length.
+#[test]
+fn a_parsed_integer_equals_the_built_integer_at_14_and_at_15_digits() {
+    for digits in ["99999999999999", "100000000000000"] {
+        let number: u64 = digits.parse().expect("the digits fit a u64");
+        let built = Integer::from_digits(false, digits).expect("digits");
+        assert_eq!(integer(digits), built, "{digits}");
+        assert_eq!(integer(digits), Integer::from(number), "{digits}");
+        let padded = format!("000{digits}");
+        assert_eq!(
+            Integer::from_digits(false, &padded),
+            Some(built),
+            "{digits}"
+        );
+        let negative = Integer::from_digits(true, digits).expect("digits");
+        assert_eq!(integer(&format!("-{digits}")), negative, "{digits}");
+        assert_eq!(integer(digits).to_string(), digits);
+        assert_eq!(
+            format!("{:?}", integer(digits)),
+            format!("{:?}", Integer::from(number))
+        );
+    }
+    let (short, long) = (integer("99999999999999"), integer("100000000000000"));
+    assert_eq!(long.minus_one(), Some(short.clone()));
+    assert_eq!(Integer::sum([&short, &integer("1")]), Some(long.clone()));
+    assert!(short < long && short != long);
+}
+
 /// Sums and differences carry and borrow across every digit, change sign through zero, and refuse a
 /// result of more than `MAX_INTEGER_DIGITS` digits, where Python 3.9.25's `str` of the integer raises.
 #[test]
