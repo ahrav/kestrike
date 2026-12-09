@@ -6,7 +6,8 @@
 //! compare. `command` starts the built tools through the launcher on the rows of the command files,
 //! and `terminal` starts the validator's tool with standard output on a pseudoterminal of each
 //! width its rows name. `whole` runs the harness's recorded whole runs through the built tool under a
-//! delegated cgroup and through `chaos_harness::run::run_under` in a process of its own.
+//! delegated cgroup and through `chaos_harness::run::run_under` in a process of its own. `named`
+//! names the judge tools in the tree of a validator's row whose `judges` member says `tools`.
 //! A case reads the checkout and writes under a scratch directory of its own.
 //!
 //! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
@@ -16,6 +17,7 @@ mod command;
 mod contract;
 mod harness;
 mod judges;
+mod named;
 mod provenance;
 mod support;
 mod terminal;

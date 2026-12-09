@@ -109,7 +109,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "contract_command_recorded.json",
         include_str!("contract_command_recorded.json"),
-        148,
+        152,
     ),
     (
         "harness_reach_recorded.json",
@@ -572,20 +572,27 @@ impl Tree {
         }
     }
 
-    /// `sources` copies each file of `judges::files("chaos_judges")` from the checkout to the same
-    /// path below the tree, under `judges::PACKAGE`, and makes the directories above each copy. A
-    /// judge the built binary starts on the tree then hashes the sources the binary was built
-    /// from.
-    pub fn sources(&self) {
-        let files = judges::files("chaos_judges").expect("the build hashes the judges' directory");
+    /// `sources` copies each file of `judges::files(library)` from the checkout to the same path
+    /// below the tree, under `judges::PACKAGE`, and makes the directories above each copy. A file
+    /// already at the target stays in place; `sources` panics if its bytes differ from the
+    /// checkout copy. A tool the built binary starts on the tree then hashes the sources the
+    /// binary was built from.
+    pub fn sources(&self, library: &str) {
+        let files = judges::files(library).expect("the build hashes the library's directory");
         for file in files {
             let below = Path::new(judges::PACKAGE).join(file);
-            let data = fs::read(top().join(&below)).expect("a judge's source reads");
+            let data = fs::read(top().join(&below)).expect("a library's source reads");
             let target = self.root.join(&below);
             let folder = target.parent().expect("a source stands in a directory");
             fs::create_dir_all(folder).expect("the directories above a source are made");
-            let mut copy = fs::File::create_new(&target).expect("a source's copy is new");
-            copy.write_all(&data).expect("a source's copy is written");
+            match fs::File::create_new(&target) {
+                Ok(mut copy) => copy.write_all(&data).expect("a source's copy is written"),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let planted = fs::read(&target).expect("a planted source reads");
+                    assert_eq!(planted, data, "{}", below.display());
+                }
+                Err(error) => panic!("{}: {error}", target.display()),
+            }
         }
     }
 
