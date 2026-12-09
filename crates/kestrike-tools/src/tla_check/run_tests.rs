@@ -302,9 +302,13 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
                 let Err(RunFailure::Runtime(sentence)) = result else {
                     panic!("{label}: expected a runtime refusal, got {result:?}");
                 };
+                let root = scratch
+                    .0
+                    .to_str()
+                    .expect("the scratch directory's path is UTF-8");
                 assert_eq!(
                     sentence,
-                    format!("{reason}; see {}", shown(&tlc_path)),
+                    format!("{reason}; see {root}/fixture-\\udcff/output/{name}/tlc.log"),
                     "{label}"
                 );
             }
