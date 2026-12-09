@@ -117,6 +117,11 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::read_fixtures::MODEL, Style::Record, Some(60)),
         (tools::binder_fixtures::MODEL, Style::Recipe, None),
         (
+            tools::keyops_fixtures::MODEL,
+            Style::RecipeWithTraceCount,
+            Some(60),
+        ),
+        (
             tools::detect_route_fixtures::model("detect"),
             KEPT,
             Some(60),
@@ -125,6 +130,7 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::extent_fixtures::MODEL, Style::Record, Some(60)),
         (tools::pool_fixtures::MODEL, Style::Record, Some(60)),
         (tools::visit_fixtures::MODEL, Style::Record, Some(120)),
+        (tools::creation_fixtures::MODEL, Style::Format, Some(120)),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
@@ -1131,7 +1137,9 @@ fn a_named_step_follows_step_for_a_seeded_trace_of_every_style() {
             at.map(|at| args[at + 1].clone())
         };
         let default = match model.style {
-            Style::Record | Style::Recipe | Style::Kept { .. } => Some(OsString::from("step")),
+            Style::Record | Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. } => {
+                Some(OsString::from("step"))
+            }
             Style::Format | Style::FormatRecord => None,
         };
         assert_eq!(step(&seeded("t", 3)), default, "{}", model.tool);
@@ -1211,4 +1219,35 @@ fn a_failed_close_of_the_raw_trace_is_reported_unless_its_read_fails() {
     let (data, _) = read_trace(&file, &seeded("t", 0), Style::Record, &mut close)
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(data.iter().next().is_none());
+}
+
+#[test]
+fn a_sequential_rewrite_cannot_change_the_trace_length() {
+    fn shorten(data: &mut crate::json::Object, _: &Trace) -> Result<(), String> {
+        let Some(Value::Array(states)) = data.get_mut("states") else {
+            panic!("expected states")
+        };
+        states.pop();
+        Ok(())
+    }
+    let scratch = Scratch::new("quint-rewrite-length");
+    let exe = scratch.0.join("quint");
+    script(&exe, &writer("", ""));
+    let output = scratch.0.join("out");
+    let result = generate(
+        &tools::gate_fixtures::MODEL,
+        &checkout(),
+        exe.as_os_str(),
+        &output,
+        &[seeded("first", 0)],
+        shorten,
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        "first: the trace stopped before its final action"
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("first.itf.json")).unwrap(),
+        ONE_STATE
+    );
 }

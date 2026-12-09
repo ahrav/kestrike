@@ -1,7 +1,4 @@
-//! [`command`] rejects a `--workers` value below 1 or a `--case` that matches no loaded case with
-//! exit 2 before it creates a directory. On a valid invocation it creates the output directory,
-//! writes `Evidence: <output>`, makes four bounded starts, runs each selected case through the
-//! caller's [`RunCase`] and writes `results.json`.
+//! Cases run in the selected roster's order.
 //!
 //! `command` trusts the directory `--output` names and the directories `TMPDIR`, `TEMP` and `TMP`
 //! name. It creates the output directory and writes `results.json` by name inside that directory.
@@ -15,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{Case, DISPATCH, Dispatch, LoadedCases};
+use super::run::Runner;
+use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
@@ -118,10 +116,10 @@ enum Stop {
     Stream,
 }
 
-/// `main` runs [`command`] with this process's environment and standard streams, [`DISPATCH`],
-/// [`START_BOUND`] and [`SystemTime::now`], and returns its exit. The caller keeps the conditions
-/// [`command`] names for SIGXFSZ and for the children it starts.
-pub fn main(top: &Path, args: &[OsString], run_case: &mut RunCase<'_>) -> u8 {
+/// The caller remains the only waiter for the children started during the invocation.
+/// If signal handler installation fails, `main` returns 1 when the diagnostic write succeeds
+/// and `STREAM_FAILED` when the write fails.
+pub fn main(top: &Path, args: &[OsString]) -> u8 {
     let environ: Environ = std::env::vars_os().collect();
     let setting = Setting {
         dispatch: &DISPATCH,
@@ -130,13 +128,22 @@ pub fn main(top: &Path, args: &[OsString], run_case: &mut RunCase<'_>) -> u8 {
         now: SystemTime::now,
     };
     let (stdout, stderr) = (io::stdout(), io::stderr());
-    command(
+    let mut out = Unbuffered(stdout.as_fd());
+    let mut err = Unbuffered(stderr.as_fd());
+    if let Err(error) = process::install_handlers() {
+        let line = format!("{TOOL}: signal handlers cannot be installed: {error}\n");
+        return written(&mut err, line.as_bytes()).map_or(STREAM_FAILED, |()| 1);
+    }
+    invoke(
         &setting,
         top,
         args,
-        run_case,
-        &mut Unbuffered(stdout.as_fd()),
-        &mut Unbuffered(stderr.as_fd()),
+        Execution {
+            table: RUN_TABLE,
+            callback: None,
+        },
+        &mut out,
+        &mut err,
     )
 }
 
@@ -162,6 +169,32 @@ pub fn command(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    invoke(
+        setting,
+        top,
+        args,
+        Execution {
+            table: RUN_TABLE,
+            callback: Some(run_case),
+        },
+        out,
+        err,
+    )
+}
+
+struct Execution<'a, 'r> {
+    table: &'a [&'a str],
+    callback: Option<&'a mut RunCase<'r>>,
+}
+
+fn invoke(
+    setting: &Setting<'_>,
+    top: &Path,
+    args: &[OsString],
+    execution: Execution<'_, '_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     let usage = HELP.split_once("\n\n").map_or(HELP, |(usage, _)| usage);
     let reader = Reader::new(TOOL, usage, HELP, Prefixes::Select, &OPTIONS);
     let values = match reader.parse(args) {
@@ -176,7 +209,7 @@ pub fn command(
             return written(err, text.as_bytes()).map_or(STREAM_FAILED, |()| code);
         }
     };
-    match run(setting, top, &reader, &values, run_case, out, err) {
+    match run(setting, top, &reader, &values, execution, out, err) {
         Ok(code) => code,
         Err(Stop::Refused(code, refusal)) => {
             written(err, refusal.as_bytes()).map_or(STREAM_FAILED, |()| code)
@@ -219,7 +252,10 @@ fn run(
     top: &Path,
     reader: &Reader<'_>,
     values: &Values,
-    run_case: &mut RunCase<'_>,
+    Execution {
+        table,
+        mut callback,
+    }: Execution<'_, '_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, Stop> {
@@ -236,7 +272,10 @@ fn run(
         .dispatch
         .load_cases(&source)
         .map_err(|refusal| Stop::Failed(Text::from(refusal.0)))?;
-    let selected = selected(reader, values.all("--case"), &loaded)?;
+    let chosen = values.all("--case");
+    let roster = roster(&loaded)?;
+    let selected = selected(reader, chosen, roster)?;
+    registered(&selected, callback.is_some(), table)?;
     let made = match values.get("--output") {
         Some(given) => {
             let path = pure(given);
@@ -255,22 +294,44 @@ fn run(
     let mut record = heading(setting, err, &quint, &source)?;
     let mut results = Vec::new();
     let mut ended = None;
+    let mut progress_fault = None;
     for case in &selected {
         let name = case.fields().name.as_str();
-        let (reason, exit) = match run_case(&loaded, case, &source, &output, &quint, &workers) {
+        let outcome = match &mut callback {
+            Some(callback) => Ok(callback(&loaded, case, &source, &output, &quint, &workers)),
+            None => Runner::new(setting.environ, &process::INTERRUPT, out)
+                .cli_case(&loaded, case, &source, &output, &quint, &workers),
+        };
+        let end = match outcome {
+            Ok(end) => end,
+            Err(error) => {
+                ended = Some((
+                    name,
+                    format!("{name}: standard output: {error}"),
+                    Ok(STREAM_FAILED),
+                ));
+                progress_fault = Some(error);
+                break;
+            }
+        };
+        let (reason, exit) = match end {
             End::Passed(result) => {
                 results.push(result);
                 continue;
             }
-            End::Stopped(code) => (
-                format!("{name}: the runner stopped on a signal (exit {code})"),
-                Ok(code),
-            ),
+            End::Stopped(code) => (signal_reason(name, code), Ok(code)),
             End::Incomplete(sentence) => (sentence, Ok(INCOMPLETE)),
             End::Failed(sentence) => (sentence.clone(), Err(sentence)),
         };
         ended = Some((name, reason, exit));
         break;
+    }
+    if ended.is_none() {
+        ended = before_publication(
+            selected.last().map(|case| case.fields().name.as_str()),
+            &mut results,
+            &process::INTERRUPT,
+        );
     }
     record.insert("results", Value::Array(results));
     record.insert("complete", Value::Bool(ended.is_none()));
@@ -301,6 +362,9 @@ fn run(
         wrote.and(crate::fixtures::close(file))
     });
     stored.map_err(|error| failed(&path, &error))?;
+    if let Some(error) = progress_fault {
+        return Err(Stop::Output(error));
+    }
     match ended {
         None => {
             let last = format!("All {} expected outcomes verified.\n", selected.len());
@@ -311,15 +375,70 @@ fn run(
     }
 }
 
-fn selected<'l>(
+type CaseStop<'a> = (&'a str, String, Result<u8, String>);
+
+fn signal_reason(name: &str, code: u8) -> String {
+    format!("{name}: the runner stopped on a signal (exit {code})")
+}
+
+fn before_publication<'a>(
+    last: Option<&'a str>,
+    results: &mut Vec<Value>,
+    interrupt: &Interrupt,
+) -> Option<CaseStop<'a>> {
+    let name = last?;
+    let code = signal_exit(interrupt.recorded()?);
+    results.pop();
+    Some((name, signal_reason(name, code), Ok(code)))
+}
+
+fn signal_exit(signal: i32) -> u8 {
+    u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
+}
+
+fn named(case: &Case, name: &OsStr) -> bool {
+    OsStr::new(&case.fields().name) == name
+}
+
+fn roster<'a>(loaded: &'a LoadedCases<'_>) -> Result<Vec<&'a Case>, Stop> {
+    let cases: Vec<_> = loaded.cases().iter().collect();
+    let mut names = std::collections::BTreeSet::new();
+    for case in &cases {
+        let name = &case.fields().name;
+        if !names.insert(name) {
+            return Err(Stop::Failed(format!("duplicate case {name}").into()));
+        }
+    }
+    Ok(cases)
+}
+
+/// `registered` refuses the first case of `selected` whose family `run_table` leaves out, naming the
+/// case and its family; `library_only` admits every family.
+fn registered(selected: &[&Case], library_only: bool, run_table: &[&str]) -> Result<(), Stop> {
+    match selected
+        .iter()
+        .map(|case| case.fields())
+        .find(|f| !library_only && !run_table.contains(&f.family.as_str()))
+    {
+        Some(f) => Err(Stop::Refused(
+            2,
+            format!(
+                "{TOOL}: error: {}: family {} is in no row of the run table\n",
+                f.name, f.family
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn selected<'a>(
     reader: &Reader<'_>,
     chosen: &[OsString],
-    loaded: &'l LoadedCases<'_>,
-) -> Result<Vec<&'l Case>, Stop> {
-    let named = |case: &Case, name: &OsString| OsStr::new(&case.fields().name) == name;
+    loaded: Vec<&'a Case>,
+) -> Result<Vec<&'a Case>, Stop> {
     let mut unknown: Vec<Text> = chosen
         .iter()
-        .filter(|name| !loaded.cases().iter().any(|case| named(case, name)))
+        .filter(|name| !loaded.iter().any(|case| named(case, name)))
         .map(|name| Text::from_os(name))
         .collect();
     unknown.sort();
@@ -330,8 +449,7 @@ fn selected<'l>(
         return Err(refused(reader, message));
     }
     Ok(loaded
-        .cases()
-        .iter()
+        .into_iter()
         .filter(|case| chosen.is_empty() || chosen.iter().any(|name| named(case, name)))
         .collect())
 }

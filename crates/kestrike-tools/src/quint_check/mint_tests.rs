@@ -20,7 +20,7 @@ fn rows(member: &str) -> Vec<Value> {
     let blobs = [
         (
             "quint/mint_check.py",
-            blob(include_bytes!("../../../../quint/mint_check.py")),
+            crate::quint_check::sweep_tests::frozen_blob("quint/mint_check.py").to_owned(),
         ),
         (
             "quint/mint.qnt",

@@ -464,7 +464,7 @@ fn each_admission_input_runs_its_checks() {
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
         "verification/atomics/census.json",
-        "quint/check.py",
+        "quint/session.qnt",
         "verification/intake/dsw-4.json",
         "verification/intake/exclusions/old/notes.md",
         "verification/intake/old\nrow.md",

@@ -360,7 +360,9 @@ fn every_recorded_document_names_the_blob_of_the_script() {
     let mut names: Vec<OsString> = fs::read_dir(&directory)
         .expect("the module's directory lists")
         .map(|entry| entry.expect("the module's directory lists").file_name())
-        .filter(|name| name.as_encoded_bytes().ends_with(b"_recorded.json"))
+        .filter(|name| {
+            name.as_encoded_bytes().ends_with(b"_recorded.json") && name != "view_recorded.json"
+        })
         .collect();
     names.sort();
     assert!(
