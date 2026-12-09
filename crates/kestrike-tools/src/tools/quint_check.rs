@@ -1,5 +1,7 @@
 pub const NAME: &str = "quint-check";
 
+/// `run` catches SIGXFSZ before dispatch. `cases` selects the listing when it is the sole
+/// argument; extra operands return 2. A failed diagnostic write returns 120.
 #[cfg(target_os = "linux")]
 pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;

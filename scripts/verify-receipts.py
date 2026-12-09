@@ -166,7 +166,7 @@ checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
 lanes are checker lanes: `scripts/judge-rc11.py`, the tool `judge-genmc`,
-`scripts/judge-verus.py`, `scripts/judge-kani.py`, `scripts/judge-tlc.py` and
+`scripts/judge-verus.py`, `scripts/judge-kani.py`, the tool `judge-tlc` and
 `scripts/judge-quint.py` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
@@ -335,7 +335,8 @@ refused, a saved positive report that differs from the judgment is `raw-scan-mis
 `extents.json` is `unbound-input`, and so is a `receipt.json` other than the receipt derived from the evidence.
 `credit --job barriers` writes and judges that receipt the same way, and `credit --job barriers --receipt R` judges
 an imported one. A checker lane's credit is judged again by its judge with host false, in this process or, for GenMC, by
-the started `judge-genmc derive` from the shared binary under `target/tools`, as an imported checker receipt's is: the
+the started `judge-genmc derive` from the shared binary under `target/tools`, or by the tool `judge-tlc`'s `derive` for
+TLC, as an imported checker receipt's is: the
 RC11, GenMC, Kani and TLC judges then check the toolchain identity from the
 record alone and take the lane's recorded command paths by their names. A tag comparison lane's judge is the tool
 scan-tag-compare, whose `derive` prints the report and receipt the evidence supports. The lane's `report.json` must
@@ -474,12 +475,12 @@ CHECKER_JOBS = {
     "tlc": ROOT / "verification/tlc/expected.json", "quint": ROOT / "verification/quint/expected.json",
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
-CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name != "genmc"}
+CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name not in ("genmc", "tlc")}
 TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
-HOSTED = ("rc11", "kani", "tlc")
+HOSTED = ("rc11", "kani")
 
 
 def lane_evidence(job, module):
@@ -596,12 +597,32 @@ def scan_tool_binary():
         atexit.register(lambda maker=os.getpid(): os.getpid() == maker and shutil.rmtree(built, ignore_errors=True))
         with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
                                                                 "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
-            group = done.pid
+            group, maker = done.pid, os.getpid()
+
+            def stop():
+                if os.getpid() == maker and done.poll() is None:
+                    os.killpg(group, signal.SIGKILL)
+                    try:
+                        done.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass
+
+            def ended(number, frame):
+                stop()
+                signal.signal(number, held[number])
+                os.kill(os.getpid(), number)
+
+            atexit.register(stop)
+            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT)
+                    if signal.getsignal(number) is not signal.SIG_IGN}
             try:
                 done.wait(timeout=getattr(scan_tool_binary, "seconds", 900))
             except subprocess.TimeoutExpired:
                 os.killpg(group, signal.SIGKILL)
                 done.wait()
+            finally:
+                for number, prior in held.items():
+                    signal.signal(number, prior)
             log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
             tail = log.read()
         binary = next(built.glob("*/debug/kestrike-tools"), None)
@@ -720,6 +741,19 @@ def genmc_cases(profile, declared):
     return cases
 
 
+def judge_tlc(*words):
+    """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
+    return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
+
+
+def judge_tlc_names(*words):
+    """Return the strings of the JSON array `judge_tlc(*words)` prints; any other document is a `Crash`."""
+    names = judge_tlc(*words)
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise Crash(f"judge-tlc {words[0]} printed no array of strings")
+    return names
+
+
 def load_select_tests():
     return load_script("select_tests", ROOT / "scripts/select-tests.py")
 
@@ -751,9 +785,13 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
         if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
             raise Crash(f"judge-genmc derive printed {pair!r}, which is no report and receipt")
         return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
-    judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-    report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
-                                   **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
+    if job == "tlc":
+        pair = judge_tlc("derive", "--profile", module, f"--evidence={evidence}", f"--revision={revision}")
+        report, derived = pair["report"], pair["receipt"]
+    else:
+        judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
+        report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
+                                       **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
     return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
@@ -771,7 +809,8 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in load_tlc_runner().PROFILES):
         return {module}
-    judged = set(genmc_cases(module, expected) if job == "genmc" else judge_call(job, lambda judge: judge.profile_cases(expected, module)))
+    judged = (set(judge_tlc_names("profile-cases", "--profile", module)) if job == "tlc" else
+              set(genmc_cases(module, expected) if job == "genmc" else judge_call(job, lambda judge: judge.profile_cases(expected, module))))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -827,7 +866,8 @@ def checker_inputs(job):
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
-        return [CHECKER_JOBS[job], *judge_call(job, lambda judge: judge.model_files())]
+        return [CHECKER_JOBS[job], *(map(ROOT.joinpath, judge_tlc_names("model-files")) if job == "tlc" else
+                                     judge_call(job, lambda judge: judge.model_files()))]
     if job in TAG_COMPARE:
         return [CHECKER_JOBS[job]]
     declaration = CHECKER_JOBS[job]
@@ -4476,7 +4516,7 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    tools = TAG_COMPARE
+    tools = ("tlc", *TAG_COMPARE)
 
     def built(ends):
         """Build the tools binary once in this process, cached, within the seconds left before `ends`, ahead of the

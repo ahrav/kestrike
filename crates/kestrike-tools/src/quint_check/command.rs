@@ -1,4 +1,4 @@
-//! The runner records case outcomes in `results.json`.
+//! Cases run in the selected roster's order.
 //!
 //! `command` trusts the directory `--output` names and the directories `TMPDIR`, `TEMP` and `TMP`
 //! name. It creates the output directory and writes `results.json` by name inside that directory.
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::run::{CASE_SECONDS, KILL_GRACE, Runner, run_case as native_case};
+use super::run::Runner;
 use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
@@ -116,6 +116,9 @@ enum Stop {
     Stream,
 }
 
+/// The caller remains the only waiter for the children started during the invocation.
+/// If signal handler installation fails, `main` returns 1 when the diagnostic write succeeds
+/// and `STREAM_FAILED` when the write fails.
 pub fn main(top: &Path, args: &[OsString]) -> u8 {
     let environ: Environ = std::env::vars_os().collect();
     let setting = Setting {
@@ -263,34 +266,31 @@ fn run(
     let mut record = heading(setting, err, &quint, &source)?;
     let mut results = Vec::new();
     let mut ended = None;
-    let runner = Runner {
-        environ: setting.environ,
-        interrupt: &process::INTERRUPT,
-        seconds: CASE_SECONDS,
-        grace: KILL_GRACE,
-    };
     for case in &selected {
         let name = case.fields().name.as_str();
         let end = match &mut run_case {
             Some(callback) => callback(&loaded, case, &source, &output, &quint, &workers),
-            None => native_case(
-                &runner, &loaded, case, &source, &output, &quint, &workers, out,
-            ),
+            None => Runner::new(setting.environ, &process::INTERRUPT, out)
+                .run_case(&loaded, case, &source, &output, &quint, &workers),
         };
         let (reason, exit) = match end {
             End::Passed(result) => {
                 results.push(result);
                 continue;
             }
-            End::Stopped(code) => (
-                format!("{name}: the runner stopped on a signal (exit {code})"),
-                Ok(code),
-            ),
+            End::Stopped(code) => (signal_reason(name, code), Ok(code)),
             End::Incomplete(sentence) => (sentence, Ok(INCOMPLETE)),
             End::Failed(sentence) => (sentence.clone(), Err(sentence)),
         };
         ended = Some((name, reason, exit));
         break;
+    }
+    if ended.is_none() {
+        ended = before_publication(
+            selected.last().map(|case| case.fields().name.as_str()),
+            &mut results,
+            &process::INTERRUPT,
+        );
     }
     record.insert("results", Value::Array(results));
     record.insert("complete", Value::Bool(ended.is_none()));
@@ -329,6 +329,27 @@ fn run(
         }
         Some((_, _, exit)) => exit.map_err(|sentence| Stop::Failed(Text::from(sentence))),
     }
+}
+
+type CaseStop<'a> = (&'a str, String, Result<u8, String>);
+
+fn signal_reason(name: &str, code: u8) -> String {
+    format!("{name}: the runner stopped on a signal (exit {code})")
+}
+
+fn signal_exit(signal: i32) -> u8 {
+    u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
+}
+
+fn before_publication<'a>(
+    last: Option<&'a str>,
+    results: &mut Vec<Value>,
+    interrupt: &Interrupt,
+) -> Option<CaseStop<'a>> {
+    let name = last?;
+    let code = signal_exit(interrupt.recorded()?);
+    results.pop();
+    Some((name, signal_reason(name, code), Ok(code)))
 }
 
 fn named(case: &Case, name: &OsStr) -> bool {

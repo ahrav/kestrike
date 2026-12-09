@@ -1162,6 +1162,25 @@ fn a_failed_capture_ends_the_child_only_while_it_is_held() {
 }
 
 #[test]
+fn a_signal_after_the_last_result_refuses_run_completion() {
+    let interrupt = Interrupt::new();
+    let mut results = vec![Value::Bool(false), Value::Bool(true)];
+    assert!(before_publication(Some("last"), &mut results, &interrupt).is_none());
+    assert_eq!(results.len(), 2);
+    interrupt.record(libc::SIGTERM);
+    let end = before_publication(Some("last"), &mut results, &interrupt).unwrap();
+    assert_eq!(
+        end,
+        (
+            "last",
+            "last: the runner stopped on a signal (exit 143)".into(),
+            Ok(143)
+        )
+    );
+    assert_eq!(results, vec![Value::Bool(false)]);
+}
+
+#[test]
 fn a_case_of_a_family_the_run_table_leaves_out_is_refused_by_name() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let loaded = DISPATCH.load_cases(&top.join("quint")).unwrap();
