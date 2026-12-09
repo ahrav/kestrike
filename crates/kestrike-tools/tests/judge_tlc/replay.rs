@@ -27,7 +27,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
@@ -668,6 +668,31 @@ fn parsed_document() -> Value {
     json::parse(&text).expect("the document is JSON")
 }
 
+/// `Shared` pairs the document's parsed value with what [`admitted`] gives for that value.
+struct Shared {
+    parsed: Value,
+    admitted: Result<Document, String>,
+}
+
+/// `shared` reads, parses and admits the document once for the test process. Each replay case borrows
+/// the one value, so the cases share one copy of the parsed document and of each recorded file's bytes.
+fn shared() -> &'static Shared {
+    static READ: OnceLock<Shared> = OnceLock::new();
+    READ.get_or_init(|| {
+        let parsed = parsed_document();
+        let admitted = admitted(&parsed);
+        Shared { parsed, admitted }
+    })
+}
+
+/// `shared_document` panics with the refusal where [`admitted`] refuses the document.
+fn shared_document() -> &'static Document {
+    shared()
+        .admitted
+        .as_ref()
+        .expect("the document is admitted")
+}
+
 /// `written_document` lays the document out one member per line: `recorded`, each case, each
 /// command and each chunk.
 fn written_document(recorded: &Object, cases: &[Case], commands: &[Case]) -> String {
@@ -1087,7 +1112,7 @@ fn replayed(program: Program, cases: &[Case]) -> (Vec<String>, usize) {
 
 #[test]
 fn the_tool_gives_each_recorded_case_the_script_s_streams_exit_and_files() {
-    let document = admitted(&parsed_document()).expect("the document is admitted");
+    let document = shared_document();
     let Value::Object(sources) = member(&document.recorded, "sources") else {
         panic!("the record counts its sources");
     };
@@ -1105,7 +1130,7 @@ fn the_tool_gives_each_recorded_case_the_script_s_streams_exit_and_files() {
 
 #[test]
 fn the_launcher_gives_each_recorded_command_the_script_s_streams_exit_and_files() {
-    let document = admitted(&parsed_document()).expect("the document is admitted");
+    let document = shared_document();
     let (differing, ran) = replayed(Program::Launcher, &document.commands);
     assert!(ran > 0, "the replay runs no command");
     assert!(
@@ -1118,7 +1143,7 @@ fn the_launcher_gives_each_recorded_command_the_script_s_streams_exit_and_files(
 
 #[test]
 fn a_changed_verdict_or_a_removed_refusal_fails_the_replay() {
-    let document = admitted(&parsed_document()).expect("the document is admitted");
+    let document = shared_document();
     let top = &checkout().top;
     let code = |case: &&Case| case.recorded.as_ref().and_then(|outcome| outcome.code);
     let credited = document
@@ -1149,8 +1174,8 @@ fn a_changed_verdict_or_a_removed_refusal_fails_the_replay() {
 
 #[test]
 fn the_document_is_refused_without_a_row_an_output_its_provenance_or_a_case() {
-    let document = parsed_document();
-    assert!(admitted(&document).is_ok());
+    let document = &shared().parsed;
+    assert!(admitted(document).is_ok());
     let edited = |edit: &dyn Fn(&mut Object)| {
         let mut copy = document.clone();
         let Value::Object(object) = &mut copy else {

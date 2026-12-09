@@ -12,7 +12,7 @@ const MODEL: Model = Model {
     about: "Tenure model traces for the replay against ServingAuthority and the Fencer sequences: directed recipes.",
     name: "tenure",
     style: Style::Format,
-    limit: Duration::from_secs(300),
+    limit: Some(Duration::from_secs(300)),
 };
 
 const POOL: Pooled<'static> = Pooled {

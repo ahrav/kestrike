@@ -588,24 +588,23 @@ def scan_tool_binary():
     """Build the tools binary once, into a fresh directory of this process's own under the checkout's `target/` that
     `atexit` removes, and return its path, or the `Crash` of a failed setup or build, with the last line of the
     launcher's last 64 KiB of output for a build. The launcher runs in a session of its own, whose group this process
-    kills past 900 seconds. In a fork of `contained` the call returns the parent's cached result, a failure included,
-    and a `Crash` where the parent built none."""
-    if getattr(contained, "forked", False):
-        return Crash("the tools binary is built by the aggregate's parent, which built none")
+    kills past 900 seconds and at a SIGTERM or SIGINT, which stay blocked, in this process alone, from ahead of the
+    start until the handlers that kill the group stand. In a fork of `contained` the call returns the parent's cached
+    result, a failure included, and a `Crash` where the parent built none."""
+    if getattr(contained, "forked", False): return Crash("the tools binary is built by the aggregate's parent, which built none")
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
     try:
         built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
         atexit.register(lambda maker=os.getpid(): os.getpid() == maker and shutil.rmtree(built, ignore_errors=True))
         with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
-                                                                "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
+                                                                "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask)) as done:
             group, maker = done.pid, os.getpid()
 
             def stop():
                 if os.getpid() == maker and done.poll() is None:
                     os.killpg(group, signal.SIGKILL)
-                    try:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
                         done.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        pass
 
             def ended(number, frame):
                 stop()
@@ -613,8 +612,8 @@ def scan_tool_binary():
                 os.kill(os.getpid(), number)
 
             atexit.register(stop)
-            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT)
-                    if signal.getsignal(number) is not signal.SIG_IGN}
+            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT) if signal.getsignal(number) is not signal.SIG_IGN}
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
             try:
                 seconds = getattr(scan_tool_binary, "seconds", 900)
                 done.wait(timeout=seconds if TOOL_DEADLINE is None else min(seconds, TOOL_DEADLINE - time.monotonic()))
@@ -622,13 +621,14 @@ def scan_tool_binary():
                 os.killpg(group, signal.SIGKILL)
                 done.wait()
             finally:
-                for number, prior in held.items():
-                    signal.signal(number, prior)
+                for number, prior in held.items(): signal.signal(number, prior)
             log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
             tail = log.read()
         binary = next(built.glob("*/debug/kestrike-tools"), None)
     except OSError as error:
         return Crash(f"the tools binary is not built: {error}")
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     if done.returncode or binary is None:
         return Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
@@ -886,8 +886,8 @@ def checker_inputs(job):
     the workspace and package manifests, which can configure Kani, and every tracked file of `kestrike` and its path
     dependency `spdk-sys`, which the harness build compiles. A TLC lane binds its declaration and every model,
     configuration and the runner's hashed Rust sources, and a Quint lane its declaration, the model and the runner under `quint/`,
-    and the manifests and tracked package files the Kani judge lists, which its replay cases compile. A tag comparison
-    lane binds its declaration."""
+    the manifests and tracked package files the Kani judge lists, which its replay cases compile, and the build inputs
+    of the binder replay's writer. A tag comparison lane binds its declaration."""
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
@@ -4499,8 +4499,11 @@ def aggregate(lanes, event, expected, inventory):
 
     `expected` holds the `revision`, `run` and `attempt` the workflow passed; a receipt of another attempt is listed
     and left unread, and one of this attempt credits only when it records all three. Reading and judging share
-    `AGGREGATE_SECONDS`: each child runs for the smaller of `REJUDGE_SECONDS` and the time left, and an artifact or
-    lane reached after the time ran out is that lane's own refusal, so the report is still written."""
+    `AGGREGATE_SECONDS`: each child, and the parent's one build of the tools binary, runs for the smaller of
+    `REJUDGE_SECONDS` and the time left, and an artifact or lane reached after the time ran out is that lane's own
+    refusal, so the report is still written. Every artifact is read and every lane that needs no tool is judged again
+    ahead of that build, so the build's time is taken from the lanes that need it alone: the barrier artifacts, read
+    with their judgment behind it, and the TLC and tag comparison lanes."""
     if not all(expected.get(name) for name in ("revision", "run", "attempt")):
         raise ValueError(f"the aggregate needs a nonempty expected revision, run and attempt: {expected}")
     attempt = expected["attempt"]
@@ -4514,12 +4517,30 @@ def aggregate(lanes, event, expected, inventory):
     tools = ("tlc", *TAG_COMPARE)
 
     def built(ends):
-        """Cache the tools build or failure in the parent within the remaining aggregate budget."""
-        scan_tool_binary.seconds = min(900, ends - time.monotonic())
+        """Cache the tools build or failure in the parent within the re-judgment and aggregate budgets."""
+        scan_tool_binary.seconds = min(REJUDGE_SECONDS, ends - time.monotonic())
         return scan_tool_binary() is not None
 
-    queue = [(path, False) for path in (sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else [])]
-    while queue:
+    def owed(key):
+        """The one entry of `key` whose receipt is still to be judged again, or None."""
+        entries = found.get(key, [])
+        if key in domains and len(entries) == 1 and entries[0][2] is None and identity_gap(entries[0][1], expected) is None \
+                and entries[0][1].get("completion") == COMPLETED:
+            return entries[0]
+        return None
+
+    def order(key):
+        return key[0] in tools, key[0] or "", key[1] or ""
+
+    queue, scans = [(path, False) for path in (sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else [])], []
+    while queue or scans:
+        if not queue:
+            # Each first read is done. The lanes that need no tool are judged here, ahead of the build that the
+            # first barrier artifact of `scans` starts.
+            for key in sorted(found, key=order):
+                if key[0] not in tools and (entry := owed(key)) is not None:
+                    found[key] = [(*entry[:2], rejudged(select, catalog, inventory, entry[1], entry[0], expected, ends - time.monotonic()))]
+            queue, scans = scans, []
         evidence, judge = queue.pop(0)
         left = ends - time.monotonic()
         if left <= 0:
@@ -4538,7 +4559,7 @@ def aggregate(lanes, event, expected, inventory):
             refused[evidence.name] = str(error)
             continue
         if "scan" in read:
-            queue.append((evidence, True))
+            scans.append((evidence, True))
             continue
         if "refused" in read:
             refused[evidence.name] = read["refused"]
@@ -4560,7 +4581,7 @@ def aggregate(lanes, event, expected, inventory):
         found.setdefault(key, []).append((evidence, receipt, refusals))
     lanes_out, complete = [], True
     barred = [] if ("barriers", None) in domains else [name for name in refused if name in marked or name.startswith("evidence-barriers-")]
-    for key in sorted(set(domains) | set(found) | {("barriers", None) for _ in barred[:1]}, key=lambda key: (key[0] in tools, key[0] or "", key[1] or "")):
+    for key in sorted(set(domains) | set(found) | {("barriers", None) for _ in barred[:1]}, key=order):
         job, module = key
         name = f"{job} {module}" if module else job
         entries = found.get(key, [])
