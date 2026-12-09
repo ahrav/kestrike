@@ -309,6 +309,8 @@ pub struct Runner<'a> {
     out: &'a mut dyn Write,
     seconds: u64,
     grace: Duration,
+    #[cfg(test)]
+    child_status: Option<i32>,
 }
 
 impl<'a> Runner<'a> {
@@ -319,7 +321,14 @@ impl<'a> Runner<'a> {
             out,
             seconds: CASE_SECONDS,
             grace: KILL_GRACE,
+            #[cfg(test)]
+            child_status: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn child_status(&self) -> Option<i32> {
+        self.child_status
     }
 
     #[cfg(test)]
@@ -368,6 +377,10 @@ impl<'a> Runner<'a> {
         quint: &OsStr,
         workers: &Integer,
     ) -> Result<End, RunError> {
+        #[cfg(test)]
+        {
+            self.child_status = None;
+        }
         let f = case.fields();
         let directory = output.join(plain(&f.name)?);
         mkdir(&directory)?;
@@ -430,6 +443,14 @@ impl<'a> Runner<'a> {
             self.grace,
             self.interrupt,
         );
+        #[cfg(test)]
+        {
+            self.child_status = match &ended {
+                Ok(Bounded::Exited(status)) => Some(*status),
+                Ok(Bounded::Deadline) => Some(124),
+                _ => None,
+            };
+        }
         let retained = if let Ok(Bounded::Exited(status)) = &ended
             && !incomplete(*status)
         {
