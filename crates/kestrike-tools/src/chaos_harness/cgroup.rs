@@ -116,9 +116,9 @@ fn repr(name: &Text) -> String {
     python::repr_3_9(&Value::String(name.clone()))
 }
 
-/// The call level of the script's `groups_under` at which its listing of a group passes the
+/// The call level of the script's `groups_under` at which its test of a listed entry passes the
 /// interpreter's limit of 1,000 call levels.
-const WALK_CALLS: usize = 998;
+const WALK_CALLS: usize = 999;
 /// The call levels at which the script's walks start: `elsewhere` at the run's end, `elsewhere`
 /// at the root's admission, and `restore` and `attempts_left`.
 const END_CALLER: usize = 5;
@@ -139,8 +139,8 @@ fn deep() -> Fault {
 ///
 /// # Errors
 ///
-/// [`deep`] for a group that opens on the root's mount at a `call` of [`WALK_CALLS`] or more;
-/// the walk ends there.
+/// [`deep`] for a group that opens on the root's mount at a `call` of [`WALK_CALLS`] or more and
+/// lists an entry; the walk ends there.
 fn groups_under(
     parent: &Rc<File>,
     name: &Text,
@@ -172,7 +172,10 @@ fn groups_under(
         return Ok(());
     }
     if call >= WALK_CALLS {
-        return Err(deep());
+        let listing = fs::read_dir(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+        if listing.is_ok_and(|mut entries| entries.next().is_some()) {
+            return Err(deep());
+        }
     }
     let handle = Rc::new(handle);
     let below = children(&handle).unwrap_or_else(|error| {

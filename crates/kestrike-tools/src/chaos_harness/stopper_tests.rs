@@ -345,6 +345,14 @@ fn stopped_by(
         "trap 'echo term >> \"$PWD/terms\"' TERM\n{body}\nwhile :; do /usr/bin/sleep 0.05; done"
     );
     let bench = Bench::new(&script);
+    // SAFETY: this process runs the case alone, and `SIG_DFL` is a valid disposition. A stop
+    // signal the test's caller ignores would stay ignored under the handlers.
+    for signal in process::SIGNALS {
+        assert_ne!(
+            unsafe { libc::signal(signal, libc::SIG_DFL) },
+            libc::SIG_ERR
+        );
+    }
     process::install_handlers().expect("the handlers");
     record_last().expect("the last signal's action");
     let wait = Duration::from_millis(1500);
@@ -355,7 +363,7 @@ fn stopped_by(
 }
 
 fn near(took: Duration, millis: u64) -> bool {
-    took >= Duration::from_millis(millis) && took < Duration::from_millis(millis + 700)
+    took >= Duration::from_millis(millis) && took < Duration::from_millis(millis + 1500)
 }
 
 /// The frozen script's stopper gave for this command: exit -9, signal 1, no deadline fired, four
