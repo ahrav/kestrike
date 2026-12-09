@@ -58,9 +58,9 @@ pub const HIT_GATE: &str = "hit-gate";
 pub struct OwningKeys {
     /// Each pair holds a receipt key and the name of the module of [`crate::judges::NAMES`] that the
     /// key stands for, in that order.
-    pub judges: [(&'static str, &'static str); 7],
+    pub judges: [(&'static str, &'static str); 8],
     /// Each key names the file `scripts/<key>`.
-    pub scripts: [&'static str; 3],
+    pub scripts: [&'static str; 2],
     /// The game-day judge's key.
     pub tool: &'static str,
 }
@@ -73,10 +73,11 @@ pub const OWNING: OwningKeys = OwningKeys {
         (HIT_GATE, "hit_gate"),
         ("measurement-frame", "measurement_frame"),
         ("recovery-packages", "recovery_packages"),
+        ("reproduce-test", "test_run"),
         ("select-tests", "selector"),
         ("sizing-worksheet", "sizing_worksheet"),
     ],
-    scripts: ["verify-receipts.py", "reproduce-test.py", "select-tests.py"],
+    scripts: ["verify-receipts.py", "select-tests.py"],
     tool: gameday_judge::NAME,
 };
 
