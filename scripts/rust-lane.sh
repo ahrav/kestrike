@@ -2071,7 +2071,7 @@ quint() {
     [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
     exit 1
   fi
-  rm -f "${records[@]/#/$resolved/}"
+  for name in "${records[@]}"; do rm -f "$resolved/$name"; done
   rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,

@@ -595,6 +595,23 @@ fn a_run_names_the_shards_ahead_of_a_work_tree_beneath_them() {
 }
 
 #[test]
+fn a_run_clears_the_records_of_an_evidence_directory_whose_name_holds_an_ampersand() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let evidence = lane.path("ev&idence");
+    earlier(&evidence);
+    let sibling = lane.path("evidence");
+    written(&sibling.join("results.json"), "sibling\n");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &evidence);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "curl\n");
+    cleared(&evidence, "an ampersand in the name");
+    assert_eq!(read(&sibling.join("results.json")), "sibling\n");
+}
+
+#[test]
 fn a_run_ends_at_a_record_name_that_is_a_directory() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
