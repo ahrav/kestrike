@@ -156,7 +156,10 @@ fn command_replays_each_recorded_result_file_and_exit() {
         };
         assert_eq!(entries, *member(expected, "entries"), "{args:?}");
         let retained = match fs::read_to_string(output.join("results.json")) {
-            Ok(result) => string(normalize(&seconds.replace_all(&result, "${1}0.0,"))),
+            Ok(result) => {
+                json::parse_unique(&result).expect("the result parses before seconds are masked");
+                string(normalize(&seconds.replace_all(&result, "${1}0.0,")))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Null,
             Err(error) => panic!("the result could not be read: {error}"),
         };
@@ -557,6 +560,22 @@ fn native_path_bytes_reach_java_evidence_and_json() {
         r#""\udcff.tla": "{}""#,
         python::hexdigest(b"made module\n")
     )));
+}
+
+#[test]
+fn reopening_the_pipe_keeps_the_inherited_writer_blocking() {
+    let (_reader, original) = io::pipe().unwrap();
+    let flags = |fd: BorrowedFd<'_>| {
+        // SAFETY: F_GETFL takes the descriptor borrowed for the call.
+        let status = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        assert!(status >= 0);
+        status
+    };
+    let before = flags(original.as_fd());
+    assert_eq!(before & libc::O_NONBLOCK, 0);
+    let reopened = open_pipe(original.as_fd()).unwrap().unwrap();
+    assert_ne!(flags(reopened.as_fd()) & libc::O_NONBLOCK, 0);
+    assert_eq!(flags(original.as_fd()), before);
 }
 
 thread_local! {

@@ -3310,12 +3310,11 @@ require:
   file `target/pre-push.d/lock` and does not take this one, so a push that
   such a tool started and one this tool starts do not exclude each other;
   let the first end before the second starts. The tool takes the lock with a nonblocking `flock` on a
-  descriptor that closes on exec, and the row's `cargo` alone inherits that
-  descriptor: the child clears the close-on-exec flag before its exec, and
-  Git's children and the other rows' checks get no descriptor of the lock.
-  An `flock` belongs to the open file description, so the lock lasts while
-  the tool, that `cargo` or a process that inherited the descriptor from it
-  (rustc, a build script, a test executable and what it starts) holds it.
+  descriptor that closes on exec. A guarded Cargo row and a guarded admission
+  verifier inherit that descriptor through the child's pre-exec hook. Git's
+  children and checks without a guarded build keep the close-on-exec setting.
+  The lock lasts while any of these processes or a descendant holds the shared
+  open file description.
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with
