@@ -61,7 +61,7 @@ impl Selector {
                 then,
                 otherwise,
             } => {
-                if events.iter().any(|named| named == event) {
+                if events.iter().any(|named| named.eq_ignore_ascii_case(event)) {
                     then
                 } else {
                     otherwise

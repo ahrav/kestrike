@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 
-use kestrike_tools::fis_controller::read;
+use kestrike_tools::fis_controller::{read, read_with_lane};
 use kestrike_tools::json::Text;
 
 use crate::fis_support::Inputs;
@@ -91,10 +91,49 @@ fn the_default_lane_command_survives_a_space_in_the_interpreter_s_path() {
     assert_eq!(
         words,
         [
-            Text::from("python3"),
-            Text::from("/opt/o'brien tools/checkout/scripts/hardware-lane.py"),
+            Text::from("bash"),
+            Text::from("/opt/o'brien tools/checkout/scripts/tool.sh"),
+            Text::from("hardware-lane"),
         ]
     );
+}
+
+/// When `--lane` is omitted, the library reader returns the checkout's launcher command as the
+/// lane, and the tool's root passes its own executable. `--lane` names the lane for both callers.
+#[test]
+fn each_caller_s_default_lane_stands_where_the_words_name_none() {
+    let top = std::path::Path::new("/nonexistent/top");
+    let lane_of = |words: &[&str], lane: Option<Text>| {
+        let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        match read_with_lane(top, &Vec::new(), &args, lane) {
+            kestrike_tools::args::Parsed::Run(command) => command.lane().clone(),
+            _ => panic!("the words are read"),
+        }
+    };
+    let unnamed = ["campaign", "--operator", "o.json"];
+    let named = [
+        "campaign",
+        "--operator",
+        "o.json",
+        "--lane",
+        "/bin/true lane",
+    ];
+    let own = kestrike_tools::tools::fis_controller::own_lane(top).expect("the executable's path");
+    let executable = std::env::current_exe().expect("the executable");
+    assert_eq!(
+        kestrike_tools::shell::split(&own).expect("the root's lane splits"),
+        [
+            Text::from_os(executable.as_os_str()),
+            Text::from("/nonexistent/top"),
+            Text::from("hardware-lane"),
+        ]
+    );
+    let launcher = Text::from("bash /nonexistent/top/scripts/tool.sh hardware-lane");
+    assert_eq!(lane_of(&unnamed, None), launcher);
+    assert_eq!(lane_of(&unnamed, Some(own.clone())), own);
+    for lane in [None, Some(own)] {
+        assert_eq!(lane_of(&named, lane), Text::from("/bin/true lane"));
+    }
 }
 
 #[test]

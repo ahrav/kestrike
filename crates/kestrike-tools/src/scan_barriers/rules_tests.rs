@@ -14,7 +14,8 @@ use std::sync::LazyLock;
 use sha1::Sha1;
 
 use super::test_support::{
-    DSB_SY, ISH, ISHLD, ISHST, NOP, NSH, NSHLD, Planted, RET, SY, Shape, elf,
+    DSB_SY, ISH, ISHLD, ISHST, NOP, NSH, NSHLD, Planted, RET, SY, Shape, array, elf, get, object,
+    string,
 };
 use super::{
     Class, End, Function, Judgment, LIMITS, Malformed, Order, Site, call_offset, declared, decode,
@@ -33,40 +34,11 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 const SITES: &str = r#"[{"site": "begin", "symbol": "begin", "order": "release"},
     {"site": "run", "symbol": "run", "order": "acquire"}]"#;
 
-fn object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-fn array(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("an array, not {other:?}"),
-    }
-}
-
-fn string(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text
-            .to_str()
-            .expect("a recorded text holds no lone surrogate"),
-        other => panic!("a text, not {other:?}"),
-    }
-}
-
 fn integer(value: &Value) -> i128 {
     match value {
         Value::Integer(integer) => integer.to_string().parse().expect("an integer of i128"),
         other => panic!("an integer, not {other:?}"),
     }
-}
-
-fn get<'a>(value: &'a Value, key: &str) -> &'a Value {
-    object(value)
-        .get(key)
-        .unwrap_or_else(|| panic!("the member {key} is recorded"))
 }
 
 fn rows(key: &str) -> &'static [Value] {
@@ -656,6 +628,38 @@ fn the_first_bad_word_is_named_and_word_value_reads_each_form() {
         "z".repeat(64)
     );
     assert_eq!(word_value(&Text::from(long.as_str())), Err(Text::from(cut)));
+}
+
+#[test]
+fn the_machine_sentence_shows_the_first_64_characters_of_a_longer_machine() {
+    let sentence = |machine: &str| {
+        let extents = json::parse(&format!(r#"{{"machine": {machine}, "sites": {{}}}}"#))
+            .expect("the record is JSON");
+        match judge(&extents, &[]) {
+            Err(Malformed::Sentence(sentence)) => sentence,
+            other => panic!("{other:?}"),
+        }
+    };
+    let shown = |preview: &str| {
+        Text::from(format!(
+            "the extents record names machine {preview} and no AArch64 executable digest"
+        ))
+    };
+    let exact = "x".repeat(64);
+    assert_eq!(
+        sentence(&format!("\"{exact}\"")),
+        shown(&format!("'{exact}'"))
+    );
+    assert_eq!(
+        sentence(&format!("\"{}\"", "x".repeat(70))),
+        shown(&format!("'{exact}' of 70 characters"))
+    );
+    let list = format!("[{}]", vec!["1"; 40].join(", "));
+    assert_eq!(
+        sentence(&list),
+        shown(&format!("{} of 120 characters", &list[..64]))
+    );
+    assert_eq!(sentence("[1, 2]"), shown("[1, 2]"));
 }
 
 #[test]

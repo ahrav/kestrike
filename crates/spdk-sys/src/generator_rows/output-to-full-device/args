@@ -1,0 +1,11 @@
+macro_closure
+all.h
+/dev/full
+^(WANT_SUM)$
+cc
+-E
+-P
+-w
+-x
+c
+-

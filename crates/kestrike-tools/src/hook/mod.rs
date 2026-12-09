@@ -23,11 +23,12 @@ pub use failure::Failure;
 pub use guard::{Record, account_number, account_numbers, record_values};
 pub use members::Members;
 pub use plan::{Plan, Skipped};
+pub(crate) use reads::ADMIT_TARGET;
 pub use reads::{Probe, SENT_LIMIT, destination_refs, ignored_tests};
 pub use table::{Check, Held, LAUNCHER, ORDER, Row, TOOLS_TARGET, checks_for};
 
-use failure::shown;
 pub(crate) use failure::{argument, short};
+use failure::{form, shown};
 
 #[cfg(test)]
 #[path = "../hook_tests.rs"]

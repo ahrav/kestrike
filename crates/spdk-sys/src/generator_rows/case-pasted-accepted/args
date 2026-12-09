@@ -1,0 +1,11 @@
+macro_closure
+all.h
+accepted.h
+^(WANT_.*|PART_ONE)$
+cc
+-E
+-P
+-w
+-x
+c
+-

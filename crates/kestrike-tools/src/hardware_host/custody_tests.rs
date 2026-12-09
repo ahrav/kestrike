@@ -389,15 +389,13 @@ fn the_boot_identity_is_a_lower_case_uuid() {
     }
 }
 
-/// A `stat` record outside UTF-8 ends the read with an error once a marker reaches the process table,
-/// and the same record in UTF-8 is read.
+/// The command can contain arbitrary bytes; the fields identifying a live member must decode.
 #[test]
 fn a_stat_record_outside_utf8_ends_the_read() {
     let scratch = Scratch::new("custody-undecodable");
     let proc = scratch.0.join("proc");
-    stat(&proc, 100, "ok", "S", 100, 5000);
-    fs::create_dir(proc.join("101")).expect("made");
-    fs::write(proc.join("101/stat"), b"101 (\xff) S 1 100 0 0").expect("written");
+    fs::create_dir_all(proc.join("101")).expect("made");
+    fs::write(proc.join("101/stat"), b"101 (x) S 1 100 \xff").expect("written");
     let custody = scratch.0.join("custody");
     fs::create_dir(&custody).expect("made");
     fs::write(
@@ -410,7 +408,9 @@ fn a_stat_record_outside_utf8_ends_the_read() {
     assert!(
         matches!(judged(), Err(super::CustodyError::Undecodable(path)) if path == proc.join("101/stat"))
     );
-    fs::write(proc.join("101/stat"), b"101 (x) S 1 100 0 0").expect("written");
+    let mut member = record("101", "x", "S", 100, 5000, 1).into_bytes();
+    member[5] = 0xff;
+    fs::write(proc.join("101/stat"), member).expect("written");
     assert_eq!(judged().expect("judged").len(), 1);
 }
 
@@ -535,6 +535,55 @@ fn a_zombie_leader_with_running_threads_counts_as_ended() {
         let judged = one.judged().expect("judged");
         assert_eq!(!judged.is_empty(), held, "{state} with {threads} threads");
         assert_eq!(one.stands(), held, "{state} with {threads} threads");
+    }
+}
+
+/// A leader that reads `Z` holds its marker while a task under its `task` directory reads a state
+/// outside `Z` and `X`. Custody removes the marker when every task record reads `Z` or `X`.
+#[test]
+fn a_zombie_leader_holds_its_marker_while_one_of_its_task_records_runs() {
+    for (task, held) in [("R", true), ("T", true), ("Z", false), ("X", false)] {
+        let one = One::new("custody-tasks", &group(300, r#""300": 8000"#));
+        threaded(&one.proc(), "300", "z", "Z", 300, 8000, 2);
+        let directory = one.proc().join("300/task/301");
+        fs::create_dir_all(&directory).expect("the task directory is made");
+        fs::write(
+            directory.join("stat"),
+            record("301", "z", task, 300, 8000, 2),
+        )
+        .expect("the task record is written");
+        let judged = one.judged().expect("judged");
+        assert_eq!(!judged.is_empty(), held, "a task in {task}");
+        assert_eq!(one.stands(), held, "a task in {task}");
+    }
+}
+
+/// A marker with a null `pgid` names its nonempty text `release` as the condition of its removal,
+/// and the case's containment where `release` is absent, empty or no text.
+#[test]
+fn a_marker_with_no_group_names_its_release_condition() {
+    for (release, condition) in [
+        (
+            r#", "release": "no process that `c contain` started is left on the host""#,
+            "no process that `c contain` started is left on the host",
+        ),
+        ("", "its case is contained"),
+        (r#", "release": """#, "its case is contained"),
+        (r#", "release": 7"#, "its case is contained"),
+    ] {
+        let marker = format!(r#"{{{WHERE}, "pgid": null, "boot": "{BOOT}"{release}}}"#);
+        let one = One::new("custody-release", &marker);
+        let judged = one.judged().expect("judged");
+        let [line] = judged.as_slice() else {
+            panic!("one held line, not {judged:?}")
+        };
+        let line = line.to_string();
+        assert!(
+            line.starts_with("an unknown group of p/r (episode e): c; remove "),
+            "{line}"
+        );
+        assert!(line.ends_with(&format!(" once {condition}")), "{line}");
+        assert!(one.stands(), "{release}");
     }
 }
 

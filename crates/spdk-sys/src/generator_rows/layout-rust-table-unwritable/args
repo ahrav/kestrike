@@ -1,0 +1,5 @@
+layout_table
+bindings
+layout.inc
+missing/layout_table
+^(color|shade_.*)$

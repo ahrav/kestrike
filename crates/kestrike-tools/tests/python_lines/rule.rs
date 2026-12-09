@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kestrike_tools::tools::python_rise::ceiling;
+
 /// A file under the rows directory: its path below that directory, and the bytes it holds or the
 /// reason its bytes are unavailable.
 pub(super) type Row = (String, Result<Vec<u8>, String>);
@@ -77,21 +79,6 @@ pub(super) fn faults(listed: &[(String, u64)], rows: &[Row]) -> Vec<String> {
         }
     }
     found
-}
-
-/// `ceiling` returns the row's `u64` value when `held` contains its ASCII decimal representation
-/// with no leading zeros except for `0`, followed by exactly one line feed. Otherwise it returns
-/// `None`.
-fn ceiling(held: &[u8]) -> Option<u64> {
-    let digits = held.strip_suffix(b"\n")?;
-    let plain = digits == b"0"
-        || (!digits.starts_with(b"0")
-            && !digits.is_empty()
-            && digits.iter().all(u8::is_ascii_digit));
-    if !plain {
-        return None;
-    }
-    std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
 fn files(listed: &[(&str, u64)]) -> Vec<(String, u64)> {

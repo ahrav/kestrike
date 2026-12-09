@@ -1,5 +1,4 @@
-//! The envelope writer returns either the sentence of the first failed check, which a caller prints,
-//! or a fault, where an input prevents the writer from evaluating a check.
+//! Envelope and step checks distinguish an input that fails a check from one that prevents evaluation.
 
 use std::fmt;
 
@@ -7,8 +6,7 @@ use crate::text::Text;
 
 use super::fault::Fault;
 
-/// [`envelope`](super::envelope) returns `Sentence` for the first failed check in the writer's order,
-/// and `Fault` for the check at which an input prevents evaluation.
+/// `Sentence` reports the first failed check. `Fault` identifies the input that prevents evaluation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     Sentence(Text),
