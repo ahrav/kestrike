@@ -58,9 +58,12 @@ fn check_provenance(document: &str, top: &Path) -> Result<(), String> {
         let actual = blob_id::<sha1::Sha1>(&bytes);
         let wanted = super::super::sweep_tests::live_blob(&path, &expected)?;
         if actual != wanted {
-            return Err(format!(
-                "{path} is blob {actual}, expected live blob {wanted}"
-            ));
+            let source = if wanted == expected {
+                "recorded"
+            } else {
+                "expected live blob"
+            };
+            return Err(format!("{path} is blob {actual}, {source} {wanted}"));
         }
     }
     Ok(())

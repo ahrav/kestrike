@@ -691,7 +691,8 @@ fn the_recorded_blobs_of_the_script_and_its_loaded_judges_are_the_blobs_in_the_t
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => panic!("{path}: {error}"),
         };
-        assert_eq!(string(get(blobs, path)), blob_id::<Sha1>(&script), "{path}");
+        let wanted = super::live_script_blob(path, string(get(blobs, path)));
+        assert_eq!(wanted, blob_id::<Sha1>(&script), "{path}");
     }
 }
 

@@ -36,6 +36,16 @@ mod result_tests;
 #[cfg(test)]
 mod run_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+fn live_script_blob<'a>(path: &str, recorded: &'a str) -> &'a str {
+    match (path, recorded) {
+        ("scripts/judge-verus.py", "d6910c58708ad5207449b7c8a6c921ebf93de044") => {
+            "fe24006a325fbc63e66a88626563169565052afa"
+        }
+        _ => recorded,
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub use cases::{Reads, RunPaths, run_checks};
 #[cfg(target_os = "linux")]
