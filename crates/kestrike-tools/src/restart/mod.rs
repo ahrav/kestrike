@@ -30,7 +30,7 @@ use own::Own;
 use token::expect_child;
 pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
-pub(crate) use traced::trace_me;
+pub(crate) use traced::{trace_me, try_trace_me};
 
 use crate::paths::tests::Scratch;
 

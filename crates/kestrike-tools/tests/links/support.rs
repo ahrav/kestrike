@@ -172,7 +172,7 @@ pub(crate) fn declared_models(
     for case in cases() {
         let counts = completes(&case).expect("a declared exit");
         let target = coverage.entry(case.target).or_default();
-        if counts {
+        if counts && case.mutation.is_none() {
             target.extend(case.coverage);
         }
     }

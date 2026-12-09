@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -285,7 +285,7 @@ impl Java<'_> {
     fn execute(
         &self,
         stdout: impl Fn() -> io::Result<Stdio>,
-        mut capture: impl FnMut() -> Result<(), RunFailure>,
+        capture: impl FnMut() -> Result<(), RunFailure>,
     ) -> Result<(ExitStatus, Instant), RunFailure> {
         check_interrupt(self.interrupt)?;
         process::refuse_ignored_sigchld().map_err(RunFailure::Sigchld)?;
@@ -298,13 +298,30 @@ impl Java<'_> {
         })
         .map_err(at(Path::new("java")))?;
         drop(stdout);
+        self.supervise(&mut child, capture)
+    }
+
+    fn supervise(
+        &self,
+        child: &mut Child,
+        mut capture: impl FnMut() -> Result<(), RunFailure>,
+    ) -> Result<(ExitStatus, Instant), RunFailure> {
         let started = Instant::now();
+        let poll = |child: &mut Child| match process::held(child.id())? {
+            process::Held::Running => Ok(None),
+            process::Held::Ended(_) => child.try_wait(),
+            process::Held::Gone => Err(io::Error::from_raw_os_error(libc::ECHILD)),
+        };
+        let interrupted = || {
+            self.interrupt
+                .is_some_and(|record| record.recorded().is_some())
+        };
         loop {
             let slice = self
                 .limit
                 .saturating_sub(started.elapsed())
                 .min(Duration::from_millis(10));
-            let status = process::exited_within(&mut child, slice, self.interrupt)?;
+            let status = process::polled(slice, process::POLL, &interrupted, || poll(child))?;
             let observed = Instant::now();
             let acceptance = check_interrupt(self.interrupt)
                 .and_then(|()| capture())
@@ -316,7 +333,12 @@ impl Java<'_> {
             let left = self.limit.saturating_sub(observed.duration_since(started));
             if acceptance.is_err() || left.is_zero() {
                 child.kill()?;
-                child.wait()?;
+                process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+                    poll(child)
+                })?
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::TimedOut, "Java did not end after SIGKILL")
+                })?;
                 check_interrupt(self.interrupt)?;
                 return Err(acceptance
                     .err()
@@ -570,8 +592,9 @@ pub(super) fn run_with(
     let started = Instant::now();
     progress(out, &format!("RUN  {}", case.name))?;
     let path = directory.join("tlc.log");
-    let log = OpenOptions::new()
+    let mut log = OpenOptions::new()
         .create_new(true)
+        .read(true)
         .write(true)
         .open(&path)
         .map_err(at(&path))?;
@@ -589,18 +612,15 @@ pub(super) fn run_with(
         ),
     }
     .execute(|| log.try_clone().map(Stdio::from), || Ok(()))?;
-    close(log).map_err(at(&path))?;
-    let log = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(&path)
-        .map_err(at(&path))?;
-    if !log.metadata().map_err(at(&path))?.is_file() {
+    let created = log.metadata().map_err(at(&path))?;
+    let named = fs::symlink_metadata(&path).map_err(at(&path))?;
+    if (created.dev(), created.ino()) != (named.dev(), named.ino()) {
         return Err(RunFailure::Invalid(format!(
-            "{} is no regular file",
+            "{} is not the created TLC log",
             shown(&path)
         )));
     }
+    log.seek(SeekFrom::Start(0)).map_err(at(&path))?;
     let bytes = read_limited(&log, limits.log, "tlc.log");
     let closed = close(log).map_err(at(&path));
     let bytes = bytes.and_then(|bytes| closed.map(|()| bytes))?;

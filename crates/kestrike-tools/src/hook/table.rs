@@ -245,7 +245,7 @@ impl Check {
 }
 
 /// The links registry, which the links check reads at the tip.
-pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
+pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`] and [`QUINT_CHECK_PREFIX`].

@@ -166,13 +166,15 @@ pub(super) fn spelled(path: &Text) -> bool {
         && !bytes.split(|&byte| byte == b'/').any(|part| part == b"..")
 }
 
-/// `resolved_under` resolves `cited` under `root`, the caller's resolved root, and returns the
-/// resolved path where its components stand under `root` with the same root spelling. A NUL, a
-/// surrogate that no file name encodes and a resolve that fails give `None`. So does a walk that
-/// stops at a symlink cycle: the walk leaves the remaining components as written, and a remaining
-/// symlink can lead outside `root`. The walk follows every symlink that `lstat` reports and keeps
-/// a component whose `lstat` fails as written.
 pub(super) fn resolved_under(root: &Path, cited: &Text) -> Option<PathBuf> {
+    let resolved = walked_under(root, cited)?;
+    let joined = root.join(cited.to_os()?);
+    let opened = joined.canonicalize().ok()?;
+    (opened == resolved).then_some(resolved)
+}
+
+/// The caller must resolve `root` before calling `walked_under`.
+pub(super) fn walked_under(root: &Path, cited: &Text) -> Option<PathBuf> {
     let file = cited.to_os().filter(|file| !file.as_bytes().contains(&0))?;
     let joined = root.join(file);
     if !crate::paths::walks_whole(joined.as_os_str().as_bytes()).ok()? {

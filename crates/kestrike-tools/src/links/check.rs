@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::anchor::{Across, anchor, resolved_under};
+use super::anchor::{Across, anchor, walked_under};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use crate::text::{Text, text};
@@ -36,7 +36,6 @@ pub(super) enum End {
 /// A citation ending in `.rs` matches against comment-blanked text. A matching span counts when
 /// its literal-masked view contains a non-whitespace character, including a preserved opener or
 /// adjacent code. Every occurrence in other files' UTF-8 text counts after newline normalization.
-/// Coverage combines cases with an expected exit status of zero.
 /// A successful registry read reaches the first stop probe. Later probes run at model steps,
 /// ahead of each uncached Rust read, and after a conflicting open during a write-lease wait.
 #[must_use]
@@ -191,7 +190,7 @@ fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     if head != "tla" || name.is_empty() || name == "." {
         return None;
     }
-    resolved_under(root, path)?;
+    walked_under(root, path)?;
     Some((name, path.to_os()?))
 }
 
@@ -263,7 +262,7 @@ fn coverage(
                 error.to_string()
             ))
         })?;
-        if completes {
+        if completes && case.mutation.is_none() {
             covered.extend(
                 case.coverage
                     .iter()

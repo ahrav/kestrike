@@ -730,7 +730,7 @@ fn a_changed_case_is_validated_before_creating_evidence() {
 
 #[test]
 fn the_retained_tlc_log_decides_the_verdict_and_digest() {
-    for invalid in [true, false] {
+    for replaced in [false, true] {
         let scratch = Scratch::new("tlc-retained-log");
         let source = scratch.0.join("source");
         let output = scratch.0.join("output");
@@ -738,10 +738,14 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
         directory(&output);
         new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
         let case = Case::new("kept", "M.cfg", "M", "M.tla", &[]);
-        let good = super::super::COMPLETED;
-        let content = if invalid { "Error: TLC failed." } else { good };
+        let content = super::super::COMPLETED;
+        let replace = if replaced {
+            " && /usr/bin/mv tlc.log original.log && /usr/bin/cp original.log tlc.log"
+        } else {
+            ""
+        };
         let script = format!(
-            "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' 'previous open stream'; /usr/bin/mv tlc.log original.log; printf '%s\\n' '{content}' > tlc.log;; *) exit 98;; esac\n"
+            "#!/bin/sh\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{content}'{replace};; *) exit 98;; esac\n"
         );
         let mut written = Vec::new();
         let result = run_case(
@@ -756,17 +760,15 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
         let path = output.join("kept/tlc.log");
         let kept = format!("{content}\n");
         assert_eq!(fs::read(&path).unwrap(), kept.as_bytes());
-        assert_eq!(
-            fs::read(output.join("kept/original.log")).unwrap(),
-            b"previous open stream\n"
-        );
-        if invalid {
+        if replaced {
             assert_eq!(
-                result.unwrap_err().to_string(),
-                format!(
-                    "kept: unexpected TLC outcome or exit 0; see {}",
-                    path.display()
-                )
+                fs::read(output.join("kept/original.log")).unwrap(),
+                kept.as_bytes()
+            );
+            let expected = format!("{} is not the created TLC log", path.display());
+            assert!(
+                matches!(&result, Err(RunFailure::Invalid(reason)) if *reason == expected),
+                "{result:?}"
             );
             assert_eq!(written, b"RUN  kept\n");
         } else {
@@ -779,6 +781,73 @@ fn the_retained_tlc_log_decides_the_verdict_and_digest() {
             assert!(String::from_utf8(written).unwrap().contains("PASS kept ("));
         }
     }
+}
+
+#[test]
+fn a_traced_tlc_stop_is_not_a_terminal_status() {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = std::process::Command::new("/usr/bin/sleep");
+    command.arg("30").env_clear();
+    // SAFETY: try_trace_me must use only async-signal-safe operations between fork and exec, including on error paths.
+    unsafe { command.pre_exec(crate::restart::try_trace_me) };
+    let mut child = command.spawn().unwrap();
+    let pin = crate::process_support::Pinned::child(&child);
+    let pid = pin.pid;
+    let id = child.id();
+    process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+        // SAFETY: info provides writable storage for the signal record throughout the waitid call.
+        let (found, code) = unsafe {
+            let mut info = std::mem::zeroed::<libc::siginfo_t>();
+            let found = libc::waitid(
+                libc::P_PID,
+                id,
+                &mut info,
+                libc::WSTOPPED | libc::WNOWAIT | libc::WNOHANG,
+            );
+            (found, info.si_code)
+        };
+        if found == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((code == libc::CLD_TRAPPED).then_some(()))
+    })
+    .unwrap()
+    .expect("exec traps the stand-in before the Java wait");
+
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_millis(250),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let result = job.supervise(&mut child, || Ok(()));
+    let reaped = pin.reaped();
+    if !reaped {
+        pin.signal(libc::SIGKILL).unwrap();
+        process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+            let mut status = 0;
+            // SAFETY: status is live writable storage for the wait status.
+            let found = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+            if found < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(
+                (found == pid && (libc::WIFEXITED(status) || libc::WIFSIGNALED(status)))
+                    .then_some(()),
+            )
+        })
+        .unwrap()
+        .expect("the test reaps its stand-in during cleanup");
+    }
+    pin.released();
+    assert!(
+        matches!(&result, Err(RunFailure::Limit(reason)) if reason == "TLC deadline"),
+        "{result:?}"
+    );
+    assert!(reaped, "the Java wait reaps the stopped child");
 }
 
 #[test]

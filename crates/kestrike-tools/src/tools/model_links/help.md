@@ -16,7 +16,7 @@ site, and a `note` with the reviewer's reasoning.
 - an enrolled model whose path is other than `tla/<file>`, the directory the TLC runner reads its
   models from, or that resolves outside the tree root, and a model that defines no `Next`;
 - an action set that differs from the union of `Case.coverage` over the compiled TLC runner cases
-  whose `target` is the model and that are expected to complete. The action set is every name the
+  that target the model, run it unmodified and are expected to complete. The action set is every name the
   model defines at column 0 with `==`, read by the runner's `definitions`, that the body of `Next`
   names once comments, string literals and the bound part of each `\E` or `\A` quantifier are
   removed, `Next` itself excluded. A bound runs from the quantifier through the first `:` outside
@@ -75,7 +75,7 @@ comment that never closes; a model the runner refuses to parse or a case with an
 Model and anchor paths must resolve inside the tree root. A path whose resolution stops at a looping
 link counts as outside it. The tool reads the registry, a trusted input, at its fixed path under the
 root through any link. The root supplies the registry, models and cited files. Coverage uses the
-parser and completing cases compiled into the checking binary. The pre-push hook uses its own image
+parser and unmodified completing cases compiled into the checking binary. The pre-push hook uses its own image
 to check the pushed tip. The tool reads cited
 files in the same process and checks that each opened anchor file is regular before reading it.
 

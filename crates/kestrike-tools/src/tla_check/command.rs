@@ -319,11 +319,24 @@ fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
     }
     let pipe = OpenOptions::new()
         .write(true)
-        .custom_flags(libc::O_NONBLOCK | (flags & libc::O_DIRECT))
+        .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
     let opened = pipe.metadata()?;
     if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
         return Err(io::Error::other("the output pipe changed"));
+    }
+    if flags & libc::O_DIRECT != 0 {
+        // SAFETY: The pipe owns the open descriptor, and F_SETFL takes an integer flag mask.
+        let set = unsafe {
+            libc::fcntl(
+                pipe.as_raw_fd(),
+                libc::F_SETFL,
+                libc::O_NONBLOCK | libc::O_DIRECT,
+            )
+        };
+        if set == -1 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(Some(pipe))
 }

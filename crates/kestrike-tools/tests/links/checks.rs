@@ -331,6 +331,37 @@ fn coverage_of_a_violation_case_is_outside_the_union() {
 }
 
 #[test]
+fn only_a_completing_unmodified_case_covers_an_action() {
+    let mut tree = Tree::new("mutated-coverage");
+    tree.cases("runner-omits", "Lifecycle.tla");
+    let mut case = tree
+        .runner_cases
+        .iter()
+        .find(|case| case.target == "Lifecycle.tla")
+        .unwrap()
+        .clone();
+    case.coverage = vec!["CNicReturn".into()];
+    let at = tree.runner_cases.len();
+    tree.runner_cases.push(case);
+    assert_eq!(tree.check(), lines(&[]));
+
+    tree.runner_cases[at].mutation = Some(("TRUE".into(), "FALSE".into()));
+    assert_eq!(
+        tree.check(),
+        lines(&[
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in the TLC runner",
+        ])
+    );
+    tree.runner_cases[at].expected = "unknown mutation outcome".into();
+    assert_eq!(
+        tree.check(),
+        ended(
+            "the TLC runner cannot list its cases: no exit status opens the outcome 'unknown mutation outcome'"
+        )
+    );
+}
+
+#[test]
 fn coverage_filters_by_target_before_reading_status_in_case_order() {
     use kestrike_tools::links::Outcome;
 
