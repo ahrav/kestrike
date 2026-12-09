@@ -6,5 +6,6 @@
 pub const RUN_TABLE: &[&str] = &[
     "burst", "coverage", "creation", "episode", "extent", "fill", "gate", "grace", "identity",
     "join", "keyops", "lookup", "mint", "overlap", "parked", "pool", "prefix", "preserve", "put",
-    "read", "reclaim", "register", "session", "settle", "tenure", "visit", "watchdog",
+    "read", "reclaim", "register", "session", "settle", "standbys", "suffix", "tenure", "visit",
+    "watchdog",
 ];

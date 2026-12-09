@@ -31,6 +31,12 @@ fn texts(v: &Value) -> Vec<String> {
     array(v).iter().map(|v| text(v).into()).collect()
 }
 
+fn argv_text(argv: Vec<OsString>) -> Vec<String> {
+    argv.into_iter()
+        .map(|arg| arg.into_string().unwrap())
+        .collect()
+}
+
 fn argv(case: &Case) -> Result<Vec<String>, Refusal> {
     let argv = command(
         case,
@@ -39,10 +45,7 @@ fn argv(case: &Case) -> Result<Vec<String>, Refusal> {
         Some(9999),
         None,
     )?;
-    Ok(argv
-        .into_iter()
-        .map(|arg| arg.into_string().unwrap())
-        .collect())
+    Ok(argv_text(argv))
 }
 
 fn assert_texts(seen: &InputTexts, recorded: &Object, at: &str) {
@@ -118,10 +121,7 @@ fn each_case_s_argv_is_the_recorded_argv() {
                 None,
             )
             .unwrap();
-        let seen: Vec<_> = argv
-            .into_iter()
-            .map(|arg| arg.into_string().unwrap())
-            .collect();
+        let seen = argv_text(argv);
         let recorded = texts(row.get("argv").unwrap());
         assert_eq!(seen, recorded, "{}", case.fields().name);
     }
@@ -448,14 +448,8 @@ fn the_argv_takes_the_caller_s_quint_directory_and_port() {
     };
     let quint = OsStr::new("/opt/q/bin/quint");
     let directory = Path::new("/tmp/./run-7//out");
-    let given = |name, port| {
-        loaded
-            .command(named(name), quint, directory, port)
-            .unwrap()
-            .into_iter()
-            .map(|arg| arg.into_string().unwrap())
-            .collect::<Vec<_>>()
-    };
+    let given =
+        |name, port| argv_text(loaded.command(named(name), quint, directory, port).unwrap());
     assert_eq!(
         given("suffix-typecheck", Some(7)),
         ["/opt/q/bin/quint", "typecheck", "suffix.qnt"]
