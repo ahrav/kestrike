@@ -2,9 +2,11 @@
 
 pub const NAME: &str = "chaos-reach-probe";
 
-/// `run` ignores SIGXFSZ ahead of the probe, so a write past the soft file size limit fails with
-/// `EFBIG`, sets the codec of the locale the environment names, in which the probe writes its
-/// lines, and gives the probe the process's own environment. Where standard error was closed
+/// `run` first selects the probe's output codec from the process locale with `codec_at_start`.
+/// If `codec_at_start` returns an error, `run` returns its exit status: 1 for a codeset with
+/// `Unknown::startup`, even if writing the startup diagnostic to standard error fails. `run`
+/// then ignores SIGXFSZ so a probe write past the soft file size limit fails with `EFBIG`, and
+/// gives the probe the process's own environment. Where standard error was closed
 /// when the process started, a cause line goes to standard output, where the script's `print`
 /// writes it. The probe writes through descriptors 1 and 2 themselves, so a write the kernel
 /// refuses with `EBADF` on an open descriptor reaches the probe as a failed write.
@@ -15,22 +17,18 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
 
     use crate::process::ignore_file_size_signal;
     use crate::stream::emit;
+    use crate::tools::chaos_validate_contract::codec_at_start;
 
+    match codec_at_start(NAME, "probe") {
+        Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
+        Ok(None) => {}
+        Err(exit) => return exit,
+    }
     if let Err(error) = ignore_file_size_signal() {
         let line = format!("{NAME}: SIGXFSZ cannot be ignored: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
     let environ: crate::environ::Environ = std::env::vars_os().collect();
-    match crate::chaos_contract::locale::of_environment() {
-        Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
-        Ok(None) => {}
-        Err(unknown) => {
-            let codeset = unknown.0;
-            let line =
-                format!("{NAME}: the probe holds no codec for the locale's codeset {codeset}\n");
-            return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
-        }
-    }
     let probe = crate::chaos_harness::reach::probe;
     // SAFETY: descriptors 1 and 2 are open for the life of the process, the Rust runtime having
     // opened each closed one on the null device, and `ManuallyDrop` keeps both open at return.

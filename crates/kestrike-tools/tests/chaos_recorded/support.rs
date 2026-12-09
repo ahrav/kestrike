@@ -107,7 +107,7 @@ const MEMBERS: [&str; 10] = [
 /// `<sha256:path>`, and a written file above 16,384 bytes as its digest and size. A row of
 /// `judges_limit_command_recorded.json` starts a judge under the address space limit its `start`
 /// names, which the `limits` module replays.
-pub const DOCUMENTS: [(&str, &str, usize); 16] = [
+pub const DOCUMENTS: [(&str, &str, usize); 17] = [
     (
         "contract_recorded.json",
         include_str!("contract_recorded.json"),
@@ -187,6 +187,11 @@ pub const DOCUMENTS: [(&str, &str, usize); 16] = [
         "judges_limit_command_recorded.json",
         include_str!("judges_limit_command_recorded.json"),
         33,
+    ),
+    (
+        "roots_command_recorded.json",
+        include_str!("roots_command_recorded.json"),
+        22,
     ),
 ];
 

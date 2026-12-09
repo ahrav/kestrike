@@ -20,6 +20,7 @@ mod harness {
     use crate::judges;
     use crate::process::ignore_file_size_signal;
     use crate::stream::emit;
+    use crate::tools::chaos_validate_contract::codec_at_start;
 
     /// `terminal` asks the terminal on descriptor 1 for its window size and gives its columns, or
     /// `None` where the descriptor is no terminal.
@@ -36,14 +37,22 @@ mod harness {
         (answered == 0).then_some(size.ws_col)
     }
 
-    /// `run` ignores SIGXFSZ, as the script's interpreter does, so a write past the soft file size
-    /// limit fails with `EFBIG`, and sets the codec of the locale the environment names, in which
-    /// the harness reads names and words a failed flush. The harness starts each campaign command and each judge with the
+    /// `run` first resolves the environment's locale codec with `codec_at_start`. The harness
+    /// uses that codec to decode names and format flush errors. If `codec_at_start` returns an
+    /// error, `run` returns its exit status: 1 for a codeset with `Unknown::startup`, even if
+    /// writing the startup diagnostic fails. Otherwise, `run` ignores SIGXFSZ, as
+    /// the script's interpreter does, so a write past the soft file size
+    /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
     /// signal at its default action, and each judge as `/proc/self/exe` with the resolved `top` and
     /// the judge tool's name. The usage and the help wrap for the terminal on standard output
     /// when `COLUMNS` is unset or fails to specify a positive integer. `run` passes the harness
     /// the startup closure status of standard output and standard error separately.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
+        match codec_at_start(NAME, "harness") {
+            Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
+            Ok(None) => {}
+            Err(exit) => return exit,
+        }
         let refused = |line: String| emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
         if let Err(error) = ignore_file_size_signal() {
             return refused(format!("{NAME}: SIGXFSZ cannot be ignored: {error}\n"));
@@ -74,16 +83,6 @@ mod harness {
             program: &program,
         };
         let environ: crate::environ::Environ = std::env::vars_os().collect();
-        match crate::chaos_contract::locale::of_environment() {
-            Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
-            Ok(None) => {}
-            Err(unknown) => {
-                return refused(format!(
-                    "{NAME}: the harness holds no codec for the locale's codeset {}\n",
-                    unknown.0
-                ));
-            }
-        }
         let streams = Streams {
             terminal: terminal(),
             output_closed: closed_at_start(1),
