@@ -6,7 +6,7 @@ use kestrike_tools::verify_receipts;
 use super::workflow::{
     HARDWARE_WORKFLOW, WORKFLOW, lane_calls, read, run_values, runner, workflow_jobs,
 };
-use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, sorted};
+use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, search, sorted};
 
 const SAME_REPOSITORY: &str = "    if: >-\n      github.event_name != 'pull_request' ||\n      \
                                github.event.pull_request.head.repo.full_name == github.repository";
@@ -134,17 +134,20 @@ fn the_gate_refuses_a_fork_before_reading_the_checkout() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");
     assert!(
-        find_all(r"(?m)^ {4}continue-on-error\s*:", gate).is_empty(),
+        !search(r"(?m)^ {4}continue-on-error\s*:", gate),
         "the gate job must fail when the refusal step fails"
     );
-    let steps: Vec<_> = gate.split("\n      - ").collect();
-    let [_, refusal, checkout, results, ..] = steps.as_slice() else {
-        panic!("rust-gate has refusal, checkout and results steps");
-    };
-    assert!(
-        checkout.starts_with("uses: actions/checkout@"),
-        "checkout follows the refusal"
-    );
+    let mut steps = gate.split("\n      - ").skip(1);
+    let refusal = steps
+        .next()
+        .expect("rust-gate starts with the fork refusal");
+    steps
+        .by_ref()
+        .find(|step| step.starts_with("uses: actions/checkout@"))
+        .expect("checkout follows the refusal");
+    let results = steps
+        .find(|step| step.starts_with("name: Every selected Rust lane succeeded\n"))
+        .expect("the verifier follows checkout");
     assert_in(
         "        if: >-\n          github.event_name == 'pull_request' &&\n          github.event.pull_request.head.repo.full_name != github.repository\n",
         refusal,
@@ -155,10 +158,9 @@ fn the_gate_refuses_a_fork_before_reading_the_checkout() {
         "the gate refuses the fork before checkout"
     );
     assert!(
-        find_all(r"(?m)^(?: {8})?continue-on-error\s*:", refusal).is_empty(),
+        !search(r"(?m)^(?: {8})?continue-on-error\s*:", refusal),
         "the refusal must fail the job"
     );
-    assert!(results.starts_with("name: Every selected Rust lane succeeded\n"));
     assert_in(
         "        if: >-\n          github.event_name != 'pull_request' ||\n          github.event.pull_request.head.repo.full_name == github.repository\n",
         results,
