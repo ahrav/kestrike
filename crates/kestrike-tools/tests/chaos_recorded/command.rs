@@ -16,28 +16,43 @@
 //! The replay compares tool output with the script's recorded output under three rules. The
 //! tool's name stands where the script names its own file: after `usage: `, at the start of a line
 //! ahead of `: `, and for `python3 -I -B` with the script's path in a judge's start line. The
-//! replay compares each usage block word for word: the `usage: ` line and the indented lines that
-//! follow it. The argument reader indents and wraps the block by the program name's length, and
-//! the library replays of this directory compare the wrapping byte for byte under the script's
-//! name. A judge's receipt names the tool, the digest of the judges' directory, the package's
-//! version and the time of the start in the four members `judges::receipt` gives.
+//! argument reader indents and wraps a usage block, the `usage: ` line and the indented lines that
+//! follow it, by the program name's length. For a block recorded under the script's name the tool
+//! owes the block the frozen script printed under the tool's name, which [`usages`] takes from the
+//! rows whose `start` names a `program`. A judge's receipt names the tool, the digest of the
+//! judges' directory, the package's version and the time of the start in the four members
+//! `judges::receipt` gives.
+//!
+//! For a row with a `start` member, the replay invokes the built binary directly as
+//! `<binary> <tree> <tool> <arguments>`. `program` names the
+//! file name the recorder copied the script to, the tool's name, so the argument reader printed
+//! that name; the replay compares the wrapping of such a row's streams byte for byte. `terminal`
+//! holds the
+//! columns of a pseudoterminal on standard output. `stdout` and `stderr` say `closed` for a
+//! descriptor closed at the start and `broken` for a pipe whose reading end is closed.
+//! `file_size` holds the soft and hard file size limit of the start in blocks of 512 bytes, with
+//! both streams in regular files.
 //!
 //! A row of `chaos/harness/run_scenario.py` starts on a ledger whose `judge` members name the judge
 //! tools where the recorded ledger names the judge scripts: the harness tool starts a judge by its
-//! tool name. `harness_stop_command_recorded.json` records whole runs that require a delegated
+//! tool name. The tree of a judge's row and of a harness row holds the judges' sources the build
+//! hashed, at their paths below the checkout's top, where a judge the binary starts reads them.
+//! `harness_stop_command_recorded.json` records whole runs that require a delegated
 //! cgroup from the user's service manager; the replay starts tools for rows in the four files
 //! listed in `FILES`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use kestrike_tools::json::Object;
+use kestrike_tools::json::{Object, Value};
 use kestrike_tools::tools;
 
 use super::judges::{now, receipt};
@@ -45,6 +60,7 @@ use super::support::{
     Document, Outcome, Part, Tree, document, items_of, object, rules, snapshot, string, text_of,
     top, with_exit, with_text,
 };
+use super::terminal::{drained, terminal};
 use crate::restart::executable;
 use crate::scratch_support::executable_on;
 
@@ -205,8 +221,9 @@ pub(super) fn judges_named(tree: &Tree) {
 }
 
 /// `environment` gives the recorder's variables with the row's, a row's value taking the place of
-/// the recorder's under the same name, and `stand_ins` as the first directory of `PATH`.
-fn environment(tree: &Tree, row: &Object, stand_ins: &Path) -> Vec<(OsString, OsString)> {
+/// the recorder's under the same name. When `stand_ins` is `Some(dir)`, `environment` makes `dir`
+/// the first directory of `PATH`.
+fn environment(tree: &Tree, row: &Object, stand_ins: Option<&Path>) -> Vec<(OsString, OsString)> {
     let own = row.get("env").and_then(object);
     let named = |name: &str| own.is_some_and(|own| own.get(name).is_some());
     let mut environ: Vec<(OsString, OsString)> = ENVIRONMENT
@@ -221,6 +238,9 @@ fn environment(tree: &Tree, row: &Object, stand_ins: &Path) -> Vec<(OsString, Os
             OsString::from(value),
         ));
     }
+    let Some(stand_ins) = stand_ins else {
+        return environ;
+    };
     let path = environ.iter_mut().find(|(name, _)| name == "PATH");
     let (_, path) = path.expect("the recorder or the row names a search path");
     let mut first = OsString::from(stand_ins);
@@ -254,30 +274,13 @@ fn started(tree: &Tree, row: &Object, stand_ins: &Path) -> Outcome {
         .args(words.map(|word| tree.fill(string(word).expect("an argument is text"))))
         .current_dir(&tree.root)
         .env_clear()
-        .envs(environment(tree, row, stand_ins))
+        .envs(environment(tree, row, Some(stand_ins)))
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
         .process_group(0);
-    let mut child = command.spawn().expect("the launcher starts");
-    let begun = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the launcher is waited for") {
-            break status;
-        }
-        if begun.elapsed() > LIMIT {
-            let group = i32::try_from(child.id()).expect("a process id fits");
-            // SAFETY: `kill` takes two integers. The group is the one this call made for the
-            // launcher, which is still unreaped, so the number names that group.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
-            let ended = child.wait();
-            panic!(
-                "{}: the tool ran past {LIMIT:?}: {ended:?}",
-                text_of(row, "id")
-            );
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let child = command.spawn().expect("the launcher starts");
+    let status = waited(child, row);
     let code = status
         .code()
         .unwrap_or_else(|| panic!("the tool ended by {status}"));
@@ -286,6 +289,121 @@ fn started(tree: &Tree, row: &Object, stand_ins: &Path) -> Outcome {
         stderr: fs::read(err).expect("standard error reads"),
         exit: u8::try_from(code).expect("an exit status is a byte"),
     }
+}
+
+/// `waited` waits for `child`, which leads a process group of its own. If the child runs past
+/// `LIMIT`, `waited` sends `SIGKILL` to the group, waits for the child, and panics.
+fn waited(mut child: Child, row: &Object) -> ExitStatus {
+    let begun = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("the start is waited for") {
+            return status;
+        }
+        if begun.elapsed() > LIMIT {
+            let group = i32::try_from(child.id()).expect("a process id fits");
+            // SAFETY: `kill` takes two integers. The group is the one the caller made for the
+            // child, which is still unreaped, so the number names that group.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let ended = child.wait();
+            panic!(
+                "{}: the tool ran past {LIMIT:?}: {ended:?}",
+                text_of(row, "id")
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `shaped` runs the built binary for `row` from the tree's top in a process group of its own,
+/// with the null device as standard input. A shell sets the file size limit when `start` specifies
+/// `file_size` and closes each output stream marked `closed` before executing the binary. A stream
+/// marked `broken` is the writing end of a pipe whose reading end is closed, and a `terminal` is a
+/// pseudoterminal on standard output. Each other stream is a file beside the tree.
+///
+/// # Errors
+///
+/// `shaped` returns `Err` with a message containing the exit status when a signal terminates the
+/// tool.
+fn shaped(tree: &Tree, row: &Object, start: &Object) -> Result<Outcome, String> {
+    assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
+    let search = std::env::var_os("PATH").expect("the test process has a search path");
+    let kept = tree
+        .root
+        .parent()
+        .expect("a tree stands in its scratch directory");
+    let end = |name: &str| match start.get(name).map(string) {
+        None => "",
+        Some(Some(end @ ("closed" | "broken"))) => end,
+        other => panic!("a stream is closed or broken: {other:?}"),
+    };
+    let mut script = match start.get("file_size") {
+        None => String::new(),
+        Some(Value::Integer(blocks)) => format!("ulimit -f {blocks} && "),
+        other => panic!("a file size limit is a count of blocks: {other:?}"),
+    };
+    script.push_str("exec \"$@\"");
+    for (number, name) in [(1, "stdout"), (2, "stderr")] {
+        if end(name) == "closed" {
+            script.push_str(&format!(" {number}>&-"));
+        }
+    }
+    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
+    let mut command = Command::new(executable_on("sh", &search));
+    let words = items_of(row, "args").iter();
+    command
+        .args(["-c", &script, "sh", binary])
+        .arg(&tree.root)
+        .arg(tool_of(row))
+        .args(words.map(|word| tree.fill(string(word).expect("an argument is text"))))
+        .current_dir(&tree.root)
+        .env_clear()
+        .envs(environment(tree, row, None))
+        .stdin(Stdio::null())
+        .process_group(0);
+    let columns = match start.get("terminal") {
+        None => None,
+        Some(Value::Integer(columns)) => Some(columns.to_string().parse::<u16>()),
+        other => panic!("a terminal's columns are a number: {other:?}"),
+    };
+    let mut master = None;
+    let mut files = [None, None];
+    for (at, name) in ["stdout", "stderr"].into_iter().enumerate() {
+        let stream = if end(name) == "broken" {
+            let (reader, writer) = std::io::pipe().expect("a pipe is made");
+            drop(reader);
+            Stdio::from(writer)
+        } else if let (0, Some(columns)) = (at, &columns) {
+            let columns = columns.clone().expect("a terminal's columns fit");
+            let (end, other) = terminal(columns);
+            master = Some(end);
+            Stdio::from(other)
+        } else {
+            let path = kept.join(name);
+            let file = File::create_new(&path).expect("a stream's file is made");
+            files[at] = Some(path);
+            Stdio::from(file)
+        };
+        if at == 0 {
+            command.stdout(stream);
+        } else {
+            command.stderr(stream);
+        }
+    }
+    let mut child = command.spawn().expect("the tool starts");
+    drop(command);
+    let shown = master.map(|mut master| drained(&mut master, &mut child));
+    let status = waited(child, row);
+    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    let exit = code.ok_or_else(|| format!("the tool ended by {status}"))?;
+    let read = |path: &Option<PathBuf>| match path {
+        Some(path) => fs::read(path).expect("a stream's file reads"),
+        None => Vec::new(),
+    };
+    Ok(Outcome {
+        stdout: shown.unwrap_or_else(|| read(&files[0])),
+        stderr: read(&files[1]),
+        exit,
+    })
 }
 
 /// `usage` cuts `text` at its first usage block: the first line that starts with `usage: ` and the
@@ -310,11 +428,47 @@ fn usage(text: &str) -> Option<(&str, &str, &str)> {
     Some((&text[..start], &text[start..end], &text[end..]))
 }
 
+fn shape(row: &Object) -> Option<&Object> {
+    row.get("start").and_then(object)
+}
+
+/// `usages` gives, under each script's path, the usage block the frozen script printed under its
+/// tool's name at the argument reader's own width: the first block found by searching `stderr`
+/// then `stdout` in rows whose `start` names a `program` and no `terminal` and whose variables
+/// name no `COLUMNS`.
+fn usages() -> &'static BTreeMap<String, String> {
+    static USAGES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    USAGES.get_or_init(|| {
+        let mut found = BTreeMap::new();
+        for name in FILES {
+            let (document, _) = document(name);
+            for row in document.rows() {
+                let own = row.get("env").and_then(object);
+                let plain = shape(row).is_some_and(|start| {
+                    start.get("program").is_some() && start.get("terminal").is_none()
+                });
+                if !plain || own.is_some_and(|own| own.get("COLUMNS").is_some()) {
+                    continue;
+                }
+                let block = ["stderr", "stdout"]
+                    .into_iter()
+                    .find_map(|stream| usage(text_of(row, stream)));
+                if let Some((_, block, _)) = block {
+                    found
+                        .entry(text_of(row, "tool").to_owned())
+                        .or_insert_with(|| block.to_owned());
+                }
+            }
+        }
+        found
+    })
+}
+
 /// `named` gives the text the tool owes on a stream for the script's `recorded` text. It writes
 /// the tool name in place of `python3 -I -B {script}`, `{file}` in `usage: {file} `, and `{file}`
-/// in line-leading `{file}: `. It uses the first usage block from `gave` when its
-/// whitespace-separated words exactly match those of the rewritten usage block.
-pub(super) fn named(row: &Object, recorded: &str, gave: &[u8]) -> String {
+/// in line-leading `{file}: `. In place of the first usage block it writes the block of
+/// [`usages`] for the script when both blocks hold the same whitespace-separated words.
+pub(super) fn named(row: &Object, recorded: &str) -> String {
     let (script, tool) = (text_of(row, "tool"), tool_of(row));
     let file = script.rsplit('/').next().unwrap_or(script);
     let lead = format!("{file}: ");
@@ -329,37 +483,65 @@ pub(super) fn named(row: &Object, recorded: &str, gave: &[u8]) -> String {
         })
         .collect();
     let words = |block: &str| block.split_whitespace().collect::<Vec<_>>().join(" ");
-    let given = std::str::from_utf8(gave).ok().and_then(usage);
-    match (usage(&owed), given) {
-        (Some((before, block, after)), Some((_, wrapped, _))) if words(block) == words(wrapped) => {
+    match (usage(&owed), usages().get(script)) {
+        (Some((before, block, after)), Some(wrapped)) if words(block) == words(wrapped) => {
             format!("{before}{wrapped}{after}")
         }
         _ => owed,
     }
 }
 
-/// `adapter` gives the text each part of a row owes for a replay that started at `since`.
+/// `copied` gives the text a stream owes for a row the recorder started from a copy of the script
+/// named `program`: the recorded text, with `program` in place of `python3 -I -B` and the copy's
+/// path and in place of the script's file name behind `usage: `.
+fn copied(row: &Object, program: &str, recorded: &str) -> String {
+    let script = text_of(row, "tool");
+    let (folder, file) = script
+        .rsplit_once('/')
+        .expect("a script stands in a directory");
+    recorded
+        .replace(&format!("python3 -I -B {folder}/{program}"), program)
+        .replace(&format!("usage: {file} "), &format!("usage: {program} "))
+}
+
+/// `adapter` gives the text each part of a row owes for a replay that started at `since`. A stream
+/// of a row whose `start` names a `program`, the tool's name, owes the text [`copied`] gives.
 fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String> {
     move |row, part, recorded, gave| {
         assert_eq!(rules(row, &[]), [""; 0]);
-        match part {
-            Part::Stdout | Part::Stderr => Ok(named(row, &recorded, gave)),
-            Part::File(_) if text_of(row, "tool").starts_with("chaos/judges/") => {
+        let program = shape(row).and_then(|start| start.get("program").and_then(string));
+        assert!(program.is_none_or(|program| program == tool_of(row)));
+        match (part, program) {
+            (Part::Stdout | Part::Stderr, Some(program)) => Ok(copied(row, program, &recorded)),
+            (Part::Stdout | Part::Stderr, None) => Ok(named(row, &recorded)),
+            (Part::File(_), _) if text_of(row, "tool").starts_with("chaos/judges/") => {
                 receipt(row, tool_of(row), &recorded, gave, since)
             }
-            Part::File(_) => Ok(recorded),
+            (Part::File(_), _) => Ok(recorded),
         }
     }
 }
 
 fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
     let tree = Tree::build(document, row);
-    let stand_ins = launcher(&tree);
-    if text_of(row, "tool") == HARNESS {
+    let stand_ins = shape(row).is_none().then(|| launcher(&tree));
+    let script = text_of(row, "tool");
+    if script == HARNESS {
         judges_named(&tree);
     }
+    if script == HARNESS || script.starts_with("chaos/judges/") {
+        tree.sources();
+    }
     let before = snapshot(&tree.root);
-    started(&tree, row, &stand_ins).differs(&tree, &before, row, &adapter(since))
+    let ran = match (shape(row), &stand_ins) {
+        (Some(start), _) => shaped(&tree, row, start),
+        (None, Some(stand_ins)) => Ok(started(&tree, row, stand_ins)),
+        (None, None) => unreachable!("a plain start has its stand-ins"),
+    };
+    match ran {
+        Ok(outcome) => outcome.differs(&tree, &before, row, &adapter(since)),
+        Err(why) => vec![format!("start: {why}")],
+    }
 }
 
 #[test]
@@ -388,24 +570,42 @@ fn each_switched_tool_gives_each_recorded_command_row_through_the_launcher() {
 }
 
 #[test]
-fn a_usage_block_of_other_words_is_no_other_wrapping_of_the_recorded_block() {
-    let (document, _) = document("contract_command_recorded.json");
-    let row = document
+fn a_usage_block_is_owed_in_the_wrapping_recorded_under_the_tool_s_name() {
+    let (validator, _) = document("contract_command_recorded.json");
+    let row = validator
         .rows()
         .find(|row| text_of(row, "id") == "form-no-arguments")
         .expect("the validator's file holds the row of an empty command line");
     let recorded = text_of(row, "stderr");
     assert!(recorded.starts_with("usage: validate_contract.py [-h] [--root ROOT]"));
+    let pinned = &usages()[text_of(row, "tool")];
+    assert!(pinned.starts_with("usage: chaos-validate-contract [-h] [--root ROOT]"));
+    let owed = named(row, recorded);
+    assert!(owed.starts_with(pinned.as_str()), "{owed}");
     let joined = recorded
         .replace("validate_contract.py", tool_of(row))
         .replace("\n                            ", " ");
     assert_ne!(joined.lines().count(), recorded.lines().count());
-    assert_eq!(named(row, recorded, joined.as_bytes()), joined);
-    let other = joined.replace("[--build BUILD]", "[--built BUILD]");
-    assert_ne!(other, joined);
-    assert_ne!(named(row, recorded, other.as_bytes()), other);
-    let fewer = joined.replace(" [--build BUILD]", "");
-    assert_ne!(named(row, recorded, fewer.as_bytes()), fewer);
+    assert_ne!(owed, joined);
+    let mut blocks = 0;
+    for name in FILES {
+        let (document, _) = document(name);
+        for row in document.rows() {
+            let exact = shape(row).is_some_and(|start| start.get("program").is_some());
+            for stream in ["stdout", "stderr"] {
+                let recorded = text_of(row, stream);
+                if exact || usage(recorded).is_none() {
+                    continue;
+                }
+                let pinned = usages().get(text_of(row, "tool"));
+                let pinned = pinned.unwrap_or_else(|| panic!("{name} holds a usage block"));
+                let id = text_of(row, "id");
+                assert!(named(row, recorded).contains(pinned.as_str()), "{id}");
+                blocks += 1;
+            }
+        }
+    }
+    assert!(blocks > 0);
 }
 
 #[test]

@@ -11,12 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::judges;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::red_green::tree::blob_id;
 use sha1::Sha1;
@@ -102,12 +104,12 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "contract_recorded.json",
         include_str!("contract_recorded.json"),
-        304,
+        462,
     ),
     (
         "contract_command_recorded.json",
         include_str!("contract_command_recorded.json"),
-        13,
+        148,
     ),
     (
         "harness_reach_recorded.json",
@@ -117,17 +119,17 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "harness_reach_command_recorded.json",
         include_str!("harness_reach_command_recorded.json"),
-        12,
+        102,
     ),
     (
         "harness_run_recorded.json",
         include_str!("harness_run_recorded.json"),
-        103,
+        177,
     ),
     (
         "harness_run_command_recorded.json",
         include_str!("harness_run_command_recorded.json"),
-        7,
+        100,
     ),
     (
         "harness_stop_command_recorded.json",
@@ -137,37 +139,37 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "judge_core_invariant_recorded.json",
         include_str!("judge_core_invariant_recorded.json"),
-        417,
+        585,
     ),
     (
         "judge_core_validity_recorded.json",
         include_str!("judge_core_validity_recorded.json"),
-        367,
+        535,
     ),
     (
         "judge_ordering_figure_recorded.json",
         include_str!("judge_ordering_figure_recorded.json"),
-        391,
+        559,
     ),
     (
         "judge_ordering_validity_recorded.json",
         include_str!("judge_ordering_validity_recorded.json"),
-        337,
+        505,
     ),
     (
         "judge_reach_reach_recorded.json",
         include_str!("judge_reach_reach_recorded.json"),
-        450,
+        618,
     ),
     (
         "judge_reach_validity_recorded.json",
         include_str!("judge_reach_validity_recorded.json"),
-        354,
+        522,
     ),
     (
         "judges_command_recorded.json",
         include_str!("judges_command_recorded.json"),
-        33,
+        528,
     ),
 ];
 
@@ -567,6 +569,23 @@ impl Tree {
         match &self.commit {
             Some(commit) => text.replace("<commit>", commit),
             None => text,
+        }
+    }
+
+    /// `sources` copies each file of `judges::files("chaos_judges")` from the checkout to the same
+    /// path below the tree, under `judges::PACKAGE`, and makes the directories above each copy. A
+    /// judge the built binary starts on the tree then hashes the sources the binary was built
+    /// from.
+    pub fn sources(&self) {
+        let files = judges::files("chaos_judges").expect("the build hashes the judges' directory");
+        for file in files {
+            let below = Path::new(judges::PACKAGE).join(file);
+            let data = fs::read(top().join(&below)).expect("a judge's source reads");
+            let target = self.root.join(&below);
+            let folder = target.parent().expect("a source stands in a directory");
+            fs::create_dir_all(folder).expect("the directories above a source are made");
+            let mut copy = fs::File::create_new(&target).expect("a source's copy is new");
+            copy.write_all(&data).expect("a source's copy is written");
         }
     }
 

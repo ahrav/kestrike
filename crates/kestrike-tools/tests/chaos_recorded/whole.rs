@@ -33,6 +33,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::chaos_contract::tools::judge_tools;
+use kestrike_tools::chaos_harness::judging::tree_sources;
 use kestrike_tools::chaos_harness::run::run_under;
 use kestrike_tools::chaos_harness::{Judge, Root, Start, on_cgroup2};
 use kestrike_tools::chaos_judges::core::forms::row_digest;
@@ -244,7 +245,7 @@ impl Owed<'_> {
     ) -> Result<String, String> {
         let recorded = self.places.fill(self.tree, recorded);
         match part {
-            Part::Stdout | Part::Stderr => Ok(named(row, &recorded, gave)),
+            Part::Stdout | Part::Stderr => Ok(named(row, &recorded)),
             Part::File(_) => self.file(&recorded, gave),
         }
     }
@@ -541,8 +542,9 @@ fn process(tree: &Tree, row: &Object, places: &Places) -> Ran {
 }
 
 /// `one` is the started process's part of [`process`]: it calls `run_under` with the judge table
-/// and the digests of the built tools, the built binary as the program that starts a judge, and
-/// `Root::open_directory` as the opener of the cgroup root.
+/// and the digests of the built tools, the built binary as the program that starts a judge,
+/// `Root::open_directory` as the opener of the cgroup root, and `tree_sources` as the reader of the
+/// judges' sources.
 fn one(place: &Path) {
     let top = PathBuf::from(words(place, "top").remove(0));
     let table: Vec<Judge<'_>> = judge_tools()
@@ -578,6 +580,7 @@ fn one(place: &Path) {
         &args,
         &environ,
         Root::open_directory,
+        tree_sources,
         &mut out,
         &mut err,
     );
@@ -607,9 +610,9 @@ fn left(arm: &Arm<'_>, cgroup: &Path) -> Option<String> {
     }
 }
 
-/// `differences` builds the row's tree with the judge tools named in its ledger, starts the
-/// harness by `arm` and lists each difference from the row. It also returns whether the row's
-/// signal was sent.
+/// `differences` builds the row's tree with the judge tools named in its ledger and the judges'
+/// sources at their paths, starts the harness by `arm` and lists each difference from the row. It
+/// also returns whether the row's signal was sent.
 fn differences(
     document: &Document,
     row: &Object,
@@ -624,6 +627,7 @@ fn differences(
         Arm::Process => None,
     };
     judges_named(&tree);
+    tree.sources();
     let tools = digests(&ledger);
     let rows = scripts
         .into_iter()
