@@ -1,0 +1,199 @@
+//! The validator writes through its two standard streams as the frozen script's interpreter,
+//! Python 3.9, writes through `sys.stdout` and `sys.stderr`: a stream whose descriptor was closed
+//! when the process started is `None`, the interpreter flushes any remaining buffered output at
+//! exit, and a failed flush at that exit gives the exit status 120.
+
+use std::io::{self, Write};
+
+use crate::chaos_contract::python_text;
+use crate::chaos_contract::reads::Refusal;
+use crate::json::Text;
+
+/// The bytes Python's text layer holds before it passes them to the stream's buffer, and the size of
+/// that buffer where the descriptor names no block size.
+pub const CHUNK: usize = 8192;
+
+/// The words Python raises where the script writes through a stream it holds as `None`.
+pub(super) const ABSENT: &str = "AttributeError: 'NoneType' object has no attribute 'write'";
+
+fn system(error: &io::Error) -> String {
+    python_text::system(error, None).line().to_string()
+}
+
+pub(super) fn reported(err: &mut dyn Write, bytes: &[u8], code: u8) -> u8 {
+    match err.write_all(bytes).and_then(|()| err.flush()) {
+        Ok(()) => code,
+        Err(_) => 120,
+    }
+}
+
+/// The two standard streams as the script's interpreter holds them at its start.
+pub struct Streams<'a> {
+    /// Standard output, and `None` where descriptor 1 was closed when the process started. Each
+    /// call of `write` on it is one write on the descriptor, which may take a part of the bytes.
+    pub out: Option<&'a mut dyn Write>,
+    /// Standard error, and `None` where descriptor 2 was closed when the process started.
+    pub err: Option<&'a mut dyn Write>,
+    /// The block size the status of standard output names, the size of its buffer in the
+    /// interpreter; [`CHUNK`] where the status names none above 1.
+    pub block: usize,
+}
+
+/// `Standard` writes through [`Streams`] as Python 3.9 does. Its text layer holds the bytes of
+/// standard output in `pending`. [`Standard::pass`] can write directly to the descriptor and
+/// stores the remainder in `buffer`, the interpreter's buffer of `block` bytes.
+/// [`Standard::finish`] flushes both twice, as the interpreter does when the script ends and again
+/// when it exits.
+pub(super) struct Standard<'a> {
+    streams: Streams<'a>,
+    pending: Vec<u8>,
+    buffer: Vec<u8>,
+}
+
+impl<'a> Standard<'a> {
+    pub(super) fn new(streams: Streams<'a>) -> Self {
+        Self {
+            streams,
+            pending: Vec::new(),
+            buffer: Vec::new(),
+        }
+    }
+
+    pub(super) fn closed(&self) -> bool {
+        self.streams.out.is_none()
+    }
+
+    /// `raw` returns `Ok(bytes.len())` when `out` is `None`. Otherwise it returns the count or the
+    /// error of one `write` of `out`, treating a zero count for nonempty input as `WriteZero`. It
+    /// repeats a write a signal interrupted.
+    fn raw(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(out) = self.streams.out.as_mut() else {
+            return Ok(bytes.len());
+        };
+        loop {
+            match out.write(bytes) {
+                Ok(0) if !bytes.is_empty() => return Err(io::ErrorKind::WriteZero.into()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
+    }
+
+    /// `drain` writes the buffer to the descriptor. A failed write leaves the bytes not yet
+    /// written in the buffer.
+    fn drain(&mut self) -> io::Result<()> {
+        while !self.buffer.is_empty() {
+            let held = std::mem::take(&mut self.buffer);
+            let result = self.raw(&held);
+            let wrote = *result.as_ref().unwrap_or(&0);
+            self.buffer = held[wrote.min(held.len())..].to_vec();
+            result?;
+        }
+        Ok(())
+    }
+
+    /// `pass` hands the text layer's bytes to the buffer. Bytes that fit the buffer's free space
+    /// join it. Otherwise `pass` drains the buffer, then writes from the bytes while more than
+    /// `block` of them remain, and the remainder joins the buffer. A failed write drops the bytes
+    /// of the text layer that were not written.
+    fn pass(&mut self) -> io::Result<()> {
+        let bytes = std::mem::take(&mut self.pending);
+        let block = self.streams.block.max(1);
+        if bytes.len() <= block.saturating_sub(self.buffer.len()) {
+            self.buffer.extend_from_slice(&bytes);
+            return Ok(());
+        }
+        self.drain()?;
+        let mut rest = bytes.as_slice();
+        while rest.len() > block {
+            let wrote = self.raw(rest)?;
+            rest = &rest[wrote.min(rest.len())..];
+        }
+        self.buffer.extend_from_slice(rest);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.pass()?;
+        self.drain()?;
+        match self.streams.out.as_mut() {
+            Some(out) => out.flush(),
+            None => Ok(()),
+        }
+    }
+
+    /// `put` is the script's write of `bytes` through `sys.stdout`. It passes nonempty `pending`
+    /// before appending `bytes` if their combined length exceeds [`CHUNK`]. After appending, `put`
+    /// passes `pending` if its length reaches [`CHUNK`].
+    ///
+    /// # Errors
+    ///
+    /// `put` refuses with [`ABSENT`] where standard output is `None`, and with the system's error
+    /// if a descriptor write fails.
+    pub(super) fn put(&mut self, bytes: &[u8]) -> Result<(), Refusal> {
+        if self.streams.out.is_none() {
+            return Err(Refusal::failed(Text::from(ABSENT)));
+        }
+        let failed = |error: io::Error| Refusal::failed(Text::from(system(&error)));
+        if !self.pending.is_empty() && self.pending.len().saturating_add(bytes.len()) > CHUNK {
+            self.pass().map_err(failed)?;
+        }
+        self.pending.extend_from_slice(bytes);
+        if self.pending.len() >= CHUNK {
+            self.pass().map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// `say` is the script's write of `bytes` through `sys.stderr`, and gives `code`, or 120 where
+    /// either `write_all` or `flush` fails.
+    ///
+    /// # Errors
+    ///
+    /// `say` refuses with [`ABSENT`] where standard error is `None`.
+    pub(super) fn say(&mut self, bytes: &[u8], code: u8) -> Result<u8, Refusal> {
+        match self.streams.err.as_mut() {
+            Some(err) => Ok(reported(*err, bytes, code)),
+            None => Err(Refusal::failed(Text::from(ABSENT))),
+        }
+    }
+
+    /// `print` is the script's `print(text, file=sys.stderr)`: on standard error, on standard
+    /// output where standard error is `None`, and nowhere where both are. It gives `code`, 120
+    /// where `write_all` or `flush` on standard error fails, and 1, the exit status for an
+    /// unhandled exception, where [`Standard::put`] on standard output fails.
+    pub(super) fn print(&mut self, text: &[u8], code: u8) -> u8 {
+        match self.streams.err.as_mut() {
+            Some(err) => reported(*err, text, code),
+            None if self.streams.out.is_some() => self.put(text).map_or(1, |()| code),
+            None => code,
+        }
+    }
+
+    pub(super) fn refuse(&mut self, refusal: &Refusal) -> u8 {
+        self.print(format!("{}\n", refusal.line()).as_bytes(), 2)
+    }
+
+    /// `finish` flushes standard output twice, as the interpreter does at the script's end and at
+    /// its exit. `finish` ignores an error of the first flush. If the second flush fails, `finish`
+    /// returns 120 and attempts to report the error when standard error is present. Otherwise it
+    /// returns `code`.
+    pub(super) fn finish(mut self, code: u8) -> u8 {
+        let _ = self.flush();
+        let Err(error) = self.flush() else {
+            return code;
+        };
+        let ignored = format!(
+            "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n{}\n",
+            system(&error)
+        );
+        if let Some(err) = self.streams.err.as_mut() {
+            let _ = reported(*err, ignored.as_bytes(), 120);
+        }
+        120
+    }
+}
+
+#[cfg(test)]
+#[path = "streams_tests.rs"]
+mod tests;

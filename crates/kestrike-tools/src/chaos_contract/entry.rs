@@ -2,7 +2,7 @@
 //! claim, or a refusal and returns the corresponding exit status.
 
 use std::ffi::{CString, OsStr, OsString};
-use std::io::{self, Write};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -14,6 +14,7 @@ use crate::chaos_contract::checker::given;
 use crate::chaos_contract::project::claim;
 use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::{Refusal, load, read_text, resolved, text_of};
+use crate::chaos_contract::streams::{ABSENT, CHUNK, Standard, Streams};
 use crate::chaos_contract::{Arguments, Checker};
 use crate::classes::compiled;
 use crate::environ::{Environ, get};
@@ -126,10 +127,6 @@ const SECTIONS: [(&str, &[(&str, &str)]); 3] = [
 
 /// The length of the usage's prefix, `usage: `.
 const PREFIX: i64 = 7;
-
-/// A write of fewer bytes than `BUFFERED` fails at the exit status 120, and a longer write fails
-/// as a refusal.
-const BUFFERED: usize = 8192;
 
 fn length(text: &str) -> i64 {
     i64::try_from(text.chars().count()).unwrap_or(i64::MAX)
@@ -370,45 +367,6 @@ pub fn validate(
     Ok((checker, project))
 }
 
-fn system(error: &io::Error) -> String {
-    python_text::system(error, None).line().to_string()
-}
-
-/// `reported` writes `bytes` to `err` and returns `code`, or 120 when the write or its flush
-/// fails.
-fn reported(err: &mut dyn Write, bytes: &[u8], code: u8) -> u8 {
-    match err.write_all(bytes).and_then(|()| err.flush()) {
-        Ok(()) => code,
-        Err(_) => 120,
-    }
-}
-
-/// `written` writes `bytes` to `out` and returns `code`. When the write or its flush fails and
-/// `bytes` is shorter than [`BUFFERED`], `written` names the ignored exception on `err` and
-/// returns 120.
-///
-/// # Errors
-///
-/// `written` refuses a failed write or flush of [`BUFFERED`] bytes or more.
-fn written(
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    bytes: &[u8],
-    code: u8,
-) -> Result<u8, Refusal> {
-    let Err(error) = out.write_all(bytes).and_then(|()| out.flush()) else {
-        return Ok(code);
-    };
-    if bytes.len() >= BUFFERED {
-        return Err(Refusal::failed(Text::from(system(&error))));
-    }
-    let ignored = format!(
-        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n{}\n",
-        system(&error)
-    );
-    Ok(reported(err, ignored.as_bytes(), 120))
-}
-
 /// `installed` holds where the C library builds a locale object for `name`. The query leaves the
 /// process's own locale as it is.
 fn installed(name: &OsStr) -> bool {
@@ -601,14 +559,8 @@ pub fn run(
     run_on(prog, args, environ, None, out, err)
 }
 
-/// `run_on` uses `prog` in usage text and parser errors. It wraps usage text for the `COLUMNS`
-/// of `environ`, or for `terminal`, the columns of the terminal on standard output, where
-/// `COLUMNS` supplies no positive integer. It returns 0 after writing help to `out`, before
-/// reading the ledger, and for a
-/// contract with zero findings, with the claim on `out` under `--claim`; 1 with the findings on
-/// `out`, or on `err` under `--claim`; 2 for a refused command line and for a refusal whose line
-/// opens with `validate_contract: ` on `err`; and 120 for a failed write to `err` and for a
-/// failed write to `out` of fewer than [`BUFFERED`] bytes, which `run_on` names on `err`.
+/// `run_on` is [`run_with`] on streams that are both open, with a buffer of [`CHUNK`] bytes on
+/// standard output. `run_on` passes `terminal` through to [`run_with`] for width selection.
 pub fn run_on(
     prog: &str,
     args: &[OsString],
@@ -616,6 +568,46 @@ pub fn run_on(
     terminal: Option<u16>,
     out: &mut dyn Write,
     err: &mut dyn Write,
+) -> u8 {
+    let streams = Streams {
+        out: Some(out),
+        err: Some(err),
+        block: CHUNK,
+    };
+    run_with(prog, args, environ, terminal, streams)
+}
+
+/// `run_with` uses `prog` in usage text and parser errors. It wraps the usage and the help for the
+/// `COLUMNS` of `environ` where that is a positive integer. Otherwise it wraps them for `terminal`,
+/// the columns the terminal on standard output reports, used as given even where they are 0, as
+/// the script does under Python 3.9, and for 80 columns where `terminal` is `None`. It returns 0
+/// after writing help to standard output, before reading the ledger, and for a
+/// contract with zero findings, with the claim on standard output under `--claim`; 1 with the
+/// findings on standard output, or on standard error under `--claim`; 2 for a refused command line
+/// and for a refusal whose line opens with `validate_contract: ` on standard error; and 120 for a
+/// failure of `write_all` or `flush` on standard error or a failure of the final standard-output
+/// flush, which `run_with` names on standard error. Where a stream of `streams` is `None`, the
+/// help goes to standard error, a refusal to standard output, and a write the script makes through
+/// the absent stream is the refusal of an `AttributeError`.
+pub fn run_with(
+    prog: &str,
+    args: &[OsString],
+    environ: &Environ,
+    terminal: Option<u16>,
+    streams: Streams<'_>,
+) -> u8 {
+    let mut standard = Standard::new(streams);
+    let code = started(prog, args, environ, terminal, &mut standard);
+    standard.finish(code)
+}
+
+/// `started` returns the exit status before the final flush.
+fn started(
+    prog: &str,
+    args: &[OsString],
+    environ: &Environ,
+    terminal: Option<u16>,
+    standard: &mut Standard<'_>,
 ) -> u8 {
     let width = width(environ, terminal);
     let usage = usage(prog, width);
@@ -630,10 +622,12 @@ pub fn run_on(
     };
     let values = match read(&reader, args, late) {
         Parsed::Help(text) => {
-            return match written(out, err, text.as_bytes(), 0) {
-                Ok(code) => code,
-                Err(refusal) => reported(err, format!("{}\n", refusal.line()).as_bytes(), 2),
+            let shown = if standard.closed() {
+                standard.say(text.as_bytes(), 0)
+            } else {
+                standard.put(text.as_bytes()).map(|()| 0)
             };
+            return shown.unwrap_or_else(|refusal| standard.refuse(&refusal));
         }
         Parsed::Refused { code, text } => {
             let message = text.strip_prefix(lead.as_str());
@@ -641,12 +635,12 @@ pub fn run_on(
                 Some("argument -h/--help: ignored explicit argument ''\n") if indexes(args) => {
                     let refusal =
                         Refusal::failed(Text::from("IndexError: string index out of range"));
-                    format!("{}\n", refusal.line())
+                    return standard.refuse(&refusal);
                 }
                 Some(message) => format!("{lead}{}", quoted(message)),
                 None => text,
             };
-            return reported(err, text.as_bytes(), code);
+            return refused(standard, &format!("{usage}\n"), &text, code);
         }
         Parsed::Run(values) => values,
     };
@@ -668,9 +662,25 @@ pub fn run_on(
     };
     let shows_claim = values.flag("--claim");
     let check_claim = option("--check-claim");
-    match checked(args, shows_claim, check_claim, environ, out, err) {
+    match checked(args, shows_claim, check_claim, environ, standard) {
         Ok(code) => code,
-        Err(refusal) => reported(err, format!("{}\n", refusal.line()).as_bytes(), 2),
+        Err(refusal) => standard.refuse(&refusal),
+    }
+}
+
+/// `refused` writes the argument reader's refusal `text`. When `standard.say` fails, `refused`
+/// sends only the `usage` prefix to `standard.put` if `text` starts with `usage`; otherwise it
+/// passes all of `text` to `standard.print`. The script's reader writes the usage and the error
+/// through `sys.stderr` in two writes. Where standard error is `None` it writes the usage through
+/// `sys.stdout` and the error raises [`ABSENT`], which the script prints as its own refusal.
+fn refused(standard: &mut Standard<'_>, usage: &str, text: &str, code: u8) -> u8 {
+    match standard.say(text.as_bytes(), code) {
+        Ok(code) => code,
+        Err(absent) if text.starts_with(usage) => {
+            let raised = standard.put(usage.as_bytes()).err().unwrap_or(absent);
+            standard.refuse(&raised)
+        }
+        Err(_) => standard.print(text.as_bytes(), code),
     }
 }
 
@@ -683,8 +693,7 @@ fn checked(
     shows_claim: bool,
     check_claim: Option<Text>,
     environ: &Environ,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
+    standard: &mut Standard<'_>,
 ) -> Result<u8, Refusal> {
     let fatal = |words: &str| Err(Refusal::fatal(Text::from(words)));
     if given(&args.freeze_commit).is_some()
@@ -765,15 +774,18 @@ fn checked(
             .map(|line| format!("{line}\n"))
             .collect();
         let code = if shows_claim {
-            reported(err, lines.as_bytes(), 1)
+            standard.say(lines.as_bytes(), 1)?
         } else {
-            written(out, err, lines.as_bytes(), 1)?
+            standard.put(lines.as_bytes()).map(|()| 1)?
         };
         return Ok(code);
     }
     if shows_claim {
+        if standard.closed() {
+            return Err(Refusal::failed(Text::from(ABSENT)));
+        }
         let rendered = rendered(&checker)?;
-        return written(out, err, &encoded(&rendered, escapes(environ))?, 0);
+        standard.put(&encoded(&rendered, escapes(environ))?)?;
     }
     Ok(0)
 }
