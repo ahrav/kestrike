@@ -67,6 +67,14 @@ fn a_recipe_that_names_an_action_the_replay_maps_to_no_call_is_refused_before_it
 }
 
 #[test]
+fn a_recipe_with_an_unknown_root_is_refused() {
+    for (root, expected) in [("retired", "'retired'"), ("retired's", "\"retired's\"")] {
+        let refused = recipe("root-miss", root, &[&["decideAny"]]).unwrap_err();
+        assert_eq!(refused.to_string(), expected);
+    }
+}
+
+#[test]
 fn the_recipes_name_every_action_the_generator_admits() {
     let declared = replay_declaration().unwrap();
     let mut named = BTreeSet::new();
