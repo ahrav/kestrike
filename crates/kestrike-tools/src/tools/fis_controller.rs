@@ -1,5 +1,18 @@
 pub const NAME: &str = "fis-controller";
 
+/// `own_lane` returns a shell command that invokes the running executable with `top` and
+/// `hardware-lane`, or `None` if the system gives no path for the executable.
+pub fn own_lane(top: &std::path::Path) -> Option<crate::text::Text> {
+    use crate::text::Text;
+
+    let program = std::env::current_exe().ok()?;
+    Some(crate::shell::join(&[
+        Text::from_os(program.as_os_str()),
+        Text::from_os(top.as_os_str()),
+        Text::from("hardware-lane"),
+    ]))
+}
+
 /// `run` installs process-wide handlers for SIGTERM and SIGINT that record delivery in
 /// [`DELIVERED`](crate::host_stop::DELIVERED) and makes the process ignore SIGXFSZ. If either
 /// step fails, `run` writes one line to standard error and returns 2. Otherwise it replaces the
@@ -20,7 +33,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::os::fd::AsFd;
 
     use crate::environ::Environ;
-    use crate::fis_controller::entry;
+    use crate::fis_controller::entry_with_lane;
     use crate::host_stop::{DELIVERED, Signal, install_each};
     use crate::process::ignore_file_size_signal;
 
@@ -44,8 +57,9 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     let mut out = io::LineWriter::with_capacity(1024, crate::stream::Unbuffered(stdout.as_fd()));
     let mut err = crate::stream::Unbuffered(stderr.as_fd());
     std::panic::set_hook(Box::new(|_| {}));
+    let lane = own_lane(top);
     reported(
-        || entry(top, args, &environ, &mut out, &mut err, &DELIVERED),
+        || entry_with_lane(top, args, &environ, &mut out, &mut err, &DELIVERED, lane),
         &mut io::stderr(),
     )
 }

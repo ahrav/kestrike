@@ -10,6 +10,28 @@ use crate::quint_check::{
 };
 use crate::red_green::tree::blob_id;
 
+#[test]
+fn a_connect_report_requires_a_nonempty_action_declaration() {
+    let log = format!(
+        "q1 connect replay: traces={REPLAY_TRACES} actions={} longest=2 per_action=HELLO:1 agreement=all\ntest result: ok. 1 passed;\n",
+        REPLAY_TRACES + 1
+    );
+    let declared = SessionModel {
+        actions: vec!["HELLO".into()],
+        witnesses: Vec::new(),
+    };
+    let case = Case::try_from(CaseFields {
+        command: Command::Replay,
+        ..CaseFields::new("connect-replay")
+    })
+    .unwrap();
+    let status = Value::Integer(0u64.into());
+    assert!(judge(&DISPATCH, &case, &log, &status, &declared).is_ok());
+    assert!(
+        matches!(judge(&DISPATCH, &case, &log, &status, &SessionModel::no_session()), Err(Refused::Value(reason)) if reason == "connect-replay: the session model declares no replay actions")
+    );
+}
+
 const DOCUMENT: &str = include_str!("judge_recorded.json");
 const MODEL: &[u8] = include_bytes!("../../../../quint/session.qnt");
 

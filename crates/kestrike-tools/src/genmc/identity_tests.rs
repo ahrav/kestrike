@@ -1,8 +1,8 @@
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -14,7 +14,7 @@ use crate::fixtures::tests::script;
 use crate::genmc::command::command;
 use crate::genmc::refusal::{Error, parse_json};
 use crate::json::{self, Object, Value};
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
@@ -245,11 +245,14 @@ fn expected_entries(names: &Object, places: &Places) -> Object {
 /// another mode.
 pub(crate) fn place(path: &Path, spec: &Value, places: &Places) {
     let parent = path.parent().expect("a placed file has a parent");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .expect("the parents are made");
+    let mut missing: Vec<&Path> = parent
+        .ancestors()
+        .take_while(|ancestor| fs::symlink_metadata(ancestor).is_err())
+        .collect();
+    missing.reverse();
+    for ancestor in missing {
+        private_dir(ancestor).expect("the parents are made");
+    }
     if let Value::Object(form) = spec {
         if let Some(target) = form.get("link") {
             let target = PathBuf::from(OsString::from_vec(bytes(target, places, false)));
@@ -264,10 +267,7 @@ pub(crate) fn place(path: &Path, spec: &Value, places: &Places) {
             return;
         }
         if form.get("directory").is_some() {
-            DirBuilder::new()
-                .mode(0o700)
-                .create(path)
-                .expect("the directory is made");
+            private_dir(path).expect("the directory is made");
             if let Some(mode) = form.get("mode") {
                 let mode = count(mode);
                 assert!(
@@ -822,14 +822,6 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(utf8(at(head, "commit")).len(), 40);
     assert_eq!(utf8(at(head, "release")), "3.9.25");
     assert_eq!(utf8(at(head, "locale")), "en_US.UTF-8");
-    let scripts = members(at(head, "scripts"));
-    for script in [
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
-        "scripts/hit-gate.py",
-    ] {
-        assert_eq!(utf8(at(scripts, script)).len(), 40, "{script}");
-    }
     assert!(utf8(at(head, "command")).contains("--no-replace-objects"));
     let differs = members(at(head, "differs"));
     let mut names: Vec<&str> = Vec::new();
@@ -855,33 +847,45 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(names.len(), count, "each row has a name of its own");
 }
 
-/// Each of the three scripts must hash to the SHA-1 blob ID that `recorded.scripts` names for it; with
-/// `scripts/judge-genmc.py` absent the case returns before it compares an ID.
+/// `recorded.scripts` names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`; `scripts/judge-rc11.py`
+/// and `scripts/hit-gate.py`, which the recorder loaded beside it, must each hash in the working tree to
+/// the SHA-1 blob ID recorded for that path.
 #[test]
 fn the_document_names_the_blob_of_each_script_the_tree_holds() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(members(at(&RECORDED, "recorded")), "scripts"));
-    for script in [
-        "scripts/judge-genmc.py",
-        "scripts/judge-rc11.py",
-        "scripts/hit-gate.py",
-    ] {
-        let bytes = match fs::read(top.join(script)) {
-            Ok(bytes) => bytes,
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    && script == "scripts/judge-genmc.py" =>
-            {
-                return;
-            }
-            Err(error) => panic!("{script}: {error}"),
-        };
+    assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
+    for script in ["scripts/judge-rc11.py", "scripts/hit-gate.py"] {
         assert_eq!(
             utf8(at(scripts, script)),
-            blob_id::<Sha1>(&bytes),
-            "{script} differs from the blob its rows were recorded from"
+            entry_blob(&top, script),
+            "{script} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
+             the change against the rows it touches and, where they still hold, pin its new blob in this \
+             case as a literal, leaving the document's head as recorded"
         );
     }
+}
+
+/// `RECORDED_SCRIPT` is the SHA-1 blob ID of the `scripts/judge-genmc.py` whose commands the recorded rows
+/// in this module and the judgment ran.
+pub(crate) const RECORDED_SCRIPT: &str = "73aa6e1bcc6fd38f194ab46b798737695c099707";
+
+/// `entry_blob` opens the entry `name` under `top` with `O_NOFOLLOW`, requires the opened descriptor to
+/// be a regular file, and returns the SHA-1 blob ID of the bytes it reads through that descriptor.
+pub(crate) fn entry_blob(top: &Path, name: &str) -> String {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(top.join(name))
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    let opened = file
+        .metadata()
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert!(opened.is_file(), "{name} is no regular file");
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    blob_id::<Sha1>(&bytes)
 }
 
 fn admitted_record(places: &Places) -> Value {
@@ -991,12 +995,39 @@ fn digest_of_hashes_every_block_of_a_file() {
             .mode(0o600)
             .open(&path)
             .expect("the file is made");
+        file.set_permissions(Permissions::from_mode(0o600))
+            .expect("the file's mode is set");
         file.write_all(&bytes).expect("the file is written");
         let found = super::digest_of(&path, &mut [0; 7]).expect("the file hashes");
         assert_eq!(found, Some(crate::python::hexdigest(&bytes)), "{length}");
         let found = super::digest_of(&path, &mut vec![0; super::BLOCK]).expect("the file hashes");
         assert_eq!(found, Some(crate::python::hexdigest(&bytes)), "{length}");
     }
+}
+
+/// A read into an empty block returns 0 for a file that holds bytes, which `streamed` would take as
+/// the file's end, so `digest_of` panics on an empty block.
+#[test]
+fn digest_of_refuses_an_empty_block() {
+    let scratch = Scratch::new("genmc-identity-empty-block");
+    let path = scratch.0.join("f");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .expect("the file is made");
+    file.set_permissions(Permissions::from_mode(0o600))
+        .expect("the file's mode is set");
+    file.write_all(b"bytes").expect("the file is written");
+    let refused = std::panic::catch_unwind(|| super::digest_of(&path, &mut []));
+    let message = refused.expect_err("an empty block is refused");
+    assert_eq!(
+        message.downcast_ref::<&str>(),
+        Some(&"a digest reads into a block of at least one byte")
+    );
+    let found = super::digest_of(&path, &mut [0; 1]).expect("the file hashes");
+    assert_eq!(found, Some(crate::python::hexdigest(b"bytes")));
 }
 
 #[test]
@@ -1033,10 +1064,7 @@ fn a_top_with_a_colon_is_refused_and_one_without_is_taken() {
     assert!(separable(Path::new("/scratch/a b'\"\u{e9}/top")));
     let scratch = Scratch::new("genmc-identity-colon");
     let parent = scratch.0.join("a:b");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
-        .expect("the parent is made");
+    private_dir(&parent).expect("the parent is made");
     let row = rows()
         .find(|row| utf8(at(row, "name")) == "admitted")
         .expect("the document records the admitted row");
@@ -1086,10 +1114,7 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
     let scratch = Scratch::new("genmc-identity-observer");
     let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
     let evidence = top.join("evidence");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&evidence)
-        .expect("the evidence is made");
+    private_dir(&evidence).expect("the evidence is made");
     assert_eq!(listing(&evidence, &top), Value::Object(Object::new()));
     crate::genmc::case::tests::socket_at(&evidence.join("s"));
     let observed = std::panic::catch_unwind(|| listing(&evidence, &top));
@@ -1118,10 +1143,7 @@ fn the_observer_refuses_a_special_file_and_a_root_link_out_of_the_top() {
 fn rows_replay_under_a_top_whose_path_needs_quoting() {
     let scratch = Scratch::new("genmc-identity-quoted");
     let parent = scratch.0.join("a b'\"\u{e9}");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&parent)
-        .expect("the parent is made");
+    private_dir(&parent).expect("the parent is made");
     for name in ["admitted", "evidence-link-at-identity"] {
         let row = rows()
             .find(|row| utf8(at(row, "name")) == name)

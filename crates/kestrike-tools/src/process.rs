@@ -15,8 +15,7 @@
 //! `chaos-receipt-replay`; the check that `mutants-diff` passes to [`leader_left_within`] and that the
 //! library modules `test_run` and `bounded_start` pass to [`leader_left_by`]; and a poll of its own in
 //! `weaken-orderings`,
-//! `suite-with-selection` and `red-green`. Only interrupt-aware waits check the record; [`exited_by`]
-//! passes a predicate that always returns `false`. A signal recorded during startup remains available
+//! `suite-with-selection` and `red-green`. A signal recorded during startup remains available
 //! when a wait checks for interruption. A wait can return a completed result before that check. An
 //! interrupt-aware wait polls the child and checks the record between pauses that start at 0.5 ms and
 //! double up to a cap, 20 ms unless the caller names another, on the monotonic clock.
@@ -502,7 +501,7 @@ const OVERLONG: &str =
 /// caller builds the list ahead of its start, so the refusal comes back with no child started.
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`].
-fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
+pub(crate) fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
     let name = program.as_bytes();
     if name.is_empty() || name.contains(&b'/') {
         return Ok(vec![c_text(name)?]);
@@ -999,20 +998,6 @@ pub(crate) fn exited_within(
     polled(limit, POLL, &recorded, || child.try_wait())
 }
 
-/// `exited_by` polls until the child exits or the monotonic instant `cutoff` passes, and returns its
-/// status. With `cutoff` set to `None`, it polls until the child exits. The first poll runs before
-/// the clock is read, so a child that has exited is reported even past the cutoff.
-///
-/// # Errors
-///
-/// `exited_by` propagates the first error from `child.try_wait()`.
-pub(crate) fn exited_by(
-    child: &mut Child,
-    cutoff: Option<Instant>,
-) -> io::Result<Option<ExitStatus>> {
-    polled_until(cutoff, POLL, &|| false, || child.try_wait())
-}
-
 /// The refusal of a tool started with SIGCHLD ignored: the kernel then reaps each child as it ends, so
 /// every wait fails once the child has run and the child's outcome is unknown.
 pub(crate) const SIGCHLD_IGNORED: &str = "SIGCHLD is ignored, so the child's exit cannot be read";
@@ -1241,25 +1226,41 @@ pub(crate) fn held(pid: u32) -> io::Result<Held> {
 /// `waitid` fails with an error other than `ECHILD` or `EINTR`.
 fn waited(kind: libc::idtype_t, id: libc::id_t, wait: libc::c_int) -> io::Result<Held> {
     loop {
-        // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a
-        // local that outlives the call; `si_status` reads the field `waitid` set for a child, or the
-        // zero it left.
-        let (found, signal, code, status) = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let options = libc::WEXITED | libc::WNOWAIT | wait;
-            let found = libc::waitid(kind, id, &mut info, options);
-            (found, info.si_signo, info.si_code, info.si_status())
-        };
-        if found == 0 {
-            return Ok(reported(signal, code, status));
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::ECHILD) => return Ok(Held::Gone),
-            Some(libc::EINTR) => {}
-            _ => return Err(error),
+        match answered(kind, id, wait) {
+            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+            answer => return answer,
         }
     }
+}
+
+/// `answered` makes one `waitid` call with the options of [`waited`] and returns `EINTR` to the
+/// caller. [`waited`] retries on every `EINTR`.
+///
+/// # Errors
+///
+/// `waitid` fails with an error other than `ECHILD`.
+pub(crate) fn answered(
+    kind: libc::idtype_t,
+    id: libc::id_t,
+    wait: libc::c_int,
+) -> io::Result<Held> {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a
+    // local that outlives the call; `si_status` reads the field `waitid` set for a child, or the
+    // zero it left.
+    let (found, signal, code, status) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT | wait;
+        let found = libc::waitid(kind, id, &mut info, options);
+        (found, info.si_signo, info.si_code, info.si_status())
+    };
+    if found == 0 {
+        return Ok(reported(signal, code, status));
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ECHILD) {
+        return Ok(Held::Gone);
+    }
+    Err(error)
 }
 
 /// `reported` reads the `si_signo`, `si_code` and `si_status` that a `waitid` left for a child. A
@@ -1533,7 +1534,7 @@ const ZERO: Word = 0;
 /// # Errors
 ///
 /// The kernel's error.
-fn pidfd(pid: u32) -> io::Result<OwnedFd> {
+pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
     let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
     // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of the
     // caller. The arguments are six long words for musl's `syscall`; the kernel's `pidfd_open`
@@ -1645,26 +1646,36 @@ impl Identity {
         let Some(descriptor) = &self.0 else {
             return Err(io::Error::from_raw_os_error(libc::ESRCH));
         };
-        // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
-        // a zero word in the place of its `siginfo_t` pointer, which it reads as absent.
-        // `descriptor` stays open across the call. The arguments are six long words for musl's
-        // `syscall`; the kernel's `pidfd_send_signal` reads the first four.
-        let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                Word::from(descriptor.as_raw_fd()),
-                Word::from(libc::SIGKILL),
-                ZERO,
-                ZERO,
-                ZERO,
-                ZERO,
-            )
-        };
-        if sent == 0 {
-            return Ok(());
-        }
-        Err(io::Error::last_os_error())
+        killed_through(descriptor)
     }
+}
+
+/// `killed_through` sends SIGKILL with `pidfd_send_signal` to the process that `descriptor`, a
+/// process descriptor, names, whatever process its id names by then.
+///
+/// # Errors
+///
+/// The `pidfd_send_signal` error, including `ESRCH` after the process is reaped.
+pub(crate) fn killed_through(descriptor: &OwnedFd) -> io::Result<()> {
+    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
+    // a zero word in the place of its `siginfo_t` pointer, which it reads as absent.
+    // `descriptor` stays open across the call. The arguments are six long words for musl's
+    // `syscall`; the kernel's `pidfd_send_signal` reads the first four.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            Word::from(descriptor.as_raw_fd()),
+            Word::from(libc::SIGKILL),
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
+    if sent == 0 {
+        return Ok(());
+    }
+    Err(io::Error::last_os_error())
 }
 
 /// When leader identity acquisition fails, `unstopped` preserves `error.kind()`. The message
@@ -1687,6 +1698,8 @@ pub(crate) struct GroupStop<'a> {
     grace: Duration,
     ends_grace: Option<&'a dyn Fn() -> bool>,
     second_grace: bool,
+    full_grace: bool,
+    kills_leader: bool,
     reap: Option<Duration>,
     poll: Duration,
 }
@@ -1717,6 +1730,8 @@ impl<'a> GroupStop<'a> {
             grace,
             ends_grace: ends,
             second_grace: false,
+            full_grace: false,
+            kills_leader: false,
             reap,
             poll,
         }
@@ -1730,8 +1745,35 @@ impl<'a> GroupStop<'a> {
         self
     }
 
+    /// The grace period continues for remaining group members after the leader exits.
+    #[must_use]
+    pub(crate) const fn with_full_grace(mut self) -> Self {
+        self.full_grace = true;
+        self
+    }
+
+    /// `with_leader_kill` configures a stop with a bounded reap to signal a still-running leader with
+    /// SIGKILL through its identity before the reap. The identity addresses the leader after it
+    /// leaves the group.
+    #[must_use]
+    pub(crate) const fn with_leader_kill(mut self) -> Self {
+        self.kills_leader = true;
+        self
+    }
+
     fn ends(&self) -> bool {
         self.ends_grace.is_some_and(|ends| ends())
+    }
+
+    /// The bound of the reap behind the closing SIGKILL, `None` for a reap with no bound.
+    #[cfg(test)]
+    pub(crate) const fn reap(&self) -> Option<Duration> {
+        self.reap
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn kills_leader(&self) -> bool {
+        self.kills_leader
     }
 }
 
@@ -2231,9 +2273,19 @@ fn signals(
     }
     let ends = || stop.ends();
     let left = |ask: Ask<'_>| {
-        left_while(&within(stop.grace), stop.poll, &ends, || {
+        let state = left_while(&within(stop.grace), stop.poll, &ends, || {
+            let state = leader_through(root, pid, ask)?;
+            Ok::<_, Fault>(if stop.full_grace && state == Leader::Exited {
+                Leader::Running
+            } else {
+                state
+            })
+        })?;
+        if stop.full_grace && state == Leader::Running {
             leader_through(root, pid, ask)
-        })
+        } else {
+            Ok(state)
+        }
     };
     let mut state = left(ask)?;
     if state == Leader::Running && stop.second_grace {
@@ -2248,11 +2300,12 @@ fn signals(
     Ok(sent(group, libc::SIGKILL, send, ask)?.unwrap_or(Signalled::Reap))
 }
 
-/// `reap_signalled` is [`reap`] for a stop whose reap is bounded. With no bound it asks the identity
+/// `reap_signalled` is [`reap`] for a stop whose reap is bounded and whose leader kill is unset.
+/// With no bound, or with [`GroupStop::with_leader_kill`], it asks the identity
 /// through [`collected`] first: [`Held::Ended`] triggers a reap attempt with `child.try_wait()`, and
 /// [`Held::Gone`] is [`GroupStopped::ReapedElsewhere`]. For a leader that still runs it calls
-/// `kill()`, for which [`stop_group`] passes [`Identity::kill`], and enters the wait with no bound
-/// only if `kill` returns success. After `ESRCH` it asks the identity again. The kernel gives
+/// `kill()`, for which [`stop_group`] passes [`Identity::kill`], and enters [`reap`] under the
+/// stop's bound only if `kill` returns success. After `ESRCH` it asks the identity again. The kernel gives
 /// `ESRCH` to a signal through a process descriptor only once the process is reaped, so
 /// [`Held::Gone`] is [`GroupStopped::ReapedElsewhere`], and [`Held::Running`] and [`Held::Ended`],
 /// which contradict the signal's answer, are [`Fault::Unvouched`].
@@ -2272,7 +2325,7 @@ fn reap_signalled(
     ask: Ask<'_>,
     kill: &mut dyn FnMut() -> io::Result<()>,
 ) -> Result<GroupStopped, Fault> {
-    if stop.reap.is_some() {
+    if stop.reap.is_some() && !stop.kills_leader {
         return reap(child, stop, ask);
     }
     match collected(child, Asked::Now, ask)? {

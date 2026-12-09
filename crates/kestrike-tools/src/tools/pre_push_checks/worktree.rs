@@ -690,6 +690,9 @@ fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
 fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     match check {
         _ if linux => None,
+        Check::SelectTests => {
+            Some("the test selection's check runs on Linux alone, so this host does not run it")
+        }
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
         ),
@@ -721,7 +724,7 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
 fn advice(check: Check) -> Option<&'static str> {
     match check {
         Check::TlaCheck => Some(
-            "a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ and crates/kestrike-tools/src/judge_tlc/ again, and a change of scripts/judge-tlc.py each under crates/kestrike-tools/src/judge_tlc/, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request",
+            "a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request",
         ),
         _ => None,
     }
