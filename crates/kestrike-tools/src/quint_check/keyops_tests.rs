@@ -138,26 +138,44 @@ fn the_detect_replay_name_cannot_bind_keyops_traces() {
     let mut fields = replay.fields().clone();
     fields.name = DETECT_WITNESS_REPLAY.into();
     let reserved = Case::try_from(fields.clone()).unwrap();
+    let keyops = crate::quint_check::Dispatch(&[("keyops", &FAMILY)]);
     let refusal = "detect-witness-replay: the keyops replay requires committed traces";
     assert_eq!(
-        DISPATCH.inputs(&reserved, &source).unwrap_err().to_string(),
+        keyops.inputs(&reserved, &source).unwrap_err().to_string(),
         refusal
     );
     assert_eq!(
-        DISPATCH.replay_traces(&reserved).unwrap_err().to_string(),
+        keyops.replay_traces(&reserved).unwrap_err().to_string(),
         refusal
     );
     assert_eq!(
-        DISPATCH.replay_steps(&reserved).unwrap_err().to_string(),
+        keyops.replay_steps(&reserved).unwrap_err().to_string(),
         refusal
     );
     let absent = Scratch::new("keyops-reserved-name");
     assert_eq!(
-        DISPATCH
-            .inputs(&reserved, &absent.0)
+        keyops
+            .inputs(&reserved, &absent.0.join("quint"))
             .unwrap_err()
             .to_string(),
         refusal
+    );
+
+    let loaded = DISPATCH.load_cases(&source).unwrap();
+    let detect = loaded
+        .cases()
+        .iter()
+        .find(|case| case.fields().name == DETECT_WITNESS_REPLAY)
+        .unwrap();
+    assert_eq!(detect.fields().family, "detect");
+    let witness = DISPATCH.replay_traces(detect).unwrap().unwrap();
+    let bound = DISPATCH.replay_traces(&reserved).unwrap().unwrap();
+    assert_eq!(bound, witness);
+    assert_ne!(bound, DISPATCH.replay_traces(&replay).unwrap().unwrap());
+    assert_eq!(DISPATCH.replay_steps(&reserved).unwrap(), Some(Vec::new()));
+    assert_eq!(
+        DISPATCH.inputs(&reserved, &source),
+        DISPATCH.inputs(&replay, &source)
     );
     fields.command = Command::Tlc;
     fields.invariant = Some("safety".into());
