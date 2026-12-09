@@ -320,7 +320,10 @@ fn a_fis_host_without_an_operator_contract_is_red() {
 #[test]
 fn a_fis_host_naming_no_platform_row_is_red_before_the_build() {
     for row in [None, Some("no-such-row")] {
-        let fis = Fis::new("exit 99\n");
+        let fis = Fis::new(concat!(
+            "[ \"$1 $2\" != 'hardware-lane platform' ] || { echo 'no platform row' >&2; exit 1; }\n",
+            "exit 99\n",
+        ));
         let mut command = fis.command(&fis.root);
         if let Some(row) = row {
             command.env("KESTRIKE_HARDWARE_PLATFORM", row);
@@ -422,6 +425,81 @@ fn the_fis_campaign_budget_is_what_the_build_left_of_the_step() {
     );
 }
 
+/// The lane's `sleep` is a stand-in that writes its first argument to `STUB_LIMITS` and becomes
+/// the host's `sleep`, so the file holds each limit `deadline` gave its timer, as whole seconds with
+/// the suffix `s`, in the order of the starts. The stand-ins of the launcher and of Cargo sleep by a
+/// bare number, which the reader leaves out, and each waits for its own timer's line before it
+/// sleeps.
+#[test]
+fn the_platform_check_and_both_builds_share_the_builds_allowance() {
+    let script = workflow::read(SCRIPT);
+    let [step_seconds] = numbers(r"(?m)^FIS_STEP_SECONDS=(\d+)$", &script);
+    let [least] = numbers(r"(?m)^FIS_LEAST_BUDGET_SECONDS=(\d+)$", &script);
+    let allowance = step_seconds - 120 - least;
+    let sleep = shell_word(&which("sleep"));
+    let timer = format!(
+        "#!/usr/bin/env bash\nprintf '%s\\n' \"$1\" >> \"$STUB_LIMITS\"\nexec {sleep} \"$@\"\n"
+    );
+    let timed = format!(
+        "timed() {{\n  until [ \"$(grep -c 's$' \"$STUB_LIMITS\" 2>/dev/null)\" -ge \"$1\" ]; do\n    {sleep} 0.05\n  done\n}}\n"
+    );
+    let tool = format!(
+        "{timed}case \"$1 $2\" in\n'hardware-lane platform')\n  timed 1\n  sleep \"$STUB_PLATFORM_SECONDS\"\n  : > \"$STUB_PLATFORM_ENDED\" ;;\n'fis-controller --help') timed 3 ;;\nesac\nexit 0\n"
+    );
+    let (_, cargo) = STUB_CARGO.split_once('\n').unwrap();
+    let slow = format!(
+        "#!/usr/bin/env bash\n{timed}case \" $* \" in\n*' --no-run '*)\n  timed 2\n  sleep 2 ;;\nesac\n{cargo}"
+    );
+    let started = |fis: &Fis, platform: &str| {
+        executable(&fis.lane.bin().join("sleep"), &timer);
+        executable(&fis.lane.bin().join("cargo"), &slow);
+        let mut command = fis.command(&fis.root);
+        command
+            .env("STUB_LIMITS", fis.lane.path("limits"))
+            .env("STUB_PLATFORM_SECONDS", platform)
+            .env("STUB_PLATFORM_ENDED", fis.lane.path("platform-ended"));
+        fis.lane.run(command)
+    };
+
+    let fis = Fis::new(&tool);
+    let step = started(&fis, "2");
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert!(fis.lane.path("platform-ended").exists());
+    let limits: Vec<i128> = fis
+        .lane
+        .read("limits")
+        .lines()
+        .filter_map(|limit| limit.strip_suffix('s')?.parse().ok())
+        .collect();
+    let [platform, library, controller] = limits[..] else {
+        panic!("the check and the two builds each run under a deadline: {limits:?}");
+    };
+    assert_eq!(platform, allowance);
+    assert!(
+        library <= allowance - 2,
+        "the check took two seconds: {limits:?}"
+    );
+    assert!(
+        controller <= library - 2,
+        "the build took two seconds: {limits:?}"
+    );
+
+    let step_line = format!("FIS_STEP_SECONDS={step_seconds}\n");
+    let short = format!("FIS_STEP_SECONDS={}\n", 120 + least + 2);
+    let fis = Fis::with_swaps(&tool, &[(&step_line, &short)]);
+    let step = started(&fis, "30");
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        fis.lane
+            .read("evidence/failure.txt")
+            .contains("the platform check reached the builds' deadline of 2 s"),
+        "{step:?}"
+    );
+    assert!(fis.lane.read("summary.md").contains("### FIS: unrun"));
+    assert!(!fis.lane.path("platform-ended").exists());
+    assert!(!fis.lane.path("evidence/fis-build.txt").exists());
+}
+
 struct Fis {
     lane: Lane,
     root: PathBuf,
@@ -436,15 +514,13 @@ impl Fis {
         let lane = Lane::new();
         let root = lane.path("root");
         lane_copy(&root, swaps);
-        for name in [
-            "hardware-profiles.json",
-            "hardware-lane.py",
-            "reproduce-test.py",
-            "select-tests.py",
-        ] {
-            let path = Path::new("scripts").join(name);
-            new_file(&root.join(&path), &fs::read(top().join(path)).unwrap());
-        }
+        let path = Path::new("scripts/hardware-profiles.json");
+        new_file(&root.join(path), &fs::read(top().join(path)).unwrap());
+        let tool = if tool.contains("platform") {
+            tool.to_owned()
+        } else {
+            format!("[ \"$1 $2\" != 'hardware-lane platform' ] || exit 0\n{tool}")
+        };
         new_file(&root.join("scripts/tool.sh"), tool.as_bytes());
         new_file(&lane.path("run"), BUILD.as_bytes());
         Self { lane, root }
@@ -500,13 +576,10 @@ fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
         new_dir(&evidence);
         new_file(&evidence.join("toolchains.txt"), b"installed\n");
         let mut command = fis.command(&cwd);
-        command
-            .env("EVIDENCE", &evidence)
-            .env_remove("PYTHONDONTWRITEBYTECODE");
+        command.env("EVIDENCE", &evidence);
         let step = fis.lane.run(command);
         let log = fis.lane.read_path(&fis.root.join("evidence/fis.txt"));
         assert_eq!(step.code, Some(i32::from(stray)), "{step:?}; {log:?}");
-        assert!(!fis.root.join("scripts/__pycache__").exists());
         let expected = if stray {
             "stray [evidence/fis-build.txt\nevidence/fis.txt\nevidence/toolchains.txt]\n"
         } else {
