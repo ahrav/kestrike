@@ -3027,7 +3027,15 @@ require:
   `crates/kestrike-tools/tests/pre_push_checks/push.rs`. The `workspace` job runs them
   with every case of the crate once its workflow is enabled, and no CI job
   runs them until then;
-- for `chaos` itself or a path under `chaos/`, the contract check
+- for `chaos` itself, a path under `chaos/`, a path at or under
+  `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/` or
+  `crates/kestrike-tools/src/chaos_judges/`, or a file that the digest of
+  `chaos_harness` or `chaos_judges` hashes (`judges::files` of each, as a path
+  below the repository's top: the files of `src/chaos_replay/`, the build
+  script's `CHAOS_FILES` and `CHAOS_INPUTS`, among them `Cargo.lock`, the
+  workspace's `Cargo.toml` and `.github/workflows/agent-checks.yml`), the
+  contract check
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
   then, at a tip that holds `chaos/ledger.json`, the receipt replay
   `bash scripts/tool.sh chaos-receipt-replay`,

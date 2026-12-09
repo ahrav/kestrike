@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{WORD, compiled};
+use crate::judges;
 
 use super::Members;
 
@@ -517,10 +518,21 @@ const CHAOS_LIBRARIES: [&str; 3] = [
 
 pub(super) fn contract_change<S: AsRef<str>>(paths: &[S]) -> bool {
     chaos_change(paths)
-        || paths
-            .iter()
-            .any(|path| at_or_under(&CHAOS_LIBRARIES, path.as_ref()))
+        || paths.iter().any(|path| {
+            at_or_under(&CHAOS_LIBRARIES, path.as_ref()) || CHAOS_HASHED.contains(path.as_ref())
+        })
 }
+
+/// Each file that the digest of `chaos_harness` or `chaos_judges` hashes, as a path below the
+/// repository's top. A stored receipt names those digests, so a change to any of the files can
+/// change what its judge writes.
+static CHAOS_HASHED: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new(|| {
+    ["chaos_harness", "chaos_judges"]
+        .into_iter()
+        .flat_map(|judge| judges::files(judge).expect("the build hashes each chaos judge"))
+        .map(|file| judges::below_top(file))
+        .collect()
+});
 
 /// Whether the tip holds the script of a check that a change to one of its inputs runs only where it is
 /// held. [`super::Plan`] reads each field from the tip, and a field may be

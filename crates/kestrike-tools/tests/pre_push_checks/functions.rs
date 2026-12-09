@@ -607,9 +607,21 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
             "{path}"
         );
     }
+    let hashed = |path: &str| {
+        ["chaos_harness", "chaos_judges"].into_iter().any(|judge| {
+            kestrike_tools::judges::files(judge)
+                .expect("a chaos judge of the build")
+                .iter()
+                .any(|file| kestrike_tools::judges::below_top(file) == path)
+        })
+    };
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
-            &[Check::Links, Check::HostStop]
+            if hashed(path) {
+                &[Check::Links, Check::Contract, Check::HostStop]
+            } else {
+                &[Check::Links, Check::HostStop]
+            }
         } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
             &[Check::LinksSelfTest, Check::Judges, Check::HostStop]
         } else if path.starts_with("crates/kestrike-tools/tests/process_support/") {

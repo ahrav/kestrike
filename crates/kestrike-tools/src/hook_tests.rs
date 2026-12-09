@@ -410,7 +410,6 @@ fn each_admission_input_runs_its_checks() {
         "scripts/test-select-tests.py",
         "verification/obligations.json",
         "verification/control-less.json",
-        ".github/workflows/agent-checks.yml",
         "scripts/verify-receipts.py",
         "scripts/test-verify-receipts.py",
         "scripts/run-receipt-selftests.py",
@@ -431,6 +430,14 @@ fn each_admission_input_runs_its_checks() {
         let checks = checks_for(&[path], Some(&none), Some(&none), false, unheld);
         assert_eq!(checks, both, "{path:?}");
     }
+    assert_eq!(
+        selected(
+            &[".github/workflows/agent-checks.yml"],
+            Some(&none),
+            Some(&none)
+        ),
+        [Check::SelectTests, Check::Admit, Check::Contract]
+    );
     let inventory = selected(
         &["verification/verus/inventory.json"],
         Some(&none),
@@ -548,7 +555,7 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     );
     for path in [
         "crates/kestrike-tools/src",
-        "crates/kestrike-tools/src/classes.rs",
+        "crates/kestrike-tools/src/acceptance/mod.rs",
         "crates/kestrike-tools/src/linksx/check.rs",
         "crates/kestrike-tools/src/links_tests.rs.orig",
         "crates/kestrike-tools/src/tools/model_linksx/a.rs",
@@ -561,7 +568,6 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     }
     for path in [
         "crates/kestrike-tools/srcx/classes.rs",
-        "crates/kestrike-tools/Cargo.toml",
         "crates/kestrike-tools/tests/model_links.rs",
         "crates/kestrike-tools/tests/linksx/a.rs",
         "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
@@ -570,6 +576,22 @@ fn each_links_input_runs_its_checks_by_the_selection() {
     ] {
         assert_eq!(selected(&[path], Some(&none), Some(&links)), [], "{path}");
     }
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/src/classes.rs"],
+            Some(&none),
+            Some(&links)
+        ),
+        [Check::Links, Check::Contract]
+    );
+    assert_eq!(
+        selected(
+            &["crates/kestrike-tools/Cargo.toml"],
+            Some(&none),
+            Some(&links)
+        ),
+        [Check::Contract]
+    );
 }
 
 /// A change at or under either directory of the start helper selects the links cases at any tip and
@@ -672,6 +694,57 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it() {
         selected(&["chaos/loop/log.md"], Some(&none), Some(&none)),
         [Check::Contract]
     );
+}
+
+#[test]
+fn a_change_to_a_file_the_chaos_digests_hash_runs_the_contract_check_and_the_replay() {
+    let none = Members::default();
+    let held = Held {
+        replay: true,
+        ..Held::default()
+    };
+    let contract = |path: &str| {
+        checks_for(&[path], Some(&none), Some(&none), false, held)
+            .into_iter()
+            .filter(|check| matches!(check, Check::Contract | Check::Replay))
+            .collect::<Vec<_>>()
+    };
+    for path in [
+        "crates/kestrike-tools/Cargo.toml",
+        "crates/kestrike-tools/src/lib.rs",
+        ".cargo/config.toml",
+        ".github/workflows/agent-checks.yml",
+        "Cargo.lock",
+        "Cargo.toml",
+        "scripts/tool.sh",
+        "crates/kestrike-tools/src/json.rs",
+        "crates/kestrike-tools/src/chaos_replay/replay.rs",
+    ] {
+        assert_eq!(contract(path), [Check::Contract, Check::Replay], "{path}");
+    }
+    for path in [
+        "crates/kestrike-tools/src/acceptance/mod.rs",
+        "crates/kestrike-tools/src/lib_tests.rs",
+        "Cargo.toml.orig",
+    ] {
+        assert_eq!(contract(path), [], "{path}");
+    }
+}
+
+#[test]
+fn each_hashed_file_of_the_chaos_judges_selects_the_contract_check() {
+    let none = Members::default();
+    for judge in ["chaos_harness", "chaos_judges"] {
+        let files = crate::judges::files(judge).expect("a chaos judge of the build");
+        assert!(files.len() > 100, "{judge}: {}", files.len());
+        for file in files {
+            let path = crate::judges::below_top(file);
+            assert!(
+                selected(&[path.as_str()], Some(&none), Some(&none)).contains(&Check::Contract),
+                "{path}"
+            );
+        }
+    }
 }
 
 /// Each ignore attribute's span runs through the name of the next fn past the attributes between them, a
