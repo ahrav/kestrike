@@ -97,7 +97,8 @@ const MEMBERS: [&str; 10] = [
 /// with relative paths; a case of the built tools replays them. A row of
 /// `harness_stop_command_recorded.json` is one whole run of the harness with a stand-in for the
 /// campaign binary under a delegated cgroup, `<cgroup>`, with the signal the row names sent once
-/// the named file exists. At startup, the harness ignores each signal listed in `ignored`. The
+/// the named file exists. The replay sends each signal of the row's `then` `after` seconds after
+/// the first signal. At startup, the harness ignores each signal listed in `ignored`. The
 /// run's times stand as `<time>` and `<seconds>`, the digest of a file the run wrote as
 /// `<sha256:path>`, and a written file above 16,384 bytes as its digest and size.
 pub const DOCUMENTS: [(&str, &str, usize); 14] = [
@@ -134,7 +135,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "harness_stop_command_recorded.json",
         include_str!("harness_stop_command_recorded.json"),
-        21,
+        24,
     ),
     (
         "judge_core_invariant_recorded.json",
