@@ -1251,6 +1251,18 @@ fn a_family_outside_the_run_table_is_held_to_the_module_in_the_tree() {
     let dir = Scratch::new("live-module");
     let module = format!("{name}_check.py");
     let quint = modelled(&dir.0, &[format!("{name}.qnt"), module.clone()]);
+    // A replay that binds committed traces reads them under the same top as the module.
+    let loaded = DISPATCH.load_cases(&quint).unwrap();
+    for case in loaded.cases().iter().filter(|c| c.fields().family == name) {
+        if let Some(declared) = DISPATCH.replay_traces(case).unwrap() {
+            let staged = dir.0.join(declared.directory());
+            fs::create_dir_all(&staged).unwrap();
+            for entry in fs::read_dir(top().join(declared.directory())).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(entry.path(), staged.join(entry.file_name())).unwrap();
+            }
+        }
+    }
     compare(document, name, &dir.0).unwrap();
     let mut bytes = fs::read(quint.join(&module)).unwrap();
     bytes.push(b'\n');
