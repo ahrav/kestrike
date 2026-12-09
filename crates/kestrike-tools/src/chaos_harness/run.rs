@@ -606,58 +606,68 @@ fn harness(
     let usage = usage(tool, width);
     let help = help(&usage, width);
     let reader = Reader::new(tool, &usage, &help, Prefixes::Refuse, &OPTIONS);
-    let put = |stream: &mut dyn Write, text: &str| {
-        let written = stream.write_all(text.as_bytes());
+    let put = |stream: &mut dyn Write, text: &[u8]| {
+        let written = stream.write_all(text);
         written.and_then(|()| stream.flush())
     };
-    let values = match reader.parse(args) {
+    let texts: Vec<Text> = args.iter().map(|arg| locale::argument(arg)).collect();
+    let values = match reader.parse_decoded(&texts) {
         Parsed::Run(values) => values,
         Parsed::Help(text) => {
             let text = format!("{text}\n");
             return Ok(match (streams.output_closed, streams.error_closed) {
-                (false, _) => match put(out, &text) {
+                (false, _) => match put(out, text.as_bytes()) {
                     Ok(()) => 2,
                     Err(error) => {
-                        let _ = put(err, &unflushed(&error));
+                        let _ = put(err, unflushed(&error).as_bytes());
                         120
                     }
                 },
-                (true, false) => put(err, &text).map_or(120, |()| 2),
+                (true, false) => put(err, text.as_bytes()).map_or(120, |()| 2),
                 (true, true) => 2,
             });
         }
         Parsed::Refused { text, .. } => {
+            let text = locale::backslashed(&text);
             return Ok(match (streams.error_closed, streams.output_closed) {
                 (false, _) => put(err, &text).map_or(120, |()| 2),
-                (true, false) => put(out, &format!("{usage}\n")).map_or(120, |()| 2),
+                (true, false) => put(out, format!("{usage}\n").as_bytes()).map_or(120, |()| 2),
                 (true, true) => 2,
             });
         }
     };
+    let unencodable = |raised: crate::chaos_contract::python_text::Raised| {
+        Refused(text!(
+            "the harness failed: ",
+            raised.class,
+            ": ",
+            raised.words
+        ))
+    };
     let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
-    let scenario = locale::argument(values.get("scenario").unwrap_or_default());
-    let run_id = values.get("run-id").map(OsStr::to_owned);
+    let quoted = |text: &Text| crate::python::repr_3_9(&Value::String(text.clone()));
+    let scenario = values.get("scenario").cloned().unwrap_or_default();
     let settings = Settings::read(start.top, &scenario, start.judges).map_err(Refused)?;
-    let id = |text: &OsStr| {
+    let id = |text: &Text| {
         text.to_str()
             .filter(|text| is_name(text))
             .map(str::to_owned)
     };
     // `values` holds no run id where every word behind the positionals' `--` was a second `--`; the
     // script's id match then raises on its `None`.
-    let Some(run_id) = run_id else {
+    let Some(run_id) = values.get("run-id") else {
         let raised = "TypeError: expected string or bytes-like object";
         return Err(Refused(text!("the harness failed: ", raised)));
     };
-    let Some(run_id) = id(&run_id) else {
+    let Some(run_id) = id(run_id) else {
         let rule = " is no id: lowercase letters and digits joined by single hyphens";
-        return Err(Refused(text!("run id ", quoted(Path::new(&run_id)), rule)));
+        return Err(Refused(text!("run id ", quoted(run_id), rule)));
     };
     let control = given("--control");
     let Some(defect) = control.map_or(Some(String::new()), id) else {
         let rule = " is no profile name or label: lowercase letters and digits joined by single \
                     hyphens";
-        let shown = quoted(Path::new(control.unwrap_or_default()));
+        let shown = control.map(quoted).unwrap_or_default();
         return Err(Refused(text!("defect ", shown, rule)));
     };
     let top = resolve(start.top).map_err(failed)?;
@@ -695,7 +705,12 @@ fn harness(
         let rule = "a run needs --archive, --campaign and --roots";
         return Err(Refused(Text::from(rule)));
     };
-    let resolved = |path: &OsStr| resolve(Path::new(path)).map_err(failed);
+    // The harness matches the script's `os.fsencode` behavior: if the locale codec cannot encode
+    // a path, the harness rejects the path before resolution.
+    let resolved = |path: &Text| {
+        let path = locale::encode(path).map_err(unencodable)?;
+        resolve(Path::new(&path)).map_err(failed)
+    };
     let (archive, campaign, roots) = (resolved(archive)?, resolved(campaign)?, resolved(roots)?);
     if !fs::metadata(archive.join("build")).is_ok_and(|status| status.is_file()) {
         let rule = " holds no build record: --archive names what campaign sim archive wrote";
@@ -707,7 +722,8 @@ fn harness(
     if !fs::metadata(&roots).is_ok_and(|status| status.is_dir()) {
         return Err(Refused(Text::from("--roots names a directory")));
     }
-    let named = given("--cgroup-root").map(OsStr::to_owned);
+    let named = given("--cgroup-root").map(locale::encode).transpose();
+    let named = named.map_err(unencodable)?;
     let named = named.or_else(|| environ::get(environ, "CAMPAIGN_CGROUP_ROOT").cloned());
     let cgroup = open(&named.unwrap_or_default()).map_err(Refused)?;
     let root = roots.join(&run_id);

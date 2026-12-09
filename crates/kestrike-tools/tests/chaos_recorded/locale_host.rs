@@ -28,7 +28,7 @@ use kestrike_tools::json::{self, Object, Value};
 use super::contract_host::{
     BINARY, Scratch, differences, finished, installed, member, noted, planted, settled, text, unhex,
 };
-use super::support::{COMMIT, PYTHON};
+use super::support::{COMMIT, PYTHON, top};
 
 const RECORDED: &str = include_str!("locale_host_rows.json");
 const LEDGER: &str = include_str!("../chaos_contract_streams/ledger.json");
@@ -40,12 +40,12 @@ const LOCALES: [(&str, usize); 12] = [
     ("zh_HK.big5hkscs", 46),
     ("ko_KR.euckr", 48),
     ("zh_CN.gb2312", 5),
-    ("zh_CN.gbk", 3),
-    ("C", 5),
+    ("zh_CN.gbk", 4),
+    ("C", 6),
     ("hy_AM.armscii8", 4),
     ("zh_TW.euctw", 4),
     ("ka_GE.georgianps", 4),
-    ("en_US.iso88591", 2),
+    ("en_US.iso88591", 3),
     ("ru_RU.koi8r", 2),
     ("en_US.utf8", 2),
 ];
@@ -145,7 +145,9 @@ fn zeroed(written: &mut [u8]) -> usize {
 
 /// `ran` starts the row's tool in `scratch` with `LC_ALL` set from the row's `locale`, then the
 /// overrides of its `environment`, and returns
-/// what the tool wrote on its two streams and its exit status. Under the mode `closed-err` the
+/// what the tool wrote on its two streams and its exit status. The tool's top is `scratch`, or
+/// this checkout for a row whose `top` says `checkout`. The recorded `checkout` rows exit with
+/// code 2 before the harness writes to the checkout. Under the mode `closed-err` the
 /// tool starts without descriptor 2, and under the mode `startup` `ran` reads the thread's digits
 /// of standard error as zeros.
 fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
@@ -154,9 +156,14 @@ fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
         panic!("{label}: args is no array");
     };
     let bytes = |value: &Value| OsString::from_vec(unhex(text(value)));
+    let top = match row.get("top").map(text) {
+        None => scratch.to_owned(),
+        Some("checkout") => top(),
+        Some(other) => panic!("{label}: {other} is no top"),
+    };
     let mut command = Command::new(BINARY);
     command
-        .arg(scratch)
+        .arg(top)
         .arg(text(member(row, "tool")))
         .args(args.iter().map(bytes))
         .current_dir(scratch)
