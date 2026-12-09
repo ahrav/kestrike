@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 use super::super::dispatch::{ORDER, read_model};
 use super::super::run::{CASE_SECONDS, KILL_GRACE, Runner, WORKING_INPUT_LIMIT, WORKING_LOG_LIMIT};
 use super::super::{Case, CaseFields, Depth, End, Expected, SessionModel, judge};
-use crate::quint_check as declaration;
 use super::{IMPORT, LISTING, LookupError, response, unlisted};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::judge_quint::read_bounded;
 use crate::process::{self, GroupStop, Leader, POLL, exit_code};
+use crate::quint_check as declaration;
 use crate::temp_dir::make_temp_dir;
 use crate::text::{Text, newlines};
 
@@ -402,8 +402,10 @@ impl LegacyCase {
         let log = newlines(String::from_utf8(log.into_bytes()).map_err(|error| error.to_string())?);
         let session_family = fields.family == "session";
         let session = if session_family
-            && matches!(fields.command, declaration::Command::Replay | declaration::Command::Simulate)
-        {
+            && matches!(
+                fields.command,
+                declaration::Command::Replay | declaration::Command::Simulate
+            ) {
             let model =
                 read_model(&source.join("session.qnt")).map_err(|error| error.to_string())?;
             SessionModel::new(&model).map_err(|error| error.to_string())?
