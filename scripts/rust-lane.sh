@@ -616,7 +616,7 @@ standing() {
 # Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
 # checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
 # passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
-# workspace receipt requires unheld.txt of every completed lane, and `scripts/verify-receipts.py credit` reads the
+# workspace receipt requires unheld.txt of every completed lane, and the tool `verify-receipts credit` reads the
 # case's passing line there again, so no evidence stands for a suite that ran unheld by lacking the file. The
 # command builds nothing: the lane's build steps built the workspace's test binaries, and each but the library's
 # selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
@@ -654,7 +654,7 @@ unheld_case() {
 # of the three, with a
 # message that names the process's largest figure, and adds each process's figure to the summary. The workspace
 # receipt binds peak-rss.txt, and credit makes the same checks of the bytes it binds, as `peak_gap` of
-# scripts/verify-receipts.py does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
+# the tool `verify-receipts` does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
 # `LIBRARY_PEAK_MIB`.
 peak_bound() {
   local process verdict
@@ -819,7 +819,7 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
   # 275 s, 264 s of them the compile, at a peak of 5.1 GiB resident in its largest process. The step's deadline
   # holds twice that, as the build's holds twice the build. A run that selects no case exits 0, so the lane
   # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
-  # same whole line there, as `contract_passed` of scripts/verify-receipts.py reads it.
+  # same whole line there, as `contract_passed` of the tool `verify-receipts` reads it.
   step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test --locked -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"
@@ -2007,7 +2007,7 @@ quint() {
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
-    # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
+    # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
@@ -2737,7 +2737,7 @@ plants() {
 # the whole store due and the lane's run shows the runner's refusal. A changed file under a plant's directory, one that
 # a plant's record names in `files`, or the file that holds its proof makes that plant due. A record names its
 # proof by test ID, and the runner reruns it in its record's `target`, else in the library: the proof's file is the one that
-# `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from that target's root, through
+# `module_walk` of the tool `verify-receipts` reaches for the ID's module path from that target's root, through
 # each `mod` declaration and each `#[path]`, as the compiler looks a module up. A record without a `target` walks
 # from the library's and the binary's roots. The root of a record's `target` is the one Cargo names: the tool
 # `plant-runner roots` (scripts/tool.sh) starts `cargo metadata --no-deps` on the tree's manifest, with the Cargo
