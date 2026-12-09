@@ -9,11 +9,13 @@ use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+use crate::chaos_contract::locale;
 use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 use crate::tools::chaos_validate_contract::{
     Prepared, arm_on, closed_at_start, disarm, prepare_removing, settle,
 };
 
+use super::core::interpreter::{self, Point};
 use super::core::judge::{Stage, judge_armed};
 use super::core::{Family, INVALID, Start};
 
@@ -58,10 +60,20 @@ fn alone() -> bool {
 /// interpreter. The mapping counts toward the judge's address space limit. `localized` sets the
 /// locale only in a process that [`alone`] finds with one thread, which the judge tool's process
 /// is at its start; in a process with more threads it returns at once.
-fn localized() {
+///
+/// `localized` returns `false` if `alone()` returns `false`. Otherwise it returns `true` if it
+/// tries a fallback target or if the first nonempty value among `LC_ALL`, `LC_CTYPE` and `LANG`
+/// names a locale other than `C` or `POSIX`. The C library tries to map the host's locale
+/// archive whole to look such a name up.
+fn localized() -> bool {
     if !alone() {
-        return;
+        return false;
     }
+    let named = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|value| !value.is_empty());
+    let plain = named.is_none_or(|name| name == "C" || name == "POSIX");
     // SAFETY: `setlocale` reads a NUL-terminated string and the environment and changes the
     // process's locale. `alone` found one thread, the caller's, so no other thread reads the
     // locale or the environment during the calls below.
@@ -74,14 +86,15 @@ fn localized() {
     let legacy = !current.is_null() && unsafe { CStr::from_ptr(current) } == c"C";
     let overridden = std::env::var_os("LC_ALL").is_some_and(|value| !value.is_empty());
     if !legacy || overridden {
-        return;
+        return !plain;
     }
     for target in [c"C.UTF-8", c"C.utf8", c"UTF-8"] {
         // SAFETY: `target` is a NUL-terminated string, read on the process's one thread.
         if !unsafe { libc::setlocale(libc::LC_CTYPE, target.as_ptr()) }.is_null() {
-            return;
+            break;
         }
     }
+    true
 }
 
 /// `arm` applies `stage` to the binary's allocator. For [`Stage::Fault`] it leaks the line and
@@ -95,6 +108,7 @@ fn arm(stage: Stage<'_>, prepared: &Cell<Option<Prepared>>) {
             descriptor,
             line,
             exit,
+            cannot: _,
         } => arm_on(descriptor, Box::leak(line.into_boxed_str()), exit),
         Stage::Receipt {
             descriptor,
@@ -122,12 +136,49 @@ fn arm(stage: Stage<'_>, prepared: &Cell<Option<Prepared>>) {
     }
 }
 
+/// The last line of the traceback the script's interpreter prints for a `MemoryError` that
+/// ends its start.
+const UNSTARTED: &str = "MemoryError\n";
+
+/// The line the script writes where a `MemoryError` ends the load of the modules beside it.
+const UNLOADED: &str = "cannot load the judge: MemoryError: \n";
+
+/// `limit` gives the soft address space limit of the process in kibibytes, and `None` for a
+/// process without one and where `getrlimit` fails.
+fn limit() -> Option<u64> {
+    let mut held = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `held` for the
+    // length of the call.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_AS, &raw mut held) };
+    (read == 0 && held.rlim_cur != libc::RLIM_INFINITY).then_some(held.rlim_cur / 1024)
+}
+
+fn archive() -> Option<u64> {
+    let held = std::fs::metadata(interpreter::ARCHIVE).ok()?;
+    Some(held.len())
+}
+
 /// `run` judges the row `args` name with `family`, under the receipt command word `tool`, and returns
 /// the judgement's exit. Where SIGXFSZ cannot be caught, `run` writes one line on standard error and
 /// returns 2, or 120 where that line fails. Where the process started without descriptor 2, the
 /// judgement writes its lines for standard error to [`Closed`]. The judgement writes standard
 /// output through [`Unbuffered`], so a write that descriptor 1 refuses reaches the judgement as
 /// the script's `os.write` raises it.
+///
+/// `run` sets the process's codec to the codec of the locale the environment names
+/// ([`locale::of_environment`]), with which the evidence decodes its listed names. For a
+/// codeset with [`locale::Unknown::startup`], `run` writes that text on standard error and
+/// returns the interpreter's exit, 1. Under another codeset the validator holds no codec for,
+/// the process's codec stays UTF-8.
+///
+/// In a process under an address space limit, `run` installs the family's footprint with the
+/// room of the limit ([`interpreter::install`]). Where the limit refuses the interpreter's
+/// start, `run` writes `MemoryError` on standard error and returns 1; where it refuses the load
+/// of the script's modules, `run` writes `cannot load the judge: MemoryError: ` there and
+/// returns 2. Both precede the read of the arguments, as in the script.
 ///
 /// `run` arms the binary's allocator before calling `judge_armed` and disarms it when
 /// `judge_armed` returns. An allocation
@@ -147,23 +198,55 @@ pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -
         let line = format!("{tool}: SIGXFSZ cannot be caught: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| INVALID.exit());
     }
-    localized();
+    let asked = localized();
     let prepared = Cell::new(None);
     let arming = |stage: Stage<'_>| arm(stage, &prepared);
-    arming(Stage::Fault {
-        descriptor: libc::STDERR_FILENO,
-        line: format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]\n"),
-        exit: INVALID.exit(),
-    });
-    let start = Start { top, tool };
-    let stdout = io::stdout();
-    let terminal = columns_on(stdout.as_fd());
-    let mut out = Unbuffered(stdout.as_fd());
     let (mut closed, mut stderr) = (Closed, io::stderr().lock());
     let err: &mut dyn io::Write = match closed_at_start(2) {
         true => &mut closed,
         false => &mut stderr,
     };
+    match locale::of_environment() {
+        Ok(Some(codec)) => locale::set(codec),
+        Ok(None) => {}
+        Err(unknown) => {
+            if let Some(lines) = unknown.startup() {
+                let _ = err.write(lines.as_bytes());
+                return locale::Unknown::EXIT;
+            }
+        }
+    }
+    if let Some(limit) = limit() {
+        arming(Stage::Fault {
+            descriptor: libc::STDERR_FILENO,
+            line: UNSTARTED.to_owned(),
+            exit: 1,
+            cannot: None,
+        });
+        let archive = asked.then(archive).flatten();
+        interpreter::install(family.footprint(), interpreter::room(limit, archive));
+        let refusals = [
+            (Point::Start, UNSTARTED, 1),
+            (Point::Load, UNLOADED, INVALID.exit()),
+        ];
+        for (point, line, exit) in refusals {
+            if interpreter::refused(point) {
+                let _ = err.write(line.as_bytes());
+                disarm();
+                return exit;
+            }
+        }
+    }
+    arming(Stage::Fault {
+        descriptor: libc::STDERR_FILENO,
+        line: format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]\n"),
+        exit: INVALID.exit(),
+        cannot: None,
+    });
+    let start = Start { top, tool };
+    let stdout = io::stdout();
+    let terminal = columns_on(stdout.as_fd());
+    let mut out = Unbuffered(stdout.as_fd());
     let exit = judge_armed(&start, args, family, &mut out, err, terminal, &arming);
     disarm();
     exit

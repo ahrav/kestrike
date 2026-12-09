@@ -17,6 +17,10 @@ impl Family for Validity {
         Section::Scenarios
     }
 
+    fn footprint(&self) -> crate::chaos_judges::core::interpreter::Footprint {
+        crate::chaos_judges::core::interpreter::REACH_VALIDITY
+    }
+
     fn frames(&self) -> super::super::core::Frames {
         FRAMES
     }

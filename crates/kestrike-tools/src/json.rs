@@ -74,7 +74,58 @@ pub enum Value {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integer {
     negative: bool,
-    digits: String,
+    digits: Digits,
+}
+
+const SHORT_DIGITS: usize = 14;
+
+/// An integer's decimal digits without leading zeros. A run of at most [`SHORT_DIGITS`] digits
+/// stands in the value itself, with zero bytes behind it, and a longer run on the heap, so the
+/// items of an array of short integers take no allocation of their own.
+#[derive(Clone, PartialEq, Eq)]
+enum Digits {
+    Short { count: u8, held: [u8; SHORT_DIGITS] },
+    Long(String),
+}
+
+const _: () = assert!(size_of::<Integer>() <= 32 && size_of::<Value>() <= 32);
+
+impl Digits {
+    fn short(digits: &str) -> Option<Self> {
+        let count = u8::try_from(digits.len()).ok()?;
+        let mut held = [0; SHORT_DIGITS];
+        held.get_mut(..digits.len())?
+            .copy_from_slice(digits.as_bytes());
+        Some(Self::Short { count, held })
+    }
+
+    fn new(digits: &str) -> Self {
+        Self::short(digits).unwrap_or_else(|| Self::Long(digits.to_owned()))
+    }
+
+    /// `try_new` is [`Digits::new`] with a fallible reservation for a run past
+    /// [`SHORT_DIGITS`] digits.
+    fn try_new(digits: &str) -> Result<Self, Unfit> {
+        match Self::short(digits) {
+            Some(short) => Ok(short),
+            None => Ok(Self::Long(held(digits)?)),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Short { count, held } => {
+                std::str::from_utf8(&held[..usize::from(*count)]).expect("digits are ASCII")
+            }
+            Self::Long(digits) => digits,
+        }
+    }
+}
+
+impl fmt::Debug for Digits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
 }
 
 impl Integer {
@@ -92,12 +143,12 @@ impl Integer {
         Some(if digits.is_empty() {
             Self {
                 negative: false,
-                digits: "0".to_owned(),
+                digits: Digits::new("0"),
             }
         } else {
             Self {
                 negative,
-                digits: digits.to_owned(),
+                digits: Digits::new(digits),
             }
         })
     }
@@ -108,7 +159,8 @@ impl Integer {
     /// [`MAX_INTEGER_DIGITS`] digits.
     fn checked_add(&self, other: &Self) -> Option<Self> {
         if self.negative == other.negative {
-            return Self::from_digits(self.negative, &add_digits(&self.digits, &other.digits));
+            let sum = add_digits(self.digits.as_str(), other.digits.as_str());
+            return Self::from_digits(self.negative, &sum);
         }
         let (larger, smaller) = match self.magnitude(other) {
             Ordering::Less => (other, self),
@@ -116,7 +168,7 @@ impl Integer {
         };
         Self::from_digits(
             larger.negative,
-            &subtract_digits(&larger.digits, &smaller.digits),
+            &subtract_digits(larger.digits.as_str(), smaller.digits.as_str()),
         )
     }
 
@@ -125,7 +177,7 @@ impl Integer {
     pub fn minus_one(&self) -> Option<Self> {
         self.checked_add(&Self {
             negative: true,
-            digits: "1".to_owned(),
+            digits: Digits::new("1"),
         })
     }
 
@@ -138,10 +190,8 @@ impl Integer {
     }
 
     fn magnitude(&self, other: &Self) -> Ordering {
-        self.digits
-            .len()
-            .cmp(&other.digits.len())
-            .then_with(|| self.digits.cmp(&other.digits))
+        let (own, others) = (self.digits.as_str(), other.digits.as_str());
+        own.len().cmp(&others.len()).then_with(|| own.cmp(others))
     }
 }
 
@@ -190,7 +240,7 @@ impl From<u64> for Integer {
     fn from(value: u64) -> Self {
         Self {
             negative: false,
-            digits: value.to_string(),
+            digits: Digits::new(&value.to_string()),
         }
     }
 }
@@ -199,7 +249,7 @@ impl From<usize> for Integer {
     fn from(value: usize) -> Self {
         Self {
             negative: false,
-            digits: value.to_string(),
+            digits: Digits::new(&value.to_string()),
         }
     }
 }
@@ -209,7 +259,7 @@ impl fmt::Display for Integer {
         if self.negative {
             f.write_str("-")?;
         }
-        f.write_str(&self.digits)
+        f.write_str(self.digits.as_str())
     }
 }
 
@@ -361,6 +411,23 @@ impl std::error::Error for Unfit {}
 fn room<T>(items: &mut Vec<T>, more: usize) -> Result<(), Unfit> {
     items.try_reserve(more).map_err(|_| Unfit {
         bytes: more.saturating_mul(size_of::<T>()),
+    })
+}
+
+/// The count of items from which an open array grows by an eighth of its length.
+const LARGE_ARRAY: usize = 1 << 16;
+
+/// `item_room` reserves room for one more item of an open array. A full array of fewer than
+/// [`LARGE_ARRAY`] items grows as `Vec::try_reserve` grows it; a longer one grows by an eighth
+/// of its length, so a long array's reservation stays within nine eighths of its items. The
+/// reader gives a closed array of [`LARGE_ARRAY`] items or more the capacity of its length.
+fn item_room(items: &mut Vec<Value>) -> Result<(), Unfit> {
+    if items.len() < items.capacity() || items.len() < LARGE_ARRAY {
+        return room(items, 1);
+    }
+    let more = items.len() / 8;
+    items.try_reserve_exact(more).map_err(|_| Unfit {
+        bytes: more.saturating_mul(size_of::<Value>()),
     })
 }
 
@@ -873,7 +940,7 @@ impl<'a> Reader<'a> {
                 };
                 let (close, reason) = match innermost {
                     Open::Array(items) => {
-                        room(items, 1)?;
+                        item_room(items)?;
                         items.push(value);
                         (b']', "expected ',' or ']'")
                     }
@@ -890,7 +957,12 @@ impl<'a> Reader<'a> {
                     break;
                 }
                 value = match open.pop() {
-                    Some(Open::Array(items)) => Value::Array(items),
+                    Some(Open::Array(mut items)) => {
+                        if items.len() >= LARGE_ARRAY {
+                            items.shrink_to_fit();
+                        }
+                        Value::Array(items)
+                    }
                     Some(Open::Object(object)) => {
                         // The parser defers the first duplicate-key error until the object closes.
                         if let Some(name) = object.repeated {
@@ -1024,7 +1096,7 @@ impl<'a> Reader<'a> {
         debug_assert!(digits == "0" || !digits.starts_with('0'));
         Ok(Value::Integer(Integer {
             negative: negative && digits != "0",
-            digits: held(digits)?,
+            digits: Digits::try_new(digits)?,
         }))
     }
 
@@ -1470,7 +1542,7 @@ fn write_primitive(value: &Value, out: &mut String, layout: Layout) -> Result<()
             if integer.negative {
                 push(out, "-")?;
             }
-            push(out, &integer.digits)?;
+            push(out, integer.digits.as_str())?;
         }
         Value::Float(value) if value.is_finite() => {
             // `with_float_text` fails where a float's text exceeds its array. The writer returns

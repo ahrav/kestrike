@@ -26,6 +26,7 @@ use crate::python;
 use crate::text::text;
 
 use super::evidence::{Evidence, FRAMES, Frames};
+use super::interpreter::{self, Footprint, Point};
 use super::read::{class_of, created_under, removed_under, words_of};
 use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
 use super::values::{cut, fault, held, named, object, quoted, shown, string};
@@ -84,6 +85,13 @@ pub trait Family {
     /// default is the depths of `chaos/judges/core/validity.py`.
     fn frames(&self) -> Frames {
         FRAMES
+    }
+
+    /// The address space limits past each stage of the family's script
+    /// ([`interpreter::Footprint`]). The default is the footprint of
+    /// `chaos/judges/core/validity.py`.
+    fn footprint(&self) -> Footprint {
+        interpreter::VALIDITY
     }
 }
 
@@ -229,6 +237,9 @@ fn rows_under(
     descriptor: usize,
 ) -> Result<(Object, Vec<Object>), Verdict> {
     let path = top.join("chaos").join("ledger.json");
+    if interpreter::refused(Point::Ledger) {
+        return Err(fault("MemoryError: "));
+    }
     let data = read_regular(None, &path, LEDGER_BYTES).map_err(|error| match error {
         ReadError::Memory => fault("MemoryError: "),
         error => {
@@ -462,11 +473,14 @@ pub struct Unhashed {
 /// receipt stages to manage the removal of a created receipt.
 pub enum Stage<'a> {
     /// On allocation failure, the armed allocator writes `line` on `descriptor` and exits with
-    /// `exit` for complete or empty output.
+    /// `exit` for complete or empty output. `cannot` is the head of the line the script's
+    /// `warn` writes on descriptor 2 where `line` cannot be written:
+    /// `<row>: cannot report the verdict: `.
     Fault {
         descriptor: libc::c_int,
         line: String,
         exit: u8,
+        cannot: Option<String>,
     },
     /// The judgement is about to create the receipt `name` in `folder`. The handler prepares a
     /// record with the members of [`Stage::Fault`] that also removes `name` from `folder`, and
@@ -486,11 +500,22 @@ pub enum Stage<'a> {
 }
 
 fn armed(arming: Option<&dyn Fn(Stage<'_>)>, descriptor: libc::c_int, line: &str, exit: u8) {
+    armed_with(arming, descriptor, line, exit, None);
+}
+
+fn armed_with(
+    arming: Option<&dyn Fn(Stage<'_>)>,
+    descriptor: libc::c_int,
+    line: &str,
+    exit: u8,
+    cannot: Option<String>,
+) {
     if let Some(arming) = arming {
         arming(Stage::Fault {
             descriptor,
             line: line.to_owned(),
             exit,
+            cannot,
         });
     }
 }
@@ -710,6 +735,10 @@ fn judged(
     let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let row_id = Text::from_os(values.get("row").expect("the row is required"));
     armed(arming, libc::STDERR_FILENO, UNCAUGHT, 1);
+    if interpreter::refused(Point::Sources) {
+        warn(Text::from(MEMORY));
+        return 1;
+    }
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
     let loaded = match hashed() {
         Ok(loaded) if loaded == compiled => loaded,
@@ -770,7 +799,9 @@ fn judged(
             None => Text::from("judge fault: MemoryError: "),
         };
         let faulted = ascii(&text!(row_id, ": ", INVALID.word(), ": ", detail, "\n"));
-        armed(arming, libc::STDOUT_FILENO, &faulted, INVALID.exit());
+        let cannot = text!(row_id, ": cannot report the verdict: ").to_string();
+        let (descriptor, exit) = (libc::STDOUT_FILENO, INVALID.exit());
+        armed_with(arming, descriptor, &faulted, exit, Some(cannot));
     }
     let verdict = decided(start, &row_id, directory, family, &mut parts, descriptors);
     let (mut code, mut detail) = match verdict {

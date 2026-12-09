@@ -128,6 +128,7 @@ fn ended(out: &File, err: &File, armed: Armed, folder: &File) -> Option<i32> {
                     descriptor,
                     line: LINE.to_owned(),
                     exit,
+                    cannot: None,
                 },
                 &prepared,
             );

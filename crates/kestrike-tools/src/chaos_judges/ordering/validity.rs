@@ -25,6 +25,10 @@ impl Family for Validity {
         Section::Scenarios
     }
 
+    fn footprint(&self) -> crate::chaos_judges::core::interpreter::Footprint {
+        crate::chaos_judges::core::interpreter::ORDERING_VALIDITY
+    }
+
     fn decide(
         &mut self,
         _: &Object,

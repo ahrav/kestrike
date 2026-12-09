@@ -1273,6 +1273,7 @@ fn an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none(
                     descriptor,
                     line,
                     exit,
+                    ..
                 } => format!("fault {descriptor} {exit} {line:?}"),
                 super::Stage::Receipt {
                     descriptor,

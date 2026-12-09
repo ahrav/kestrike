@@ -412,6 +412,10 @@ impl Family for Figure {
         }
     }
 
+    fn footprint(&self) -> crate::chaos_judges::core::interpreter::Footprint {
+        crate::chaos_judges::core::interpreter::FIGURE
+    }
+
     fn decide(
         &mut self,
         row: &Object,
