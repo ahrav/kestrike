@@ -766,7 +766,7 @@ class VerifyReceipts(unittest.TestCase):
         self.assertNotRegex(self_checks, r"(?m)^ {8}(?:if|shell):")
         self.assertNotIn("continue-on-error", job)
         self.assertIn("        run: |\n", self_checks)
-        for command in ("bash scripts/tool.sh weaken-orderings check",):
+        for command in ("bash scripts/tool.sh weaken-orderings check", "bash scripts/tool.sh classify-atomics --help\n          python3 scripts/run-receipt-selftests.py"):
             self.assertIn(f"\n          {command}\n", self_checks.split("        run: |\n", 1)[-1])
         self.assertIn("fetch-depth: 0", WORKFLOW.split("  lane-script:")[0])
 
