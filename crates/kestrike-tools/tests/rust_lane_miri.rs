@@ -376,7 +376,13 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
         controls.replace(Path::new(name), b"reply\n").unwrap();
     }
     let cargo = [
-        "+nightly", "miri", "test", "--locked", "-p", "kestrike", "--lib",
+        "+nightly-2026-07-27",
+        "miri",
+        "test",
+        "--locked",
+        "-p",
+        "kestrike",
+        "--lib",
     ];
     let flattened = format!("x --exact {id}");
     for (words, reply) in [
@@ -405,6 +411,32 @@ fn the_control_stand_in_answers_one_exact_control_and_refuses_every_other_argume
         let got = lane.run_within(command, std::time::Duration::from_secs(10));
         assert_eq!((got.code, got.stdout.as_str()), reply, "{words:?}: {got:?}");
     }
+    let tail = ["--", "--exact", id, "--test-threads=1"];
+    for (at, word) in [(5, "other"), (0, "+nightly"), (3, "--offline")] {
+        let mut ahead = cargo;
+        ahead[at] = word;
+        let mut command = lane.command(lane.bin().join("cargo"));
+        command
+            .args(ahead)
+            .args(tail)
+            .env("STUB_CONTROL_DIR", lane.path("control-output"))
+            .env("STUB_CONTROL_EXIT", "7");
+        let got = lane.run_within(command, std::time::Duration::from_secs(10));
+        assert_eq!(
+            (got.code, got.stdout.as_str()),
+            (Some(97), ""),
+            "{ahead:?}: {got:?}"
+        );
+    }
+    let mut command = lane.command(lane.bin().join("cargo"));
+    command
+        .args(cargo)
+        .arg("--release")
+        .args(tail)
+        .env("STUB_CONTROL_DIR", lane.path("control-output"))
+        .env("STUB_CONTROL_EXIT", "7");
+    let got = lane.run_within(command, std::time::Duration::from_secs(10));
+    assert_eq!((got.code, got.stdout.as_str()), (Some(97), ""), "{got:?}");
 }
 
 #[test]
