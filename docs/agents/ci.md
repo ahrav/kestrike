@@ -857,7 +857,9 @@ when the step's test selection or the nightly pin changes.
   the tool inside that deadline. Its self-tests
   run in the fast tier. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
-  worker count. Each job has a 360-minute deadline. The Quint judge credits
+  worker count. In each job the lane step gives the runner a 360-minute
+  deadline inside the step's own 450-minute limit, and the job's limit is 475
+  minutes. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
   The `quint` job runs after every shard result except a skip, so a shard
   that failed a case or passed its deadline yields the lane's refused
@@ -983,7 +985,8 @@ when the step's test selection or the nightly pin changes.
   runs under its quota the 32 cases before `safety` took 0.7 to 0.8 times
   their workstation seconds, and `quint/README.md` records the rate `safety`
   reached there. The lane step holds five ten-minute tool-install deadlines, the
-  run deadline, and ten minutes of margin; the job adds the toolchain step and
+  thirty-minute build of the tools binary, the run deadline, and ten minutes of
+  margin; the job adds the toolchain step and
   fifteen minutes. Re-measure on the runner at the lane's first complete run
   and whenever the suite grows, and resize the three limits together. The 407
   cases of the board, mempool, custody, episode, claims, window, watermark,
@@ -1900,8 +1903,8 @@ the crate once its workflow is enabled, and no CI job runs them until then. The
 pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
-`crates/kestrike-tools/src/restart/` or `crates/kestrike-tools/tests/restart/`
-(the helper the judge's unit cases start their test executable through), or changes
+`crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/` or
+`crates/kestrike/src/restart/` (the restart helper and its shared token code), or changes
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -3050,9 +3053,9 @@ require:
   `crates/kestrike-tools/tests/links/`,
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
-  cases read, at or under `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again, to
+  cases read, at or under `crates/kestrike-tools/src/restart/`,
+  `crates/kestrike-tools/tests/restart/` or `crates/kestrike/src/restart/`, the
+  restart helper and its shared token code, to
   `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
@@ -3157,9 +3160,9 @@ require:
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`), or at or under
-  `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again. A push that removes the cases
+  `crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`
+  or `crates/kestrike/src/restart/`, the restart helper and its shared token
+  code. A push that removes the cases
   runs no row for them, and the weakened-test scan blocks the removal. On a
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
@@ -3549,8 +3552,9 @@ require:
   `process_support/`, `fis_support/` and `restart/` themselves run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
   scan reports the removal. The row's cases stand in the `tools` test
-  executable alone, which compiles `crates/kestrike-tools/tests/restart/` and
-  no file of `crates/kestrike-tools/src/restart/`. A change to a path under
+  executable alone, which uses the helper under
+  `crates/kestrike-tools/tests/restart/` and the shared token code under
+  `crates/kestrike/src/restart/`; a change under either runs them. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
   `verification/readiness/gamedays.json` or to a file that declares one of the
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
@@ -3662,10 +3666,11 @@ another case module neither selects the row nor is one of these three, and
 where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
-unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
-of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
-game-day row, which run with `--lib`, name both directories, and the host stop
-row, which runs the `tools` test executable alone, names the second. The suite
+unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
+from `crates/kestrike-tools/tests/restart/` and shared token code from
+`crates/kestrike/src/restart/`. The links and game-day rows name all three
+directories. The host stop row runs only the `tools` test executable and
+names the latter two directories. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/` and the
@@ -4317,7 +4322,9 @@ pull request that cites a mutation report, follow
   starts in. `scripts/rust-lane.sh` anchors a relative value to that
   directory and folds the `..` steps the value starts with against the
   directory's physical path, so `EVIDENCE=../name` names a sibling of the
-  checkout. It hands on every later component as named: a `..` step behind
+  checkout. It strips each trailing `/` and `/.`, so a directory named
+  through a link with either ending is named as the link, and hands on every
+  other component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
   of an absolute value. The judges and scans write through
@@ -4326,12 +4333,15 @@ pull request that cites a mutation report, follow
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
   other than the ones a relative value starts with, and a tool's own
-  `--output` or `--evidence` none. A sharded Quint lane,
-  `rust-lane.sh quint SHARD`, is the exception: it replaces `EVIDENCE` with
-  the directory's physical path before its judge, `scripts/judge-quint.py`,
-  writes, so there a `..` step and a link at the directory are followed.
-  `rust-lane.sh quint` without a shard and `rust-lane.sh quint join` keep
-  the value the fold left.
+  `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
+  ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
+  holds a `..` step or a line feed in its name, is the checkout's top, holds
+  a file that a repository above it tracks, holds a Git work tree (a `.git`
+  entry at any depth) or holds a directory under a record's name; a
+  sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
+  the directory's physical path for its judge, `scripts/judge-quint.py`.
+  `rust-lane.sh quint join` keeps the value the fold left and ends at an
+  `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as

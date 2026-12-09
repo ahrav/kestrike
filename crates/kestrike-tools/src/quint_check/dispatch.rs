@@ -93,6 +93,7 @@ pub struct Dispatch(pub(super) &'static [(&'static str, &'static Family)]);
 
 pub const DISPATCH: Dispatch = Dispatch(&[
     ("allowance", &super::allowance::FAMILY),
+    ("binder", &super::binder::FAMILY),
     ("board", &super::board::FAMILY),
     ("burst", &super::burst::FAMILY),
     ("capture", &super::capture::FAMILY),
