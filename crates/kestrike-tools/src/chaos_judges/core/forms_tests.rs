@@ -221,3 +221,44 @@ fn a_refused_reservation_of_the_reader_or_of_the_nesting_check_is_a_memory_error
     assert!(walked, "the walk's reservation is refused");
     assert_eq!(super::nesting_reserved(&value).ok(), Some(1));
 }
+
+/// The document holds each form the reader reserves for: a long string, escapes, a key index
+/// of 80 members, an integer past the digits a value holds in place, a long float token, a
+/// long array and nested containers. `parse` runs under `crate::heap::limited`, where an
+/// infallible request above the limit ends the test executable through the allocation error
+/// handler, so the case passes only if every request of the read above each limit is a
+/// fallible reservation.
+#[test]
+fn the_read_returns_a_value_or_a_memory_error_under_every_limit_on_a_request() {
+    let members: Vec<String> = (0..80).map(|at| format!(r#""k{at:02}": {at}"#)).collect();
+    let text = format!(
+        r#"{{"text": "{}", "escaped": "a\u00e9\ud83d\ude00\n{}", "long": -{}, "float": 1.{}e2,
+            "items": [{}], "nested": [[[{{"a": [null, true, false, -0.5]}}]]],
+            "members": {{{}}}}}"#,
+        "x".repeat(300),
+        "y".repeat(40),
+        "7".repeat(100),
+        "5".repeat(80),
+        vec!["0"; 5_000].join(","),
+        members.join(", "),
+    );
+    let whole = parse(text.as_bytes()).expect("the document reads without a limit");
+    let mut limits = vec![0];
+    for shift in 0..=20 {
+        limits.extend([(1_usize << shift) - 1, 1 << shift, (1 << shift) + 1]);
+    }
+    let mut refused = 0;
+    for limit in limits {
+        let read = crate::heap::limited(limit, || parse(text.as_bytes()));
+        match read {
+            Ok(value) => assert_eq!(value, whole, "{limit}"),
+            Err(error) => {
+                assert!(error.memory(), "{limit}: {error:?}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 30, "{refused} limits refused the read");
+    let read = crate::heap::limited(0, || parse(text.as_bytes()).err());
+    assert!(read.is_some_and(|error| error.memory()));
+}

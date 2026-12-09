@@ -20,6 +20,11 @@
 //! The script's interpreter ends an exception that no handler catches with a traceback on
 //! standard error and exit 1. Of a recorded standard error with a traceback the tool owes the
 //! last line, which names the exception.
+//!
+//! A row with a `kept` member holds a difference that stands: the script's result in the row's
+//! own members and the tool's result under `kept`, with the difference's `name` and its
+//! `reason`. The replay compares the tool against `kept` by the same traceback and receipt
+//! rules, and panics where the result under `kept` is the script's.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -48,7 +53,7 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The count of the rows for which [`conditional`] gives `false`.
-const UNCONDITIONAL: usize = 35;
+const UNCONDITIONAL: usize = 38;
 
 /// The count of the rows for which [`conditional`] gives `true`.
 const CONDITIONAL: usize = 14;
@@ -213,7 +218,39 @@ fn conditional(row: &Object) -> bool {
     start.get("locale_archive").is_some() || start.get("locale").is_some()
 }
 
+/// The members of a row that hold a result.
+const RESULT: [&str; 4] = ["stdout", "stderr", "exit", "written"];
+
+/// `owed` gives the row whose result the tool owes for `row`: `row` itself, or for a row with a
+/// `kept` member the row with each member of [`RESULT`] as `kept` holds it.
+///
+/// # Panics
+///
+/// `owed` panics for a `kept` that lacks a member of [`RESULT`], a `name` or a `reason`, and
+/// for a `kept` whose result is the row's own.
+fn owed(row: &Object) -> Object {
+    let Some(kept) = row.get("kept").and_then(object) else {
+        return row.clone();
+    };
+    let id = text_of(row, "id");
+    assert!(
+        !text_of(kept, "name").is_empty() && !text_of(kept, "reason").is_empty(),
+        "{id}: a kept difference has a name and a reason"
+    );
+    let mut owed = row.clone();
+    let mut differs = false;
+    for key in RESULT {
+        let held = kept.get(key);
+        let held = held.unwrap_or_else(|| panic!("{id}: the kept result holds its {key}"));
+        differs |= row.get(key) != Some(held);
+        owed.insert(key, held.clone());
+    }
+    assert!(differs, "{id}: the kept result is the script's");
+    owed
+}
+
 fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
+    let owed = owed(row);
     let tree = Tree::build(document, row);
     tree.sources("chaos_judges");
     planted(&tree, row);
@@ -226,7 +263,7 @@ fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
         }
         Part::Stdout | Part::Stderr => Ok(recorded),
     };
-    started(&tree, row).differs(&tree, &before, row, &adapt)
+    started(&tree, row).differs(&tree, &before, &owed, &adapt)
 }
 
 /// `replay` takes the rows for which [`conditional`] gives `conditional_rows`, starts each
@@ -339,4 +376,46 @@ fn an_altered_line_and_an_altered_exit_make_the_limit_replay_fail() {
         found.iter().any(|one| one.contains("the row records none")),
         "{found:?}"
     );
+}
+
+fn kept_rows(document: &Document) -> Vec<&Object> {
+    let rows = document.rows();
+    rows.filter(|row| row.get("kept").is_some()).collect()
+}
+
+#[test]
+fn the_tool_is_held_to_the_kept_result_of_each_kept_row() {
+    let (document, _) = document(NAME);
+    let since = now();
+    let kept = kept_rows(&document);
+    assert_eq!(kept.len(), 3);
+    let row = kept[0];
+    assert_eq!(differences(&document, row, &since), [""; 0]);
+    let held = row.get("kept").and_then(object).expect("a kept result");
+    let mut altered = held.clone();
+    altered.insert("exit", row.get("exit").expect("a row's exit").clone());
+    let mut other = row.clone();
+    other.insert("kept", Value::Object(altered));
+    let found = differences(&document, &other, &since);
+    assert!(
+        found.iter().any(|one| one.starts_with("exit: ")),
+        "{found:?}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the kept result is the script's")]
+fn a_kept_result_that_is_the_script_s_is_refused() {
+    let (document, _) = document(NAME);
+    let row = kept_rows(&document)[0];
+    let mut own = Object::new();
+    for key in ["name", "reason"] {
+        own.insert(key, Value::String("a text".into()));
+    }
+    for key in RESULT {
+        own.insert(key, row.get(key).expect("a row's result").clone());
+    }
+    let mut same = row.clone();
+    same.insert("kept", Value::Object(own));
+    let _ = owed(&same);
 }
