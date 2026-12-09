@@ -741,3 +741,11 @@ fn nocapture_outcomes_count_each_case_once_with_its_last_outcome_before_the_next
         "the end of the text commits the last case"
     );
 }
+
+#[test]
+fn the_head_pins_the_commit_the_interpreter_and_the_machine() {
+    assert_eq!(
+        *text_of(at(&RECORDED, "recorded")),
+        "scripts/select-tests.py at commit 22aaade067bbcf7b955e3dad1133f0b2f34500f3, Python 3.9.25 on aarch64"
+    );
+}

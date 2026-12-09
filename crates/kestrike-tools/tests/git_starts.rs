@@ -32,7 +32,7 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 34] = [
+const MAKERS: [(&str, &str); 33] = [
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
     ("src/fixtures/quint.rs", "run"),
@@ -45,8 +45,8 @@ const MAKERS: [(&str, &str); 34] = [
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/guest_binder/supervise.rs", "start"),
-    ("src/hardware_run/controller.rs", "ask"),
-    ("src/links/child.rs", "start"),
+    ("src/hardware_run/controller.rs", "start"),
+    ("src/hardware_run/sweep.rs", "start"),
     ("src/peak_rss/run.rs", "start"),
     ("src/plants/child.rs", "logged"),
     ("src/quint_check/bridge.rs", "made"),
@@ -63,7 +63,6 @@ const MAKERS: [(&str, &str); 34] = [
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
-    ("src/hardware_host/registry.rs", "registry_rows_under"),
     ("src/host_stop/launch.rs", "command"),
     (
         "src/restart/guard.rs",

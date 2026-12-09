@@ -28,7 +28,7 @@ static FIELD: LazyLock<Regex> =
 // A refusal escapes code points outside the assigned set of Unicode 13.0.
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[\P{age:13.0}\p{Cn}]"));
 
-fn entry_repr(word: &Value) -> String {
+pub(super) fn entry_repr(word: &Value) -> String {
     UNASSIGNED
         .replace_all(&repr(word), |c: &regex::Captures| {
             let code = u32::from(c[0].chars().next().expect("one code point"));
@@ -136,6 +136,9 @@ fn struct_fields(source: &str, name: &Text) -> Option<Vec<(Text, String)>> {
 
 impl Store {
     /// Word entries must come from a depth-bounded census: refusal formatting recurses once per level. The sink receives each refusal before the next entry.
+    /// A struct field that a `pub` or `pub(super)` static of its name already holds grows that static's list
+    /// in place: every holder in `fields` and in the store's glob cache that shares the list takes the grown
+    /// one, so a later `globbed` of that glob returns it too, while lists returned earlier keep their files.
     pub fn atomics(
         &mut self,
         words: &[Value],
@@ -195,17 +198,31 @@ impl Store {
             }
             for (field, header) in declared {
                 let reachable = self.visible(path, &header)?;
+                let fresh = !positions.contains_key(&field);
                 let files = slot(&mut fields, &mut positions, field);
-                if files.is_empty() {
-                    *files = reachable;
-                } else if !Arc::ptr_eq(files, &reachable)
-                    && reachable.iter().any(|f| !files.contains(f))
-                {
-                    *files = files
-                        .iter()
-                        .chain(reachable.iter().filter(|f| !files.contains(f)))
-                        .cloned()
-                        .collect();
+                if fresh {
+                    *files = reachable.iter().cloned().collect();
+                    continue;
+                }
+                let mut grown = files.to_vec();
+                for file in reachable.iter() {
+                    if !grown.contains(file) {
+                        grown.push(file.clone());
+                    }
+                }
+                if grown.len() > files.len() {
+                    let old = Arc::clone(files);
+                    let grown: Arc<[Text]> = grown.into();
+                    for (_, held) in fields.iter_mut() {
+                        if Arc::ptr_eq(held, &old) {
+                            *held = Arc::clone(&grown);
+                        }
+                    }
+                    for held in self.globs.values_mut() {
+                        if Arc::ptr_eq(held, &old) {
+                            *held = Arc::clone(&grown);
+                        }
+                    }
                 }
             }
         }
