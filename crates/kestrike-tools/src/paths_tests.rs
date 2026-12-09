@@ -1076,11 +1076,11 @@ fn resolve_naming_resolves_as_resolve_does_and_names_the_path_of_a_loop() {
     let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
     let plain = scratch.0.join("missing/name");
     assert_eq!(
-        resolve_naming(&plain).map_err(|(_, link)| link),
+        resolve_naming(&plain, DEPTH).map_err(|(_, link)| link),
         resolve(&plain).map_err(|_| None)
     );
     symlink("loop", scratch.0.join("loop")).expect("a link to itself");
-    let (looped, link) = resolve_naming(&scratch.0.join("loop/x")).expect_err("a loop");
+    let (looped, link) = resolve_naming(&scratch.0.join("loop/x"), DEPTH).expect_err("a loop");
     let end = top.join("loop/x");
     assert_eq!(
         (looped.raw_os_error(), link.as_deref()),
@@ -1113,7 +1113,7 @@ fn resolve_naming_names_the_link_the_walk_cannot_read_and_resolve_keeps_its_erro
         let plain = resolve(&path).expect_err("the link is unread");
         assert_eq!(plain.raw_os_error(), denied.raw_os_error(), "{path:?}");
         assert!(plain.get_ref().is_none(), "{path:?}");
-        let (error, link) = resolve_naming(&path).expect_err("the link is unread");
+        let (error, link) = resolve_naming(&path, DEPTH).expect_err("the link is unread");
         assert_eq!(error.raw_os_error(), denied.raw_os_error(), "{path:?}");
         assert_eq!(link.as_deref(), Some(&b"/proc/1/cwd"[..]), "{path:?}");
     }
