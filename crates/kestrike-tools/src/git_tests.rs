@@ -1619,9 +1619,11 @@ mod communicate {
     use std::time::{Duration, Instant};
 
     #[cfg(target_os = "linux")]
-    use crate::git::{Identity, awaited, ended, identified, stopped};
+    use crate::git::{Identity, awaited, ended, identified, named, stopped};
     use crate::git::{Uncommunicated, communicated, communicated_by, unkept};
     use crate::heap::limited;
+    #[cfg(target_os = "linux")]
+    use crate::process::Held;
 
     /// The variable [`the_stop_cases_pass_where_sigchld_is_ignored`] sets for the cases it
     /// starts.
@@ -1632,12 +1634,31 @@ mod communicate {
     #[cfg(target_os = "linux")]
     const SLEEPER: &str = "trap '' PIPE TERM; exec sleep 30";
 
+    /// `kernel_reaps` returns whether the SIGCHLD action in effect after setup lets the
+    /// kernel reap a child at its exit, as [`IGNORED`] says: `ignored` for a start by
+    /// `env --ignore-signal=CHLD`, and `nocldwait` for a start in which this function installs
+    /// the default handler with `SA_NOCLDWAIT`. It requires [`unkept`] to read the same.
     fn kernel_reaps() -> bool {
-        let reaps = unkept().expect("the action of SIGCHLD reads");
-        if std::env::var_os(IGNORED).is_some() {
-            assert!(reaps, "the case was started to run with SIGCHLD ignored");
-        }
-        reaps
+        let expected = match std::env::var(IGNORED).as_deref() {
+            Ok("ignored") => true,
+            Ok("nocldwait") => {
+                // SAFETY: all-zero bytes are a valid `sigaction`, and `new` is a live local.
+                // `sigemptyset` writes the mask of `new`, and `sigaction` reads `new`, whose
+                // handler is `SIG_DFL`, so the kernel calls no function of this process.
+                unsafe {
+                    let mut new: libc::sigaction = std::mem::zeroed();
+                    new.sa_sigaction = libc::SIG_DFL;
+                    new.sa_flags = libc::SA_NOCLDWAIT;
+                    assert_eq!(libc::sigemptyset(&raw mut new.sa_mask), 0);
+                    let set = libc::sigaction(libc::SIGCHLD, &raw const new, std::ptr::null_mut());
+                    assert_eq!(set, 0);
+                }
+                true
+            }
+            _ => false,
+        };
+        assert_eq!(unkept().expect("the action of SIGCHLD reads"), expected);
+        expected
     }
 
     fn shell(script: &str) -> Child {
@@ -1697,36 +1718,41 @@ mod communicate {
         assert!(began.elapsed() < Duration::from_secs(10));
     }
 
-    /// A child that prints `out` and exits 3 takes four reservations: the buffer of the one
-    /// read, its place in the list of standard output's buffers, and the joined copy of each
-    /// stream. `communicated_by` requests the first two reservations before waiting for the
-    /// child and the last two afterward.
+    /// A child that prints `out` and `err` and exits 3 takes six reservations: for each of the
+    /// two reads its buffer and its place in the stream's list, then the joined copy of each
+    /// stream. At each reservation the case asks the kernel by `process::held`, which leaves
+    /// the child unreaped, whether it still holds the child: `communicated_by` requests the
+    /// first four while it does and the last two once the wait has reaped the child.
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_refusal_at_each_reservation_in_turn_is_the_memory_failure_with_the_child_reaped() {
-        for refused in 1..=4 {
-            let child = shell("printf out; exit 3");
-            let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-            let mut asked = 0;
+        const SCRIPT: &str = "printf out; printf err >&2; exit 3";
+        for refused in 1..=7 {
+            let child = shell(SCRIPT);
+            let id = child.id();
+            let pid = libc::pid_t::try_from(id).expect("a process id fits pid_t");
+            let mut kept = Vec::new();
             let read = communicated_by(child, &mut |reservation| {
-                asked += 1;
-                asked != refused && reservation().is_ok()
+                kept.push(crate::process::held(id).expect("the kernel answers") != Held::Gone);
+                kept.len() != refused && reservation().is_ok()
             });
-            assert!(
-                matches!(read, Err(Uncommunicated::Memory)),
-                "{refused}: {read:?}"
-            );
-            assert_eq!(asked, refused);
+            let expected: Vec<bool> = (1..=refused.min(6)).map(|turn| turn <= 4).collect();
+            assert_eq!(kept, expected, "{refused}");
             assert_eq!(waited(pid), Some(libc::ECHILD), "{refused}: reaped");
+            if refused <= 6 {
+                assert!(
+                    matches!(read, Err(Uncommunicated::Memory)),
+                    "{refused}: {read:?}"
+                );
+                continue;
+            }
+            let read = read.expect("the output");
+            assert_eq!(read.status.and_then(|status| status.code()), Some(3));
+            assert_eq!(
+                (read.stdout.as_slice(), read.stderr.as_slice()),
+                (&b"out"[..], &b"err"[..])
+            );
         }
-        let mut asked = 0;
-        let read = communicated_by(shell("printf out; exit 3"), &mut |reservation| {
-            asked += 1;
-            reservation().is_ok()
-        })
-        .expect("the output");
-        assert_eq!(asked, 4);
-        assert_eq!(read.status.and_then(|status| status.code()), Some(3));
-        assert_eq!(read.stdout, b"out");
     }
 
     /// Under the thread's limit of 64 bytes the test executable's allocator refuses the buffer
@@ -1776,6 +1802,17 @@ mod communicate {
         assert!(began.elapsed() < Duration::from_secs(10));
 
         let mut over = shell("exit 3");
+        let ended_as = loop {
+            match crate::process::answered(libc::P_PID, over.id(), 0) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                answer => break answer.expect("the kernel answers"),
+            }
+        };
+        assert_eq!(
+            ended_as,
+            Held::Ended(3),
+            "the child has ended and is unreaped"
+        );
         let held = identified(&over);
         assert!(matches!(held, Identity::Held(_)));
         let status = ended(&mut over, &held).expect("the wait");
@@ -1790,6 +1827,35 @@ mod communicate {
         assert!(matches!(gone, Identity::Gone));
         assert_eq!(ended(&mut reaped, &gone).expect("no wait"), None);
         stopped(&mut reaped, &gone).expect("no signal");
+        let by_id = ended(&mut reaped, &Identity::Unheld).expect("the wait by id");
+        assert_eq!(by_id, None, "a wait that fails with ECHILD gives no status");
+    }
+
+    /// The process's own id opens and is no child of the process, so the check answers
+    /// `ECHILD`. The second open fails with `EMFILE`. The third returns descriptor 0, which the
+    /// case then finds open.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_descriptor_that_names_no_child_is_gone_and_a_refused_or_zero_open_is_unheld() {
+        use std::os::fd::{FromRawFd as _, OwnedFd};
+        let own = named(std::process::id(), crate::process::pidfd);
+        assert!(matches!(own, Identity::Gone));
+        let full = named(std::process::id(), |_| {
+            Err(io::Error::from_raw_os_error(libc::EMFILE))
+        });
+        assert!(matches!(full, Identity::Unheld));
+        // SAFETY: `named` releases a descriptor numbered 0 unclosed, so the `OwnedFd` made here
+        // closes nothing; the check below fails where `named` closed it.
+        let zero = named(std::process::id(), |_| {
+            Ok(unsafe { OwnedFd::from_raw_fd(0) })
+        });
+        assert!(matches!(zero, Identity::Unheld));
+        // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number and reads no memory.
+        assert_ne!(
+            unsafe { libc::fcntl(0, libc::F_GETFD) },
+            -1,
+            "descriptor 0 stays open"
+        );
     }
 
     /// The case holds a process descriptor of its own on the stand-in and asks `waitid` through
@@ -1806,30 +1872,40 @@ mod communicate {
         };
         stopped(&mut child, &Identity::Unheld).expect("the stop by id returns");
         if reaps {
-            awaited(descriptor, libc::WNOHANG).expect("the stand-in still runs");
+            let left = awaited(descriptor, libc::WNOHANG).expect("the kernel answers");
+            assert_eq!(
+                left,
+                Held::Running,
+                "the stop by id leaves the stand-in running"
+            );
             stopped(&mut child, &held).expect("the stop through the descriptor");
         }
-        let left = awaited(descriptor, libc::WNOHANG).map_err(|error| error.raw_os_error());
-        assert_eq!(left, Err(Some(libc::ECHILD)), "the stand-in is reaped");
+        let left = awaited(descriptor, libc::WNOHANG).expect("the kernel answers");
+        assert_eq!(left, Held::Gone, "the stand-in is reaped");
         assert!(began.elapsed() < Duration::from_secs(10));
     }
 
-    /// `env --ignore-signal=CHLD` starts each case alone in a test executable that ignores
-    /// SIGCHLD, where the kernel reaps a child at its exit, with [`IGNORED`] set.
+    /// Each case starts alone in a test executable of its own with [`IGNORED`] set: once by
+    /// `env --ignore-signal=CHLD`, and once with the value that makes the case install the
+    /// default handler with `SA_NOCLDWAIT` itself. Under both actions the kernel reaps a child
+    /// at its exit.
     #[test]
     #[cfg(target_os = "linux")]
     fn the_stop_cases_pass_where_sigchld_is_ignored() {
-        let set = format!("{IGNORED}=1");
+        let ignored = format!("{IGNORED}=ignored");
+        let flagged = format!("{IGNORED}=nocldwait");
         for name in [
             "a_refused_reservation_kills_and_reaps_the_child",
             "a_stop_by_id_kills_a_child_the_kernel_keeps_and_leaves_one_the_kernel_reaps",
         ] {
-            crate::restart::passes_under(module_path!(), name, &["--ignore-signal=CHLD", &set]);
+            let options = ["--ignore-signal=CHLD", ignored.as_str()];
+            crate::restart::passes_under(module_path!(), name, &options);
+            crate::restart::passes_under(module_path!(), name, &[flagged.as_str()]);
         }
     }
-
-    /// The case reaps the child itself first, so the wait of `communicated` fails with `ECHILD`,
-    /// the error of a wait where SIGCHLD is ignored.
+    /// The case reaps the child itself first. On Linux the open of `identified` then finds no
+    /// such process; elsewhere the wait of `communicated` fails with `ECHILD`, the error of a
+    /// wait where SIGCHLD is ignored.
     #[test]
     fn a_wait_that_finds_no_child_gives_the_output_and_no_status() {
         let child = shell("printf out; exit 3");

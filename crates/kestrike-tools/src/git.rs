@@ -19,6 +19,8 @@ use std::{
 };
 
 use crate::environ::{Environ, first_of_each, remove, set};
+#[cfg(target_os = "linux")]
+use crate::process::Held;
 use crate::text::{Text, strip_str};
 use crate::tools::chaos_validate_contract::fallible;
 
@@ -492,15 +494,23 @@ type Pieces = Vec<Vec<u8>>;
 /// of each stream into one buffer of the stream's length. Each buffer of a read, each growth of a
 /// stream's list of buffers and each joined copy is a reservation that runs inside [`fallible`],
 /// so a reservation the allocator refuses returns to `communicated` in the chaos validator's
-/// binary too. The caller is the one waiter of `child`.
+/// binary too.
+///
+/// The caller is the one waiter of `child` from its spawn until `communicated` returns. Where
+/// SIGCHLD is ignored or has `SA_NOCLDWAIT` set when `child` exits, the kernel releases the
+/// child's id at its exit, and the caller must start no other child of this process from the
+/// spawn until `communicated` returns: the check of [`identified`] shows that a descriptor
+/// names a child of this process, and that child is `child` under this condition.
 ///
 /// # Errors
 ///
 /// `communicated` retries interrupted polls. If any other poll error, read error, or
-/// reservation failure occurs while reading the pipes, `communicated` stops and reaps the child
-/// by [`stopped`] and returns that failure, or the error of [`stopped`]. It returns the error of
-/// the wait other than `ECHILD`, and [`Uncommunicated::Memory`] for a joined copy the allocator
-/// refuses behind the wait.
+/// reservation failure occurs while reading the pipes, `communicated` calls [`stopped`] and
+/// returns that failure, or the error of [`stopped`]. [`stopped`] kills and reaps the child,
+/// except under [`Identity::Unheld`] with SIGCHLD ignored or `SA_NOCLDWAIT` set, where it sends
+/// no signal and the child can outlive the call. `communicated` returns the error of the wait
+/// other than `ECHILD`, and [`Uncommunicated::Memory`] for a joined copy the allocator refuses
+/// behind the wait, where the child is reaped already.
 pub(crate) fn communicated(child: Child) -> Result<Communicated, Uncommunicated> {
     communicated_by(child, &mut |reservation| fallible(reservation).is_ok())
 }
@@ -673,31 +683,29 @@ enum Identity {
 /// other failure, as on a kernel without `pidfd_open`, gives [`Identity::Unheld`].
 #[cfg(target_os = "linux")]
 fn identified(child: &Child) -> Identity {
-    use std::os::fd::FromRawFd as _;
+    named(child.id(), crate::process::pidfd)
+}
 
-    let Ok(pid) = libc::pid_t::try_from(child.id()) else {
-        return Identity::Unheld;
-    };
-    // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of
-    // the caller.
-    let opened = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_open,
-            libc::c_long::from(pid),
-            libc::c_long::from(0_i32),
-        )
-    };
-    let held = match libc::c_int::try_from(opened) {
-        // SAFETY: `opened` is the descriptor `pidfd_open` just returned, and `held` alone owns it.
-        Ok(opened) if opened >= 0 => unsafe { OwnedFd::from_raw_fd(opened) },
-        _ if io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) => {
-            return Identity::Gone;
+/// `named` is [`identified`] for the process id `pid`, with `open` as the call that opens the
+/// process descriptor. If `open` returns descriptor 0, `named` preserves it and returns
+/// [`Identity::Unheld`]: this process holds its standard input there, so a call that returns 0
+/// returned the existing standard input descriptor.
+#[cfg(target_os = "linux")]
+fn named(pid: u32, open: impl FnOnce(u32) -> io::Result<OwnedFd>) -> Identity {
+    use std::os::fd::IntoRawFd as _;
+
+    let held = match open(pid) {
+        Ok(held) if held.as_raw_fd() == 0 => {
+            let _ = held.into_raw_fd();
+            return Identity::Unheld;
         }
-        _ => return Identity::Unheld,
+        Ok(held) => held,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Identity::Gone,
+        Err(_) => return Identity::Unheld,
     };
     match awaited(&held, libc::WNOHANG) {
-        Ok(()) => Identity::Held(held),
-        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => Identity::Gone,
+        Ok(Held::Gone) => Identity::Gone,
+        Ok(Held::Running | Held::Ended(_)) => Identity::Held(held),
         Err(_) => Identity::Unheld,
     }
 }
@@ -709,38 +717,23 @@ fn identified(_child: &Child) -> Identity {
     Identity::Unheld
 }
 
-/// `awaited` calls `waitid` on the process `descriptor` names with `WEXITED`, `WNOWAIT` and
-/// `options`, and calls it again where a signal interrupts it. `WNOWAIT` leaves an ended child
-/// for a later wait. With `WNOHANG` in `options`, `waitid` returns at once and reports success
-/// for a child that runs and for one that has ended. With `options == 0`, `awaited` waits for
-/// the child to exit.
+/// `awaited` asks `process::answered` for the process `descriptor` names, with `WEXITED`,
+/// `WNOWAIT` and `wait`, and asks again where a signal interrupts the call. `WNOWAIT` leaves an
+/// ended child for a later wait. With `WNOHANG` as `wait` the answer comes at once. With
+/// `wait == 0`, `awaited` returns once the child has an end or a ptrace stop to report.
+/// [`Held::Gone`] is `ECHILD`: the process is not a child of the caller, which includes a child
+/// the kernel reaped at its exit.
 ///
 /// # Errors
 ///
-/// `awaited` returns the error of `waitid` other than `EINTR`. `waitid` fails with `ECHILD`
-/// for a process that is not a child of the caller, which includes a child the kernel reaped at
-/// its exit.
+/// `awaited` returns the error of `waitid` other than `EINTR` and `ECHILD`.
 #[cfg(target_os = "linux")]
-fn awaited(descriptor: &OwnedFd, options: libc::c_int) -> io::Result<()> {
+fn awaited(descriptor: &OwnedFd, wait: libc::c_int) -> io::Result<Held> {
     let id = libc::id_t::try_from(descriptor.as_raw_fd()).map_err(io::Error::other)?;
     loop {
-        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
-        // SAFETY: `waitid` takes an id type, an id and a flag word by value and writes at most
-        // one `siginfo_t` through the pointer, which names `info` for the call's duration.
-        let waited = unsafe {
-            libc::waitid(
-                libc::P_PIDFD,
-                id,
-                info.as_mut_ptr(),
-                libc::WEXITED | libc::WNOWAIT | options,
-            )
-        };
-        if waited == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
+        match crate::process::answered(libc::P_PIDFD, id, wait) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            answer => return answer,
         }
     }
 }
@@ -748,16 +741,23 @@ fn awaited(descriptor: &OwnedFd, options: libc::c_int) -> io::Result<()> {
 /// `unkept` reads the action of SIGCHLD and returns whether the kernel reaps a child of this
 /// process automatically at exit: the action specifies `SIG_IGN` or carries `SA_NOCLDWAIT`.
 fn unkept() -> io::Result<bool> {
-    // SAFETY: all-zero bytes are a valid `sigaction`. With a null new action, `sigaction`
-    // preserves the installed action and writes it into `found`, a live local.
-    let found = unsafe {
-        let mut found: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut found) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        found
+    let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action makes `sigaction` only write the current disposition into
+    // `found`, writable storage for one `sigaction` that outlives the call.
+    let status = unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), found.as_mut_ptr()) };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let read = found.as_ptr();
+    // SAFETY: `read` points at the storage the call filled, and the handler and the flags are
+    // integers the call wrote.
+    let (handler, flags) = unsafe {
+        (
+            (&raw const (*read).sa_sigaction).read(),
+            (&raw const (*read).sa_flags).read(),
+        )
     };
-    Ok(found.sa_sigaction == libc::SIG_IGN || found.sa_flags & libc::SA_NOCLDWAIT != 0)
+    Ok(handler == libc::SIG_IGN || flags & libc::SA_NOCLDWAIT != 0)
 }
 
 /// `ended` waits for `child` to exit and reaps it. It returns the child's status, or `None`
@@ -775,11 +775,11 @@ fn ended(child: &mut Child, identity: &Identity) -> io::Result<Option<ExitStatus
     let gone = |error: &io::Error| error.raw_os_error() == Some(libc::ECHILD);
     match identity {
         #[cfg(target_os = "linux")]
-        Identity::Held(descriptor) => match awaited(descriptor, 0) {
-            Ok(()) => {}
-            Err(error) if gone(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        },
+        Identity::Held(descriptor) => {
+            if awaited(descriptor, 0)? == Held::Gone {
+                return Ok(None);
+            }
+        }
         #[cfg(target_os = "linux")]
         Identity::Gone => return Ok(None),
         Identity::Unheld => {}
@@ -792,9 +792,14 @@ fn ended(child: &mut Child, identity: &Identity) -> io::Result<Option<ExitStatus
 }
 
 /// `stopped` attempts to terminate `child` after a communication error, as `subprocess.run`
-/// kills a child whose `communicate` raised and waits for it. Under [`Identity::Held`] it sends
-/// SIGKILL through the process descriptor and reaps the child by [`ended`]; a send that fails
-/// with `ESRCH` returns `Ok(())`. Under [`Identity::Gone`] it returns `Ok(())` immediately.
+/// kills a child whose `communicate` raised and waits for it. Under [`Identity::Held`] it asks
+/// the descriptor first: it calls [`ended`] directly for an ended child, and sends a
+/// running child SIGKILL through the descriptor by `process::killed_through` and reaps it by
+/// [`ended`]. If `process::killed_through` returns `ESRCH`, `stopped` returns `Ok(())`. After
+/// another send error, `stopped` checks the descriptor again. If the check reports
+/// `Held::Ended`, `stopped` calls [`ended`] and propagates any reaping error. If cleanup yields
+/// no reaping error, `stopped` returns the send error. Under [`Identity::Gone`], `stopped`
+/// returns `Ok(())` immediately.
 /// Under [`Identity::Unheld`], `stopped` calls [`unkept`] first. It returns `Ok(())` if `unkept`
 /// returns `true`: the kernel reaps the child at its exit and can give its id to another
 /// process, so signaling that id could kill the other process. A still-running child continues
@@ -812,26 +817,20 @@ fn stopped(child: &mut Child, identity: &Identity) -> io::Result<()> {
     let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
     match identity {
         #[cfg(target_os = "linux")]
-        Identity::Held(descriptor) => {
-            // SAFETY: `pidfd_send_signal` takes the descriptor, the signal's number, a null
-            // `siginfo_t` pointer and a flag word, and reads no memory through the null pointer.
-            let sent = unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    libc::c_long::from(descriptor.as_raw_fd()),
-                    libc::c_long::from(libc::SIGKILL),
-                    std::ptr::null::<libc::siginfo_t>(),
-                    libc::c_long::from(0_i32),
-                )
-            };
-            if sent != 0 {
-                let error = io::Error::last_os_error();
-                if gone(&error, libc::ESRCH) {
-                    return Ok(());
+        Identity::Held(descriptor) => match awaited(descriptor, libc::WNOHANG)? {
+            Held::Gone => return Ok(()),
+            Held::Ended(_) => {}
+            Held::Running => match crate::process::killed_through(descriptor) {
+                Ok(()) => {}
+                Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+                Err(error) => {
+                    if matches!(awaited(descriptor, libc::WNOHANG), Ok(Held::Ended(_))) {
+                        ended(child, identity)?;
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        }
+            },
+        },
         #[cfg(target_os = "linux")]
         Identity::Gone => return Ok(()),
         Identity::Unheld => {

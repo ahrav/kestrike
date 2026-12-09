@@ -44,8 +44,10 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 /// The size in bytes of the locale archive of the host the rows of [`SIZED`] were recorded on.
 const RECORDED_ARCHIVE: u64 = 223_542_144;
 
-struct Sized {
+struct SizedRow {
     name: &'static str,
+    /// The value of `LC_ALL` the script and the tool start under.
+    locale: &'static str,
     /// The address space limit in kibibytes, the unit of the shell's `ulimit -v`.
     limit: libc::rlim_t,
     /// The bytes the stand-in of [`sized`] writes to standard output.
@@ -58,28 +60,49 @@ struct Sized {
 
 /// The script's results for the stand-in of [`sized`], each with exit 2 and an empty standard
 /// output. Two copies of the third row's 640 MiB payload require 1,280 MiB, exceeding its
-/// 1,024 MiB limit regardless of the host's locale archive size.
-const SIZED: [Sized; 3] = [
-    Sized {
+/// 1,024 MiB limit regardless of the host's locale archive size. The last two rows were
+/// recorded under `LC_ALL=C`, where the recorder's interpreter mapped 26,136 kB at the Git
+/// start against 244,780 kB under `C.UTF-8`.
+const SIZED: [SizedRow; 5] = [
+    SizedRow {
         name: "join-refused",
+        locale: "C.UTF-8",
         limit: 442_368,
         size: 117_440_512,
         archive: Some(RECORDED_ARCHIVE),
         exhausted: true,
     },
-    Sized {
+    SizedRow {
         name: "join-held",
+        locale: "C.UTF-8",
         limit: 425_984,
         size: 83_886_080,
         archive: Some(RECORDED_ARCHIVE),
         exhausted: false,
     },
-    Sized {
+    SizedRow {
         name: "join-refused-under-any-archive",
+        locale: "C.UTF-8",
         limit: 1_048_576,
         size: 671_088_640,
         archive: None,
         exhausted: true,
+    },
+    SizedRow {
+        name: "join-refused-c",
+        locale: "C",
+        limit: 237_568,
+        size: 117_440_512,
+        archive: None,
+        exhausted: true,
+    },
+    SizedRow {
+        name: "join-held-c",
+        locale: "C",
+        limit: 212_992,
+        size: 83_886_080,
+        archive: None,
+        exhausted: false,
     },
 ];
 
@@ -234,7 +257,9 @@ fn a_flooding_git_child_is_killed_at_the_memory_error_where_sigchld_is_ignored()
 /// `sized` returns the shell script used as the `git` stand-in: it writes `size` bytes to
 /// standard output and a line to standard error and exits 1. It writes one byte, then 32,767
 /// bytes by one `write` call, and pauses 0.2 seconds after each of the two before it writes the
-/// rest.
+/// rest. The pauses give the reader time to consume the first byte and the next 32,767 bytes
+/// before the rest arrives. `replayed` compares the tool's streams and exit status with the
+/// script's recorded results for each eligible row.
 fn sized(size: u64) -> String {
     let rest = size
         .checked_sub(32_768)
@@ -275,6 +300,7 @@ fn replayed(archive: bool) -> (usize, usize) {
         let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
         let mut command = tool(&scratch.0, &path, &args);
         command.args(["--freeze-commit", ABSENT]);
+        command.env("LC_ALL", row.locale);
         let space = row.limit.checked_mul(1024).expect("a limit in bytes");
         let run = finished(limited(command, space), row.name);
         let line = if row.exhausted {
@@ -300,8 +326,8 @@ fn a_git_output_is_refused_at_the_join_and_held_below_it_under_the_recorder_s_lo
 }
 
 #[test]
-fn a_git_output_that_fits_once_and_not_twice_ends_with_the_memory_error_line() {
-    assert_eq!(replayed(false), (1, 1));
+fn a_git_output_is_refused_at_the_join_and_held_below_it_where_no_archive_decides() {
+    assert_eq!(replayed(false), (3, 3));
 }
 
 /// The sparse ledger matches the address space limit, so buffering it alongside the script's
