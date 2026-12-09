@@ -105,7 +105,7 @@ fn close(t: &[Token], open: usize) -> usize {
 
 /// The test rejects calls with these names inside the arguments of `spawned` and of
 /// `git_spawned`, regardless of the receiver.
-const BARRED: [&str; 14] = [
+const BARRED: [&str; 13] = [
     "spawn",
     "output",
     "status",
@@ -114,7 +114,6 @@ const BARRED: [&str; 14] = [
     "env_clear",
     "pre_exec",
     "session",
-    "closed_above_2",
     "before_exec",
     "uid",
     "gid",

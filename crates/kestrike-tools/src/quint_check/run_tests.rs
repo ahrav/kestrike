@@ -147,7 +147,9 @@ fn a_leader_ended_by_a_signal_gives_the_negated_number() {
 
 #[test]
 fn the_case_stop_bounds_the_reap_after_sigkill() {
-    assert_eq!(case_stop(SHORT).reap(), Some(Duration::from_secs(10)));
+    let stop = case_stop(SHORT);
+    assert_eq!(stop.reap(), Some(Duration::from_secs(10)));
+    assert!(stop.kills_leader());
 }
 
 #[test]
@@ -330,21 +332,49 @@ fn a_free_port_is_one_no_socket_holds() {
 
 #[test]
 fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() {
-    let (port, claim) = claim_port(free_port).unwrap();
+    let interrupt = Interrupt::new();
+    let claimed = |draw: &dyn Fn() -> io::Result<u16>| {
+        let PortClaim::Claimed(port, socket) = claim_port(draw, &interrupt).unwrap() else {
+            panic!("the test claims a port");
+        };
+        (port, socket)
+    };
+    let (port, claim) = claimed(&free_port);
     let first = Cell::new(Some(port));
-    let (other, second) = claim_port(|| first.take().map_or_else(free_port, Ok)).unwrap();
+    let (other, second) = claimed(&|| first.take().map_or_else(free_port, Ok));
     assert_ne!(other, port);
     drop(second);
     drop(claim);
     let once = Cell::new(Some(port));
-    let (again, third) = claim_port(|| {
+    let (again, third) = claimed(&|| {
         Ok(once
             .take()
             .expect("the freed number is claimed at its first draw"))
-    })
-    .unwrap();
+    });
     assert_eq!(again, port);
     drop(third);
+}
+
+#[test]
+fn a_recorded_signal_stops_port_claims_before_a_draw_or_after_a_successful_draw() {
+    let before = Interrupt::new();
+    before.record(libc::SIGTERM);
+    let first = claim_port(|| panic!("the stopped case draws no port"), &before).unwrap();
+    assert!(matches!(first, PortClaim::Stopped(libc::SIGTERM)));
+
+    let during = Interrupt::new();
+    let port = free_port().unwrap();
+    let first = claim_port(
+        || {
+            during.record(libc::SIGINT);
+            Ok(port)
+        },
+        &during,
+    )
+    .unwrap();
+    assert!(matches!(first, PortClaim::Stopped(libc::SIGINT)));
+    let fresh = claim_port(|| Ok(port), &Interrupt::new()).unwrap();
+    assert!(matches!(fresh, PortClaim::Claimed(n, _) if n == port));
 }
 
 #[test]
@@ -352,12 +382,15 @@ fn repeated_port_collisions_stop_at_the_draw_limit() {
     let held = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
     let port = held.local_addr().unwrap().port();
     let draws = Cell::new(0);
-    let error = claim_port(|| {
-        let draw = draws.get() + 1;
-        assert!(draw <= PORT_DRAWS);
-        draws.set(draw);
-        Ok(port)
-    })
+    let error = claim_port(
+        || {
+            let draw = draws.get() + 1;
+            assert!(draw <= PORT_DRAWS);
+            draws.set(draw);
+            Ok(port)
+        },
+        &Interrupt::new(),
+    )
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
     assert_eq!(draws.get(), PORT_DRAWS);

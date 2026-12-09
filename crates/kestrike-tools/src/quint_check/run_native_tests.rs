@@ -1,6 +1,9 @@
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
+use std::io::Write;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
+use std::process::Command;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -16,6 +19,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
 use crate::quint_check::case_tests::{fields, object, text};
+use crate::restart::{rerun, started_again};
 
 static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"127\.0\.0\.1:[0-9]+").unwrap());
 
@@ -81,7 +85,42 @@ fn listing(directory: &Path, scratch: &Path, top: &Path) -> Object {
     files
 }
 
-fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Evidence) {
+fn isolated(name: &str) -> bool {
+    const START: &str = "KESTRIKE_QUINT_NATIVE_STDERR";
+    if started_again(START).is_some() {
+        return true;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.arg("--nocapture");
+    rerun(child, module_path!(), name, START);
+    false
+}
+
+fn observed_stderr<T>(path: &Path, call: impl FnOnce() -> T) -> (T, String) {
+    let output = File::create_new(path).unwrap();
+    // SAFETY: the isolated process runs one test. Its stderr is open and the new descriptor is ours.
+    let old = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
+    assert!(old >= 3);
+    // SAFETY: `old` names the owned duplicate returned by fcntl.
+    let old = unsafe { OwnedFd::from_raw_fd(old) };
+    let redirect = |descriptor: &dyn AsRawFd| {
+        // SAFETY: the reference holds its descriptor open through the call. The child owns stderr.
+        let status = unsafe { libc::dup2(descriptor.as_raw_fd(), libc::STDERR_FILENO) };
+        assert_eq!(status, libc::STDERR_FILENO, "stderr is redirected");
+    };
+    redirect(&output);
+    let result = call();
+    redirect(&old);
+    drop(output);
+    (result, fs::read_to_string(path).unwrap())
+}
+
+fn native(
+    row: &Object,
+    loaded: &LoadedCases<'_>,
+    source: &Path,
+    observe: impl FnOnce(),
+) -> (End, Evidence) {
     let top = source.parent().unwrap();
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
@@ -136,21 +175,26 @@ fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Eviden
     let log = out.join(&name).join("quint.log");
     let mut lines = Vec::new();
     let workers = Integer::from(2u64);
-    let end = std::thread::scope(|scope| {
-        if let Some(signal) = signal {
-            let (log, interrupt) = (&log, &interrupt);
-            scope.spawn(move || {
-                let limit = Instant::now() + Duration::from_secs(30);
-                let ready = || fs::read_to_string(log).is_ok_and(|t| t.contains("signal-ready"));
-                while !ready() && Instant::now() < limit {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                interrupt.record(signal);
-            });
-        }
-        Runner::new(&environ, &interrupt, &mut lines)
-            .with_bounds(seconds, Duration::from_secs(1))
-            .run_case(loaded, &case, source, &out, quint.as_os_str(), &workers)
+    let (end, stderr) = observed_stderr(&scratch.0.join("stderr"), || {
+        let end = std::thread::scope(|scope| {
+            if let Some(signal) = signal {
+                let (log, interrupt) = (&log, &interrupt);
+                scope.spawn(move || {
+                    let limit = Instant::now() + Duration::from_secs(30);
+                    let ready =
+                        || fs::read_to_string(log).is_ok_and(|t| t.contains("signal-ready"));
+                    while !ready() && Instant::now() < limit {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    interrupt.record(signal);
+                });
+            }
+            Runner::new(&environ, &interrupt, &mut lines)
+                .with_bounds(seconds, Duration::from_secs(1))
+                .run_case(loaded, &case, source, &out, quint.as_os_str(), &workers)
+        });
+        observe();
+        end
     });
     let directory = out.join(&name);
     let mut files = if directory.exists() {
@@ -175,7 +219,7 @@ fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Eviden
     }
     let evidence = Evidence {
         stdout: masked(&String::from_utf8(lines).unwrap(), &scratch.0, top),
-        stderr: String::new(),
+        stderr: masked(&stderr, &scratch.0, top),
         made: directory.exists(),
         files,
     };
@@ -240,6 +284,10 @@ const DISPATCH_REFUSALS: &[&str] = &[
 
 #[test]
 fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_difference() {
+    if !isolated("every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_difference")
+    {
+        return;
+    }
     let top = super::top();
     check_provenance(DOCUMENT, &top).unwrap();
     let source = top.join("quint");
@@ -249,7 +297,7 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
         let row = object(&value);
         let label = text(row.get("label").unwrap()).to_owned();
         let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
-        let (end, evidence) = native(row, &loaded, &source);
+        let (end, evidence) = native(row, &loaded, &source, || ());
         if DISPATCH_REFUSALS.contains(&label.as_str()) {
             let refusal = DISPATCH.inputs(&case, &source).expect_err(&label);
             assert_eq!(end, End::Failed(refusal.to_string()), "{label}");
@@ -274,4 +322,26 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
     stated.sort_unstable();
     assert_eq!(stated, STATED);
     assert_eq!(whole + refused.len() + stated.len(), 170);
+}
+
+#[test]
+fn the_observed_stderr_refuses_extra_output_from_a_case() {
+    if !isolated("the_observed_stderr_refuses_extra_output_from_a_case") {
+        return;
+    }
+    let top = super::top();
+    let source = top.join("quint");
+    let loaded = DISPATCH.load_cases(&source).unwrap();
+    let rows = read_rows(DOCUMENT).unwrap();
+    let row = object(&rows[0]);
+    assert_eq!(text(row.get("label").unwrap()), "typecheck");
+    let (end, evidence) = native(row, &loaded, &source, || {
+        std::io::stderr().write_all(b"case diagnostic\n").unwrap();
+    });
+    compare(row, &end).unwrap();
+    assert_eq!(evidence.stderr, "case diagnostic\n");
+    assert_eq!(
+        compare_evidence(row, evidence),
+        Err("stderr differs".into())
+    );
 }

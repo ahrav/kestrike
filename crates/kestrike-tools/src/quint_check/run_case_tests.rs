@@ -628,6 +628,23 @@ fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
 }
 
 #[test]
+fn a_typecheck_judges_the_open_log_after_its_name_is_replaced() {
+    let case = typecheck("renamed", None);
+    let quint = "#!/bin/sh\nset -eu\nprintf '%s\\n' 'Error: invalid model'\nmv quint.log written.log\n: > quint.log\n";
+    let ran = own(&case, quint, 600, &Interrupt::new());
+    let directory = ran.output.0.join("renamed");
+    assert_eq!(fs::read(directory.join("quint.log")).unwrap(), b"");
+    assert_eq!(
+        fs::read(directory.join("written.log")).unwrap(),
+        b"Error: invalid model\n"
+    );
+    assert_eq!(
+        ran.end,
+        End::Failed("renamed: the model does not typecheck".into())
+    );
+}
+
+#[test]
 fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let case = typecheck("linked", None);
     let quint = "#!/bin/sh\nln -s /nonexistent _apalache-out\n";

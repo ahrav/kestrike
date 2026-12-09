@@ -339,14 +339,14 @@ fn run(
 
 enum Planned<'a> {
     Native(&'a Case),
-    Legacy(LegacyCase),
+    Legacy(Box<LegacyCase>),
 }
 
 impl Planned<'_> {
     fn key(&self) -> (&str, &str) {
         match self {
             Self::Native(case) => (&case.fields().name, &case.fields().family),
-            Self::Legacy(case) => (&case.name, &case.family),
+            Self::Legacy(case) => case.key(),
         }
     }
 
@@ -386,7 +386,7 @@ fn roster<'a>(
                 }
             })?
             .into_iter()
-            .map(Planned::Legacy)
+            .map(|case| Planned::Legacy(Box::new(case)))
             .collect();
         super::listing::merged_by(legacy, native, run_table, Planned::key).map_err(error)?
     };

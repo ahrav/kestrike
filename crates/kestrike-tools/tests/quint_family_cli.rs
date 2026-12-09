@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, ended, scratch, tool, tree};
-use crate::restart::{executable, waitable};
+use crate::quint_check::{Outcome, WITHIN, ended, observed, scratch, tool, tree};
+use crate::restart::{bounded, executable, waitable};
 
 const FROZEN: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
@@ -150,6 +150,36 @@ fn required_rows(record: &Object, refusals: &[Refusal<'_>]) -> bool {
         .eq(ids.iter().map(String::as_str))
 }
 
+fn refusal_stimuli(record: &Object) -> String {
+    let probes = array(member(record, "rows"))
+        .iter()
+        .filter_map(|row| {
+            let row = object(row);
+            let id = member(row, "id");
+            if text(id).starts_with("run-") {
+                return None;
+            }
+            let selected = array(member(row, "names"));
+            let [name] = selected else {
+                panic!("a refusal selects one case");
+            };
+            let stimulus = row
+                .get("override")
+                .unwrap_or_else(|| member(object(member(record, "logs")), text(name)));
+            Some(Value::Array(vec![
+                id.clone(),
+                name.clone(),
+                stimulus.clone(),
+            ]))
+        })
+        .collect();
+    let mut frame = Object::new();
+    frame.insert("quint", member(record, "quint").clone());
+    frame.insert("cargo", record.get("cargo").cloned().unwrap_or(Value::Null));
+    frame.insert("refusals", Value::Array(probes));
+    hexdigest(json::line_sorted(&Value::Object(frame)).as_bytes())
+}
+
 fn exclusive(path: &Path, data: &[u8]) {
     OpenOptions::new()
         .write(true)
@@ -223,7 +253,7 @@ fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
         };
         install_cargo(root, name, cargo, &mut cmd);
     }
-    ended(cmd.spawn().expect("native CLI starts"), root)
+    observed(bounded(cmd, WITHIN), root)
 }
 
 fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'static str> {
@@ -385,6 +415,13 @@ pub(crate) fn check_with(
         required_rows(record, refusals),
         "every named CLI outcome is recorded"
     );
+    let pins = json::parse_unique(include_str!("quint_family_refusals.json")).unwrap();
+    let expected = text(member(object(&pins), family));
+    assert_eq!(
+        refusal_stimuli(record),
+        expected,
+        "{family}: refusal stimuli differ"
+    );
     let mut missing = record.clone();
     let Some(Value::Array(rows)) = missing.get_mut("rows") else {
         unreachable!()
@@ -471,6 +508,24 @@ fn verify_executions<'a>(
         ));
     }
     Ok(())
+}
+
+#[test]
+fn a_refusal_with_the_same_id_cannot_change_its_child_status_or_log() {
+    let frozen = r#"{"quint":"relay","rows":[{"id":"typecheck-error","names":["probe"],"override":[0,"error\n"]},{"id":"child-nonzero","names":["probe"],"override":[8,""]}]}"#;
+    let hash = |body: &str| refusal_stimuli(object(&json::parse_unique(body).unwrap()));
+    let expected = hash(frozen);
+    for (original, replacement) in [
+        ("[0,", "[1,"),
+        ("\"error\\n\"", "\"failed\\n\""),
+        ("probe", "different"),
+        ("relay", "changed"),
+    ] {
+        let changed = frozen.replacen(original, replacement, 1);
+        assert_ne!(hash(&changed), expected, "{original}");
+    }
+    let swapped = frozen.replacen(r#"[0,"error\n"]"#, r#"[8,""]"#, 1);
+    assert_ne!(hash(&swapped), expected, "another refusal's stimulus");
 }
 
 #[test]
