@@ -275,22 +275,13 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 
 /// The line the stand-in `cargo` logs for the row of the TLC runner library's cases.
 #[cfg(target_os = "linux")]
-const TLA_CHECK_RUN: &str =
-    "cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::";
+const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::";
 
-/// A push that changes the TLC runner script runs the cases of its library module only at a tip that
-/// holds the module, with a base or with none, in the launcher's target directory under the checkout's
-/// top, while the checkout stands at a commit that lacks the module. Their failure fails the push, and
-/// its line in the list of failures, the push's last, holds the command and behind it what a change of
-/// the script owes. Each external input, including a model, selects the library cases only when the
-/// pushed tip holds the module. A push that changes a file under the module's directory runs the row
-/// at a tip that lacks the module's root; that push selects the links check as well, which fails on
-/// the fixture's tree without a registry.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_recording() {
     let fx = Fixture::new();
-    let script = "tla/check.py";
+    let script = "tla/Lifecycle.cfg";
     let target = fs::canonicalize(&fx.top)
         .expect("the checkout's top resolves")
         .join("target/tools")
@@ -312,8 +303,9 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let held = fx.commit(&[(TLA_CHECK_CASES, "")]);
     let tip = fx.commit(&[(script, "# b\n")]);
     fx.git(&["checkout", "-q", "--detach", &head]);
-    let failed =
-        format!("pre-push: failed: {TLA_CHECK_RUN}: a change of tla/check.py records each ");
+    let failed = format!(
+        "pre-push: failed: {TLA_CHECK_RUN}: check the TLC registry, model inputs and recorded answers against the runner and judge"
+    );
     for remote in [held.as_str(), ZERO] {
         fx.clear();
         if remote == ZERO {
@@ -325,12 +317,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         let last = run.stderr.lines().last().unwrap_or_default();
-        assert!(last.starts_with(&failed), "{}", run.stderr);
-        assert!(
-            last.ends_with("the Rust module owes the same change in this pull request"),
-            "{}",
-            run.stderr
-        );
+        assert_eq!(last, failed, "{}", run.stderr);
         assert_eq!(
             run.stderr.contains("no comparison base"),
             remote == ZERO,
@@ -346,7 +333,6 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     fx.git(&["checkout", "-q", "--detach", &tip]);
     let mut parent = tip;
     for input in [
-        "scripts/judge-tlc.py",
         "tla/Device.cfg",
         "tla/Device.tla",
         "tla/DeviceMC.tla",
@@ -404,17 +390,12 @@ fn root_reads(fx: &mut Fixture, tip: &str, base: &str, code: i32) -> (usize, Vec
     (reads, cargo_runs(fx))
 }
 
-/// At a tip that holds the module, the plan asks Git for the module's root once for a push that
-/// changes the runner script alone, and starts the row. A push of an unrelated path asks nothing about
-/// the root and starts no row. A push that changes a recorded document beside the script asks nothing
-/// about the root either, since a path under the module's directory selects the row at any tip, and
-/// starts the row.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_changed_alone() {
     let mut fx = Fixture::new();
-    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/check.py", "# a\n")]);
-    let script = fx.commit(&[("tla/check.py", "# b\n")]);
+    let held = fx.commit(&[(TLA_CHECK_CASES, ""), ("tla/Lifecycle.cfg", "a\n")]);
+    let script = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
     assert_eq!(
         root_reads(&mut fx, &script, &held, 0),
         (1, vec![TLA_CHECK_RUN.to_owned()])
@@ -422,7 +403,7 @@ fn a_push_asks_git_for_the_library_s_root_only_where_a_file_its_cases_read_chang
     let unrelated = fx.commit(&[("docs/notes.md", "n\n")]);
     assert_eq!(root_reads(&mut fx, &unrelated, &script, 0), (0, Vec::new()));
     let both = fx.commit(&[
-        ("tla/check.py", "# c\n"),
+        ("tla/Lifecycle.cfg", "c\n"),
         (
             "crates/kestrike-tools/src/tla_check/case_recorded.json",
             "{}\n",
