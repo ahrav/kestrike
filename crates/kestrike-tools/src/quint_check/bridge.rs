@@ -6,7 +6,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::json::{self, Value};
-use crate::process::{Environment, Interrupt, Interrupted, captured_within, exec_last, exit_code};
+use crate::process::{
+    self, Environment, Interrupt, Interrupted, captured_within, exec_last, exit_code,
+};
 
 #[path = "bridge_case.rs"]
 mod bridge_case;
@@ -107,6 +109,8 @@ fn response(
     if let Some(signal) = interrupt.recorded() {
         return Err(LookupError::Stopped(Interrupted(signal)));
     }
+    process::refuse_ignored_sigchld()
+        .map_err(|reason| format!("python3 cannot be started: {reason}"))?;
     let mut command = Command::new("python3");
     command
         .args(["-I", "-B", "-c", &format!("{IMPORT}{program}")])
@@ -178,6 +182,36 @@ mod tests {
     use crate::process::{Leader, leader};
 
     #[test]
+    fn the_roster_refuses_auto_reaping_before_starting_python() {
+        use crate::restart::{rerun, started_again};
+
+        const START: &str = "KESTRIKE_QUINT_ROSTER_SIGCHLD";
+        if let Some(top) = started_again(START) {
+            let source = top.join("quint");
+            std::fs::create_dir(&source).unwrap();
+            std::fs::File::create_new(source.join("check.py"))
+                .unwrap()
+                .write_all(b"import pathlib\npathlib.Path(__file__).with_name('started').touch()\n")
+                .unwrap();
+            // SAFETY: only this isolated test runs in the subprocess. SIG_IGN is a valid action.
+            let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+            assert_ne!(previous, libc::SIG_ERR);
+            let result = roster(&top, &Interrupt::new(), &[]);
+            assert!(
+                matches!(result, Err(LookupError::Fault(reason)) if reason == format!("python3 cannot be started: {}", process::SIGCHLD_IGNORED))
+            );
+            assert!(!source.join("started").try_exists().unwrap());
+            return;
+        }
+        rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "the_roster_refuses_auto_reaping_before_starting_python",
+            START,
+        );
+    }
+
+    #[test]
     fn a_signal_during_roster_startup_stops_and_reaps_the_interpreter() {
         let scratch = Scratch::new("quint-roster-stop");
         let source = scratch.0.join("quint");
@@ -189,7 +223,7 @@ mod tests {
         let marker = source.join("started");
         let interrupt = Interrupt::new();
         thread::scope(|scope| {
-            let listed = scope.spawn(|| roster(&scratch.0, &interrupt));
+            let listed = scope.spawn(|| roster(&scratch.0, &interrupt, &[]));
             let until = Instant::now() + Duration::from_secs(5);
             let pid = loop {
                 if let Ok(pid) = std::fs::read_to_string(&marker)

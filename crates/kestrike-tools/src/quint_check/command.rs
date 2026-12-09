@@ -1,4 +1,4 @@
-//! The runner records case outcomes in `results.json`.
+//! Native and legacy cases run in the selected roster's order.
 //!
 //! `command` trusts the directory `--output` names and the directories `TMPDIR`, `TEMP` and `TMP`
 //! name. It creates the output directory and writes `results.json` by name inside that directory.
@@ -118,6 +118,7 @@ enum Stop {
     Stream,
 }
 
+/// The caller remains the only waiter for the children started during the invocation.
 /// If signal handler installation fails, `main` returns 1 when the diagnostic write succeeds
 /// and `STREAM_FAILED` when the write fails.
 pub fn main(top: &Path, args: &[OsString]) -> u8 {
@@ -248,7 +249,7 @@ fn run(
         .map_err(|refusal| Stop::Failed(Text::from(refusal.0)))?;
     let chosen = values.all("--case");
     let roster = roster(&loaded, chosen, run_case.is_some(), RUN_TABLE, || {
-        bridge::roster(top, &process::INTERRUPT)
+        bridge::roster(top, &process::INTERRUPT, RUN_TABLE)
     })?;
     let selected = selected(reader, chosen, roster)?;
     let made = match values.get("--output") {

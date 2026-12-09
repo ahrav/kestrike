@@ -1713,6 +1713,7 @@ pub(crate) struct GroupStop<'a> {
     grace: Duration,
     ends_grace: Option<&'a dyn Fn() -> bool>,
     second_grace: bool,
+    full_grace: bool,
     kills_leader: bool,
     reap: Option<Duration>,
     poll: Duration,
@@ -1744,6 +1745,7 @@ impl<'a> GroupStop<'a> {
             grace,
             ends_grace: ends,
             second_grace: false,
+            full_grace: false,
             kills_leader: false,
             reap,
             poll,
@@ -1755,6 +1757,13 @@ impl<'a> GroupStop<'a> {
     #[must_use]
     pub(crate) const fn with_second_grace(mut self) -> Self {
         self.second_grace = true;
+        self
+    }
+
+    /// The grace period continues for remaining group members after the leader exits.
+    #[must_use]
+    pub(crate) const fn with_full_grace(mut self) -> Self {
+        self.full_grace = true;
         self
     }
 
@@ -2279,9 +2288,19 @@ fn signals(
     }
     let ends = || stop.ends();
     let left = |ask: Ask<'_>| {
-        left_while(&within(stop.grace), stop.poll, &ends, || {
+        let state = left_while(&within(stop.grace), stop.poll, &ends, || {
+            let state = leader_through(root, pid, ask)?;
+            Ok::<_, Fault>(if stop.full_grace && state == Leader::Exited {
+                Leader::Running
+            } else {
+                state
+            })
+        })?;
+        if stop.full_grace && state == Leader::Running {
             leader_through(root, pid, ask)
-        })
+        } else {
+            Ok(state)
+        }
     };
     let mut state = left(ask)?;
     if state == Leader::Running && stop.second_grace {
