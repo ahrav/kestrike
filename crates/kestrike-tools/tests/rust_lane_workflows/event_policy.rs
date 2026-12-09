@@ -4,9 +4,9 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::verify_receipts;
 
 use super::workflow::{
-    HARDWARE_WORKFLOW, WORKFLOW, lane_calls, read, run_values, runner, workflow_jobs,
+    HARDWARE_WORKFLOW, WORKFLOW, job_keys, lane_calls, read, runner, steps, workflow_jobs,
 };
-use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, search, sorted};
+use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, sorted};
 
 const SAME_REPOSITORY: &str = "    if: >-\n      github.event_name != 'pull_request' ||\n      \
                                github.event.pull_request.head.repo.full_name == github.repository";
@@ -129,43 +129,98 @@ fn gate_uses_all_named_dependencies_and_preserves_quarantine_exclusion() {
     );
 }
 
+const FORK: &str = "github.event_name == 'pull_request' && \
+                    github.event.pull_request.head.repo.full_name != github.repository";
+const OWN_REPOSITORY: &str = "github.event_name != 'pull_request' || \
+                              github.event.pull_request.head.repo.full_name == github.repository";
+
+fn fork_refusal(gate: &str) -> Result<(), String> {
+    if job_keys(gate)?.find("continue-on-error").is_some() {
+        return Err("the gate job holds continue-on-error".into());
+    }
+    let steps = steps(gate)?;
+    let Some((refusal, later)) = steps.split_first() else {
+        return Err("rust-gate holds no step".into());
+    };
+    if refusal.find("continue-on-error").is_some() {
+        return Err("the refusal step holds continue-on-error".into());
+    }
+    if !refusal.find("if").is_some_and(|found| found.contains(FORK)) {
+        return Err("the first step is not the fork refusal".into());
+    }
+    if refusal.find("run") != Some("exit 1") {
+        return Err("the refusal does not run exit 1".into());
+    }
+    let checkout = later
+        .iter()
+        .position(|step| {
+            step.names().next() == Some("uses") && step.get("uses").starts_with("actions/checkout@")
+        })
+        .ok_or("no checkout follows the refusal")?;
+    let results = later[checkout + 1..]
+        .iter()
+        .find(|step| step.find("name") == Some("Every selected Rust lane succeeded"))
+        .ok_or("no verifier step follows the checkout")?;
+    if !results
+        .find("if")
+        .is_some_and(|found| found.contains(OWN_REPOSITORY))
+    {
+        return Err("the verifier step lacks the same-repository condition".into());
+    }
+    if !results
+        .find("run")
+        .is_some_and(|run| run.contains("python3 scripts/verify-receipts.py gate"))
+    {
+        return Err("the verifier step does not run the gate".into());
+    }
+    Ok(())
+}
+
+#[track_caller]
+fn planted(gate: &str, from: &str, to: &str) -> String {
+    assert_eq!(gate.matches(from).count(), 1, "{from:?} in {gate}");
+    gate.replacen(from, to, 1)
+}
+
 #[test]
 fn the_gate_refuses_a_fork_before_reading_the_checkout() {
     let jobs = workflow_jobs(&read(WORKFLOW));
+    assert_eq!(fork_refusal(jobs.get("rust-gate")), Ok(()));
+}
+
+#[test]
+fn a_refusal_step_that_tolerates_its_failure_under_a_quoted_key_is_refused() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");
-    assert!(
-        !search(r"(?m)^ {4}continue-on-error\s*:", gate),
-        "the gate job must fail when the refusal step fails"
+    let run = "        run: exit 1\n";
+    for key in [
+        "continue-on-error",
+        "'continue-on-error'",
+        "\"continue-on-error\"",
+    ] {
+        let tolerant = planted(gate, run, &format!("{run}        {key}: true\n"));
+        assert_eq!(
+            fork_refusal(&tolerant),
+            Err("the refusal step holds continue-on-error".into()),
+            "{key}"
+        );
+    }
+    let flow = planted(
+        gate,
+        "      - name: Fork pull requests run no lanes\n",
+        "      - {name: Fork pull requests run no lanes, continue-on-error: true}\n",
     );
-    let mut steps = gate.split("\n      - ").skip(1);
-    let refusal = steps
-        .next()
-        .expect("rust-gate starts with the fork refusal");
-    steps
-        .by_ref()
-        .find(|step| step.starts_with("uses: actions/checkout@"))
-        .expect("checkout follows the refusal");
-    let results = steps
-        .find(|step| step.starts_with("name: Every selected Rust lane succeeded\n"))
-        .expect("the verifier follows checkout");
-    assert_in(
-        "        if: >-\n          github.event_name == 'pull_request' &&\n          github.event.pull_request.head.repo.full_name != github.repository\n",
-        refusal,
-    );
-    assert_eq!(
-        run_values(refusal),
-        ["exit 1"],
-        "the gate refuses the fork before checkout"
-    );
-    assert!(
-        !search(r"(?m)^(?: {8})?continue-on-error\s*:", refusal),
-        "the refusal must fail the job"
-    );
-    assert_in(
-        "        if: >-\n          github.event_name != 'pull_request' ||\n          github.event.pull_request.head.repo.full_name == github.repository\n",
-        results,
-    );
-    assert_in("python3 scripts/verify-receipts.py gate", results);
+    let refused = fork_refusal(&flow).expect_err("a flow mapping is a step of another form");
+    assert!(refused.contains("holds a key of another form"), "{refused}");
+    let timeout = "    timeout-minutes: 15\n";
+    for key in ["continue-on-error", "'continue-on-error'"] {
+        let tolerant = planted(gate, timeout, &format!("{timeout}    {key}: true\n"));
+        assert_eq!(
+            fork_refusal(&tolerant),
+            Err("the gate job holds continue-on-error".into()),
+            "{key}"
+        );
+    }
 }
 
 #[test]

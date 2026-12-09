@@ -300,6 +300,105 @@ fn indentation(line: &str) -> usize {
     line.chars().take_while(|&c| is_space(u32::from(c))).count()
 }
 
+/// `mapping` reads the keys at `indent` spaces in `lines`, in line order, each with its value. A key is a
+/// word of ASCII letters, digits, `_` and `-`, bare or inside one pair of single or double quotes, and
+/// `mapping` uses the word itself as the key's name in all three forms. For `>-`, `mapping` trims each
+/// nested line and joins the nonempty results with a single space.
+///
+/// # Errors
+///
+/// `mapping` returns an error message identifying the offending line and the reason for rejection.
+fn mapping(lines: &[String], indent: usize) -> Result<Keyed, String> {
+    static KEY: LazyLock<Regex> = LazyLock::new(|| {
+        compiled(r#"^(?:([A-Za-z0-9_-]+)|'([A-Za-z0-9_-]+)'|"([A-Za-z0-9_-]+)")(?::$|: +(.*)$)"#)
+    });
+    let mut entries: Vec<(String, String, Vec<&str>)> = Vec::new();
+    for line in lines {
+        let depth = line.len() - line.trim_start_matches(' ').len();
+        let rest = &line[depth..];
+        if rest.is_empty() {
+            continue;
+        }
+        if rest.starts_with(is_python_space) {
+            return Err(format!(
+                "{line:?} is indented by another character than a space"
+            ));
+        }
+        if depth > indent {
+            let Some(open) = entries.last_mut() else {
+                return Err(format!("{line:?} stands ahead of the first key"));
+            };
+            open.2.push(line);
+        } else if rest.starts_with('#') {
+            continue;
+        } else if depth < indent {
+            return Err(format!(
+                "{line:?} is indented by fewer than {indent} spaces"
+            ));
+        } else {
+            let Some(found) = KEY.captures(rest) else {
+                return Err(format!("{line:?} holds a key of another form"));
+            };
+            let name = (1..=3)
+                .find_map(|group| found.get(group))
+                .expect("one form of the key matched")
+                .as_str();
+            if entries.iter().any(|(stands, _, _)| stands == name) {
+                return Err(format!("{line:?} repeats the key {name}"));
+            }
+            let value = found.get(4).map_or("", |value| value.as_str());
+            entries.push((name.to_owned(), strip_str(value).to_owned(), Vec::new()));
+        }
+    }
+    let mut keyed = Keyed::default();
+    for (name, value, nested) in entries {
+        let value = if value == ">-" {
+            let mut folded: Vec<&str> = nested.iter().map(|line| strip_str(line)).collect();
+            folded.retain(|part| !part.is_empty());
+            folded.join(" ")
+        } else if nested.is_empty() {
+            value
+        } else {
+            format!("{value}\n{}", nested.join("\n"))
+        };
+        keyed.insert(name, value);
+    }
+    Ok(keyed)
+}
+
+fn is_python_space(c: char) -> bool {
+    is_space(u32::from(c))
+}
+
+pub fn job_keys(job: &str) -> Result<Keyed, String> {
+    mapping(&lines(job), 4)
+}
+
+/// `steps` returns the steps under the key `steps` of the job body `job`, in order, each as the
+/// [`mapping`] of its keys.
+///
+/// # Errors
+///
+/// `steps` reports a missing `steps` key. For malformed input lines, the error identifies the line and
+/// the reason for rejection.
+pub fn steps(job: &str) -> Result<Vec<Keyed>, String> {
+    let body = job_keys(job)?;
+    let sequence = body.find("steps").ok_or("the job holds no key steps")?;
+    let mut found: Vec<Vec<String>> = Vec::new();
+    for line in lines(sequence).into_iter().skip(1) {
+        if let Some(first) = line.strip_prefix("      - ") {
+            found.push(vec![format!("        {first}")]);
+        } else if strip_str(&line).is_empty() || strip_str(&line).starts_with('#') {
+            continue;
+        } else if let Some(open) = found.last_mut().filter(|_| line.starts_with("        ")) {
+            open.push(line);
+        } else {
+            return Err(format!("{line:?} under steps stands outside every step"));
+        }
+    }
+    found.iter().map(|step| mapping(step, 8)).collect()
+}
+
 /// `rust_jobs` maps each lane of [`RUST_LANES`], in that order, to the body of the job [`runner`] names for
 /// it, and omits a lane whose job `text` lacks.
 pub fn rust_jobs(text: &str) -> Keyed {
