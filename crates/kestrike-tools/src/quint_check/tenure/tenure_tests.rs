@@ -16,7 +16,7 @@ use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, text, texts};
 use crate::quint_check::recorded_tests::{
-    blobs, other_blob, rows, script_blobs_hold, texts_hold, unmutated,
+    blobs, frozen_modules_hold, other_blob, rows, texts_hold, unmutated,
 };
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
@@ -29,14 +29,13 @@ const OWN_INIT: Option<&str> = Some("action caseInit");
 
 static FAMILY_BLOBS: LazyLock<()> = LazyLock::new(|| {
     let recorded = blobs(RECORDED).unwrap();
-    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(
-        paths,
-        ["quint/tenure_check.py", "quint/standbys_check.py", MODEL]
-    );
-    let tenure = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py"));
-    let standbys = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
-    assert_eq!((&recorded[0].1, &recorded[1].1), (&tenure, &standbys));
+    let [tenure, standbys, model] = recorded.as_slice() else {
+        panic!("expected two family blob pins and one model blob pin");
+    };
+    let [expected_tenure, expected_standbys] = super::head_tests::source_blobs();
+    assert_eq!(tenure, &expected_tenure);
+    assert_eq!(standbys, &expected_standbys);
+    assert_eq!(model.0, MODEL);
 });
 
 fn member(name: &str) -> Vec<Value> {
@@ -317,10 +316,12 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         let case = named(text(name));
         row_holds(case, &pairs(recorded), &source(), same).unwrap();
     }
-    let replay = DISPATCH.inputs(named("tenure-replay"), &source());
+    let replay = named("tenure-replay");
+    let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
+    assert_eq!(declared.traces().len(), 22);
     assert_eq!(
-        replay.unwrap_err().to_string(),
-        "tenure-replay: the tenure replay requires committed traces"
+        DISPATCH.inputs(replay, &source()).unwrap()[0].0,
+        "tenure.qnt"
     );
     let rows = refusals("command");
     assert_eq!(rows.len(), 12);
@@ -571,8 +572,7 @@ fn cases_builds_from_the_rows_it_is_given() {
 #[test]
 fn tenure_s_prune_refuses_what_items_cannot_split() {
     let standbys = include_str!("../standbys/standbys_recorded.json");
-    let family = include_bytes!("../../../../../quint/standbys_check.py");
-    script_blobs_hold(standbys, &[("quint/standbys_check.py", family)]).unwrap();
+    frozen_modules_hold(standbys, &["quint/standbys_check.py"]).unwrap();
     let split: Vec<Value> = rows(standbys, "refusals")
         .unwrap()
         .into_iter()

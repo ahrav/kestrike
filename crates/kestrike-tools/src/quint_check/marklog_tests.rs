@@ -1,3 +1,7 @@
+//! The tests compare marklog cases with the rows recorded from the script. The document holds the blob
+//! of `quint/marklog_check.py`, `a33e0092b4898a5ae430cfce219b39bfd9202075`, which the tests compare
+//! with the frozen module's blob.
+
 use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
 use super::super::recorded_tests::control;
 use super::*;

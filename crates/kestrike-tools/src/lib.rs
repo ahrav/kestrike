@@ -41,6 +41,7 @@ pub mod host_stop;
 pub mod host_stop_controller;
 pub mod install_digest;
 pub mod json;
+#[cfg(target_os = "linux")]
 pub mod judge_quint;
 pub mod judge_tlc;
 pub mod judges;
@@ -69,6 +70,8 @@ pub mod production_text;
 pub mod python;
 pub mod qualified_envelope;
 pub mod quint_check;
+#[cfg(target_os = "linux")]
+pub mod rc11;
 #[cfg(target_os = "linux")]
 pub mod readiness;
 #[cfg(target_os = "linux")]

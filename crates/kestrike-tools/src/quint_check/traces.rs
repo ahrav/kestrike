@@ -28,7 +28,7 @@ mod tests;
 const ENDING: &str = ".itf.json";
 
 /// The largest trace or model [`read`] takes, in bytes.
-const LIMIT: u64 = 64 << 20;
+pub(crate) const LIMIT: u64 = 64 << 20;
 
 /// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.
 #[derive(Clone, Debug, PartialEq)]
@@ -269,9 +269,9 @@ fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(),
     let bytes = read(&path)?;
     let malformed = |reason: &str| Refusal(format!("{name}: fixture is malformed: {reason}"));
     let text = std::str::from_utf8(&bytes).map_err(|e| malformed(&e.to_string()))?;
-    let data = match json::try_parse(text) {
+    let data = match json::try_parse_unique(text) {
         Ok(Ok(data)) => data,
-        Ok(Err(e)) if e.reason() == json::DEPTH_REASON => {
+        Ok(Err(json::UniqueError::Syntax(e))) if e.reason() == json::DEPTH_REASON => {
             return Err(Refusal(format!("{}: {e}", path.display())));
         }
         Ok(Err(e)) => return Err(malformed(&e.to_string())),
@@ -309,8 +309,13 @@ fn parts<'d>(data: &'d Value, key: &str) -> Result<(&'d Object, usize), &'static
         return Err("#meta holds no object under the key");
     };
     let states = data.get("states").ok_or("the trace holds no states")?;
-    let states = python::len(states).ok_or("the states have no length")?;
-    Ok((recorded, states))
+    let Value::Array(states) = states else {
+        return Err("states is no array");
+    };
+    if !states.iter().all(|state| matches!(state, Value::Object(_))) {
+        return Err("a state is no object");
+    }
+    Ok((recorded, states.len()))
 }
 
 /// `listed` lists `.` for an empty `directory`.
@@ -387,11 +392,7 @@ fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
             opened.push(path.to_path_buf());
         }
     });
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| unread(path, &e))?;
+    let file = open_for_read(path).map_err(|e| unread(path, &e))?;
     let outcome = whole(&file, path);
     closed(outcome, close(file), path)
 }
@@ -407,7 +408,14 @@ fn closed(
     }
 }
 
-fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
     let info = file.metadata().map_err(|e| unread(path, &e))?;
     if !info.is_file() {
         return Err(Refusal(format!("{} is no regular file", path.display())));
