@@ -222,6 +222,42 @@ fn a_join_case_whose_module_the_joins_model_lacks_is_a_crash() {
     );
 }
 
+/// A projection's module name is searched as plain text, whatever its length and characters: a
+/// name of one mebibyte ends the judgment as the crash of an undeclared module, and a name that
+/// holds a line feed and a brace names the module declared with it.
+#[test]
+fn a_join_case_s_module_name_of_any_length_and_text_is_read_as_plain_text() {
+    let top = planted("joins.qnt", JOINS);
+    let long = "a".repeat(1 << 20);
+    let cases = format!(
+        "[{}]",
+        checking(
+            "join-long-safety",
+            "join",
+            "Covered",
+            "joins.qnt",
+            JOINS,
+            &format!("\"{long}\"")
+        )
+    );
+    let model = Value::String("quint/joins.qnt".into());
+    let fault = model_gap(&top.0, &cases, &model, "Covered").unwrap_err();
+    let head = "Crash: quint/check.py cannot list the properties of joins.qnt: joins.qnt declares no module aaa";
+    assert!(fault.to_string().starts_with(head));
+    let cases = format!(
+        "[{}]",
+        checking(
+            "join-odd-safety",
+            "join",
+            "Unreached",
+            "joins.qnt",
+            JOINS,
+            "\"coverage_join {\\n  val ExclusionCovered = and {\\n    Covered,\\n    Excluded,\\n  }\\n  val Covered = true\\n  val Excluded = true\\n}\\n\\nmodule other_join\""
+        )
+    );
+    assert_eq!(gap_of(&top.0, &cases, "quint/joins.qnt", "Unreached"), None);
+}
+
 /// A case of a family the runner lists checks the model of its family's name, whatever the
 /// family. A case whose input differs from the committed model, and a case of another family,
 /// make no definition of the model a property.

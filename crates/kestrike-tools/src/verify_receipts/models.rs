@@ -237,14 +237,21 @@ fn unmutated(case: &Passing, source: &Path) -> Result<bool, Fault> {
     Ok(true)
 }
 
-/// `module_text` returns the text of `module` in `joins`, from its `module` line through the
-/// first closing brace that opens a line.
+/// `module_text` returns the text of `module` in `joins`: from the first line that is
+/// `module <module> {` through the first line behind it that is `}`, each with its line feed.
+/// It searches for the name as plain text, so a name of any length and with any character is
+/// read.
 fn module_text<'a>(joins: &'a str, module: &str) -> Option<&'a str> {
-    let pattern = compiled(&format!(
-        r"(?ms)^module {} \{{\n.*?^\}}\n",
-        regex::escape(module)
-    ));
-    pattern.find(joins).map(|found| found.as_str())
+    let head = format!("module {module} {{\n");
+    let opens = |at: &usize| *at == 0 || joins.as_bytes()[*at - 1] == b'\n';
+    let at = joins.match_indices(&head).map(|(at, _)| at).find(opens)?;
+    let body = at + head.len();
+    let end = if joins[body..].starts_with("}\n") {
+        body
+    } else {
+        body + joins[body..].find("\n}\n")? + 1
+    };
+    Some(&joins[at..end + 2])
 }
 
 fn quint_properties(file: &Path, text: &str, quint: &Runner) -> Result<HashSet<String>, Fault> {
