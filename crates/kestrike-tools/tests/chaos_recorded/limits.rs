@@ -432,7 +432,9 @@ fn replay(conditional_rows: bool) -> (Vec<String>, Vec<String>) {
         let start = row.get("start").and_then(object).expect("a row's start");
         match start.get("diverges").and_then(string) {
             Some(class) if found.is_empty() => {
-                faults.push(format!("{id}: gives its recorded result, so `{class}` is gone"));
+                faults.push(format!(
+                    "{id}: gives its recorded result, so `{class}` is gone"
+                ));
             }
             Some(class) => println!("divergence, {class}: {id}: {}", found.join("; ")),
             None if !found.is_empty() => faults.push(format!("{id}: {}", found.join("; "))),
