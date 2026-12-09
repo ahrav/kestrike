@@ -395,7 +395,7 @@ states its rule and the two kinds of change that get no run.
 `scripts/hit-gate.py` and its
 self-test stay, cut to the items that standing scripts load, until those scripts are ported; the rows
 of its removed rules leave with the cut, and the rows of the staying items stay until the file leaves.
-`scripts/select-tests.py` stands the same way, cut to what the receipt verifier, the reproducer, the
+`scripts/select-tests.py` stands the same way, cut to what the receipt verifier, the
 hardware lane and the self-tests of the lane script and the receipt verifier load, and its self-test is
 deleted: the tool `select-tests` serves every command a caller starts, and the cut file leaves when no
 tracked file loads it.

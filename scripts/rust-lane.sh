@@ -2531,7 +2531,7 @@ quarantine() {
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
   python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, platform, shlex, signal, subprocess, sys
+import json, os, platform, shlex, signal, subprocess, sys
 from pathlib import Path
 
 evidence, summary = Path(sys.argv[1]), sys.argv[2]
@@ -2540,13 +2540,6 @@ evidence, summary = Path(sys.argv[1]), sys.argv[2]
 def say(*lines):
     with open(summary, "a") as out:
         out.write("".join(f"{line}\n" for line in lines))
-
-
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def recipe_key(recipe, env):
