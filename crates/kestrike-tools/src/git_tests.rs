@@ -1658,6 +1658,7 @@ mod communicate {
     fn a_refused_reservation_kills_and_reaps_the_child() {
         let script = "trap '' PIPE TERM; i=0; while [ $i -lt 3000 ]; do echo line; sleep 0.01; \
                       i=$((i+1)); done 2>/dev/null";
+        let began = std::time::Instant::now();
         let child = shell(script);
         let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
         let mut asked = 0;
@@ -1671,6 +1672,7 @@ mod communicate {
         );
         assert_eq!(asked, 1);
         assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
     }
 
     /// The case reaps the child itself first, so the wait of `communicated` fails with `ECHILD`,

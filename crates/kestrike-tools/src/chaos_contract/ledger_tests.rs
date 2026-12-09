@@ -1,7 +1,6 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use crate::chaos_contract::tools::judge_files;
 use crate::chaos_contract::{Arguments, Checker};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -174,7 +173,12 @@ fn judge_finds_a_judge_tool_whose_library_stands_under_the_root_and_tests_any_ot
         lines
     };
     let scratch = Scratch::new("chaos-contract-ledger");
-    let files: Vec<String> = judge_files().map(|file| file.to_string()).collect();
+    let listed = crate::judges::files("chaos_judges").expect("the build lists the judges");
+    let files: Vec<String> = listed
+        .iter()
+        .map(|file| crate::judges::below_top(file))
+        .collect();
+    assert_eq!(files[0], ".cargo/config.toml");
     assert_eq!(judged(&scratch.0), lacking(&files[0]));
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert_eq!(judged(&top), scripts);
@@ -185,12 +189,17 @@ fn judge_finds_a_judge_tool_whose_library_stands_under_the_root_and_tests_any_ot
         fs::copy(top.join(file), to).expect("a file of the library is copied");
     }
     assert_eq!(judged(&scratch.0), scripts);
-    let (early, late) = (&files[files.len() / 3], &files[files.len() / 2]);
+    let at = |part: usize| &files[files.len() / part];
+    let (linked, early, late) = (at(4), at(3), at(2));
     fs::remove_file(scratch.0.join(late)).expect("a file leaves");
     assert_eq!(judged(&scratch.0), lacking(late));
     fs::remove_file(scratch.0.join(early)).expect("an earlier file leaves");
     fs::create_dir(scratch.0.join(early)).expect("a directory under the file's name");
     assert_eq!(judged(&scratch.0), lacking(early));
+    let aside = scratch.0.join("aside");
+    fs::rename(scratch.0.join(linked), &aside).expect("a file moves aside");
+    symlink(&aside, scratch.0.join(linked)).expect("a link to the file under its name");
+    assert_eq!(judged(&scratch.0), lacking(linked));
 }
 
 #[test]
