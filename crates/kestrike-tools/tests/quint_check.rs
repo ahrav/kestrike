@@ -1,28 +1,26 @@
 #![cfg(target_os = "linux")]
-//! The tools binary's `quint-check` and `python3 quint/check.py` each run the case `typecheck` under
-//! `sh` stand-ins for Quint and Java, in a scratch directory of their own; each case that runs both holds
-//! the two runs' exits, standard streams and output trees equal, with the scratch path written `{dir}`, the
-//! seconds of a `PASS` line and of each result left out, and `date` of `results.json` left out.
+//! The `typecheck` fixtures define compatibility with `quint/check.py` under Python 3.9.25.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use kestrike_tools::json::{self, Value};
+use kestrike_tools::json::{self, Integer, Object, Value};
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::RUN_TABLE;
 use kestrike_tools::temp_dir::make_temp_dir;
 
-use crate::restart::{executable, waitable};
+use crate::restart::{bounded_started, executable, waitable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 /// `WITHIN` bounds one run and the wait for the stand-in's marker.
-const WITHIN: Duration = Duration::from_secs(120);
+pub(super) const WITHIN: Duration = Duration::from_secs(120);
 /// The Quint stand-in that ends the case at once; `typecheck` passes on its empty log.
 const PASSES: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nexit 0\n";
 /// The Quint stand-in that makes `started` beside itself and then sleeps, so the case can stop the
@@ -105,35 +103,23 @@ pub(super) struct Outcome {
 
 /// `ended` waits for `child` up to [`WITHIN`], killing its process group and failing the case past it,
 /// and returns what the run left in `dir`.
-pub(super) fn ended(mut child: Child, dir: &Path) -> Outcome {
-    let deadline = Instant::now() + WITHIN;
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the run is waited on") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let pid = libc::pid_t::try_from(child.id()).expect("a process id");
-            // SAFETY: `kill` takes two integers; `child` stands unreaped with this thread its one
-            // waiter, so `-pid` names the group it leads.
-            let killed = unsafe { libc::kill(-pid, libc::SIGKILL) };
-            let error = std::io::Error::last_os_error();
-            let _ = child.wait();
-            assert_eq!(killed, 0, "the run's group takes SIGKILL: {error}");
-            panic!("the run ends within {WITHIN:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+pub(super) fn ended(child: Child, dir: &Path) -> Outcome {
+    observed(bounded_started(child, WITHIN), dir)
+}
+
+pub(super) fn observed(
+    Output {
+        status,
+        stdout,
+        stderr,
+    }: Output,
+    dir: &Path,
+) -> Outcome {
     assert_eq!(status.signal(), None, "a signal ended the run: {status}");
     let place = dir.to_str().expect("the scratch path is text");
-    let read = |stream: Option<&mut dyn Read>| {
-        let mut text = String::new();
-        stream
-            .expect("the stream is piped")
-            .read_to_string(&mut text)
-            .expect("the stream reads");
-        text.replace(place, "{dir}")
-    };
-    let out = read(child.stdout.as_mut().map(|s| s as &mut dyn Read));
+    let out = String::from_utf8(stdout)
+        .expect("stdout is UTF-8")
+        .replace(place, "{dir}");
     let out = out
         .split_inclusive('\n')
         .map(|line| {
@@ -151,7 +137,9 @@ pub(super) fn ended(mut child: Child, dir: &Path) -> Outcome {
             }
         })
         .collect();
-    let err = read(child.stderr.as_mut().map(|s| s as &mut dyn Read));
+    let err = String::from_utf8(stderr)
+        .expect("stderr is UTF-8")
+        .replace(place, "{dir}");
     let made = match fs::symlink_metadata(dir.join("out")) {
         Ok(_) => true,
         Err(error) if error.kind() == ErrorKind::NotFound => false,
@@ -195,6 +183,26 @@ pub(super) fn ended(mut child: Child, dir: &Path) -> Outcome {
     }
 }
 
+#[test]
+fn a_finished_stream_reader_refuses_a_pipe_still_held_open() {
+    waitable().unwrap();
+    let child = Command::new("/bin/sh")
+        .args(["-c", "sleep 5 & exit 0"])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let error = std::panic::catch_unwind(|| bounded_started(child, Duration::from_secs(1)))
+        .expect_err("the surviving writer prevents EOF");
+    assert!(
+        error
+            .downcast_ref::<String>()
+            .is_some_and(|reason| reason.contains("ran past"))
+    );
+}
+
 /// `timeless` is the record `text` with `date` and each result's `seconds` removed, as one line.
 fn timeless(text: &str) -> String {
     let Value::Object(mut record) = json::parse_unique(text).expect("the record parses") else {
@@ -211,35 +219,100 @@ fn timeless(text: &str) -> String {
         let Value::Object(result) = result else {
             panic!("a result is an object");
         };
-        assert!(
-            matches!(
-                result.remove("seconds"),
-                Some(Value::Integer(_) | Value::Float(_))
-            ),
-            "a result holds numeric seconds"
-        );
+        let valid = match result.remove("seconds") {
+            Some(Value::Integer(value)) => value >= 0u64.into(),
+            Some(Value::Float(value)) => value.is_finite() && value >= 0.0,
+            _ => false,
+        };
+        assert!(valid, "a result holds finite, nonnegative seconds");
     }
     json::line(&Value::Object(record))
 }
 
-/// `both` runs the tool and the script on stand-ins of the text `quint` with `workers`, calling `stop`
-/// on each child and its scratch directory before the wait, and returns the two outcomes.
-fn both(quint: &str, workers: &str, stop: impl Fn(&mut Child, &Path)) -> (Outcome, Outcome) {
-    let mut script = Command::new("python3");
-    script.arg(tree().join("quint/check.py"));
-    let [tool, script] = [tool(&tree()), script].map(|command| {
-        let dir = scratch(quint);
-        let mut child = start(command, &dir.0, workers);
-        stop(&mut child, &dir.0);
-        ended(child, &dir.0)
-    });
-    (tool, script)
+#[test]
+fn normalization_refuses_invalid_reported_durations() {
+    let row = |seconds| format!(r#"{{"date":"today","results":[{{"seconds":{seconds}}}]}}"#);
+    for value in ["0", "0.25"] {
+        assert_eq!(timeless(&row(value)), r#"{"results": [{}]}"#);
+    }
+    for value in ["-1", "-0.25", "NaN", "Infinity", "-Infinity", r#""0.25""#] {
+        assert!(
+            std::panic::catch_unwind(|| timeless(&row(value))).is_err(),
+            "{value}"
+        );
+    }
+}
+
+fn run_typecheck(quint: &str, workers: &str, stop: impl FnOnce(&mut Child, &Path)) -> Outcome {
+    let dir = scratch(quint);
+    executable(
+        &dir.0.join("bin/git"),
+        "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf '%s\\n' 1111111111111111111111111111111111111111;;\nstatus) printf '%s\\n' ' M quint/model.qnt';;\n*) exit 9;;\nesac\n",
+    );
+    let mut command = tool(&tree());
+    command
+        .env("LC_ALL", "C.UTF-8")
+        .env_remove("GITHUB_RUN_ID")
+        .env_remove("GITHUB_RUN_ATTEMPT")
+        .env_remove("QUINT_HOST_RUN");
+    let mut child = start(command, &dir.0, workers);
+    stop(&mut child, &dir.0);
+    ended(child, &dir.0)
+}
+
+fn frozen(label: &str) -> Value {
+    let Value::Object(document) = json::parse_unique(include_str!("quint_check_recorded.json"))
+        .expect("the recording parses")
+    else {
+        panic!("the recording is an object");
+    };
+    let mut head = Object::new();
+    head.insert(
+        "commit",
+        Value::String("7592e8ab22ec6810fe3fce64e2ad1d23224842c1".into()),
+    );
+    head.insert(
+        "blob",
+        Value::String("8747df080ea10438b2836b802fe1524cc37038d0".into()),
+    );
+    head.insert("python", Value::String("3.9.25".into()));
+    assert_eq!(document.get("recorded"), Some(&Value::Object(head)));
+    document
+        .get(label)
+        .expect("the recorded case exists")
+        .clone()
+}
+
+fn recorded_outcome(run: &Outcome, stderr: &str) -> Value {
+    let mut files = Object::new();
+    for (name, text) in &run.files {
+        let value = if name == "out/results.json" {
+            json::parse_unique(text).expect("the normalized record parses")
+        } else if name.ends_with('/') {
+            Value::String(text.as_str().into())
+        } else {
+            Value::String(hexdigest(text.as_bytes()).into())
+        };
+        files.insert(name.as_str(), value);
+    }
+    let mut outcome = Object::new();
+    let code = run.code.expect("the tool returned an exit code");
+    let code = u64::try_from(code).expect("the tool exit code is nonnegative");
+    outcome.insert("code", Value::Integer(Integer::from(code)));
+    outcome.insert("stdout", Value::String(run.out.as_str().into()));
+    outcome.insert("stderr", Value::String(stderr.into()));
+    outcome.insert("made", Value::Bool(run.made));
+    outcome.insert("files", Value::Object(files));
+    Value::Object(outcome)
 }
 
 #[test]
 fn a_passed_run_ends_0_with_the_script_s_streams_and_output() {
-    let (tool, script) = both(PASSES, "1", |_, _| ());
-    assert_eq!(tool, script);
+    let tool = run_typecheck(PASSES, "1", |_, _| ());
+    assert_eq!(
+        json::line(&recorded_outcome(&tool, &tool.err)),
+        json::line(&frozen("pass"))
+    );
     assert_eq!(tool.code, Some(0));
     assert!(
         tool.out
@@ -254,19 +327,28 @@ fn a_passed_run_ends_0_with_the_script_s_streams_and_output() {
 
 #[test]
 fn a_refused_argument_ends_2_with_the_script_s_usage_and_no_output() {
-    let (tool, script) = both(PASSES, "0", |_, _| ());
-    for run in [tool, script] {
-        assert_eq!(run.code, Some(2));
-        assert!(run.err.starts_with("usage: "), "{run:?}");
+    let run = run_typecheck(PASSES, "0", |_, _| ());
+    let reference = frozen("refusal");
+    let Value::Object(expected) = &reference else {
+        panic!("the refusal row is an object");
+    };
+    let Some(Value::String(stderr)) = expected.get("stderr") else {
+        panic!("the refusal row holds stderr");
+    };
+    let stderr = stderr.to_str().expect("recorded stderr is UTF-8");
+    for err in [run.err.as_str(), stderr] {
+        assert!(err.starts_with("usage: "), "{err}");
         assert!(
-            run.err.ends_with("error: --workers must be positive\n"),
-            "{run:?}"
-        );
-        assert!(
-            run.out.is_empty() && run.files.is_empty() && !run.made,
-            "{run:?}"
+            err.ends_with("error: --workers must be positive\n"),
+            "{err}"
         );
     }
+    assert_eq!(recorded_outcome(&run, stderr), reference);
+    assert_eq!(run.code, Some(2));
+    assert!(
+        run.out.is_empty() && run.files.is_empty() && !run.made,
+        "{run:?}"
+    );
 }
 
 /// The child's `PATH` contains only the Java stand-in, so starting `python3` fails.
@@ -292,7 +374,7 @@ fn the_runner_takes_the_tool_s_process_directory_and_words() {
     let recorder = if RUN_TABLE.is_empty() {
         "#!/bin/sh\nprintf '%s\\n' \"$$\" \"$PWD\" \"$@\" > ran\nexit 7\n"
     } else {
-        "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$1\" \"$2\" \"$3\" \"$5\" \"$#\" > ran\nexit 7\n"
+        "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$1\" \"$2\" \"$3\" \"$5\" \"$#\" > ran\nshift 5\nfor arg; do printf '%s\\n' \"$arg\" >> ran; done\nexit 7\n"
     };
     executable(&dir.0.join("bin/python3"), recorder);
     std::os::unix::fs::symlink(tree(), dir.0.join("-top")).expect("the link is made");
@@ -311,47 +393,68 @@ fn the_runner_takes_the_tool_s_process_directory_and_words() {
             tool.err,
             "quint-check: error: the script's cases end with exit 7\n"
         );
-        format!("{place}\n-I\n-B\n-c\n-top/quint/check.py\n5\n")
+        format!(
+            "{place}\n-I\n-B\n-c\n-top/quint/check.py\n{}\n{}\n",
+            5 + RUN_TABLE.len(),
+            RUN_TABLE.join("\n")
+        )
     };
     assert!(!tool.made && tool.out.is_empty());
     let ran = fs::read_to_string(dir.0.join("ran")).expect("the stand-in ran");
     assert_eq!(ran, words);
 }
 
+fn pause(child: &mut Child, deadline: Instant, awaited: &str) {
+    if let Some(status) = child.try_wait().expect("the run is waited on") {
+        panic!("the run ended before {awaited}: {status}");
+    }
+    assert!(
+        Instant::now() < deadline,
+        "{awaited} comes within {WITHIN:?}"
+    );
+    std::thread::sleep(Duration::from_millis(10));
+}
+
+/// The `started` marker establishes that the stand-in has started, but the script may still be
+/// entering its wait. For the script, the test checks `/proc/<pid>/wchan` before sending SIGTERM:
+/// `do_wait` indicates that the script is waiting; `0` or a read error leaves its wait state unknown.
 #[test]
 fn a_run_stopped_by_sigterm_ends_143_with_the_record_of_the_running_case() {
-    let (tool, script) = both(HANGS, "1", |child, dir| {
+    let tool = run_typecheck(HANGS, "1", |child, dir| {
         let deadline = Instant::now() + WITHIN;
         while !dir.join("started").exists() {
-            if let Some(status) = child.try_wait().expect("the run is waited on") {
-                panic!("the run ended before the stand-in started: {status}");
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the stand-in starts within {WITHIN:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
+            pause(child, deadline, "the stand-in's start");
         }
         let line = fs::read(format!("/proc/{}/cmdline", child.id())).expect("the line reads");
         let script = tree().join("quint/check.py");
         let mut words = line.split(|byte| *byte == 0);
         let executable = words.next();
         let top_or_script = words.next();
+        let runs_script = top_or_script == Some(script.as_os_str().as_encoded_bytes());
         assert!(
             if !RUN_TABLE.is_empty() && executable == Some(BINARY.as_bytes()) {
                 top_or_script == Some(tree().as_os_str().as_encoded_bytes())
                     && words.next() == Some(b"quint-check")
             } else {
-                top_or_script == Some(script.as_os_str().as_encoded_bytes())
+                runs_script
             },
             "{}",
             String::from_utf8_lossy(&line)
         );
+        let waiting = format!("/proc/{}/wchan", child.id());
+        while runs_script
+            && fs::read_to_string(&waiting).is_ok_and(|place| place != "do_wait" && place != "0")
+        {
+            pause(child, deadline, "the script's wait for the case");
+        }
         let pid = libc::pid_t::try_from(child.id()).expect("a process id");
         // SAFETY: `kill` takes two integers; `child` stands unreaped, so `pid` names it.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
     });
-    assert_eq!(tool, script);
+    assert_eq!(
+        json::line(&recorded_outcome(&tool, &tool.err)),
+        json::line(&frozen("sigterm"))
+    );
     assert_eq!(tool.code, Some(143));
     let record = &tool.files["out/results.json"];
     let named = r#""failure": {"case": "typecheck", "reason": "typecheck: the runner stopped on a signal (exit 143)"}"#;

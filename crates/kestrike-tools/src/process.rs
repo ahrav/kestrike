@@ -501,7 +501,7 @@ const OVERLONG: &str =
 /// caller builds the list ahead of its start, so the refusal comes back with no child started.
 /// `candidates` returns `InvalidInput` if a generated candidate contains a NUL byte and
 /// propagates errors from [`default_path`].
-fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
+pub(crate) fn candidates(program: &OsStr, path: Option<&OsStr>) -> io::Result<Vec<CString>> {
     let name = program.as_bytes();
     if name.is_empty() || name.contains(&b'/') {
         return Ok(vec![c_text(name)?]);
@@ -1698,6 +1698,7 @@ pub(crate) struct GroupStop<'a> {
     grace: Duration,
     ends_grace: Option<&'a dyn Fn() -> bool>,
     second_grace: bool,
+    full_grace: bool,
     kills_leader: bool,
     reap: Option<Duration>,
     poll: Duration,
@@ -1729,6 +1730,7 @@ impl<'a> GroupStop<'a> {
             grace,
             ends_grace: ends,
             second_grace: false,
+            full_grace: false,
             kills_leader: false,
             reap,
             poll,
@@ -1740,6 +1742,13 @@ impl<'a> GroupStop<'a> {
     #[must_use]
     pub(crate) const fn with_second_grace(mut self) -> Self {
         self.second_grace = true;
+        self
+    }
+
+    /// The grace period continues for remaining group members after the leader exits.
+    #[must_use]
+    pub(crate) const fn with_full_grace(mut self) -> Self {
+        self.full_grace = true;
         self
     }
 
@@ -2264,9 +2273,19 @@ fn signals(
     }
     let ends = || stop.ends();
     let left = |ask: Ask<'_>| {
-        left_while(&within(stop.grace), stop.poll, &ends, || {
+        let state = left_while(&within(stop.grace), stop.poll, &ends, || {
+            let state = leader_through(root, pid, ask)?;
+            Ok::<_, Fault>(if stop.full_grace && state == Leader::Exited {
+                Leader::Running
+            } else {
+                state
+            })
+        })?;
+        if stop.full_grace && state == Leader::Running {
             leader_through(root, pid, ask)
-        })
+        } else {
+            Ok(state)
+        }
     };
     let mut state = left(ask)?;
     if state == Leader::Running && stop.second_grace {

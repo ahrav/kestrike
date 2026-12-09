@@ -37,7 +37,7 @@ pub use self::metadata::{Package, metadata};
 pub use self::run::{Host, LIBRARY_TEST_UNITS, Reproduction, Request, Run, probe, release_units};
 pub use self::select::select;
 pub use self::supervise::{Supervised, supervise};
-pub(crate) use self::supervise::{start_leader, start_opened};
+pub(crate) use self::supervise::{start_leader, start_with_files};
 pub use crate::red_green::runner::{
     BUILD_FAILURE, CRASH, INTERRUPTED, REJECTED, REPRODUCED, WATCHDOG,
 };
