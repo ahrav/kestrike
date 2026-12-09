@@ -247,7 +247,8 @@ pub fn disarm() {
 /// `fallible` runs `work` with the calling thread exempt from the armed ending: an allocation
 /// that fails inside `work` returns null to its caller, so a reservation through `try_reserve`
 /// gives its error to the code that asked. An allocation that fails in infallible code inside
-/// `work` ends the process through the allocation error handler. Calls nest.
+/// `work` ends the process through the allocation error handler. Calls nest. A refusal inside
+/// `work` leaves the mapping of [`reserve`] held.
 pub fn fallible<T>(work: impl FnOnce() -> T) -> T {
     /// `Leave` releases one exemption level when `work` returns or unwinds.
     struct Leave;
@@ -364,8 +365,78 @@ fn refused() {
     unsafe { libc::_exit(code) }
 }
 
-/// `Refusing` passes each call to the allocator it holds and returns that allocator's result. A
-/// null result of `alloc`, `alloc_zeroed` or `realloc` goes to [`refused`] first, which ends the
+/// [`reserve`] maps the judges' byte limit for reading one judge source.
+const ROOM: usize = 1 << 22;
+
+/// `RESERVED` points to the mapping [`reserve`] holds, or is null.
+static RESERVED: AtomicPtr<libc::c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// `SHORT` holds from a refusal that released the mapping of [`reserve`], or from a refused
+/// mapping, until [`short`] clears the flag or [`reserve`] maps a new region.
+static SHORT: AtomicBool = AtomicBool::new(false);
+
+/// `reserve` maps [`ROOM`] bytes for a stage whose refused allocation the tool reports with a
+/// result it must allocate for, as a judge files the receipt of a judge fault. At the first
+/// allocation the system refuses outside [`fallible`] while the mapping stands, the allocator
+/// unmaps it, records the refusal for [`short`] and retries the allocation once. If the retry
+/// fails, an armed allocator ends the process according to the installed record and an
+/// unarmed allocator returns null. A mapping the system refuses sets the refusal flag.
+/// `reserve` first unmaps a mapping an earlier call left and allocates nothing from the heap.
+pub fn reserve() {
+    released();
+    // SAFETY: an anonymous private mapping with no address hint reads no memory of the caller.
+    let room = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            ROOM,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    let mapped = room != libc::MAP_FAILED;
+    if mapped {
+        RESERVED.store(room, Ordering::Release);
+    }
+    SHORT.store(!mapped, Ordering::Release);
+}
+
+/// `released` unmaps the mapping of [`reserve`] and returns `true`, or returns `false` where
+/// none stands. The swap gives the mapping to one caller.
+fn released() -> bool {
+    let room = RESERVED.swap(std::ptr::null_mut(), Ordering::AcqRel);
+    if room.is_null() {
+        return false;
+    }
+    // SAFETY: `room` is the whole mapping of `ROOM` bytes that `reserve` made, the swap gave
+    // it to this caller alone, and no code reads or writes the mapping.
+    unsafe { libc::munmap(room, ROOM) };
+    true
+}
+
+/// `short` unmaps the mapping of [`reserve`] if it still stands and returns `true` if the
+/// refusal flag still records a failed mapping or an allocation refusal that released the
+/// mapping from that `reserve`. `short` clears the refusal flag and allocates nothing.
+pub fn short() -> bool {
+    released();
+    SHORT.swap(false, Ordering::AcqRel)
+}
+
+/// `yielded` releases the mapping of [`reserve`] for a refused allocation of a thread outside
+/// [`fallible`] and sets the refusal flag. It returns `true` if it released the mapping.
+fn yielded() -> bool {
+    if EXEMPT.try_with(Cell::get).is_ok_and(|depth| depth > 0) || !released() {
+        return false;
+    }
+    SHORT.store(true, Ordering::Release);
+    true
+}
+
+/// `Refusing` passes each call to the allocator it holds and returns that allocator's result. At
+/// a null result of `alloc`, `alloc_zeroed` or `realloc`, if [`yielded`] returns `true`,
+/// `Refusing` passes the call to the inner allocator once more. A null result that remains
+/// goes to [`refused`], which ends the
 /// process once a tool has called [`arm`], [`arm_on`] or [`arm_reported`], as the script ends at a `MemoryError`,
 /// and returns on a thread inside [`fallible`]. The binary registers a `Refusing` over the system
 /// allocator.
@@ -373,7 +444,11 @@ pub struct Refusing<A>(pub A);
 
 // SAFETY: every method passes its arguments to the inner allocator unchanged and returns the inner
 // allocator's result, so the contract a caller must keep and the blocks a caller gets are the
-// inner allocator's. `refused` allocates nothing and does not unwind. `refused` returns
+// inner allocator's. The wrapper retries with the same arguments only if the result is null
+// and `yielded()` returns `true`; a null `realloc` leaves its block valid for the retry.
+// `yielded` allocates nothing and does not unwind: it reads the thread's `EXEMPT`, swaps one
+// atomic pointer and calls `munmap` on the mapping `reserve` made. `refused`
+// allocates nothing and does not unwind. `refused` returns
 // immediately if `ARMED` is null or the thread's `EXEMPT`, a thread-local `Cell` with a constant
 // initializer and no destructor, counts a call of `fallible`. Otherwise, it reads the leaked
 // record, claims an owed removal with one atomic swap and calls `unlinkat` for it, selects the
@@ -382,7 +457,10 @@ pub struct Refusing<A>(pub A);
 // nonempty and a descriptor is available. `os_error_class` matches an integer against constants.
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Refusing<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let block = unsafe { self.0.alloc(layout) };
+        let mut block = unsafe { self.0.alloc(layout) };
+        if block.is_null() && yielded() {
+            block = unsafe { self.0.alloc(layout) };
+        }
         if block.is_null() {
             refused();
         }
@@ -390,7 +468,10 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Refusing<A> {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let block = unsafe { self.0.alloc_zeroed(layout) };
+        let mut block = unsafe { self.0.alloc_zeroed(layout) };
+        if block.is_null() && yielded() {
+            block = unsafe { self.0.alloc_zeroed(layout) };
+        }
         if block.is_null() {
             refused();
         }
@@ -398,7 +479,10 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for Refusing<A> {
     }
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let grown = unsafe { self.0.realloc(block, layout, size) };
+        let mut grown = unsafe { self.0.realloc(block, layout, size) };
+        if grown.is_null() && yielded() {
+            grown = unsafe { self.0.realloc(block, layout, size) };
+        }
         if grown.is_null() {
             refused();
         }
