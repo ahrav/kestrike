@@ -580,7 +580,7 @@ impl Level {
         let start = self.at;
         let length = rest.iter().position(|&byte| byte == b'/');
         let end = start + length.unwrap_or(rest.len());
-        self.at = (end + usize::from(length.is_some())).min(self.text.len());
+        self.at = end + usize::from(length.is_some());
         Some((start, end))
     }
 }
