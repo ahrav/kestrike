@@ -135,27 +135,44 @@ fn judge_tests_the_pure_form_of_the_script_under_the_root_through_links() {
     assert_eq!(findings(&checker), missing);
 }
 
+/// The frozen script gives the first four lines on a root that holds none of the four names
+/// (Python 3.9.25, `--root .` on a ledger of four rows). The test uses the checkout root because
+/// it contains the judges' library.
 #[test]
-fn judge_takes_a_chaos_tool_s_name_for_its_command_and_tests_any_other_word_as_a_script() {
-    let scratch = Scratch::new("chaos-contract-ledger");
-    let root = Text::from(scratch.0.to_str().expect("a UTF-8 path"));
-    let mut checker = checker(r#"{"invariants": [{"id": "a"}]}"#, Some(root));
+fn judge_finds_a_judge_tool_whose_library_stands_under_the_root_and_tests_any_other_word_as_a_script()
+ {
     let words = [
         "chaos-judge-invariant",
         "chaos-judge-invariants",
         "chaos-run-scenario",
         "chaos-reach-probe",
     ];
-    for word in words {
-        checker
-            .judge(
-                Some(&Text::from("a")),
-                &Value::String(Text::from(format!("{word} a"))),
-            )
-            .expect("no refusal");
-    }
+    let judged = |root: &std::path::Path| {
+        let root = Text::from(root.to_str().expect("a UTF-8 path"));
+        let mut checker = checker(r#"{"invariants": [{"id": "a"}]}"#, Some(root));
+        for word in words {
+            checker
+                .judge(
+                    Some(&Text::from("a")),
+                    &Value::String(Text::from(format!("{word} a"))),
+                )
+                .expect("no refusal");
+        }
+        findings(&checker)
+    };
+    let scratch = Scratch::new("chaos-contract-ledger");
     assert_eq!(
-        findings(&checker),
+        judged(&scratch.0),
+        [
+            "a: missing-judge-script: chaos-judge-invariant does not exist under --root",
+            "a: missing-judge-script: chaos-judge-invariants does not exist under --root",
+            "a: missing-judge-script: chaos-run-scenario does not exist under --root",
+            "a: missing-judge-script: chaos-reach-probe does not exist under --root",
+        ]
+    );
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(
+        judged(&top),
         [
             "a: missing-judge-script: chaos-judge-invariants does not exist under --root",
             "a: missing-judge-script: chaos-run-scenario does not exist under --root",

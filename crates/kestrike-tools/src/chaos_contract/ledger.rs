@@ -15,7 +15,7 @@ use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::Refusal;
-use crate::chaos_contract::tools::judge_tool;
+use crate::chaos_contract::tools::{judge_tool, library};
 use crate::chaos_contract::values::{
     Parameters, Table, as_dict, as_list, get, inside, is_string, names, number, one_of, row_id,
     text,
@@ -67,6 +67,10 @@ fn is_file(path: &Path) -> Result<bool, Refusal> {
 }
 
 impl Checker {
+    /// Under `--root`, `judge` considers the first command word found when it names a non-tool
+    /// script that resolves to a regular file under the root, or when it names a judge tool and
+    /// [`crate::judges::tree_digest`] gives a digest of the tool's library from the root's files.
+    ///
     /// # Errors
     ///
     /// `judge` returns a [`Refusal`] where [`ownership::is_file`] returns an error for the script.
@@ -83,22 +87,23 @@ impl Checker {
             );
             return Ok(());
         };
-        let tool = judge_tool(script);
-        if !tool && !inside(&Value::String(script.clone())) {
+        let tool = library(script).filter(|_| judge_tool(script));
+        if tool.is_none() && !inside(&Value::String(script.clone())) {
             let detail = text!(
                 repr_3_9(&Value::String(script.clone())),
                 " must be a path inside the repository with no `..`"
             );
             self.add(row, "bad-judge-path", detail);
-        } else if !tool && given(&self.args.root).is_some() {
-            let path = self
-                .root
-                .as_ref()
-                .zip(script.to_os())
-                .map(|(root, script)| root.join(OsString::from_vec(pure_os(script.as_bytes()))));
-            let found = match path {
-                Some(path) => is_file(&path)?,
-                None => false,
+        } else if given(&self.args.root).is_some() {
+            let found = match (tool, self.root.as_ref()) {
+                (Some(library), Some(root)) => crate::judges::tree_digest(library, root).is_ok(),
+                (None, Some(root)) => match script.to_os() {
+                    Some(script) => {
+                        is_file(&root.join(OsString::from_vec(pure_os(script.as_bytes()))))?
+                    }
+                    None => false,
+                },
+                (_, None) => false,
             };
             if !found {
                 self.add(

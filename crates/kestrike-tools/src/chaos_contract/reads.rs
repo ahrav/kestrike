@@ -8,6 +8,7 @@ use std::io::{self, Read as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -461,16 +462,17 @@ pub fn read_text(path: &Text) -> Result<Text, Refusal> {
 }
 
 /// After checking `root` and `arguments` for NUL bytes, `git` attempts to start
-/// `git -C <root> <arguments>` in `environ` through [`git::output`], which sets
-/// `GIT_NO_REPLACE_OBJECTS=1` and gives the null device as standard input, and waits indefinitely for
-/// the child to exit. Exit 0 gives the standard output bytes; every other end, a signal included, gives
+/// `git -C <root> <arguments>` in `environ` through [`git::git_spawned`], which sets
+/// `GIT_NO_REPLACE_OBJECTS=1`. The child inherits this process's standard input, as the script's
+/// `subprocess.run` leaves it, and `git` waits indefinitely for the child to exit. Exit 0 gives the
+/// standard output bytes; every other end, a signal included, gives
 /// the first line of the stripped standard error, decoded with replacement characters and cut to 200
 /// code points, or `git gave no reason`.
 ///
 /// # Errors
 ///
 /// `git` returns the `decided nothing` refusal for a root or an argument with a NUL and for a child that
-/// `git::output` fails to start or whose output it fails to collect.
+/// `git::git_spawned` fails to start or whose output `wait_with_output` fails to collect.
 pub fn git(
     environ: &Environ,
     root: &Path,
@@ -482,12 +484,16 @@ pub fn git(
     if words.iter().any(|word| word.as_bytes().contains(&0)) {
         return Err(embedded_nul());
     }
-    let output = git::output(environ, &words).map_err(|error| match error {
-        git::GitError::Start(error) => {
-            Refusal::raised_by(&system(&error, Some(&Text::from("git"))))
-        }
-        other => Refusal::failed(text!("OSError: ", other.to_string())),
-    })?;
+    let started = git::git_spawned(environ, |git| {
+        git.args(&words)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    });
+    let output = started
+        .and_then(std::process::Child::wait_with_output)
+        .map_err(|error| Refusal::raised_by(&system(&error, Some(&Text::from("git")))))?;
     if !output.status.success() {
         let said = Text::from(String::from_utf8_lossy(&output.stderr).into_owned()).strip();
         let reason = match said.splitlines().first() {
