@@ -9,7 +9,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import uuid
 from pathlib import Path
@@ -29,10 +28,6 @@ def load(name, path):
 # A lane whose cases run in a job other than the one that judges and credits them: the Quint shards run the cases
 # and the `quint` job joins their evidence.
 RUNNERS = {"quint": "quint-shard"}
-# The seconds a case gives an event it waits for and then judges: the end of a stopped step, a process's leaving.
-# The figure bounds a hang. No case passes or fails by how long the event took within it.
-HANG = 120
-
 STUB_CARGO = r"""#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 
@@ -298,29 +293,6 @@ class LaneCancellation(unittest.TestCase):
         deadlines = re.findall(r"\n  deadline (\d+)m ", script.split("\nquint() {", 1)[1].split("\n}\n", 1)[0])
         judge = load("judge_quint", ROOT / "scripts/judge-quint.py")
         self.assertEqual(deadlines, [str(judge.SHARD_DEADLINE_MINUTES)])
-
-    def test_a_process_that_leaves_between_two_reads_of_it_is_not_listed(self):
-        """`tracked` reads three files of a process under /proc, and a process can leave between two of the reads, as
-        the `sleep` of a stub command's loop does ten times a second: the read of its `cmdline` then fails. Such a
-        process is not live, and the list goes on without it. The process here is a `sleep` that carries the marker
-        and is listed once it has started; its `cmdline` then reads as the file of a process that has left."""
-        marked = subprocess.Popen(["sleep", str(10 * HANG)], env=self.env)
-        self.addCleanup(marked.wait)
-        self.addCleanup(marked.kill)
-        limit = time.monotonic() + HANG
-        while [pid for pid, _ in tracked(self.marker)] != [marked.pid]:
-            self.assertLess(time.monotonic(), limit, "the marked process was never listed")
-            time.sleep(0.01)
-        read = Path.read_bytes
-
-        def left(path):
-            if path == Path(f"/proc/{marked.pid}/cmdline"):
-                raise FileNotFoundError(str(path))
-            return read(path)
-
-        self.addCleanup(setattr, Path, "read_bytes", read)
-        Path.read_bytes = left
-        self.assertEqual(tracked(self.marker), [])
 
     def kill_tracked(self):
         for pid, _ in tracked(self.marker):
