@@ -462,6 +462,7 @@ pub(super) fn selection_input(path: &str) -> bool {
         || at_or_under(&CENSUS_DIRS, path)
         || CENSUS_READS.contains(&path)
         || SELECTION_PATTERN.is_match(path)
+        || path.starts_with("crates/kestrike-tools/src/kani/")
         || path.starts_with(INTAKE_PREFIX)
         || path.starts_with(SELECTOR_PREFIX)
         || at_or_under(&[QUINT_CHECK_PREFIX], path)

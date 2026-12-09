@@ -1,10 +1,11 @@
-//! The Kani and `kani-compare` lane cases use a stand-in Kani install under the `Lane`'s home and a
-//! stand-in `cargo`.
+//! The Kani and `kani-compare` lane cases run with a stand-in Kani install under the `Lane`'s home, a
+//! stand-in `cargo` and a tree whose `scripts/tool.sh` starts this package's built binary on that
+//! tree, so the lane runs the case's own build whenever it invokes `judge-kani`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -29,6 +30,25 @@ type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
 const KANI: &str = "0.68.0";
 
 const BANNER: &str = "#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (cargo plugin)'\n";
+
+/// The package's binary, which Cargo builds for this test executable and the stand-in
+/// `scripts/tool.sh` of [`tools_in`] starts.
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+/// `tools_in` writes `scripts/tool.sh` under `top`, a stand-in that starts [`BINARY`] with `top` as
+/// its checkout, and returns `top`.
+fn tools_in(top: PathBuf) -> PathBuf {
+    made(&top.join("scripts"));
+    executable(
+        &top.join("scripts/tool.sh"),
+        &format!(
+            "#!/usr/bin/env bash\nexec {} {} \"$@\"\n",
+            quoted(Path::new(BINARY)),
+            quoted(&top)
+        ),
+    );
+    top
+}
 
 /// `kani_toolchain` creates a Kani cache under the `Lane`'s home in the layout the lane script's
 /// `kani_toolchain` reuses, and returns the environment each lane of the case starts in.
@@ -85,7 +105,7 @@ fn cancelled_kani_step_leaves_no_process() {
         ("KANI_JOBS", OsStr::new("")),
         ("GIT_CEILING_DIRECTORIES", lane.dir().as_os_str()),
     ]);
-    let root = private_top(&lane);
+    let root = tools_in(private_top(&lane));
     let left = cancel(&lane, "kani", commands().get("kani"), &root, &env);
     assert_eq!(left, Vec::new());
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
@@ -106,7 +126,7 @@ fn cancelled_kani_step_leaves_no_process() {
 #[test]
 fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
     let lane = Lane::new();
-    let top = private_top(&lane);
+    let top = tools_in(private_top(&lane));
     for broken in ["complete", "toolchain"] {
         let env = kani_toolchain(&lane);
         let root = lane.path(&format!("home/.cache/kestrike-kani/{KANI}"));
@@ -180,7 +200,7 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
     env.push(("STUB_ENV_DUMP", dump.as_os_str()));
     let step = kani_lane(
         &lane,
-        &private_top(&lane),
+        &tools_in(private_top(&lane)),
         &["kani", "pr"],
         &env,
         &["CARGO_BUILD_JOBS", "KANI_JOBS"],
@@ -246,28 +266,17 @@ fn declared_cbmc() -> Vec<String> {
     .collect()
 }
 
-/// The case's fixture tree holds copies of the lane script and of the judges the Kani judge loads,
-/// with a declaration of one harness of each profile, so the real Kani judge runs one batch per
-/// profile under each worker bound.
+/// The case's fixture tree holds a copy of the lane script, the stand-in `scripts/tool.sh` and a
+/// declaration of one harness of each profile, so the tool `judge-kani` runs one batch per profile
+/// under each worker bound.
 #[test]
 fn the_kani_run_keeps_to_the_per_job_worker_bound() {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
     let fixture = lane.path("worker-fixture");
-    made(&fixture.join("scripts"));
-    for script in [
-        "rust-lane.sh",
-        "judge-kani.py",
-        "judge-rc11.py",
-        "judge-verus.py",
-        "hit-gate.py",
-    ] {
-        fs::copy(
-            checkout(&format!("scripts/{script}")),
-            fixture.join("scripts").join(script),
-        )
-        .unwrap_or_else(|error| panic!("{script}: {error}"));
-    }
+    let fixture = tools_in(fixture);
+    fs::copy(checkout(SCRIPT), fixture.join(SCRIPT))
+        .unwrap_or_else(|error| panic!("{SCRIPT}: {error}"));
     made(&fixture.join("crates/kestrike"));
     written(&fixture.join("Cargo.lock"), "");
     let cbmc = declared_cbmc();
@@ -463,7 +472,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     words.extend(harnesses.iter().map(String::as_str));
     let mut first = env.clone();
     first.push(("CARGO_BUILD_JOBS", OsStr::new("4")));
-    let root = private_top(&lane);
+    let root = tools_in(private_top(&lane));
     let step = kani_lane(&lane, &root, &words, &first, &removed);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let target = lane.path("kani-target").display().to_string();
@@ -565,7 +574,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
     ]);
     let step = kani_lane(
         &lane,
-        &private_top(&lane),
+        &tools_in(private_top(&lane)),
         &["kani", "pr"],
         &env,
         &["CARGO_BUILD_JOBS", "KANI_JOBS"],
