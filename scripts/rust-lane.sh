@@ -2015,7 +2015,9 @@ quint() {
     quint_judge
     return
   fi
-  if [ -L "$EVIDENCE" ]; then
+  if [[ $EVIDENCE == *$'\n'* ]]; then
+    refusal="a Quint run writes its records under EVIDENCE, and the name of $EVIDENCE holds a line feed"
+  elif [ -L "$EVIDENCE" ]; then
     refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
   elif [[ /$EVIDENCE/ == */../* ]]; then
     refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
@@ -2085,7 +2087,8 @@ quint() {
   prefix=$(quint_prefix)
   step quinttools quint_tools
   if [ -n "$shard" ]; then
-    prefix=$(cd "$prefix" && pwd -P)
+    prefix=$(cd "$prefix" && pwd -P && printf x)
+    prefix=${prefix%$'\nx'}
     EVIDENCE=$resolved
   fi
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/quint/expected.json)

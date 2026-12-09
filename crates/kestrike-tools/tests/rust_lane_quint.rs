@@ -518,18 +518,31 @@ fn a_refusal_appends_no_summary_through_a_link_and_a_parent_step_into_the_refuse
 }
 
 #[test]
-fn a_shard_writes_its_records_into_an_evidence_directory_whose_name_ends_in_a_line_feed() {
-    let lane = Lane::new();
-    let root = rooted(&lane, true);
-    let evidence = lane.path("held\n");
-    directory(&evidence, 0o700);
-    let mut command = quint(&lane, &root, &["quint", "1"]);
-    command.env("EVIDENCE", &evidence);
-    let step = lane.run(command);
-    assert_eq!(step.code, Some(0), "{}", shown(&step));
-    assert_eq!(calls(&lane), REACHED);
-    assert_eq!(read(&evidence.join("quint.exit")), "0\n");
-    assert!(absent(&lane.path("held")));
+fn a_run_ends_at_an_evidence_name_that_holds_a_line_feed() {
+    for (name, words) in [("held\n", &["quint", "1"][..]), ("he\nld", &["quint"])] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        let evidence = lane.path(name);
+        earlier(&evidence);
+        let before = entries(&evidence);
+        let mut command = quint(&lane, &root, words);
+        command.env("EVIDENCE", &evidence);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{name:?}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{name:?}");
+        assert_eq!(
+            step.stderr,
+            format!(
+                "::error::a Quint run writes its records under EVIDENCE, and the name of {} holds a line feed\n",
+                evidence.display()
+            ),
+            "{name:?}"
+        );
+        assert_eq!(entries(&evidence), before, "{name:?}");
+        assert_eq!(read(&evidence.join("failure.txt")), "earlier\n", "{name:?}");
+        kept(&evidence, name);
+        assert!(absent(&lane.path("held")), "{name:?}");
+    }
 }
 
 #[test]
@@ -567,7 +580,7 @@ fn a_run_ends_at_tracked_records_whose_directory_name_ends_in_a_line_feed() {
     assert_eq!(
         step.stderr,
         format!(
-            "::error::a Quint run removes the earlier records under EVIDENCE, and Git tracks \"held\\n/quint.argv\" under {}\n",
+            "::error::a Quint run writes its records under EVIDENCE, and the name of {} holds a line feed\n",
             held.display()
         )
     );
