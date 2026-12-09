@@ -454,22 +454,34 @@ impl Text {
     /// code point that the Unicode 13.0 data marks nonprintable as `\xXX`, `\uXXXX` or `\UXXXXXXXX`. An
     /// unassigned code point, such as U+0378, is written as it is.
     pub fn repr(&self) -> String {
+        self.repr_prefix(usize::MAX)
+    }
+
+    /// `repr_prefix` returns the first `limit` code points of [`Text::repr`]. It chooses the quote from the
+    /// whole text. The returned prefix ends inside an escape if the escape crosses `limit`.
+    pub fn repr_prefix(&self, limit: usize) -> String {
         let quote = if self.0.contains(&b'\'') && !self.0.contains(&b'"') {
             '"'
         } else {
             '\''
         };
         let mut out = String::from(quote);
+        let mut count = 1;
         for code in self.code_points() {
+            if count >= limit {
+                break;
+            }
+            let start = out.len();
             if code == u32::from(quote) {
                 out.push('\\');
                 out.push(quote);
             } else {
                 push_repr(code, &mut out);
             }
+            count += out[start..].chars().count();
         }
         out.push(quote);
-        out
+        out.chars().take(limit).collect()
     }
 }
 

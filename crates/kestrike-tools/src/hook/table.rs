@@ -215,9 +215,12 @@ pub const ORDER: [Row; 12] = [
             "--package",
             "kestrike-tools",
             "--lib",
+            "--test",
+            "tools",
             "--",
             "tla_check::",
             "judge_tlc::",
+            "verify_tlc::",
         ],
         held: Some(TLA_CHECK),
         tools_target: true,
@@ -244,12 +247,12 @@ impl Check {
 }
 
 /// The links registry, which the links check reads at the tip.
-pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
+pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`CENSUS_DIRS`], [`CENSUS_READS`] and
 /// [`QUINT_CHECK_PREFIX`].
-const SELECTION_INPUTS: [&str; 13] = [
+const SELECTION_INPUTS: [&str; 12] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -260,7 +263,6 @@ const SELECTION_INPUTS: [&str; 13] = [
     "scripts/test-verify-receipts.py",
     "scripts/run-receipt-selftests.py",
     "verification/atomics/census.json",
-    "tla/check.py",
     "quint/check.py",
     "verification/verus/inventory.json",
 ];
@@ -290,12 +292,8 @@ static SELECTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// The scripts the links check loads, beside the files its registry names.
-pub(super) const LINKS_SCRIPTS: [&str; 3] = [
-    "tla/check.py",
-    "scripts/judge-verus.py",
-    "scripts/judge-rc11.py",
-];
+/// A change to either script selects the links check.
+pub(super) const LINKS_SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
 
 /// The directories of the links module, its tool root and their cases, a change at or under which runs
 /// the links cases at any tip, beside [`LINKS_UNIT_CASES`], [`RESTART`] and [`LINKS_SUPPORT`].
@@ -409,21 +407,23 @@ const SUITE_READS: [&str; 3] = [
     "verification/obligations.json",
 ];
 
-/// The directories of the TLC runner's library module and of the TLC judge's, which hold their unit
-/// cases and the recorded documents they replay. A change at or under one runs the cases of both at any
-/// tip.
-const TLA_CHECK_OWN: [&str; 2] = [
+const TLA_RUNNER: &str = "crates/kestrike-tools/src/tla_check/";
+
+/// A change to a TLC library, tool root or case selects the runner, judge and verifier tests.
+const TLA_CHECK_OWN: [&str; 9] = [
     "crates/kestrike-tools/src/judge_tlc/",
-    "crates/kestrike-tools/src/tla_check/",
+    TLA_RUNNER,
+    "crates/kestrike-tools/src/tools/judge_tlc.rs",
+    "crates/kestrike-tools/src/tools/tla_check.rs",
+    "crates/kestrike-tools/tests/judge_tlc/",
+    "crates/kestrike-tools/tests/tla_check.rs",
+    RESTART_CASES,
+    RESTART_CORE,
+    "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
-/// The files of the tree the cases of both modules read: the judge script and the runner script, whose
-/// blob ids the recorded documents name and the cases compare with the tree's, the four base
-/// configurations, the eight models named by the definitions recording, and the checker's declaration
-/// of its cases.
-const TLA_CHECK_READS: [&str; 15] = [
-    "scripts/judge-tlc.py",
-    "tla/check.py",
+/// The TLC tests read these declarations, modules and configurations from the working tree.
+const TLA_CHECK_READS: [&str; 16] = [
     "tla/Device.cfg",
     "tla/Device.tla",
     "tla/DeviceMC.tla",
@@ -436,7 +436,10 @@ const TLA_CHECK_READS: [&str; 15] = [
     "tla/Recovery.cfg",
     "tla/Recovery.tla",
     "tla/RecoveryMC.tla",
+    "verification/obligations.json",
     "verification/tlc/expected.json",
+    "scripts/tool.sh",
+    "scripts/verify-receipts.py",
 ];
 
 /// `tla_check_own` holds for a path at or under a directory of [`TLA_CHECK_OWN`], a change to which
@@ -454,6 +457,7 @@ pub(super) fn tla_check_input(path: &str) -> bool {
 /// `selection_input` holds for a path whose change selects the test selection and the receipt admission.
 pub(super) fn selection_input(path: &str) -> bool {
     SELECTION_INPUTS.contains(&path)
+        || path.starts_with(TLA_RUNNER)
         || at_or_under(&CENSUS_DIRS, path)
         || CENSUS_READS.contains(&path)
         || SELECTION_PATTERN.is_match(path)
