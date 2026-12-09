@@ -12,7 +12,7 @@ use super::push::{
 };
 use super::sent::tracks_an_unrelated_root;
 #[cfg(target_os = "linux")]
-use crate::links::support::declared_models;
+use crate::links::support::{abstraction_row, declared_models, rows};
 
 const SELECTION: [&str; 1] = ["verify-receipts.py admit"];
 const EVERY: [&str; 1] = SELECTION;
@@ -345,14 +345,14 @@ const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 #[cfg(target_os = "linux")]
 fn links(fx: &Fixture) -> String {
-    let (models, registry) = declared_models("crates/cited.rs", "fn a(");
+    let (models, registry) = declared_models("crates/cited.rs", "fn a(", None);
     let mut files: Vec<_> = models
         .iter()
         .map(|(path, body)| (path.as_str(), body.as_str()))
         .collect();
     files.extend([
         (REGISTRY, registry.as_str()),
-        ("tla/Other.tla", "o\n"),
+        ("tla/Other.fixture", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
         ("scripts/judge-rc11.py", STUB),
     ]);
@@ -388,19 +388,29 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
     fx.clear();
     fx.git(&["checkout", "-q", "--detach", &head]);
-    let (models, _) = declared_models("crates/cited.rs", "fn a(");
-    let model =
-        models["tla/Lifecycle.tla"].replace("Next == ", "Planted == TRUE\nNext == Planted \\/ ");
-    let uncovered = fx.commit(&[("tla/Lifecycle.tla", &model)]);
+    let model_path = "tla/Lifecycle.tla";
+    let model = fs::read_to_string(fx.repo.join(model_path))
+        .expect("the model reads")
+        .replace("Next == ", "Planted == TRUE\nNext == Planted \\/ ");
+    let registry = fs::read_to_string(fx.repo.join(REGISTRY)).expect("the registry reads");
+    let mut registry = kestrike_tools::json::parse_unique(&registry).expect("the registry parses");
+    rows(&mut registry).push(abstraction_row(model_path, "Planted"));
+    let uncovered = fx.commit(&[
+        (model_path, &model),
+        (REGISTRY, &kestrike_tools::json::line(&registry)),
+    ]);
     fx.git(&["checkout", "-q", "--detach", &head]);
     let run = fx.push(&[(&uncovered, &head)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(run.linked(&uncovered), "{}", run.stderr);
-    assert!(
-        run.stderr.contains(
-            "\nmodel-links: tla/Lifecycle.tla: action Planted of Next is in no completing case's \
-             coverage in the TLC runner\n"
-        ),
+    assert_eq!(
+        run.stderr
+            .lines()
+            .filter(|line| line.starts_with("model-links: "))
+            .collect::<Vec<_>>(),
+        [
+            "model-links: tla/Lifecycle.tla: action Planted of Next is in no completing case's coverage in the TLC runner"
+        ],
         "{}",
         run.stderr
     );
@@ -416,10 +426,10 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::new();
     let base = links(&fx);
-    let cases: [(&str, Vec<String>, bool); 10] = [
+    let cases = [
         (REGISTRY, vec![], true),
         ("tla/Lifecycle.tla", vec![], true),
-        ("tla/Other.tla", vec![], false),
+        ("tla/Other.fixture", vec![], false),
         ("crates/plain.rs", vec![], false),
         ("scripts/judge-verus.py", strings(&SELECTION), true),
         ("scripts/judge-rc11.py", strings(&SELECTION), true),
@@ -435,6 +445,21 @@ fn each_links_input_runs_its_checks() {
         ),
         ("crates/kestrike-tools/src/classes.rs", vec![], true),
         (LINKS_CASES, strings(&[LINKS_RUN]), false),
+        (
+            "crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs",
+            strings(&[LINKS_RUN]),
+            false,
+        ),
+        (
+            "crates/kestrike-tools/tests/pre_push_checks/file_size.rs",
+            strings(&[LINKS_RUN]),
+            false,
+        ),
+        (
+            "crates/kestrike-tools/tests/pre_push_checks/push.rs",
+            strings(&[LINKS_RUN]),
+            false,
+        ),
     ];
     for (path, expected, links) in cases {
         fx.clear();

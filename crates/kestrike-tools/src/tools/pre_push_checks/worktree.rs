@@ -230,6 +230,10 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
+    let admission = Admission {
+        base,
+        builds: admission_builds,
+    };
     let cleanup = |tree: &Path, ran: Result<Vec<String>, Ended>, end: &dyn Fn()| {
         let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
         cleared(ran, tree, tip, say, remove, clear, end)
@@ -239,7 +243,7 @@ pub(super) fn run_checks(
         .any(|check| placed(*check, linux, admission_builds))
     {
         let tree = make_tree(None).map_err(refused)?;
-        let ran = checks_in(environ, top, &tree, tip, checks, base, None);
+        let ran = checks_in(environ, top, &tree, tip, checks, &admission, None);
         return cleanup(&tree, ran, &|| ());
     }
     let parent = own(top).map_err(refused)?;
@@ -247,12 +251,19 @@ pub(super) fn run_checks(
     let lock = row_lock(&target, tip)?;
     let mut unit = Unit {
         target,
-        admission_builds,
         lock: lock.as_ref().map_err(String::as_str),
         groups: Vec::new(),
     };
     let made = make_tree(Some(&parent)).map_err(refused).map(|tree| {
-        let ran = checks_in(environ, top, &tree, tip, checks, base, Some(&mut unit));
+        let ran = checks_in(
+            environ,
+            top,
+            &tree,
+            tip,
+            checks,
+            &admission,
+            Some(&mut unit),
+        );
         (tree, ran)
     });
     let Unit {
@@ -425,9 +436,13 @@ pub(super) fn settled(
     closed.map(|()| failures)
 }
 
+struct Admission<'a> {
+    base: Option<&'a Text>,
+    builds: bool,
+}
+
 struct Unit<'a> {
     target: PathBuf,
-    admission_builds: bool,
     lock: Result<&'a Held, &'a str>,
     /// Each `cargo` the row started, kept unreaped, with the lock file of the resolved build
     /// directory that `cargo` was given.
@@ -544,7 +559,7 @@ fn checks_in(
     tree: &Path,
     tip: &Text,
     checks: &[Check],
-    base: Option<&Text>,
+    admission: &Admission<'_>,
     mut unit: Option<&mut Unit<'_>>,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
@@ -554,7 +569,7 @@ fn checks_in(
         cancel::check().map_err(Ended::Cancelled)?;
         let row = check.row();
         let argv = row.argv;
-        let based: Vec<OsString> = match base {
+        let based: Vec<OsString> = match admission.base {
             Some(base) if *check == Check::Admit => vec![BASE_OPTION.into(), argument(base)],
             _ => Vec::new(),
         };
@@ -578,11 +593,7 @@ fn checks_in(
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
-        let builds = placed(
-            *check,
-            cfg!(target_os = "linux"),
-            unit.as_ref().is_some_and(|unit| unit.admission_builds),
-        );
+        let builds = placed(*check, cfg!(target_os = "linux"), admission.builds);
         let unit = if builds { unit.as_deref_mut() } else { None };
         let set = |started: &mut Command| {
             if row.image {

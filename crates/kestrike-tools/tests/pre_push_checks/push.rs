@@ -155,6 +155,7 @@ if grep -qx '# release' "$script"; then
 fi
 if grep -qx '# env' "$script"; then
   holds_lock > "$STUB_LOG.fds"
+  printf '%s\n' "${KESTRIKE_ADMIT_TOOLS_TARGET-unset}" > "$STUB_LOG.admit-target"
   env > "$STUB_LOG.env"
   pwd > "$STUB_LOG.where"
   ls -ld . | cut -c1-10 >> "$STUB_LOG.where"
@@ -651,6 +652,7 @@ impl Fixture {
             ".git",
             ".env",
             ".where",
+            ".admit-target",
             ".release",
             ".target",
             ".build",

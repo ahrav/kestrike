@@ -351,6 +351,15 @@ fn an_admit_tip_builds_only_when_its_verifier_takes_the_target() {
         let run = fx.push(&[(head, &fx.base)]);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(fx.lines(".fds"), [lock], "{}", run.stderr);
+        let target = if head == &tlc {
+            fs::canonicalize(fx.top.join("target/tools"))
+                .expect("the guarded target resolves")
+                .display()
+                .to_string()
+        } else {
+            "unset".to_owned()
+        };
+        assert_eq!(fx.lines(".admit-target"), [target], "{}", run.stderr);
         assert_eq!(fx.worktrees(), 1);
     }
 }
