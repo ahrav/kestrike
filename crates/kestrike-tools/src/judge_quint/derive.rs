@@ -289,8 +289,8 @@ fn texts(lines: impl IntoIterator<Item = Text>) -> Vec<Value> {
 }
 
 /// `second_turn` fills `taken` in the order the receipt binds: the evidence files, then, once the
-/// listing of the bound files stands, the three records, the registry and each listed file, then
-/// the provenance lines and the runner's constants. The evidence files enter `taken` together, so
+/// listing of the bound files stands, the three records, the registry, each listed file and each
+/// source of the judge the listing lacks, then the provenance lines and the runner's constants. The evidence files enter `taken` together, so
 /// an error in the evidence-file loop leaves `taken.inputs` unchanged.
 fn second_turn(
     evidence: &Path,
@@ -350,9 +350,9 @@ fn second_turn(
         }
     }
     for path in judge_files() {
-        if regular(&top.join(&path))? {
+        let name = Text::from_os(path.as_os_str());
+        if !listing.holds(&name) && regular(&top.join(&path))? {
             let digest = read_below(top, &path)?.digest().to_owned();
-            let name = Text::from_os(path.as_os_str());
             taken.inputs.insert(name, Value::String(Text::from(digest)));
         }
     }

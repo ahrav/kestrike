@@ -82,6 +82,11 @@ impl Listing {
             .map(|(name, read)| (name, read.as_ref().map(String::as_str)))
     }
 
+    /// Whether the listing holds an entry for the repository path `name`, read or failed.
+    pub fn holds(&self, name: &Text) -> bool {
+        self.entries.iter().any(|(held, _)| held == name)
+    }
+
     /// `digests` returns the object of each entry's repository path and digest, in the listing's
     /// order.
     ///
