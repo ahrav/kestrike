@@ -9,7 +9,7 @@ use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::locale;
 use crate::chaos_contract::reads::{CHECK_LINKS, Refusal, read_text, resolved};
-use crate::chaos_contract::tools::{judge_tool, kept};
+use crate::chaos_contract::tools::{judge_tool, unfrozen};
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, get, inside, is_string, number, one_of, text, under,
 };
@@ -128,15 +128,18 @@ impl Checker {
                 continue;
             }
             let script = str_3_9(judge).split().swap_remove(0);
+            // A judge tool's name stands for the files of the judges' library.
             let outside = if judge_tool(&script) {
-                !kept("chaos_judges", &frozen)
+                unfrozen(&frozen).map(|file| text!(" (", file, ")"))
             } else {
-                inside(&Value::String(script.clone())) && !under(&script, &frozen)
+                (inside(&Value::String(script.clone())) && !under(&script, &frozen))
+                    .then(Text::default)
             };
-            if outside {
+            if let Some(file) = outside {
                 let detail = text!(
                     script,
-                    " is outside frozen_paths, so a campaign could edit its own judge"
+                    " is outside frozen_paths, so a campaign could edit its own judge",
+                    file
                 );
                 self.add(Some(ident), "judge-not-frozen", detail);
             }

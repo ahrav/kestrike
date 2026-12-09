@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
+use crate::chaos_contract::tools::judge_files;
 use crate::chaos_contract::{Arguments, Checker};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -135,9 +136,10 @@ fn judge_tests_the_pure_form_of_the_script_under_the_root_through_links() {
     assert_eq!(findings(&checker), missing);
 }
 
-/// The frozen script gives the first four lines on a root that holds none of the four names
-/// (Python 3.9.25, `--root .` on a ledger of four rows). The test uses the checkout root because
-/// it contains the judges' library.
+/// The frozen script reports four findings on an empty root (Python 3.9.25, `--root .` on a
+/// ledger of four rows), three of them the lines of `scripts`. For the judge tool's name, the
+/// line carries the first file of the judges' library that the root lacks. The test uses the
+/// checkout root because it contains the judges' library.
 #[test]
 fn judge_finds_a_judge_tool_whose_library_stands_under_the_root_and_tests_any_other_word_as_a_script()
  {
@@ -160,25 +162,35 @@ fn judge_finds_a_judge_tool_whose_library_stands_under_the_root_and_tests_any_ot
         }
         findings(&checker)
     };
+    let scripts = [
+        "a: missing-judge-script: chaos-judge-invariants does not exist under --root",
+        "a: missing-judge-script: chaos-run-scenario does not exist under --root",
+        "a: missing-judge-script: chaos-reach-probe does not exist under --root",
+    ];
+    let lacking = |file: &str| {
+        let tool = "a: missing-judge-script: chaos-judge-invariant does not exist under --root";
+        let mut lines = vec![format!("{tool} ({file})")];
+        lines.extend(scripts.map(str::to_owned));
+        lines
+    };
     let scratch = Scratch::new("chaos-contract-ledger");
-    assert_eq!(
-        judged(&scratch.0),
-        [
-            "a: missing-judge-script: chaos-judge-invariant does not exist under --root",
-            "a: missing-judge-script: chaos-judge-invariants does not exist under --root",
-            "a: missing-judge-script: chaos-run-scenario does not exist under --root",
-            "a: missing-judge-script: chaos-reach-probe does not exist under --root",
-        ]
-    );
+    let files: Vec<String> = judge_files().map(|file| file.to_string()).collect();
+    assert_eq!(judged(&scratch.0), lacking(&files[0]));
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert_eq!(
-        judged(&top),
-        [
-            "a: missing-judge-script: chaos-judge-invariants does not exist under --root",
-            "a: missing-judge-script: chaos-run-scenario does not exist under --root",
-            "a: missing-judge-script: chaos-reach-probe does not exist under --root",
-        ]
-    );
+    assert_eq!(judged(&top), scripts);
+
+    for file in &files {
+        let to = scratch.0.join(file);
+        fs::create_dir_all(to.parent().expect("a parent")).expect("the directories");
+        fs::copy(top.join(file), to).expect("a file of the library is copied");
+    }
+    assert_eq!(judged(&scratch.0), scripts);
+    let (early, late) = (&files[files.len() / 3], &files[files.len() / 2]);
+    fs::remove_file(scratch.0.join(late)).expect("a file leaves");
+    assert_eq!(judged(&scratch.0), lacking(late));
+    fs::remove_file(scratch.0.join(early)).expect("an earlier file leaves");
+    fs::create_dir(scratch.0.join(early)).expect("a directory under the file's name");
+    assert_eq!(judged(&scratch.0), lacking(early));
 }
 
 #[test]

@@ -21,6 +21,20 @@ pub fn kept(library: &str, frozen: &[Text]) -> bool {
     })
 }
 
+/// When a ledger row names a judge tool, `judge_files` returns the hashed paths of the judges'
+/// library in the order of its digest's lines, each below the repository's top as
+/// `judges::below_top` gives it.
+pub fn judge_files() -> impl Iterator<Item = Text> {
+    let files = crate::judges::files("chaos_judges").unwrap_or_default();
+    files
+        .iter()
+        .map(|path| Text::from(crate::judges::below_top(path)))
+}
+
+pub fn unfrozen(frozen: &[Text]) -> Option<Text> {
+    judge_files().find(|path| !under(path, frozen))
+}
+
 const LIBRARIES: [(&str, &str); 8] = [
     (tools::chaos_judge_figure::NAME, "chaos_judges"),
     (tools::chaos_judge_invariant::NAME, "chaos_judges"),
