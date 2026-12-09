@@ -57,6 +57,11 @@ fn seeded(name: &str, steps: usize) -> Trace {
     Trace::new(name.to_owned(), 1, None, steps, case::gate, Vec::new())
 }
 
+const KEPT: Style = Style::Kept {
+    key: "cores",
+    main: "coreCase",
+};
+
 #[test]
 fn the_limit_ends_a_sleeping_child_with_sigkill() {
     let scratch = Scratch::new("limit");
@@ -69,7 +74,7 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
         &args,
         &scratch.0,
         Stdio::null,
-        Duration::from_millis(300),
+        Some(Duration::from_millis(300)),
     );
     let elapsed = start.elapsed();
     let Err(Failure::Limit {
@@ -93,33 +98,49 @@ fn the_limit_ends_a_sleeping_child_with_sigkill() {
 #[test]
 fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
     let models = [
-        (tools::escrow_fixtures::MODEL, Style::Format, 120),
-        (tools::gate_fixtures::MODEL, Style::Format, 120),
-        (tools::marklog_fixtures::MODEL, Style::Format, 120),
-        (tools::grace_fixtures::MODEL, Style::Record, 60),
-        (tools::lookup_fixtures::MODEL, Style::Record, 60),
-        (tools::reclaim_fixtures::MODEL, Style::Record, 60),
-        (tools::register_fixtures::MODEL, Style::Record, 60),
-        (tools::burst_fixtures::MODEL, Style::Record, 60),
-        (tools::settle_fixtures::MODEL, Style::FormatRecord, 120),
-        (tools::watchdog_fixtures::MODEL, Style::Record, 60),
-        (tools::fill_fixtures::MODEL, Style::Record, 60),
-        (tools::put_fixtures::MODEL, Style::Record, 60),
-        (tools::extent_fixtures::MODEL, Style::Record, 60),
-        (tools::pool_fixtures::MODEL, Style::Record, 60),
-        (tools::read_fixtures::MODEL, Style::Record, 60),
-        (tools::visit_fixtures::MODEL, Style::Record, 120),
+        (tools::escrow_fixtures::MODEL, Style::Format, Some(120)),
+        (tools::gate_fixtures::MODEL, Style::Format, Some(120)),
+        (tools::marklog_fixtures::MODEL, Style::Format, Some(120)),
+        (tools::grace_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::lookup_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::reclaim_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::register_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::burst_fixtures::MODEL, Style::Record, Some(60)),
+        (
+            tools::settle_fixtures::MODEL,
+            Style::FormatRecord,
+            Some(120),
+        ),
+        (tools::watchdog_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::fill_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::put_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::read_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::binder_fixtures::MODEL, Style::Recipe, None),
+        (
+            tools::detect_route_fixtures::model("detect"),
+            KEPT,
+            Some(60),
+        ),
+        (tools::detect_witness_fixtures::MODEL, KEPT, Some(60)),
+        (tools::extent_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::pool_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::visit_fixtures::MODEL, Style::Record, Some(120)),
     ];
     for (model, style, seconds) in models {
         assert_eq!(model.style, style, "{}", model.tool);
-        assert_eq!(model.limit, Duration::from_secs(seconds), "{}", model.tool);
+        assert_eq!(
+            model.limit,
+            seconds.map(Duration::from_secs),
+            "{}",
+            model.tool
+        );
     }
 }
 
 #[test]
 fn a_child_exit_status_reaches_the_caller() {
     let args: Vec<OsString> = ["-c", "exit 3"].map(OsString::from).to_vec();
-    let limit = Duration::from_secs(120);
+    let limit = Some(Duration::from_secs(120));
     let outcome = run(
         OsStr::new("sh"),
         &args,
@@ -139,6 +160,105 @@ fn a_child_exit_status_reaches_the_caller() {
         limit,
     );
     assert!(matches!(outcome, Err(Failure::Start(_))), "{outcome:?}");
+    let args: Vec<OsString> = ["-c", "sleep 0.3; exit 3"].map(OsString::from).to_vec();
+    let start = Instant::now();
+    let outcome = run(
+        OsStr::new("sh"),
+        &args,
+        &std::env::temp_dir(),
+        Stdio::null,
+        None,
+    );
+    assert!(
+        matches!(outcome, Err(Failure::Exit(status)) if status.code() == Some(3)),
+        "{outcome:?}"
+    );
+    assert!(start.elapsed() >= Duration::from_millis(300));
+}
+
+#[test]
+fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_and_digest() {
+    let model = tools::binder_fixtures::MODEL;
+    let scratch = Scratch::new("recipe-style");
+    let quint = scratch.0.join("quint");
+    script(&quint, &writer("", ""));
+    for (at, recipe) in [None, Some::<&[&str]>(&[])].into_iter().enumerate() {
+        let output = scratch.0.join(format!("refused-{at}"));
+        let trace = Trace::new("first".to_owned(), 1, recipe, 0, case::gate, Vec::new());
+        let outcome = generate(
+            &model,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[trace],
+            keep,
+        );
+        assert_eq!(
+            outcome,
+            Err("first: a trace of this style follows a recipe".to_owned()),
+            "{recipe:?}"
+        );
+        assert!(!output.join("first").exists(), "{recipe:?}");
+    }
+    let raw = r##"{"#meta":{"format":"ITF"},"states":[{},{}]}"##;
+    let calls = scratch.0.join("calls");
+    script(
+        &quint,
+        &format!(
+            "#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s\\n' \"$out\" >> '{}'\nprintf '%s' '{raw}' > \"$out\"\n",
+            calls.display()
+        ),
+    );
+    let output = scratch.0.join("directed");
+    let directed = |name: &str| {
+        Trace::new(
+            name.to_owned(),
+            1,
+            Some(&["act"]),
+            0,
+            case::gate,
+            Vec::new(),
+        )
+    };
+    let batch = [
+        directed("one"),
+        Trace::new("two".to_owned(), 1, None, 1, case::gate, Vec::new()),
+        directed("three"),
+    ];
+    assert_eq!(
+        generate(
+            &model,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &batch,
+            keep
+        ),
+        Err("two: a trace of this style follows a recipe".to_owned())
+    );
+    assert_eq!(
+        fs::read_to_string(&calls).expect("the stand-in logs its calls"),
+        "../one.itf.json\n"
+    );
+    for name in ["two", "three"] {
+        assert!(!output.join(name).exists(), "{name}");
+        assert!(!output.join(format!("{name}.itf.json")).exists(), "{name}");
+    }
+    let model_bytes = fs::read(checkout().join("quint/binder.qnt")).expect("the model reads");
+    let found = record(&output.join("one.itf.json"), "binder");
+    let keys: Vec<&str> = found
+        .iter()
+        .map(|(key, _)| key.to_str().expect("a key holds no surrogate"))
+        .collect();
+    assert_eq!(keys, ["recipe", "model_sha256"]);
+    assert_eq!(
+        found.get("recipe"),
+        Some(&Value::Array(vec![Value::String("act".into())]))
+    );
+    assert_eq!(
+        found.get("model_sha256"),
+        Some(&Value::String(sha256(&model_bytes).into()))
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -155,7 +275,7 @@ fn quint_refuses_an_executable_text_file_without_a_shebang() {
             &[],
             &scratch.0,
             Stdio::null,
-            Duration::from_secs(120),
+            Some(Duration::from_secs(120)),
         )
     };
     let outcome = call();
@@ -220,7 +340,7 @@ fn quint_refuses_auto_reaping_sigchld_before_spawn() {
                 configured.set(true);
                 Stdio::null()
             },
-            Duration::MAX,
+            Some(Duration::MAX),
         );
         assert_eq!(
             configured.get(),
@@ -275,7 +395,7 @@ fn a_bare_quint_name_refuses_a_nonfinal_path_max_entry() {
             &[],
             &directory,
             Stdio::null,
-            Duration::from_secs(120),
+            Some(Duration::from_secs(120)),
         );
         match std::env::var(LONG).as_deref() {
             Ok("yes") => {
@@ -331,7 +451,7 @@ fn a_bare_quint_name_refuses_a_nonfinal_path_max_entry() {
 fn a_writer_at_the_limit_exits_with_the_trace_named_and_writes_no_later_trace() {
     for model in models() {
         let model = Model {
-            limit: Duration::from_secs(2),
+            limit: Some(Duration::from_secs(2)),
             ..model
         };
         let style = model.style;
@@ -400,8 +520,7 @@ fn a_step_count_of_usize_max_fails_the_state_count_check() {
     );
 }
 
-/// The models of one writer of each style: `gate` with `Style::Format`, `grace` with `Style::Record` and
-/// `settle` with `Style::FormatRecord`.
+/// `gate` uses `Style::Format`, `grace` uses `Style::Record`, and `settle` uses `Style::FormatRecord`.
 fn models() -> [Model; 3] {
     [
         tools::gate_fixtures::MODEL,
@@ -507,6 +626,7 @@ fn a_declared_bound_below_the_traces_steps_is_refused() {
         (seeded("s", 0), 0, false),
         (directed(), 1, true),
         (directed(), 2, false),
+        (directed(), 3, false),
     ] {
         let result = std::panic::catch_unwind(|| made.declared(bound));
         assert_eq!(result.is_err(), refused, "a bound of {bound}");
@@ -865,11 +985,9 @@ fn the_rewritten_trace_keeps_the_raw_files_permission_bits() {
                 })
                 .collect();
             entries.sort();
-            assert_eq!(
-                entries,
-                ["case.qnt".to_owned(), format!("{}.qnt", model.name)],
-                "{what}"
-            );
+            let mut expected = ["case.qnt".to_owned(), format!("{}.qnt", model.name)];
+            expected.sort();
+            assert_eq!(entries, expected, "{what}");
         }
     }
 }
@@ -1013,7 +1131,7 @@ fn a_named_step_follows_step_for_a_seeded_trace_of_every_style() {
             at.map(|at| args[at + 1].clone())
         };
         let default = match model.style {
-            Style::Record => Some(OsString::from("step")),
+            Style::Record | Style::Recipe | Style::Kept { .. } => Some(OsString::from("step")),
             Style::Format | Style::FormatRecord => None,
         };
         assert_eq!(step(&seeded("t", 3)), default, "{}", model.tool);
@@ -1042,21 +1160,38 @@ fn a_failed_close_of_the_raw_trace_is_reported_unless_its_read_fails() {
     };
     let mut close = crate::fixtures::close;
     assert_eq!(
-        read_trace(&file, &seeded("t", 0), &mut failing).unwrap_err(),
+        read_trace(&file, &seeded("t", 0), Style::Record, &mut failing).unwrap_err(),
         format!("{}: close failed", file.display())
     );
     assert_eq!(
-        read_trace(&file, &seeded("t", 0).unreadable(), &mut failing).unwrap_err(),
+        read_trace(
+            &file,
+            &seeded("t", 0).unreadable(),
+            Style::Record,
+            &mut failing
+        )
+        .unwrap_err(),
         "t: the trace is unreadable: close failed"
     );
     fs::write(&file, [0xff]).expect("the trace is written");
     assert_eq!(
-        read_trace(&file, &seeded("t", 0).unreadable(), &mut failing).unwrap_err(),
+        read_trace(
+            &file,
+            &seeded("t", 0).unreadable(),
+            Style::Record,
+            &mut failing
+        )
+        .unwrap_err(),
         "t: the trace is unreadable: close failed"
     );
     let directory = scratch.0.join("d.itf.json");
     fs::create_dir(&directory).expect("the directory is made");
-    let read = read_trace(&directory, &seeded("t", 0).unreadable(), &mut close);
+    let read = read_trace(
+        &directory,
+        &seeded("t", 0).unreadable(),
+        Style::Record,
+        &mut close,
+    );
     assert!(
         read.as_ref().is_err_and(|error| {
             error.starts_with("t: the trace is unreadable: ") && !error.ends_with("close failed")
@@ -1064,11 +1199,16 @@ fn a_failed_close_of_the_raw_trace_is_reported_unless_its_read_fails() {
         "a directory opens and fails its read: {read:?}"
     );
     assert_eq!(
-        read_trace(&directory, &seeded("t", 0).unreadable(), &mut failing),
+        read_trace(
+            &directory,
+            &seeded("t", 0).unreadable(),
+            Style::Record,
+            &mut failing
+        ),
         read
     );
     fs::write(&file, "{}").expect("the trace is written");
-    let (data, _) =
-        read_trace(&file, &seeded("t", 0), &mut close).unwrap_or_else(|error| panic!("{error}"));
+    let (data, _) = read_trace(&file, &seeded("t", 0), Style::Record, &mut close)
+        .unwrap_or_else(|error| panic!("{error}"));
     assert!(data.iter().next().is_none());
 }

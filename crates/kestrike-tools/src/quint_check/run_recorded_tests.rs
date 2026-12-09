@@ -56,8 +56,11 @@ fn check_provenance(document: &str, top: &Path) -> Result<(), String> {
         }
         let bytes = fs::read(top.join(relative)).map_err(|error| format!("{path}: {error}"))?;
         let actual = blob_id::<sha1::Sha1>(&bytes);
-        if actual != expected {
-            return Err(format!("{path} is blob {actual}, recorded {expected}"));
+        let wanted = super::super::sweep_tests::live_blob(&path, &expected)?;
+        if actual != wanted {
+            return Err(format!(
+                "{path} is blob {actual}, expected live blob {wanted}"
+            ));
         }
     }
     Ok(())

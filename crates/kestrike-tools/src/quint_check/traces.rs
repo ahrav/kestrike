@@ -144,7 +144,8 @@ pub enum Traces {
     /// `Bound`.
     Pending,
     /// The function gives a replay case its declaration, which [`Dispatch::inputs`] verifies before the
-    /// family reads its input texts.
+    /// family reads its input texts. The family `detect` alone binds a replay named
+    /// [`DETECT_WITNESS_REPLAY`].
     Bound(fn(&Case) -> Result<Declaration, Refusal>),
 }
 

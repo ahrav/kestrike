@@ -1,4 +1,4 @@
-//! [`run`] starts one `quint run` and waits for it under a time limit.
+//! [`run`] starts one `quint run` and waits for it, under a time limit where the caller gives one.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -42,12 +42,14 @@ impl fmt::Display for Failure {
 }
 
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
-/// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
+/// disposition or a handler and keeps `SA_NOCLDWAIT` clear. With no `limit`, the wait ends only at
+/// the child's exit.
 ///
 /// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.
+/// With `limit` as `None`, `run` waits until the child exits.
 ///
 /// An ignored SIGCHLD is a Linux startup error.
 /// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.
@@ -60,7 +62,7 @@ pub fn run(
     args: &[OsString],
     directory: &Path,
     stdout_factory: impl Fn() -> Stdio,
-    limit: Duration,
+    limit: Option<Duration>,
 ) -> Result<(), Failure> {
     #[cfg(target_os = "linux")]
     let child = crate::process::refuse_ignored_sigchld()
@@ -85,14 +87,22 @@ pub fn run(
         command.spawn()
     };
     let mut child = child.map_err(Failure::Start)?;
-    match observed(limit, || child.try_wait()).map_err(Failure::Wait)? {
-        Some(status) if status.success() => Ok(()),
-        Some(status) => Err(Failure::Exit(status)),
-        None => {
-            child.kill().map_err(Failure::Wait)?;
-            let status = observed(REAP_LIMIT, || child.try_wait()).map_err(Failure::Wait)?;
-            Err(Failure::Limit { limit, status })
+    let status = if let Some(limit) = limit {
+        match observed(limit, || child.try_wait()).map_err(Failure::Wait)? {
+            Some(status) => status,
+            None => {
+                child.kill().map_err(Failure::Wait)?;
+                let status = observed(REAP_LIMIT, || child.try_wait()).map_err(Failure::Wait)?;
+                return Err(Failure::Limit { limit, status });
+            }
         }
+    } else {
+        child.wait().map_err(Failure::Wait)?
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Failure::Exit(status))
     }
 }
 

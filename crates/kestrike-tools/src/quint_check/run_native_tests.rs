@@ -251,9 +251,6 @@ const STATED: &[&str] = &[
 ];
 
 const DISPATCH_REFUSALS: &[&str] = &[
-    "binder-replay",
-    "binder-safety",
-    "binder-typecheck",
     "core-replay-actions",
     "core-replay-exit",
     "core-replay-report",
