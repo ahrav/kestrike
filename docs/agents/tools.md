@@ -1407,12 +1407,15 @@ to `hand_rows` of its tables.
 
 The tool `fis-controller` and its cases name Python in these places:
 
-- The `--lane` default: `read` in `crates/kestrike-tools/src/fis_controller/command.rs` joins
-  the running tools executable, the top and `hardware-lane`, so the lane starts with no build
-  child that would inherit the host's reservation; where the executable's path cannot be read
-  it joins `bash`, the top's `scripts/tool.sh` and `hardware-lane`. The case
-  `the_default_lane_command_survives_a_space_in_the_interpreter_s_path` of
-  `crates/kestrike-tools/tests/fis_controller/entry.rs` checks those words. The lane starts no
+- The `--lane` default: the tool's root, `run` in `crates/kestrike-tools/src/tools/fis_controller.rs`,
+  passes `own_lane`, which joins the running tools executable, the top and `hardware-lane`, so the
+  tool's lane starts with no build child that would inherit the host's reservation. `read` and
+  `entry` in `crates/kestrike-tools/src/fis_controller/` take no caller's default and join `bash`,
+  the top's `scripts/tool.sh` and `hardware-lane`, as the root does where the executable's path
+  cannot be read. The cases
+  `the_default_lane_command_survives_a_space_in_the_interpreter_s_path` and
+  `each_caller_s_default_lane_stands_where_the_words_name_none` of
+  `crates/kestrike-tools/tests/fis_controller/entry.rs` check those words. The lane starts no
   interpreter.
 - The registry check: `judge` in `crates/kestrike-tools/src/fis_controller/judge.rs` calls the library's
   `judge_launch`. Once the manifest passes its checks, `registry_rows` of
@@ -1426,9 +1429,10 @@ The tool `fis-controller` and its cases name Python in these places:
   grade an episode through `readiness::fis_episode` and `readiness::fis_grade` with the same
   `registry_rows`.
 - The supervisor's vectors for the lane: `argv` in `crates/campaign-supervisor/src/hardware/controller.rs`
-  starts `bash` with the launcher and `hardware-lane` for a sweep and a fleet, and the episode's
-  `--lane` word is `bash '<launcher>' hardware-lane`, which `quoted_lane` in
-  `crates/campaign-supervisor/src/hardware/target.rs` writes.
+  starts `bash` with the launcher and `hardware-lane` for a sweep and a fleet. Where the operator gave
+  `--lane`, the episode's `--lane` word is `bash '<launcher>' hardware-lane`, which `quoted_lane` in
+  `crates/campaign-supervisor/src/hardware/target.rs` writes; an episode without the option passes the
+  controller no `--lane`.
 - The stand-in named `python3`: `crates/kestrike-tools/tests/fis_support/process.rs` plants a wrapper of
   that name, which `crates/kestrike-tools/tests/fis_support/role.rs` answers in the test executable; it
   starts no Python, and the cases read the stand-in's log `python3.log`.
