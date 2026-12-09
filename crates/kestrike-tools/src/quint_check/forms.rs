@@ -6,7 +6,7 @@ use crate::{classes, fixtures, paths, python};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Witness names retain their declaration order and duplicates in the normalized model text.
@@ -236,14 +236,34 @@ pub(super) fn framed(
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
+    instance_as(
+        case,
+        source,
+        family,
+        &format!("{family}Case"),
+        bindings,
+        frame,
+    )
+}
+
+/// `instance_as` is [`framed`] with `case.qnt` for module `main`. [`paths::pure_bytes`] strips `.`
+/// components from `<source>/<family>.qnt` before the model opens.
+pub(super) fn instance_as(
+    case: &Case,
+    source: &Path,
+    family: &str,
+    main: &str,
+    bindings: &str,
+    frame: fn(Option<&[&str]>) -> String,
+) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
-    let path = source.join(&file);
+    let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
+    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
     let text = mutate(case, super::dispatch::read_model(&path)?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
-    let main = format!("{family}Case");
-    let instance = fixtures::case::module(&main, family, bindings, &extra);
+    let instance = fixtures::case::module(main, family, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
 }
 

@@ -246,7 +246,7 @@ pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`] and [`QUINT_CHECK_PREFIX`].
-const SELECTION_INPUTS: [&str; 14] = [
+const SELECTION_INPUTS: [&str; 13] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -256,7 +256,6 @@ const SELECTION_INPUTS: [&str; 14] = [
     ".github/workflows/agent-checks.yml",
     "scripts/verify-receipts.py",
     "scripts/scan-tag-compare.py",
-    "scripts/classify-atomics.py",
     "verification/atomics/census.json",
     "tla/check.py",
     "quint/check.py",
@@ -264,6 +263,17 @@ const SELECTION_INPUTS: [&str; 14] = [
 ];
 
 const INTAKE_PREFIX: &str = "verification/intake/";
+
+const CENSUS_DIRS: [&str; 2] = [
+    "crates/kestrike-tools/src/classify_atomics/",
+    "crates/kestrike-tools/src/control_text/",
+];
+
+const CENSUS_READS: [&str; 3] = [
+    "crates/kestrike-tools/src/tools/classify_atomics.rs",
+    "crates/kestrike-tools/src/production_text.rs",
+    "crates/kestrike-tools/src/rust_text.rs",
+];
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
 
@@ -541,6 +551,8 @@ pub fn checks_for<S: AsRef<str>>(
     if ignore_changed
         || any(&|path| {
             SELECTION_INPUTS.contains(&path)
+                || at_or_under(&CENSUS_DIRS, path)
+                || CENSUS_READS.contains(&path)
                 || SELECTION_PATTERN.is_match(path)
                 || path.starts_with(INTAKE_PREFIX)
                 || at_or_under(&[QUINT_CHECK_PREFIX], path)
