@@ -4,7 +4,7 @@
 //! Where the script reads bytes as UTF-16, UTF-32 or UTF-8 with a surrogate, and where its parser stops
 //! near 990 levels of nesting, the row holds the parse's refusal or value, a stated difference.
 
-use super::parse;
+use super::{parse, parse_command};
 use crate::hit_gate::Kind;
 use crate::json;
 use crate::text::Text;
@@ -98,4 +98,113 @@ fn bytes_that_are_no_utf8_are_refused_as_no_json() {
         Err("x is not JSON: the bytes are not UTF-8 from byte 4".to_owned())
     );
     assert_eq!(parsed(b"[1, 2]".to_vec()), Ok("[1, 2]".to_owned()));
+}
+
+#[test]
+fn the_syntax_error_precedes_a_bracket_the_reader_cannot_enter() {
+    let what = Text::from("input");
+    let open = "[".repeat(901);
+    for (input, reason) in [
+        (format!("\u{feff}!{open}"), "expected a value at byte 3"),
+        (format!("{{}}{open}"), "text after the value at byte 2"),
+        (
+            format!("{}0[", "[".repeat(900)),
+            "expected ',' or ']' at byte 901",
+        ),
+    ] {
+        let refusal = parse_command(input.as_bytes(), &what).expect_err("syntax error");
+        assert_eq!(refusal.to_string(), format!("input is not JSON: {reason}"));
+    }
+}
+
+#[test]
+fn the_command_bounds_the_prefix_of_an_unfinished_deep_value() {
+    let refusal = parse_command(&vec![b'['; 100_000], &Text::from("input"))
+        .expect_err("too many open containers");
+    assert_eq!(
+        refusal.to_string(),
+        "input is not JSON: nesting deeper than 900 levels"
+    );
+}
+
+#[test]
+fn number_tokens_count_the_sign_fraction_and_exponent_toward_the_limit() {
+    let what = Text::from("input");
+    let digits = |count| "1".repeat(count);
+    for (at_limit, over_limit) in [
+        (digits(64), digits(65)),
+        (format!("-{}", digits(63)), format!("-{}", digits(64))),
+        (format!("0.{}", digits(62)), format!("0.{}", digits(63))),
+        (format!("{}e+0", digits(61)), format!("{}e+0", digits(64))),
+        (format!("0E-{}", digits(61)), format!("0E-{}", digits(62))),
+    ] {
+        assert_eq!(at_limit.len(), 64);
+        let wrapped = format!("[{at_limit}]");
+        assert!(
+            parse_command(wrapped.as_bytes(), &what).is_ok(),
+            "{at_limit}"
+        );
+        assert!(parse(over_limit.as_bytes(), &what).is_ok(), "{over_limit}");
+        let refusal = parse_command(over_limit.as_bytes(), &what).expect_err("overlength number");
+        assert!(refusal.is_oversized_number(), "{over_limit}");
+        assert_eq!(
+            refusal.to_string(),
+            "input is not JSON: a number token longer than 64 bytes"
+        );
+    }
+}
+
+#[test]
+fn the_number_cap_checks_decoded_values_in_syntax_order() {
+    let what = Text::from("input");
+    let over = "1".repeat(65);
+    let quoted = json::Value::String(Text::from(format!("\\\"{over}")));
+    assert_eq!(
+        parse_command(json::text(&quoted).as_bytes(), &what),
+        Ok(quoted)
+    );
+    let repeated = format!(r#"{{"x":{over},"x":0}}"#);
+    assert!(
+        parse_command(repeated.as_bytes(), &what)
+            .expect_err("the discarded number exceeds the limit")
+            .is_oversized_number()
+    );
+    for malformed in [
+        format!("!{over}"),
+        format!("{{}}{over}"),
+        format!("0{over}"),
+        format!("{}e+", "1".repeat(64)),
+        format!("{}.", "1".repeat(64)),
+    ] {
+        let reference = parse(malformed.as_bytes(), &what).expect_err("syntax error");
+        assert_eq!(
+            parse_command(malformed.as_bytes(), &what),
+            Err(reference),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
+fn the_command_counts_containers_in_the_input_before_duplicate_keys_are_replaced() {
+    let what = Text::from("input");
+    let literal = json::Value::String(Text::from("\\\"{[".repeat(950)));
+    let quoted = json::text(&literal);
+    assert_eq!(parse_command(quoted.as_bytes(), &what), Ok(literal));
+    let hidden = format!(
+        "{{\"value\": {}0{}, \"value\": 1}}",
+        "[".repeat(900),
+        "]".repeat(900)
+    );
+    assert_eq!(
+        parsed(hidden.as_bytes().to_vec()),
+        Ok("{\"value\": 1}".to_owned())
+    );
+    let refusal =
+        parse_command(hidden.as_bytes(), &what).expect_err("the earlier value reaches depth 901");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.to_string(),
+        "input is not JSON: nesting deeper than 900 levels"
+    );
 }

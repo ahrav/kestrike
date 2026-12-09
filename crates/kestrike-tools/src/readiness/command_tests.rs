@@ -1826,14 +1826,14 @@ fn the_owning_judges_are_the_build_s_judges_but_readiness() {
         assert_eq!(key, tool, "{module}");
     }
     assert_eq!(OWNING.judges[0], (ACCEPTANCE, "acceptance"));
-    assert_eq!(OWNING.judges[2], (HIT_GATE, "hit_gate"));
+    assert_eq!(OWNING.judges[3], (HIT_GATE, "hit_gate"));
+    for module in acceptance::LANE_JUDGES {
+        assert!(modules.contains(&module), "{module}");
+    }
     for script in OWNING.scripts {
         assert!(top().join("scripts").join(script).is_file(), "{script}");
     }
-    assert_eq!(
-        OWNING.scripts,
-        ["verify-receipts.py", "reproduce-test.py", "select-tests.py"]
-    );
+    assert_eq!(OWNING.scripts, ["reproduce-test.py", "select-tests.py"]);
     assert_eq!(OWNING.tool, gameday_judge::NAME);
 }
 
@@ -1932,9 +1932,8 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     assert!(out.starts_with(b"usage: readiness [-h]"));
 }
 
-/// `TWIN_SCRIPTS` holds the owning scripts and the scripts whose judges are build modules.
-const TWIN_SCRIPTS: [&str; 9] = [
-    "verify-receipts.py",
+/// `TWIN_SCRIPTS` holds the two owning scripts and the six scripts whose judges are build modules.
+const TWIN_SCRIPTS: [&str; 8] = [
     "reproduce-test.py",
     "select-tests.py",
     "acceptance.py",
@@ -2974,7 +2973,8 @@ fn the_receipt_names_the_judge_and_its_owning_judges() {
     }
     owning.insert(OWNING.tool, Value::Null);
     let held = object_of(member(&receipt, "owning_judges_sha256"));
-    assert_eq!(held.len(), 11);
+    assert_eq!(held.len(), 12);
+    assert!(held.get("verify-receipts.py").is_none());
     for (key, digest) in owning.iter() {
         assert_eq!(member(held, &key.to_string()), digest, "{key}");
     }
@@ -3044,10 +3044,10 @@ fn an_owning_file_key_behind_a_link_is_read_through_it() {
         written(&scratch.0.join("scripts").join(key), key.as_bytes());
     }
     let plain = owning_map(&scratch.0).expect("the owning map reads");
-    let linked = scratch.0.join("scripts/select-tests.py");
+    let linked = scratch.0.join("scripts/reproduce-test.py");
     fs::remove_file(&linked).expect("the file goes");
     let target = scratch.0.join("target.py");
-    written(&target, b"select-tests.py");
+    written(&target, b"reproduce-test.py");
     symlink(&target, &linked).expect("the link is made");
     let through = owning_map(&scratch.0).expect("the owning map reads");
     assert!(crate::python::equal(
@@ -3055,7 +3055,10 @@ fn an_owning_file_key_behind_a_link_is_read_through_it() {
         &Value::Object(plain)
     ));
     let link_text = hexdigest(target.to_str().expect("UTF-8").as_bytes());
-    assert_ne!(member(&through, "select-tests.py"), &text_value(&link_text));
+    assert_ne!(
+        member(&through, "reproduce-test.py"),
+        &text_value(&link_text)
+    );
 }
 
 #[test]

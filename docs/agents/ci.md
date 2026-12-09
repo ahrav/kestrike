@@ -78,7 +78,7 @@ Pull requests and pushes to `main` run, in dependency order:
    step's output and the listings among them, and requires the case's
    passing line in
    `unheld.txt`; the workspace receipt requires that file of every
-   completed lane, and `scripts/verify-receipts.py credit` reads the
+   completed lane, and `verify-receipts credit` reads the
    line again. Where the probe does not exit 0 in that time, the suite
    runs unheld and the reason goes to the lane's standard error. A
    runner offers the hold with Linux 6.2 or later and `landlock` in
@@ -772,7 +772,7 @@ when the step's test selection or the nightly pin changes.
   is the default one.
   The launcher's own failures exit 127. `identity`, `judge`, `derive` and
   `declared-sources` are served on Linux alone.
-  `scripts/verify-receipts.py` starts `cases`, `derive` and
+  The tool `verify-receipts` starts `cases`, `derive` and
   `declared-sources`, each through the tool
   `bounded-start` with each value attached to its option by `=`. That tool
   passes on one line of standard error of at most 4,096 bytes, so a refusal
@@ -933,7 +933,7 @@ when the step's test selection or the nightly pin changes.
   [the Quint guide](../../quint/README.md) lays out. The judge refuses a
   join of one host shard and one GitHub shard, a host run's name in a CI
   variable and a number in the host variable. A host join's receipt credits
-  at `scripts/verify-receipts.py credit --job quint --receipt` and in the
+  at `verify-receipts credit --job quint --receipt` and in the
   acceptance and readiness judges, as an unsharded host run's does; the
   workflow's aggregate credits a receipt of the workflow's run alone.
   The original deadline was about twice the 186 minutes the 508 cases of
@@ -1580,7 +1580,7 @@ scripts/tool.sh acceptance check` refuses a citation that crosses evidence kinds
 classes or claims cold retention, and lists the open gates and unrun domains.
 CI runs `check`. `bash scripts/tool.sh acceptance judge --inputs F` re-derives
 each supplied lane, package and comparison receipt through its own judge (a
-lane's through `scripts/verify-receipts.py credit` under `python3`, a package's
+lane's through the tool `verify-receipts` of its own image, command `credit`, a package's
 and a comparison's through the library calls `recovery_packages::judge` and
 `measurement_frame::report`) and writes per class the structural verdict
 of each column by evidence kind and its quantitative verdict, with H under
@@ -1601,7 +1601,7 @@ inputs file's `receipt` member naming the new receipt's path and the SHA-256
 of its bytes, before the acceptance tool admits it. A citation
 whose input is absent reads unrun, a supplied input its judge refuses reads
 inconclusive, and either keeps the column from passing. Lane credit runs
-`scripts/verify-receipts.py credit --read-only`, which leaves the lane's
+`verify-receipts credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
 the measurement frame's check, which builds its source lister with `cargo` and
 reads each cited Python source through `python3`, so they need the pinned Rust
@@ -1783,7 +1783,7 @@ then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
 `crates/kestrike-tools/src/acceptance/` (recovery package
 campaigns go in that file, since the acceptance record owns them), a lane
-whose receipt names the judged revision through `scripts/verify-receipts.py credit --receipt --read-only`
+whose receipt names the judged revision through the tool `verify-receipts` of the judge's own image, command `credit --receipt --read-only`
 (a lane receipt of another revision reads STALE with no run of `credit`), a hit-gate
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
 receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `judge` checks the
@@ -1847,8 +1847,9 @@ the receipt's owning judges and `GAMEDAY_JUDGES` naming a package exactly where 
 function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
-holds the build-time digest of each of the seven judge modules of `OWNING`, the SHA-256
-of each of the three files of `OWNING.scripts` and, under `gameday-judge`, the
+holds the build-time digest of each of the nine judge modules of `OWNING`, `verify_receipts` and
+`control_text` among them, the SHA-256
+of each of the two files of `OWNING.scripts` and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1879,7 +1880,7 @@ the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and the three files of `OWNING.scripts` from the tree it runs in, so it runs in
+evidence and the two files of `OWNING.scripts` from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by
@@ -2610,15 +2611,15 @@ further roots and crash cells. It is the nightly lane that selects ignored
 tests of the `kestrike` library target.
 
 Lane policy lives once, in `FAST_JOBS`, `HEAVY_JOBS`, `ADVISORY_JOBS`,
-`PENDING_JOBS`, and `EVENT_HEAVY` of `scripts/verify-receipts.py`; its `gate`
+`PENDING_JOBS`, and `EVENT_HEAVY` of the tool `verify-receipts`; its `gate`
 command judges job results and its `aggregate` command judges receipts. Run
 the event matrix, fail-closed cases, and catalog admission before publishing a
 change. A skipped proof lane is not proof credit.
 
 ### The census tool behind admit and credit
 
-Each start of `scripts/verify-receipts.py` that judges the atomic-site census, `admit` and every `credit`,
-starts `bash scripts/tool.sh classify-atomics check` of its own checkout through the tool `bounded-start`, under
+Each start of the tool `verify-receipts` that judges the atomic-site census, `admit` and every `credit`,
+starts `classify-atomics check` from its own image through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
 shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
 path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` job installs it ahead of
@@ -3091,7 +3092,7 @@ branch or a remote commit this clone lacks, and runs the checks those files
 require:
 
 - `bash scripts/tool.sh select-tests check` and
-  `python3 scripts/verify-receipts.py admit` for a change to the test inventory
+  `bash scripts/tool.sh verify-receipts admit` for a change to the test inventory
   or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
   (`scripts/judge-*.py`, and the Kani judge's library under
   `crates/kestrike-tools/src/kani/`), the obligation catalog and
@@ -3709,7 +3710,10 @@ require:
   `crates/kestrike-tools/src/tla_check/definitions_recorded.json`, or to
   `verification/tlc/expected.json`, the checker's
   declaration of its cases, to `verification/obligations.json`, which a
-  runner case reads, or to `scripts/verify-receipts.py` or `scripts/tool.sh`,
+  runner case reads, or to `scripts/tool.sh` or a source of the receipt verifier
+  (under `crates/kestrike-tools/src/verify_receipts/` or
+  `crates/kestrike-tools/src/control_text/`, or a root
+  `crates/kestrike-tools/src/tools/verify_receipts*`),
   which the verifier's cases start, runs them at a tip that holds
   `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
   module runs nothing for this row. Where the row's command exits other than
@@ -3927,13 +3931,12 @@ changed Rust path that holds a line feed runs the selection and admission
 checks. The first two apply on any nonempty diff from the comparison base,
 whatever path changed, and the third to `.rs` paths alone. A line with a
 comparison base reads the inventory and the registry each with one
-`git -c core.precomposeUnicode=false cat-file blob TIP:PATH`. A line whose
-checks hold the admission reads the admission script, and a line with a
-comparison base the Rust files it changes, with one `git cat-file --batch`
-each. Where `git cat-file blob` exits nonzero, or the batch gives no bytes for
+`git -c core.precomposeUnicode=false cat-file blob TIP:PATH`. A line with a
+comparison base reads the Rust files it changes with one `git cat-file --batch`.
+Where `git cat-file blob` exits nonzero, or the batch gives no bytes for
 a file, the tool lists the entry at the file's path in that commit's tree with
 `git -c core.precomposeUnicode=false ls-tree -z --full-tree COMMIT -- :(literal)PATH`.
-The inventory, the registry and the admission script each get a listing of
+The inventory and the registry each get a listing of
 their own; the Rust files get one listing for each of the line's two commits
 with every such path of that commit, the base's ahead of the tip's, and where
 those paths pass the count one listing for each run, in runs of at most 65,536
@@ -3941,8 +3944,8 @@ bytes of path arguments, each path counted with its `:(literal)` prefix and a
 longer path listed alone. Both commands carry `core.precomposeUnicode=false`, so Git on macOS
 asks for a path in the spelling the batch read's name has. A path with no
 entry in that tree reads as an absent file, and so do a submodule's entry
-whose id names no blob of this clone and a directory at the path of the
-admission script or of a Rust file; a submodule's entry whose id names a blob
+whose id names no blob of this clone and a directory at the path of
+a Rust file; a submodule's entry whose id names a blob
 of this clone reads as that blob, since both reads print by the entry's id. A
 directory at the path of the inventory or the registry gives no bytes, on
 which a line with a nonempty diff selects reconciliation or the links check.
@@ -3951,12 +3954,10 @@ A listed blob that Git fails to print ends the push with the
 nonzero, Git
 that cannot start,
 output that cannot be read and a recorded signal end the plan too: an absent inventory names no
-source, an absent registry names the registry alone at every tip, an absent
-admission script admits with no base, and an absent Rust file reads as an
+source, an absent registry names the registry alone at every tip, and an absent Rust file reads as an
 empty text. A line so starts one more Git command for each file it reads this
 way that the commit lacks: the inventory and the registry on a line with a
-comparison base, the admission script on a line whose checks hold the
-admission, and for the Rust files one listing for each run of each commit's
+comparison base, and for the Rust files one listing for each run of each commit's
 missed paths, as where the push adds or removes one. A line with no comparison
 base lists the registry once and reads neither file's bytes, and a changed
 Rust path that holds a line feed selects the checks ahead of the batch read. The
@@ -3969,18 +3970,20 @@ the regression files, their crates' `Cargo.toml` and the module files on their
 paths, `narrate/rules.rs`, the history sources, the `site.path` file of each
 escape whose fix is not delivered, and, for a model reference, the `tla/` and
 `quint/` models, the TLC configurations and the Quint case modules. After
-moving or renaming such a file, run `python3 scripts/verify-receipts.py admit`
+moving or renaming such a file, run `bash scripts/tool.sh verify-receipts admit`
 yourself; CI runs the selection and reconciliation checks on every PR.
 
-Where a tip's checks hold the admission, the tool starts
-`python3 scripts/verify-receipts.py admit --base BASE`, BASE the full id of
+A tip's checks hold the admission only where the tip holds the tool's root,
+`crates/kestrike-tools/src/tools/verify_receipts.rs`: the row is the hook's own
+image, and a tip cut ahead of the tool and of the workflow that starts it runs
+no admission. Where a tip's checks hold the admission, the tool starts
+`bash scripts/tool.sh verify-receipts admit --base BASE`, BASE the full id of
 the tip's merge base with `origin/main`, also where the files are listed
 against the remote commit, and prints it so. `admit` then refuses a record
 whose `invariant` differs from the text at that merge base unless a
 `contract-change` row new since that merge base names it, as
 [Intake](#intake) states. The tool starts
-`python3 scripts/verify-receipts.py admit` with no base where the tip's
-`scripts/verify-receipts.py` holds no text `"--base"`, where the clone lists
+`bash scripts/tool.sh verify-receipts admit` with no base where the clone lists
 no ref under `refs/remotes/origin/main`, and where the remote-tracking ref
 of that name shares no history with the tip. The tool reads the merge base with `origin/main`, for
 the comparison base and for BASE alike, in two Git commands: it lists the
@@ -4001,7 +4004,7 @@ clone, and git merge-base still answered for that name`. The tool makes the
 two reads one after the other and judges by the listing it made first.
 In a clone without the hook, after a change to an
 `invariant` of `verification/obligations.json`, run
-`python3 scripts/verify-receipts.py admit --base origin/main` yourself.
+`bash scripts/tool.sh verify-receipts admit --base origin/main` yourself.
 The script reads its `--base` argument as Git reads any revision, a tag or a
 local branch of that name first, so in a clone where another ref answers to
 `origin/main`, a tag or a branch of that name among them, pass the id that
@@ -4423,7 +4426,7 @@ pull request that cites a mutation report, follow
 - Rust lanes are evidence only when the qualified runner ran them and the job
   summary credits each lane. Each lane writes `receipt.json` and `credit.json`
   into its `evidence-LANE-RUN-ATTEMPT` artifact (the barrier lane's
-  `report.json` serves as its receipt), and `scripts/verify-receipts.py`
+  `report.json` serves as its receipt), and the tool `verify-receipts`
   credits `verification/obligations.json` only from a completed receipt bound
   to the revision. The gate's aggregate takes the expected revision, run and
   attempt from the workflow's `github.sha`, `github.run_id` and
@@ -4462,7 +4465,7 @@ pull request that cites a mutation report, follow
   `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
-  `scripts/verify-receipts.py admit` refuses a record with neither as
+  `verify-receipts admit` refuses a record with neither as
   `control-ratchet` unless it stands on `verification/control-less.json`, the
   list of records that had neither when the ratchet began; the list excuses
   the missing control and reason alone. No pull request adds an entry to the
@@ -4514,7 +4517,7 @@ pull request that cites a mutation report, follow
   test is the seeded test that pins it. A reviewer checks that TEXT names the
   intended failure in the base leg's attempt output. The receipt is a local
   record that the pull request cites: it credits no lane or obligation, and
-  `scripts/verify-receipts.py` does not read it. The command trusts
+  the tool `verify-receipts` does not read it. The command trusts
   `--artifacts` and each of its parents as given: a user who can write one of
   them can replace the run directory, send the runner's writes by name into
   files the starter owns, and supply the evidence the receipt digests, so name
@@ -4599,7 +4602,7 @@ pull request that cites a mutation report, follow
 
 `verification/intake/` holds one JSON row per file for each escape, incident,
 contract change and disagreement, and `exclusions/` holds one file per
-exclusion. `python3 scripts/verify-receipts.py admit` refuses a malformed row
+exclusion. `bash scripts/tool.sh verify-receipts admit` refuses a malformed row
 under the code `intake` and prints the open escapes, disagreements and
 exclusions. A row's `id` is its file name and its `kind` is `escape`,
 `incident`, `contract-change` or `disagreement`.
@@ -4724,7 +4727,7 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   record whose `invariant` the pull request changes: the record's id is the
   `reference` of the row's `property_action`, or stands whole in `changed`,
   with no letter, digit or `-` beside it.
-- `python3 scripts/verify-receipts.py admit --base REF` holds that rule for a
+- `bash scripts/tool.sh verify-receipts admit --base REF` holds that rule for a
   changed `invariant`. It compares each record's `invariant` with the text at
   the merge base of REF and `HEAD` and refuses, under the code
   `contract-change`, a changed one that no `contract-change` row absent from
