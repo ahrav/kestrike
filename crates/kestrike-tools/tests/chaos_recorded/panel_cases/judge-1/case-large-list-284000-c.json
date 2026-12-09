@@ -32,7 +32,7 @@
   "set_by": "prlimit --as=<bytes>"
  },
  "inputs": {
-  "plant": "sh plant.sh <checkout> \"$(mktemp -d \"$TMPDIR/p142-j1.XXXXXX\")\" integers",
+  "plant": "sh plant.sh <checkout> \"<tree>\" integers",
   "plant_sha256": "22f5ef705006190a5d6a5f832ed6417fc63be85d63e7eb70e4c1458aefa338c5",
   "base": "stored:cluster-stale-read: chaos/judges, chaos/harness, chaos/ledger.json and the five files of chaos/runs/cluster-stale-read from the checkout; an empty chaos/receipts/cluster-stale-read",
   "edits": [

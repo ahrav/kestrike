@@ -46,6 +46,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -255,7 +256,10 @@ fn started(tree: &Tree, row: &Object) -> Outcome {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    let code = status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .and_then(|code| u8::try_from(code).ok());
     Outcome {
         stdout: read(out.as_deref()),
         stderr: read(err.as_deref()),

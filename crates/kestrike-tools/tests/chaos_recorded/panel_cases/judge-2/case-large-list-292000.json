@@ -31,7 +31,7 @@
     "--receipt",
     "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
   ],
-  "setup_sh": "set -eu\nexport S=$(mktemp -d \"${TMPDIR:?}/p142-j2.XXXXXX\")\nmkdir -p \"$S/receipts/cluster-stale-read\"\ncp -R chaos/runs/cluster-stale-read \"$S/evidence\"\n/usr/bin/python3.9 -I -B - \"$S/evidence/run.json\" <<'PY'\nfrom pathlib import Path\nimport sys\np = Path(sys.argv[1])\nb = p.read_bytes()\nassert b[3855:3919] == b'c85eaabd9ff2c2bf0b8353bf0b8ca88d5f2d85546202b23a16c6050d6b766ae7'\nb = b[:3855] + b'1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0' + b[3918:]\nassert b.startswith(b'{')\nb = b'{\"filler\":[' + b'7,' * 19999999 + b'7],' + b[1:]\np.write_bytes(b)\nPY",
+  "setup_sh": "set -eu\nexport S=<tree>\nmkdir -p \"$S/receipts/cluster-stale-read\"\ncp -R chaos/runs/cluster-stale-read \"$S/evidence\"\n/usr/bin/python3.9 -I -B - \"$S/evidence/run.json\" <<'PY'\nfrom pathlib import Path\nimport sys\np = Path(sys.argv[1])\nb = p.read_bytes()\nassert b[3855:3919] == b'c85eaabd9ff2c2bf0b8353bf0b8ca88d5f2d85546202b23a16c6050d6b766ae7'\nb = b[:3855] + b'1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0' + b[3918:]\nassert b.startswith(b'{')\nb = b'{\"filler\":[' + b'7,' * 19999999 + b'7],' + b[1:]\np.write_bytes(b)\nPY",
   "evidence_sha256": {
     "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
     "history.jsonl": "fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed",
@@ -46,13 +46,13 @@
   "runs": [
     {
       "stdout": "",
-      "stderr": "Traceback (most recent call last):\n  File \"/local<checkout>/chaos/judges/core/validity.py\", line 89, in <module>\n    sys.exit(main(\"scenarios\", decide))\n  File \"/local<checkout>/chaos/judges/core/common.py\", line 1081, in main\n    evidence.digests()\n  File \"/local<checkout>/chaos/judges/core/common.py\", line 491, in digests\n    self._read(name)\n  File \"/local<checkout>/chaos/judges/core/common.py\", line 320, in _read\n    data = read_regular(name, EVIDENCE_BYTES, dir_fd=self._fd)\n  File \"/local<checkout>/chaos/judges/core/common.py\", line 173, in read_regular\n    data = file.read(bound + 1)\nMemoryError\n",
+      "stderr": "Traceback (most recent call last):\n  File \"<checkout>/chaos/judges/core/validity.py\", line 89, in <module>\n    sys.exit(main(\"scenarios\", decide))\n  File \"<checkout>/chaos/judges/core/common.py\", line 1081, in main\n    evidence.digests()\n  File \"<checkout>/chaos/judges/core/common.py\", line 491, in digests\n    self._read(name)\n  File \"<checkout>/chaos/judges/core/common.py\", line 320, in _read\n    data = read_regular(name, EVIDENCE_BYTES, dir_fd=self._fd)\n  File \"<checkout>/chaos/judges/core/common.py\", line 173, in read_regular\n    data = file.read(bound + 1)\nMemoryError\n",
       "exit": 1,
       "written": []
     },
     {
       "stdout": "",
-      "stderr": "Traceback (most recent call last):\n  File \"/local<checkout>/chaos/judges/core/validity.py\", line 89, in <module>\n    sys.exit(main(\"scenarios\", decide))\n  File \"/local<checkout>/chaos/judges/core/common.py\", line 1081, in main\n    evidence.digests()\n  File \"/local<checkout>/chaos/judges/core/common.py\", line 491, in digests\n    self._read(name)\n  File \"/local<checkout>/chaos/judges/core/common.py\", line 320, in _read\n    data = read_regular(name, EVIDENCE_BYTES, dir_fd=self._fd)\n  File \"/local<checkout>/chaos/judges/core/common.py\", line 173, in read_regular\n    data = file.read(bound + 1)\nMemoryError\n",
+      "stderr": "Traceback (most recent call last):\n  File \"<checkout>/chaos/judges/core/validity.py\", line 89, in <module>\n    sys.exit(main(\"scenarios\", decide))\n  File \"<checkout>/chaos/judges/core/common.py\", line 1081, in main\n    evidence.digests()\n  File \"<checkout>/chaos/judges/core/common.py\", line 491, in digests\n    self._read(name)\n  File \"<checkout>/chaos/judges/core/common.py\", line 320, in _read\n    data = read_regular(name, EVIDENCE_BYTES, dir_fd=self._fd)\n  File \"<checkout>/chaos/judges/core/common.py\", line 173, in read_regular\n    data = file.read(bound + 1)\nMemoryError\n",
       "exit": 1,
       "written": []
     }

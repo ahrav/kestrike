@@ -34,7 +34,7 @@
     "locale_archive": 223542144
   },
   "inputs": {
-    "scratch_command": "SCRATCH=$(realpath \"$(mktemp -d \"$TMPDIR/p142-j3.XXXXXXXX\")\")",
+    "scratch_command": "SCRATCH=<tree>",
     "plant_command": [
       "/usr/bin/bash",
       "-eu",
