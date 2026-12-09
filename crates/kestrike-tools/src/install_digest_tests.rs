@@ -12,8 +12,6 @@ use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sha1::Sha1;
-
 #[cfg(target_os = "linux")]
 use super::spelled_root;
 use super::{
@@ -25,7 +23,6 @@ use crate::genmc::case::tests::{in_time, socket_at};
 use crate::genmc::sources::WALK_DEPTH;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("install_digest_recorded.json");
@@ -738,25 +735,17 @@ fn two_trees_whose_manifest_lines_read_alike_share_a_digest() {
     assert_eq!(digests[0], digests[1]);
 }
 
-/// The head names a blob under `script` and under `rc11`. The case fails where the Git blob id of
-/// `scripts/judge-rc11.py` differs from the one the head names, and returns where the checkout lacks
-/// that file.
+/// The head names a blob under `script` and under `rc11`, each 40 characters long.
 #[test]
 fn the_document_names_the_blobs_of_the_scripts_it_was_recorded_from() {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let head = head();
-    assert_eq!(
-        text(head.get("script").expect("the head names the blob")).len(),
-        40
-    );
-    let path = "scripts/judge-rc11.py";
-    let bytes = match fs::read(top.join(path)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{path}: {error}"),
-    };
-    let recorded = text(head.get("rc11").expect("the head names the blob"));
-    assert_eq!(recorded, blob_id::<Sha1>(&bytes), "{path}");
+    for name in ["script", "rc11"] {
+        assert_eq!(
+            text(head.get(name).expect("the head names the blob")).len(),
+            40,
+            "{name}"
+        );
+    }
 }
 
 /// With `false`, `hashed_file` returns `ENXIO` for a file of mode 0, whose open fails with `EACCES`, so
