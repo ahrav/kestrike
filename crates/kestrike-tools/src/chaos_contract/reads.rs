@@ -115,9 +115,9 @@ fn embedded_nul() -> Refusal {
 /// `resolved` returns a `decided nothing` refusal. It reports `ValueError` for an embedded NUL, the
 /// class of [`system`] for a resolver error with an OS error code, with the name of the link where
 /// [`paths::resolve_naming`] gives one, and `RuntimeError` for other
-/// resolver errors. For a `paths::Loop` without an OS error code, successful [`paths::realpath`]
-/// resolution gives the message `Symlink loop from ` followed by the `repr` of the resolved path,
-/// the words of Python's `Path.resolve`.
+/// resolver errors. For a `paths::Loop` with a path from [`paths::resolve_naming`], the message is
+/// `Symlink loop from ` followed by the `repr` of that path, the words of Python's
+/// `Path.resolve`, cut to 200 code points as the script cuts an exception's words.
 pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(embedded_nul());
@@ -130,10 +130,11 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
         let looped = error
             .get_ref()
             .is_some_and(|inner| inner.is::<paths::Loop>());
-        match paths::realpath(&pure(path.as_os_str())) {
-            Ok(end) if looped => {
-                let end = Value::String(Text::from_os(end.as_os_str()));
-                Refusal::failed(text!("RuntimeError: Symlink loop from ", repr_3_9(&end)))
+        match link {
+            Some(end) if looped => {
+                let end = Value::String(Text::from_os(OsStr::from_bytes(&end)));
+                let words = text!("Symlink loop from ", repr_3_9(&end));
+                Refusal::raised_by(&Raised::new("RuntimeError", words))
             }
             _ => Refusal::failed(text!("RuntimeError: ", error.to_string())),
         }
@@ -170,7 +171,7 @@ fn pure(path: &OsStr) -> PathBuf {
 /// `bytes_of` gives the exception Python's `open` and `read` raise: `UnicodeEncodeError` for a name
 /// no file name encodes, `ValueError` for an embedded NUL, the system's error, which names the
 /// pure path for a failed open and for a directory, and `MemoryError` for a read whose
-/// reservation fails.
+/// reservation fails. A `read` that the system fails with `ENOMEM` is a system's error.
 pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
     let Some(name) = path.to_os() else {
         let fallback = || Raised::new("UnicodeEncodeError", "surrogates not allowed");
@@ -187,14 +188,19 @@ pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
         return Err(python_text::directory(&shown));
     }
     let mut data = Vec::new();
-    file.read_to_end(&mut data).map_err(|error| {
-        if error.kind() == io::ErrorKind::OutOfMemory {
-            exhausted()
-        } else {
-            system(&error, None)
-        }
-    })?;
+    file.read_to_end(&mut data)
+        .map_err(|error| read_failed(&error))?;
     Ok(data)
+}
+
+/// `read_failed` gives `MemoryError` for a buffer reservation the read could not make, an
+/// out-of-memory error with no OS error code, and the system's error for each other failure.
+fn read_failed(error: &io::Error) -> Raised {
+    if error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none() {
+        exhausted()
+    } else {
+        system(error, None)
+    }
 }
 
 /// `text_of` decodes the bytes of [`bytes_of`] as strict UTF-8 and reads `\r\n` and `\r` as `\n`.
@@ -230,39 +236,75 @@ const MARK: char = '\u{E000}';
 /// The two letters behind a [`MARK`] that stands for the code point itself.
 const KEPT: &str = "zz";
 
+/// The reader's place in a blob across its runs of UTF-8.
+#[derive(Default)]
+struct Place {
+    quoted: bool,
+    /// Directly behind a string's backslash.
+    escaped: bool,
+    /// `high` stays set after a high-surrogate escape and across the next string backslash so the
+    /// JSON reader can join a following low-surrogate escape.
+    high: bool,
+}
+
 /// `stuffed` appends `valid`, a run of a blob's UTF-8, to `marked`. It writes each raw [`MARK`],
 /// and each escape `\ue000` behind a string's backslash in either case of its `e`, as a raw
-/// [`MARK`] followed by [`KEPT`]. `quoted` and `escaped` carry the reader's place across runs:
-/// inside a string, and directly behind a string's backslash.
-fn stuffed(valid: &str, quoted: &mut bool, escaped: &mut bool, marked: &mut String) {
+/// [`MARK`] followed by [`KEPT`]. It writes the escape of U+DC80 to U+DCFF that stands behind no
+/// escape of a high surrogate as [`mark`] writes the byte the surrogate stands for, so the escape
+/// and the raw byte are one spelling for the JSON reader, which keeps the last value of a member
+/// named twice.
+fn stuffed(valid: &str, place: &mut Place, marked: &mut String) {
     let mut rest = valid;
     while let Some(letter) = rest.chars().next() {
         rest = &rest[letter.len_utf8()..];
-        let behind = std::mem::take(escaped);
+        let behind = std::mem::take(&mut place.escaped);
+        let high = std::mem::take(&mut place.high);
         if letter == MARK {
             marked.push(MARK);
             marked.push_str(KEPT);
         } else if behind {
-            let spelled = rest
-                .get(..4)
-                .is_some_and(|digits| digits.eq_ignore_ascii_case("e000"));
-            if letter == 'u' && spelled {
-                marked.pop();
-                marked.push(MARK);
-                marked.push_str(KEPT);
+            let digits = rest.get(..4).filter(|digits| {
+                letter == 'u' && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+            });
+            match digits.and_then(|digits| u32::from_str_radix(digits, 16).ok()) {
+                Some(code) if code == u32::from(MARK) => {
+                    marked.pop();
+                    marked.push(MARK);
+                    marked.push_str(KEPT);
+                }
+                Some(code @ 0xDC80..=0xDCFF) if !high => {
+                    marked.pop();
+                    mark(u8::try_from(code & 0xFF).unwrap_or(u8::MAX), marked);
+                }
+                Some(code) => {
+                    marked.push(letter);
+                    marked.push_str(&rest[..4]);
+                    place.high = (0xD800..=0xDBFF).contains(&code);
+                }
+                None => marked.push(letter),
+            }
+            if digits.is_some() {
                 rest = &rest[4..];
-            } else {
-                marked.push(letter);
             }
         } else {
             match letter {
-                '"' => *quoted = !*quoted,
-                '\\' if *quoted => *escaped = true,
+                '"' => place.quoted = !place.quoted,
+                '\\' if place.quoted => {
+                    place.escaped = true;
+                    place.high = high;
+                }
                 _ => {}
             }
             marked.push(letter);
         }
     }
+}
+
+fn mark(byte: u8, marked: &mut String) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    marked.push(MARK);
+    marked.push(char::from(DIGITS[usize::from(byte >> 4)]));
+    marked.push(char::from(DIGITS[usize::from(byte & 15)]));
 }
 
 /// `blob_document` decodes `blob` as UTF-8 with `surrogateescape` and reads it as [`document`] reads
@@ -278,13 +320,13 @@ pub(super) fn blob_document(blob: &[u8], depth: usize) -> Result<Result<Value, R
         return document(text, depth);
     }
     let mut marked = String::new();
-    let (mut quoted, mut escaped) = (false, false);
+    let mut place = Place::default();
     for chunk in blob.utf8_chunks() {
-        stuffed(chunk.valid(), &mut quoted, &mut escaped, &mut marked);
+        stuffed(chunk.valid(), &mut place, &mut marked);
         for byte in chunk.invalid() {
-            escaped = false;
-            marked.push(MARK);
-            marked.push_str(&format!("{byte:02x}"));
+            place.escaped = false;
+            place.high = false;
+            mark(*byte, &mut marked);
         }
     }
     Ok(document(&marked, depth)?.map(restored))
@@ -531,7 +573,9 @@ pub fn read_text(path: &Text) -> Result<Text, Refusal> {
 /// After checking `root` and `arguments` for NUL bytes, `git` attempts to start
 /// `git -C <root> <arguments>` in `environ` through [`git::git_spawned`], which sets
 /// `GIT_NO_REPLACE_OBJECTS=1`. The child inherits this process's standard input, as the script's
-/// `subprocess.run` leaves it, and `git` waits indefinitely for the child to exit. Exit 0 gives the
+/// `subprocess.run` leaves it; the validator's tool root marks a descriptor 0 the runtime opened
+/// for a process that started without one close-on-exec, so the child then starts without it.
+/// `git` waits indefinitely for the child to exit. Exit 0 gives the
 /// standard output bytes; every other end, a signal included, gives
 /// the first line of the stripped standard error, decoded with replacement characters and cut to 200
 /// code points, or `git gave no reason`.

@@ -4,8 +4,8 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use super::{
-    BLOB_DEPTH, FROZEN_DEPTH, Files, Refusal, blob_document, git, load, load_under, read_text,
-    resolved,
+    BLOB_DEPTH, FROZEN_DEPTH, Files, Refusal, blob_document, git, load, load_under, read_failed,
+    read_text, resolved,
 };
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -618,31 +618,105 @@ fn a_read_that_cannot_reserve_its_bytes_ends_as_python_s_memory_error() {
 }
 
 /// The frozen script reports `RuntimeError: Symlink loop from '<path>'` when resolving `--root`,
-/// the ledger, or `--project` (Python 3.9.25), for a link to itself and for a name below it.
+/// the ledger, or `--project` (Python 3.9.25), for a link to itself, for a name below it and for
+/// either reached through a link, with the resolved path and the words cut to 200 code points.
 #[test]
 fn resolved_words_a_link_loop_as_python_s_resolve_does() {
     let scratch = Scratch::new("chaos-contract-loop");
     symlink("loop", scratch.0.join("loop")).expect("a link to itself");
     let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
-    for name in ["loop", "loop/x"] {
+    symlink(&top, scratch.0.join("ahead")).expect("a link to the scratch");
+    let long = format!("{}/{}", "d".repeat(120), "\u{e9}".repeat(120));
+    fs::create_dir_all(scratch.0.join(&long)).expect("two long directories");
+    symlink("loop", scratch.0.join(&long).join("loop")).expect("a link to itself");
+    let lead = "validate_contract: the check itself failed and decided nothing: RuntimeError: ";
+    for (name, end) in [
+        ("loop", "loop"),
+        ("loop/x", "loop/x"),
+        ("ahead/loop", "loop"),
+        ("ahead/loop/x", "loop/x"),
+    ] {
         let refused = resolved(&scratch.0.join(name)).expect_err("a loop");
-        assert_eq!(
-            line(&refused),
-            format!(
-                "validate_contract: the check itself failed and decided nothing: RuntimeError: \
-                 Symlink loop from '{}/{name}'",
-                top.display()
-            )
-        );
+        let words = format!("Symlink loop from '{}/{end}'", top.display());
+        assert!(words.chars().count() <= 200, "{words}");
+        assert_eq!(line(&refused), format!("{lead}{words}"), "{name}");
     }
+    let refused = resolved(&scratch.0.join(&long).join("loop")).expect_err("a loop");
+    let words = format!("Symlink loop from '{}/{long}/loop'", top.display());
+    let cut: String = words.chars().take(200).collect();
+    assert!(cut.len() < words.len() && !cut.ends_with('\''));
+    assert_eq!(line(&refused), format!("{lead}{cut}"));
+}
+
+/// A `read` that the system fails with `ENOMEM` raises `OSError: [Errno 12] Cannot allocate
+/// memory` in Python; a buffer the interpreter cannot reserve raises `MemoryError`.
+#[test]
+fn a_read_the_system_fails_for_memory_is_a_system_error_and_a_failed_reservation_a_memory_error() {
+    let system = read_failed(&std::io::Error::from_raw_os_error(libc::ENOMEM));
+    assert_eq!(
+        (system.class, system.words.to_string().as_str()),
+        ("OSError", "[Errno 12] Cannot allocate memory")
+    );
+    let reserved = read_failed(&std::io::Error::from(std::io::ErrorKind::OutOfMemory));
+    assert_eq!(
+        (reserved.class, reserved.words.to_string().as_str()),
+        ("MemoryError", "")
+    );
+}
+
+/// In Python 3.9.25, a member named by a byte outside UTF-8 and by the escape of its surrogate
+/// is one member with its last value, and an escaped pair stays joined.
+#[test]
+fn a_blob_s_member_named_by_a_raw_byte_and_by_its_escape_keeps_the_last_value() {
+    let read = |blob: &[u8]| {
+        let read = blob_document(blob, BLOB_DEPTH).expect("the reader has room");
+        read.expect("a document")
+    };
+    let integer = |value: u64| Value::Integer(crate::json::Integer::from(value));
+    let key = Text::from_code_points([0xDCFF]).expect("a surrogate");
+    for blob in [
+        &b"{\"\xff\": 1, \"\\udcff\": 2, \"\xff\": 3}"[..],
+        b"{\"\\udcff\": 1, \"\xff\": 2, \"\\uDCFF\": 3}",
+    ] {
+        let Value::Object(object) = read(blob) else {
+            panic!("an object");
+        };
+        let members: Vec<(Text, Value)> = object.into_members().collect();
+        assert_eq!(members, [(key.clone(), integer(3))], "{blob:?}");
+    }
+    let Value::Object(object) =
+        read(b"{\"a\": [{\"\xff\": 1, \"\\udcff\": 2}], \"b\": \"\\ud83d\\udcff\", \"c\": \"\\udcff\\udcff\xff\"}")
+    else {
+        panic!("an object");
+    };
+    let codes = |name: &str| match object.get(name) {
+        Some(Value::String(text)) => text.code_points().collect::<Vec<u32>>(),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(codes("b"), [0x1F4FF]);
+    assert_eq!(codes("c"), [0xDCFF, 0xDCFF, 0xDCFF]);
+    let Some(Value::Array(items)) = object.get("a") else {
+        panic!("an array");
+    };
+    let [Value::Object(inner)] = items.as_slice() else {
+        panic!("one object");
+    };
+    let members: Vec<(Text, Value)> = inner.clone().into_members().collect();
+    assert_eq!(members, [(key, integer(2))]);
 }
 
 /// The frozen script reports `PermissionError: [Errno 13] Permission denied: '/proc/1/cwd'` for
 /// `--root /proc/1/cwd` and for `--root /proc/1/cwd/x` (Python 3.9.25, a user who may not inspect
-/// process 1). When `read_link` succeeds, the test returns early.
+/// process 1). The case asserts where `lstat` reports a link there and `readlink` fails with
+/// `EACCES`, and prints that it skipped elsewhere.
+#[cfg(target_os = "linux")]
 #[test]
 fn resolved_names_the_link_it_cannot_read_as_python_s_readlink_does() {
-    if fs::read_link("/proc/1/cwd").is_ok() {
+    let link = fs::symlink_metadata("/proc/1/cwd").is_ok_and(|status| status.is_symlink());
+    let denied =
+        fs::read_link("/proc/1/cwd").is_err_and(|error| error.raw_os_error() == Some(libc::EACCES));
+    if !(link && denied) {
+        println!("skipped: /proc/1/cwd is no link this user is denied");
         return;
     }
     for path in ["/proc/1/cwd", "/proc/1/cwd/x"] {

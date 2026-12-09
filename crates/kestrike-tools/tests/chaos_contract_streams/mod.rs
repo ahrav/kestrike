@@ -78,11 +78,36 @@ fn count(value: &Value) -> usize {
     }
 }
 
-fn recorded() -> Object {
-    match json::parse(RECORDED) {
+/// Every recorded file in this directory names `COMMIT` as the frozen script's commit. `PYTHON`
+/// identifies the required Python release.
+const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
+const PYTHON: &str = "3.9.25";
+
+/// `checked` reads a recorded file whose members and whose rows' ids are each named once, and
+/// panics unless it names [`COMMIT`] and [`PYTHON`].
+fn checked(name: &str, recorded: &str) -> Object {
+    let recorded = match json::parse_unique(recorded) {
         Ok(Value::Object(recorded)) => recorded,
-        other => panic!("recorded.json is no object: {other:?}"),
+        other => panic!("{name} is no object with each member named once: {other:?}"),
+    };
+    assert_eq!(text(member(&recorded, "commit")), COMMIT, "{name}");
+    assert_eq!(text(member(&recorded, "python")), PYTHON, "{name}");
+    let Value::Array(rows) = member(&recorded, "rows") else {
+        panic!("{name}: rows is no array");
+    };
+    let mut ids = std::collections::HashSet::new();
+    for row in rows {
+        let Value::Object(row) = row else {
+            panic!("{name}: {row:?} is no row");
+        };
+        let id = text(member(row, "id"));
+        assert!(ids.insert(id), "{name}: the id {id} names two rows");
     }
+    recorded
+}
+
+fn recorded() -> Object {
+    checked("recorded.json", RECORDED)
 }
 
 /// `rows` gives the rows of `mode` and panics unless the file holds [`ROWS_OF_A_MODE`] of them.
@@ -440,4 +465,85 @@ fn the_git_child_reads_the_standard_input_the_tool_was_given() {
     );
     let read = fs::read(bin.join("git.stdin")).expect("the stand-in recorded its input");
     assert_eq!(String::from_utf8_lossy(&read), "the caller wrote this\n");
+}
+
+/// With the frozen script (Python 3.9.25, `python3 -I -B`), the stand-in `git` starts without
+/// descriptor 0 where the script started without it, and with the null device where the script
+/// was given it: the script's line ends `closed` and `open`, exit 2.
+#[test]
+fn the_git_child_starts_without_a_standard_input_the_tool_started_without() {
+    assert!(
+        Path::new("/proc/self/fd").is_dir(),
+        "the stand-in's probe needs /proc mounted"
+    );
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let scratch = Scratch::new();
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the stand-in's directory is made");
+    let probe = "#!/bin/sh\nif [ -e /proc/self/fd/0 ]; then echo open >&2; else echo closed >&2; fi\n\
+                 exit 1\n";
+    executable(&bin.join("git"), probe);
+    for (closed, word) in [(true, "closed"), (false, "open")] {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(&scratch.0)
+            .arg(NAME)
+            .args(["ledger.json", "--root", ".", "--project", "project.yaml"])
+            .args(["--freeze-commit", commit])
+            .current_dir(&scratch.0)
+            .env_clear()
+            .env("LC_ALL", "C.UTF-8")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if closed {
+            // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `close`
+            // on descriptor 0; on failure, it returns `io::Error::last_os_error()`.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::close(0) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let child = command.spawn().expect("the tool starts");
+        let (out, err, code) = finished(child, "git-stdin-closed");
+        let line = format!("validate_contract: {commit} is no commit of this repository: {word}\n");
+        assert_eq!(
+            (
+                String::from_utf8_lossy(&out).as_ref(),
+                String::from_utf8_lossy(&err).as_ref(),
+                code
+            ),
+            ("", line.as_str(), Some(2)),
+            "{word}"
+        );
+    }
+}
+
+/// With standard error open for reading alone, the frozen script's refusal cannot be written and
+/// the script exits 120 (Python 3.9.25, `ledger.json --freeze-commit abc`).
+#[test]
+fn a_refusal_that_standard_error_cannot_take_ends_120() {
+    let scratch = Scratch::new();
+    let child = Command::new(BINARY)
+        .arg(&scratch.0)
+        .arg(NAME)
+        .args(["ledger.json", "--freeze-commit", "abc"])
+        .current_dir(&scratch.0)
+        .env_clear()
+        .envs(ENVIRONMENT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(File::open("/dev/null").expect("the null device opens"))
+        .spawn()
+        .expect("the tool starts");
+    let (out, _, code) = finished(child, "stderr-read-only");
+    assert_eq!(
+        (String::from_utf8_lossy(&out).as_ref(), code),
+        ("", Some(120))
+    );
 }

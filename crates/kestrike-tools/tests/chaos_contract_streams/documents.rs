@@ -12,16 +12,14 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
-use super::{BINARY, ENVIRONMENT, Scratch, count, differences, finished, member, text};
+use super::{BINARY, ENVIRONMENT, Scratch, checked, count, differences, finished, member, text};
 
 const RECORDED: &str = include_str!("documents_recorded.json");
 const DOCUMENTS: usize = 104;
 const SITES: [&str; 3] = ["ledger", "frozen", "receipt"];
 
 fn rows() -> Vec<Object> {
-    let Ok(Value::Object(recorded)) = kestrike_tools::json::parse(RECORDED) else {
-        panic!("documents_recorded.json is no object");
-    };
+    let recorded = checked("documents_recorded.json", RECORDED);
     let Value::Array(rows) = member(&recorded, "rows") else {
         panic!("rows is no array");
     };

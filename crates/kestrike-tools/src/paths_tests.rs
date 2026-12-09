@@ -1070,14 +1070,38 @@ fn a_sticky_directory_of_another_account_is_refused() {
     assert!(!first(other, uid));
 }
 
-/// `/proc/1/cwd` is a link whose `readlink` the kernel denies a user who may not inspect process
-/// 1. When `read_link` succeeds, both `resolve` and `resolve_naming` succeed on `/proc/1/cwd`.
+#[test]
+fn resolve_naming_resolves_as_resolve_does_and_names_the_path_of_a_loop() {
+    let scratch = Scratch::new("paths-naming");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    let plain = scratch.0.join("missing/name");
+    assert_eq!(
+        resolve_naming(&plain).map_err(|(_, link)| link),
+        resolve(&plain).map_err(|_| None)
+    );
+    symlink("loop", scratch.0.join("loop")).expect("a link to itself");
+    let (looped, link) = resolve_naming(&scratch.0.join("loop/x")).expect_err("a loop");
+    let end = top.join("loop/x");
+    assert_eq!(
+        (looped.raw_os_error(), link.as_deref()),
+        (None, Some(end.as_os_str().as_bytes()))
+    );
+}
+
+/// `/proc/1/cwd` is a link whose `readlink` the kernel denies a user who may not inspect the
+/// process with PID 1. The test runs its assertions when `lstat` identifies the symlink and
+/// `readlink` fails with `EACCES`, and prints that it skipped elsewhere.
+#[cfg(target_os = "linux")]
 #[test]
 fn resolve_naming_names_the_link_the_walk_cannot_read_and_resolve_keeps_its_error() {
     let unreadable = Path::new("/proc/1/cwd");
-    let Err(denied) = fs::read_link(unreadable) else {
-        assert!(resolve(unreadable).is_ok() && resolve_naming(unreadable).is_ok());
-        return;
+    let link = fs::symlink_metadata(unreadable).is_ok_and(|status| status.is_symlink());
+    let denied = match fs::read_link(unreadable) {
+        Err(denied) if link && denied.raw_os_error() == Some(libc::EACCES) => denied,
+        _ => {
+            println!("skipped: /proc/1/cwd is no link this user is denied");
+            return;
+        }
     };
     let scratch = Scratch::new("paths-unread");
     symlink(unreadable, scratch.0.join("through")).expect("a link to the link");
@@ -1093,12 +1117,4 @@ fn resolve_naming_names_the_link_the_walk_cannot_read_and_resolve_keeps_its_erro
         assert_eq!(error.raw_os_error(), denied.raw_os_error(), "{path:?}");
         assert_eq!(link.as_deref(), Some(&b"/proc/1/cwd"[..]), "{path:?}");
     }
-    let plain = scratch.0.join("missing/name");
-    assert_eq!(
-        resolve_naming(&plain).map_err(|(_, link)| link),
-        resolve(&plain).map_err(|_| None)
-    );
-    symlink("loop", scratch.0.join("loop")).expect("a link to itself");
-    let (looped, link) = resolve_naming(&scratch.0.join("loop")).expect_err("a loop");
-    assert_eq!((looped.raw_os_error(), link), (None, None));
 }
