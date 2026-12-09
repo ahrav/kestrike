@@ -91,6 +91,15 @@ fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
     if quint.as_bytes().contains(&b'/') {
         return paths::resolve(Path::new(quint)).map_err(at(Path::new(quint)));
     }
+    let missing = || {
+        format!(
+            "{}: no executable of that name on PATH",
+            Path::new(quint).display()
+        )
+    };
+    if path.is_some_and(OsStr::is_empty) {
+        return Err(missing());
+    }
     #[cfg(target_os = "linux")]
     let candidates = crate::process::candidates(quint, path)
         .map_err(at(Path::new(quint)))?
@@ -105,12 +114,7 @@ fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
     } else {
         candidates.into_iter().find(|p| paths::executable(p))
     };
-    let found = found.ok_or_else(|| {
-        format!(
-            "{}: no executable of that name on PATH",
-            Path::new(quint).display()
-        )
-    })?;
+    let found = found.ok_or_else(missing)?;
     let absolute = std::path::absolute(&found).map_err(at(&found))?;
     if absolute
         .components()

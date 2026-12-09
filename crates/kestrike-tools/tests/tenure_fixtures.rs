@@ -331,6 +331,40 @@ fn tenure_writer_replays_the_frozen_command_and_refusals() {
 }
 
 #[test]
+fn empty_path_refuses_a_bare_quint_even_when_the_lookup_directory_has_it() {
+    let scratch = Scratch::new();
+    crate::restart::executable(
+        &scratch.0.join("q"),
+        "#!/bin/sh\necho ran-local-q >&2\nexit 7\n",
+    );
+    let output = scratch.0.join("out");
+    let refused = Command::new(BINARY)
+        .arg(TOP)
+        .args([
+            "tenure_fixtures",
+            "--quint",
+            "q",
+            "--jobs",
+            "1",
+            "--timeout",
+            "5",
+            "--output",
+        ])
+        .arg(&output)
+        .current_dir(&scratch.0)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        refused.stderr,
+        b"tenure_fixtures: q: no executable of that name on PATH\n"
+    );
+    assert!(!output.try_exists().unwrap());
+}
+
+#[test]
 fn scratch_cleanup_preserves_a_replacement_directory() {
     let scratch = Scratch::new();
     let moved = scratch.0.with_extension("moved");
