@@ -427,8 +427,8 @@ committed `quint/check.py` side by side under `sh` stand-ins for Quint and Java,
 those runs.
 `scripts/reproduce-test.py` stays the same way, cut to the items that the hardware lane's script and
 its self-test loaded, and holds no command: every starter of the reproducer's command starts the
-tool `reproduce-test`. `scripts/test-rust-lane.py` is its one loader, for `LIBRARY_TEST_UNITS`,
-and no program calls its `metadata`, `build` or `supervise`.
+tool `reproduce-test`. The case of `crates/kestrike-tools/tests/rust_lane_workspace/units.rs` holds
+its `LIBRARY_TEST_UNITS` line to the lane script's count.
 The two generators of `crates/spdk-sys`, `crates/spdk-sys/native/macro_closure.rs` and
 `crates/spdk-sys/native/layout_table.rs`, with `crates/spdk-sys/native/pattern.rs` that both include,
 are Rust programs outside this crate: `crates/spdk-sys/regenerate.sh` compiles each with `rustc --edition 2024`
