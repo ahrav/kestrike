@@ -117,6 +117,29 @@ fn a_text_above_the_block_size_of_a_hung_up_terminal_is_dropped_at_the_script_s_
     assert_eq!(findings(&mut sink, 1024, 96), (120, ignored));
 }
 
+/// On a full nonblocking pipe whose reader stays open, the frozen script ends each of these
+/// lengths with the exit status 120 and the buffered writer's own words, behind its refusal from
+/// 8,193 bytes on (Python 3.9.25, block size 4,096).
+#[test]
+fn a_write_that_would_block_keeps_a_block_and_ends_120_with_the_buffered_writer_s_words() {
+    let words = "BlockingIOError: [Errno 11] write could not complete without blocking\n";
+    let ignored = format!("{IGNORED}{words}");
+    let refused =
+        format!("validate_contract: the check itself failed and decided nothing: {words}{ignored}");
+    for (length, err) in [
+        (370, ignored.as_str()),
+        (1396, ignored.as_str()),
+        (8191, ignored.as_str()),
+        (8193, refused.as_str()),
+        (20000, refused.as_str()),
+    ] {
+        let mut sink = Sink::limited(0, libc::EAGAIN);
+        let ended = findings(&mut sink, 4096, length);
+        assert_eq!(ended, (120, err.to_owned()), "{length} bytes");
+        assert!(sink.taken.is_empty(), "{length} bytes");
+    }
+}
+
 fn streams<'a>(out: Option<&'a mut dyn Write>, err: Option<&'a mut dyn Write>) -> Streams<'a> {
     Streams {
         out,
