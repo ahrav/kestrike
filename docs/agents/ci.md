@@ -1848,8 +1848,7 @@ function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
 holds the build-time digest of each of the ten modules of `OWNING`, `verify_receipts` and
-`control_text` among them, the SHA-256
-of each of the two files of `OWNING.scripts` and, under `gameday-judge`, the
+`control_text` among them, and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1879,8 +1878,8 @@ the committed record with no evidence every applicable item reads MISSING and
 the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
-pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and the two files of `OWNING.scripts` from the tree it runs in, so it runs in
+pinned Rust toolchain. It reads the record, the pinned files and the committed
+evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by

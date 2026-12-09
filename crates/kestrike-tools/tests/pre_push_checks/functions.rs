@@ -481,16 +481,11 @@ fn fleet_bound_paths() -> Vec<String> {
     paths
 }
 
-/// `owning_paths` returns `scripts/<name>` for each name of `OWNING.scripts`, then `scripts/<key>.py`
-/// for each key of `OWNING.judges` whose file exists and whose path is new to the list.
+/// `owning_paths` returns `scripts/<key>.py` for each key of `OWNING.judges` whose file exists.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut owning: Vec<String> = OWNING
-        .scripts
-        .iter()
-        .map(|name| format!("scripts/{name}"))
-        .collect();
+    let mut owning: Vec<String> = Vec::new();
     for (key, _) in OWNING.judges {
         let path = format!("scripts/{key}.py");
         let held = match fs::metadata(top.join(&path)) {
@@ -498,12 +493,12 @@ fn owning_paths() -> Vec<String> {
             Err(error) if error.kind() == ErrorKind::NotFound => false,
             other => panic!("{path} is a file or absent, not {other:?}"),
         };
-        if held && !owning.contains(&path) {
+        if held {
             owning.push(path);
         }
     }
     // An absent script adds no path, so the exact count is what fails when a held script drops out.
-    assert_eq!(owning.len(), 2, "{owning:?}");
+    assert_eq!(owning.len(), 1, "{owning:?}");
     owning
 }
 

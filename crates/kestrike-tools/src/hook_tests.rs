@@ -444,7 +444,6 @@ fn each_admission_input_runs_its_checks() {
     for path in [
         "scripts/test-inventory.json",
         "scripts/test-registry.json",
-        "scripts/select-tests.py",
         "verification/obligations.json",
         "verification/control-less.json",
         ".github/workflows/agent-checks.yml",
@@ -560,7 +559,6 @@ fn the_suite_inputs_are_the_selector_s_three_files() {
     ] {
         assert!(crate::hook::table::suite_input(path), "{path}");
     }
-    assert!(!crate::hook::table::suite_input("scripts/select-tests.py"));
 }
 
 /// A path the inventory names or one under `verification/verus/` runs reconciliation, and an inventory
