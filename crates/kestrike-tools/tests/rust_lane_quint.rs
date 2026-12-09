@@ -579,6 +579,35 @@ fn the_tools_build_stands_under_a_starting_directory_whose_name_ends_in_a_line_f
 }
 
 #[test]
+fn a_refusal_appends_to_a_relative_summary_under_an_exported_directory_search_path() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let held = root.join("held");
+    earlier(&held);
+    git(&lane, &root, &["add", "held/quint.argv"]);
+    directory(&root.join("sub"), 0o700);
+    directory(&lane.path("other/sub"), 0o700);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("EVIDENCE", &held)
+        .env("GITHUB_STEP_SUMMARY", "sub/summary.md")
+        .env("CDPATH", lane.path("other"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    let reason = format!(
+        "a Quint run removes the earlier records under EVIDENCE, and Git tracks held/quint.argv under {}\n",
+        held.display()
+    );
+    assert_eq!(step.stderr, format!("::error::{reason}"));
+    assert_eq!(
+        read(&root.join("sub/summary.md")),
+        format!("- red: {reason}")
+    );
+    assert!(entries(&lane.path("other/sub")).is_empty());
+    kept(&held, "a directory search path is exported");
+}
+
+#[test]
 fn a_run_ends_at_tracked_records_whose_directory_name_ends_in_a_line_feed() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
