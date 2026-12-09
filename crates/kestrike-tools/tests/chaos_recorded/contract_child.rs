@@ -60,10 +60,15 @@ struct SizedRow {
 
 /// The script's results for the stand-in of [`sized`], each with exit 2 and an empty standard
 /// output. Two copies of the third row's 640 MiB payload require 1,280 MiB, exceeding its
-/// 1,024 MiB limit regardless of the host's locale archive size. The last two rows were
-/// recorded under `LC_ALL=C`, where the recorder's interpreter mapped 26,136 kB at the Git
-/// start against 244,780 kB under `C.UTF-8`.
-const SIZED: [SizedRow; 5] = [
+/// 1,024 MiB limit regardless of the host's locale archive size. The rows whose names end in
+/// `-c` were recorded under `LC_ALL=C`, where the recorder's interpreter mapped 26,136 kB at
+/// the Git start against 244,780 kB under `C.UTF-8`.
+///
+/// Rows with the `band-` prefix bracket the size at which the script's result changes under
+/// their limit. Under 524,288 KiB and `C.UTF-8` the script held 142,213,120 bytes and refused
+/// 142,278,656; under 262,144 KiB and `C` it held 120,127,488 bytes and refused 120,193,024.
+/// Each row stands 1 MiB or more from the nearer of those sizes.
+const SIZED: [SizedRow; 11] = [
     SizedRow {
         name: "join-refused",
         locale: "C.UTF-8",
@@ -103,6 +108,54 @@ const SIZED: [SizedRow; 5] = [
         size: 83_886_080,
         archive: None,
         exhausted: false,
+    },
+    SizedRow {
+        name: "band-held",
+        locale: "C.UTF-8",
+        limit: 524_288,
+        size: 141_033_472,
+        archive: Some(RECORDED_ARCHIVE),
+        exhausted: false,
+    },
+    SizedRow {
+        name: "band-refused-low",
+        locale: "C.UTF-8",
+        limit: 524_288,
+        size: 143_130_624,
+        archive: Some(RECORDED_ARCHIVE),
+        exhausted: true,
+    },
+    SizedRow {
+        name: "band-refused-high",
+        locale: "C.UTF-8",
+        limit: 524_288,
+        size: 144_179_200,
+        archive: Some(RECORDED_ARCHIVE),
+        exhausted: true,
+    },
+    SizedRow {
+        name: "band-held-c",
+        locale: "C",
+        limit: 262_144,
+        size: 119_013_376,
+        archive: None,
+        exhausted: false,
+    },
+    SizedRow {
+        name: "band-refused-low-c",
+        locale: "C",
+        limit: 262_144,
+        size: 121_634_816,
+        archive: None,
+        exhausted: true,
+    },
+    SizedRow {
+        name: "band-refused-high-c",
+        locale: "C",
+        limit: 262_144,
+        size: 122_683_392,
+        archive: None,
+        exhausted: true,
     },
 ];
 
@@ -254,6 +307,86 @@ fn a_flooding_git_child_is_killed_at_the_memory_error_where_sigchld_is_ignored()
     assert!(!alive(stand_in), "the Git child {stand_in} is gone");
 }
 
+/// `unopened` gives the seccomp filter that fails `pidfd_open` with `ENOSYS` and allows every
+/// other system call.
+fn unopened() -> [libc::sock_filter; 4] {
+    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a filter code fits u16"),
+        jt,
+        jf,
+        k,
+    };
+    let call = u32::try_from(libc::SYS_pidfd_open).expect("a call number fits u32");
+    let missing = u32::try_from(libc::ENOSYS).expect("an errno fits u32");
+    let number =
+        u32::try_from(std::mem::offset_of!(libc::seccomp_data, nr)).expect("an offset fits u32");
+    [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, number),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0, 1, call),
+        statement(
+            libc::BPF_RET | libc::BPF_K,
+            0,
+            0,
+            libc::SECCOMP_RET_ERRNO | missing,
+        ),
+        statement(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ]
+}
+
+/// With SIGCHLD ignored, the filter of [`unopened`] makes `pidfd_open` return `ENOSYS` in the
+/// tool. Under the same conditions the script's `subprocess.run` kills the flooding stand-in
+/// by its process id at the `MemoryError`, and the stand-in is gone when the script has ended.
+#[test]
+fn a_flooding_git_child_is_killed_where_sigchld_is_ignored_and_no_descriptor_opens() {
+    let scratch = Scratch::new();
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).expect("the stand-in's directory is made");
+    let flood = "#!/bin/sh\necho $$ > \"$0.new\" && mv \"$0.new\" \"$0.pid\"\ntrap '' PIPE\nyes\n\
+                 sleep 90\n";
+    executable(&bin.join("git"), flood);
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
+    let mut command = tool(&scratch.0, &path, &args);
+    command.args(["--freeze-commit", ABSENT]);
+    let mut filter = unopened();
+    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal` and
+    // `prctl`. `prctl` reads four `c_ulong` words; for `PR_SET_SECCOMP`, `address` holds the
+    // address of a `sock_fprog` on the closure's stack that points at `filter`, four
+    // initialized statements the closure owns, which the kernel copies during the call.
+    unsafe {
+        command.pre_exec(move || {
+            const ZERO: libc::c_ulong = 0;
+            if libc::signal(libc::SIGCHLD, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                1 as libc::c_ulong,
+                ZERO,
+                ZERO,
+                ZERO,
+            ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let program = libc::sock_fprog {
+                len: 4,
+                filter: filter.as_mut_ptr(),
+            };
+            let address = (&raw const program).expose_provenance() as libc::c_ulong;
+            let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);
+            if libc::prctl(libc::PR_SET_SECCOMP, mode, address, ZERO, ZERO) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let run = finished(limited(command, SPACE), "flood-unopened");
+    assert_eq!(run, (String::new(), EXHAUSTED.to_owned(), Some(2)));
+    let stand_in = process_id(&bin.join("git.pid"));
+    assert!(!alive(stand_in), "the Git child {stand_in} is gone");
+}
+
 /// `sized` returns the shell script used as the `git` stand-in: it writes `size` bytes to
 /// standard output and a line to standard error and exits 1. It writes one byte, then 32,767
 /// bytes by one `write` call, and pauses 0.2 seconds after each of the two before it writes the
@@ -320,14 +453,14 @@ fn replayed(archive: bool) -> (usize, usize) {
 #[test]
 fn a_git_output_is_refused_at_the_join_and_held_below_it_under_the_recorder_s_locale_archive() {
     let (listed, ran) = replayed(true);
-    assert_eq!(listed, 2);
+    assert_eq!(listed, 5);
     assert!(ran == 0 || ran == listed);
     println!("{ran} of {listed} rows ran: the others rest on a locale archive of another size");
 }
 
 #[test]
 fn a_git_output_is_refused_at_the_join_and_held_below_it_where_no_archive_decides() {
-    assert_eq!(replayed(false), (3, 3));
+    assert_eq!(replayed(false), (6, 6));
 }
 
 /// The sparse ledger matches the address space limit, so buffering it alongside the script's
