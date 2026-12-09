@@ -1110,7 +1110,7 @@ jobs:
       github.event_name == 'workflow_dispatch')
     needs: quint-shard
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 35
+    timeout-minutes: 30
     steps:
       - name: Prepare Quint receipt
         id: prepare
@@ -1124,10 +1124,6 @@ jobs:
         id: checkout
         with:
           persist-credentials: false
-      - name: Pinned toolchain
-        run: >-
-          exec timeout --kill-after=30s 5m
-          rustup toolchain install "$STABLE" --profile minimal
       - name: This attempt's Quint shards
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
