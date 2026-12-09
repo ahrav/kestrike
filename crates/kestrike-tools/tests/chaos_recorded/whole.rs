@@ -43,7 +43,10 @@
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
+use std::io::Read as _;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -179,6 +182,22 @@ fn value_at<'a>(gave: &'a str, lead: &str, end: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(lead)?.strip_suffix(end))
 }
 
+/// `regular` opens `path` once and returns an error if its final component is a symbolic link.
+/// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
+/// regular files and returns an error for every other file type.
+fn regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("the entry is no regular file"));
+    }
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    Ok(data)
+}
+
 impl Owed<'_> {
     /// `digested` writes the digest of the file at `path` below the tree for each
     /// `<sha256:path>` of `text`.
@@ -193,7 +212,7 @@ impl Owed<'_> {
             if !Tree::plain(path) {
                 return Err(format!("{path} names no entry below the tree"));
             }
-            let data = fs::read(self.tree.below(path))
+            let data = regular(&self.tree.below(path))
                 .map_err(|error| format!("{path} has no digest: {error}"))?;
             out.push_str(before);
             out.push_str(&hexdigest(&data));
@@ -340,8 +359,11 @@ impl Scope {
             }
             let ended = scope.holder.try_wait().map_err(|error| error.to_string())?;
             let words = || {
-                let said = fs::read(&said).unwrap_or_default();
-                String::from_utf8_lossy(&said).trim().to_owned()
+                let mut text = Vec::new();
+                if let Ok(file) = File::open(&said) {
+                    let _ = file.take(4096).read_to_end(&mut text);
+                }
+                String::from_utf8_lossy(&text).trim().to_owned()
             };
             if let Some(status) = ended {
                 return Err(format!("systemd-run gave no scope: {status}: {}", words()));
@@ -572,8 +594,8 @@ fn bounds(row: &Object) -> Result<Option<(f64, f64)>, String> {
     Ok(Some((least, below)))
 }
 
-/// `started` spawns `command` once [`waitable`] holds, so the child stays unreaped until
-/// [`waited`], its one waiter, reaps it.
+/// `started` spawns `command` once [`waitable`] holds, so an exited child stays unreaped through
+/// each scheduled send and the kill at the limit until [`waited`], its one waiter, reaps it.
 fn started(command: &mut Command, what: &str) -> Child {
     waitable().unwrap_or_else(|reason| panic!("{what} is not started: {reason}"));
     let child = command.spawn();
@@ -849,7 +871,11 @@ fn running(row: &Object, runtime: &Path) -> Option<String> {
         Err(error) => return Some(format!("processes: the stand-in named none: {error}")),
     };
     let ids = listed.split_ascii_whitespace();
-    let ids: Vec<libc::pid_t> = ids.filter_map(|id| id.parse().ok()).collect();
+    let digits = |id: &&str| id.bytes().all(|byte| byte.is_ascii_digit());
+    let ids: Vec<libc::pid_t> = ids
+        .filter(digits)
+        .filter_map(|id| id.parse().ok())
+        .collect();
     let [leader, child] = ids[..] else {
         return Some(format!("processes: the stand-in named {listed:?}"));
     };
@@ -933,6 +959,7 @@ impl Run {
             runtime: kept.join("runtime"),
         };
         fs::create_dir(&places.runtime).expect("the runtime directory is made");
+        let held = File::open(&places.runtime).expect("the runtime directory opens");
         let sends = Sends {
             stops: dues(&tree, row, &plan),
             limit: plan.limit,
@@ -943,7 +970,8 @@ impl Run {
             None => process(&tree, row, &places, &sends),
         };
         let mut left: Vec<String> = left(arm, &places.cgroup).into_iter().collect();
-        left.extend(running(row, &places.runtime));
+        let through = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        left.extend(running(row, &through));
         Self {
             tree,
             places,
@@ -1269,7 +1297,15 @@ fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
     let took = begun.elapsed();
     fs::remove_file(&marker).expect("the FIFO is removed");
     let mut others = Vec::new();
-    for text in ["", "12\n", "12 x\n", "12 13 14\n", "12 12\n", "0 12\n"] {
+    for text in [
+        "",
+        "12\n",
+        "12 x\n",
+        "12 13 14\n",
+        "12 12\n",
+        "0 12\n",
+        "+12 13\n",
+    ] {
         fs::write(&marker, text).expect("the marker is written");
         others.push(found());
     }
