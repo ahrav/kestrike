@@ -120,7 +120,6 @@ fn provision(lane: &Lane) {
     for relative in [
         "Cargo.lock",
         "scripts/rust-lane.sh",
-        "scripts/select-tests.py",
         "scripts/test-inventory.json",
         "scripts/test-registry.json",
         "verification/obligations.json",

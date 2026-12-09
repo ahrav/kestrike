@@ -19,7 +19,6 @@ const COPIED: &[&str] = &[
     SCRIPT,
     INVENTORY,
     "scripts/test-registry.json",
-    "scripts/select-tests.py",
     "verification/obligations.json",
     "verification/asan/measurement.json",
     "crates/spdk-sys/native/install.sh",

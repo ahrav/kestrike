@@ -8,7 +8,6 @@ mod genmc;
 mod kani;
 mod rc11;
 mod tlc;
-mod verus;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};

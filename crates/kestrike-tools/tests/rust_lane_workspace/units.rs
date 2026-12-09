@@ -18,8 +18,8 @@ fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_coun
     assert_eq!(lane.len(), 1, "{lane:?}");
     for (path, pattern) in [
         (
-            "scripts/scan-tag-compare.py",
-            "(?m)^CODEGEN_UNITS = \"(\\d+)\"$",
+            "crates/kestrike-tools/src/scan_tag_compare/run.rs",
+            "(?m)^pub const CODEGEN_UNITS: &str = \"(\\d+)\";$",
         ),
         (
             "scripts/reproduce-test.py",
