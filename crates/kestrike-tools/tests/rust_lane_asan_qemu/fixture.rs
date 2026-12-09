@@ -56,7 +56,7 @@ impl Fixture {
                 .unwrap_or_else(|error| panic!("{}: {error}", to.display()));
         }
         let launcher = format!(
-            "#!/usr/bin/env bash\nset -eu\ntop=$(cd -P -- \"${{BASH_SOURCE[0]%/*}}/..\" && pwd -P)\nexec {} \"$top\" \"$@\"\n",
+            "#!/usr/bin/env bash\nset -eu\ntop=$(CDPATH= cd -P -- \"${{BASH_SOURCE[0]%/*}}/..\" && pwd -P)\nexec {} \"$top\" \"$@\"\n",
             shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
         );
         new_file(&root.join("scripts/tool.sh"), launcher.as_bytes());

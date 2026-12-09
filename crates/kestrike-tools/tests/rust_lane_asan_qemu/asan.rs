@@ -177,6 +177,9 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value) {
         ("GITHUB_RUN_ID", "70".into()),
     ];
     let mut command = fx.command(&["asan"]);
+    if matches!(case, Case::Pass) {
+        command.env("CDPATH", ".");
+    }
     // The workspace lane exports both profile values to this test's process. The command removes
     // the inherited pair, so the values the stand-in Cargo dumps are the lane's own export.
     command
