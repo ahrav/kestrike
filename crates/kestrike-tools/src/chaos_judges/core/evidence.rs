@@ -23,8 +23,8 @@ use crate::python::hexdigest;
 use crate::text::text;
 use crate::tools::chaos_validate_contract::fallible;
 
-use super::interpreter::{self, Point};
-use super::read::{Kind, class_of, listed_under, read_regular_at, words_of};
+use super::interpreter;
+use super::read::{Kind, class_of, listed_under, read_regular, words_of};
 use super::values::{cut, fault, quoted};
 use super::{
     Code, EVIDENCE_BYTES, INCOMPLETE, INVALID, ParseError, ReadError, Verdict, parse_within,
@@ -297,23 +297,17 @@ impl Evidence {
     }
 
     /// A `read_regular` error other than [`ReadError::Memory`] marks `name` as refused. The first
-    /// successful read fixes its digest. The read stands at [`Point::First`] until a read has
-    /// succeeded and at [`Point::Later`] from then on ([`read_regular_at`]).
+    /// successful read fixes its digest.
     pub(super) fn read(&mut self, name: &Text) -> Result<Vec<u8>, Unread> {
         let listed = |_: &_| self.regular.binary_search(name).is_ok();
         let path = locale::encode(name).ok().filter(listed);
         let Some(path) = path else {
             return Err(Unread::Absent);
         };
-        let point = match self.digests.is_empty() {
-            true => Point::First,
-            false => Point::Later,
-        };
-        match read_regular_at(
+        match read_regular(
             Some(self.directory.as_fd()),
             Path::new(&path),
             EVIDENCE_BYTES,
-            Some(point),
         ) {
             Ok(data) => {
                 let digest = || hexdigest(&data);

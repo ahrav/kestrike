@@ -169,10 +169,6 @@ impl Family for Reach {
         Section::Invariants
     }
 
-    fn footprint(&self) -> crate::chaos_judges::core::interpreter::Footprint {
-        crate::chaos_judges::core::interpreter::REACH
-    }
-
     fn frames(&self) -> super::super::core::Frames {
         FRAMES
     }
