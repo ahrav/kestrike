@@ -264,7 +264,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "malformed-trace",
     "missing-trace",
     "short-trace",
-    "standbys-replay",
     "unreadable-trace",
 ];
 
