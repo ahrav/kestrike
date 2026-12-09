@@ -1,6 +1,9 @@
 //! The Kani and `kani-compare` lane cases use a stand-in Kani install under the `Lane`'s home and a
 //! stand-in `cargo`.
 
+mod batches;
+mod fixture;
+
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::symlink;
