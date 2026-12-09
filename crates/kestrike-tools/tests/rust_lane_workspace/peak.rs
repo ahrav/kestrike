@@ -35,7 +35,7 @@ fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
     );
     let mut bash = lane.command("bash");
     bash.args(["-c", &format!("{stop}setsid {} &\nleader=$!\nuntil [ -e {} ]; do sleep 0.05; done\nstop_group \"$leader\"\n",
-        shell_word(&leader), shell_word(&ready))]).env("PEAK_RSS_RECORD", &record);
+        shell_word(&leader), shell_word(&ready))]).env("PEAK_RSS_RECORD", &record).env_remove("PEAK_RSS_HOLD");
     let ran = lane.run_within(bash, Duration::from_secs(120));
     assert_eq!(ran.code, Some(0), "{ran:?}");
     lane.assert_no_remaining_processes(
@@ -101,6 +101,7 @@ fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
             .current_dir(top())
             .env("EVIDENCE", &evidence)
             .env("PEAK_RSS_RECORD", evidence.join("peak-rss.txt"))
+            .env_remove("PEAK_RSS_HOLD")
             .env("PEAK_RSS_BESIDE", "kept");
         let ran = lane.run(bash);
         assert_eq!(

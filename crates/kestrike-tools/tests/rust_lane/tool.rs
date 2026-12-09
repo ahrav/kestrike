@@ -96,6 +96,7 @@ fn found() -> Found {
         .args(["peak-rss", "run", "true"])
         .current_dir(top())
         .env("PEAK_RSS_RECORD", "/dev/null")
+        .env_remove("PEAK_RSS_HOLD")
         .env("RUSTUP_AUTO_INSTALL", "0")
         .envs(homes())
         .stdin(Stdio::null());
