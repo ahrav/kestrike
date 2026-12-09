@@ -745,8 +745,9 @@ fn descriptor(text: &[u8]) -> Vec<u8> {
 impl Outcome {
     /// `differs` lists each difference between this outcome and `row`: a stream that is not the
     /// recorded text as `adapt` gives it, another exit code, and an entry below the tree that the
-    /// run created, changed or removed where the row records another state for it. `before` is
-    /// the tree's snapshot ahead of the run.
+    /// run created, changed or removed where the row records another state for it. A written file
+    /// matches an entry that holds `sha256` and `size` when its SHA-256 digest equals `sha256` and
+    /// its byte length equals `size`. `before` is the tree's snapshot ahead of the run.
     pub fn differs(
         &self,
         tree: &Tree,
@@ -815,6 +816,20 @@ impl Outcome {
             } else if entry.get("dir").is_some() {
                 if *held != Entry::Directory {
                     found.push(format!("{path}: owed a directory, gave {held:?}"));
+                }
+            } else if let Some(digest) = entry.get("sha256").and_then(string) {
+                let size = match entry.get("size") {
+                    Some(Value::Integer(size)) => size.to_string(),
+                    other => panic!("a digest entry's size is an integer: {other:?}"),
+                };
+                let gave = fs::read(tree.root.join(path)).unwrap_or_default();
+                let same = hexdigest(&gave) == digest && gave.len().to_string() == size;
+                if !same || !matches!(held, Entry::File(_)) {
+                    found.push(format!(
+                        "{path}: owed {size} bytes of the digest {digest}, gave {} bytes of {}",
+                        gave.len(),
+                        hexdigest(&gave)
+                    ));
                 }
             } else if *held != Entry::Link(tree.fill(text_of(entry, "link"))) {
                 found.push(format!("{path}: owed a link, gave {held:?}"));

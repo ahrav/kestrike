@@ -49,7 +49,7 @@ use crate::restart::executable;
 use crate::scratch_support::executable_on;
 
 /// `tool_of` uses each row's `tool` member as the script-path key.
-const TOOLS: [(&str, &str); 9] = [
+pub(super) const TOOLS: [(&str, &str); 9] = [
     (
         "chaos/tools/validate_contract.py",
         tools::chaos_validate_contract::NAME,
@@ -95,7 +95,8 @@ const FILES: [&str; 4] = [
 const HARNESS: &str = "chaos/harness/run_scenario.py";
 
 /// The variables the recorder started each script with, ahead of the row's own.
-const ENVIRONMENT: [(&str, &str); 2] = [("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin")];
+pub(super) const ENVIRONMENT: [(&str, &str); 2] =
+    [("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin")];
 
 /// The stand-in `rustup` reports `HOST` as its default host and lists the toolchain `PIN-HOST`.
 const HOST: &str = "replay-host";
@@ -129,7 +130,7 @@ fn placed(path: &Path, data: &[u8]) {
 
 /// `launcher` puts the launcher, the workflow file and the link to the built binary into the tree
 /// and the stand-ins into `launch` beside it, and gives the stand-in `rustup`'s directory.
-fn launcher(tree: &Tree) -> PathBuf {
+pub(super) fn launcher(tree: &Tree) -> PathBuf {
     let root = &tree.root;
     for directory in ["scripts", ".github/workflows"] {
         made(&root.join(directory));
@@ -174,7 +175,7 @@ fn launcher(tree: &Tree) -> PathBuf {
 /// if the text changes. It processes only readable regular files containing UTF-8 text, returns
 /// where the tree holds no `chaos`, and panics where `chaos` is a link or another entry that is
 /// no directory, so the write stays inside the tree.
-fn judges_named(tree: &Tree) {
+pub(super) fn judges_named(tree: &Tree) {
     let folder = tree.root.join("chaos");
     let ledger = folder.join("ledger.json");
     let kind = |path: &Path| fs::symlink_metadata(path).map(|status| status.file_type());
@@ -313,7 +314,7 @@ fn usage(text: &str) -> Option<(&str, &str, &str)> {
 /// the tool name in place of `python3 -I -B {script}`, `{file}` in `usage: {file} `, and `{file}`
 /// in line-leading `{file}: `. It uses the first usage block from `gave` when its
 /// whitespace-separated words exactly match those of the rewritten usage block.
-fn named(row: &Object, recorded: &str, gave: &[u8]) -> String {
+pub(super) fn named(row: &Object, recorded: &str, gave: &[u8]) -> String {
     let (script, tool) = (text_of(row, "tool"), tool_of(row));
     let file = script.rsplit('/').next().unwrap_or(script);
     let lead = format!("{file}: ");

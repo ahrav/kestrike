@@ -5,7 +5,8 @@
 //! `chaos_harness::reach::probe` and `chaos_harness::run::run_scenario` on the same inputs and
 //! compare. `command` starts the built tools through the launcher on the rows of the command files,
 //! and `terminal` starts the validator's tool with standard output on a pseudoterminal of each
-//! width its rows name.
+//! width its rows name. `whole` runs the harness's recorded whole runs through the built tool under a
+//! delegated cgroup and through `chaos_harness::run::run_under` in a process of its own.
 //! A case reads the checkout and writes under a scratch directory of its own.
 //!
 //! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
@@ -18,3 +19,4 @@ mod judges;
 mod provenance;
 mod support;
 mod terminal;
+mod whole;
