@@ -580,6 +580,25 @@ fn a_run_ends_at_tracked_records_whose_directory_name_ends_in_a_line_feed() {
 }
 
 #[test]
+fn a_run_names_the_shards_ahead_of_a_work_tree_beneath_them() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let inner = lane.path("evidence/shards/one");
+    directory(&inner, 0o700);
+    git(&lane, &inner, &["init", "--quiet", "--template="]);
+    let step = lane.run(quint(&lane, &root, &["quint"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!(
+            "a single Quint run judges its own evidence, and {} holds shards; name another evidence directory\n",
+            lane.path("evidence").display()
+        )
+    );
+}
+
+#[test]
 fn a_run_ends_at_an_evidence_directory_that_holds_shards() {
     let rows = [
         (

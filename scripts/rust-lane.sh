@@ -2035,6 +2035,10 @@ quint() {
       fi
     fi
     if [ -z "$refusal" ]; then
+      if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+        [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+        fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+      fi
       if ! nested=$(find "$resolved" -name .git -print -quit); then
         refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
       elif [ -n "$nested" ]; then
@@ -2051,10 +2055,6 @@ quint() {
     held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
     [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
     exit 1
-  fi
-  if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
-    [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
-    fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
   fi
   rm -rf "$resolved/quint" "$resolved"/{results.json,quint.exit,quint.argv,report.json,receipt.json,exit.txt,failure.txt}
   if [ -n "$shard" ]; then
