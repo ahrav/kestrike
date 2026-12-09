@@ -750,7 +750,7 @@ tool roots `src/tools/chaos_*.rs`, and each module file that those files and the
 through a path led by `crate`, `super` or `self` or named by a `use`, taken transitively, with the
 `mod.rs` of each module above a reached one. At this writing the reached modules are `args`, `classes`,
 `decimal`, `environ`, `fixtures` (five of its files), `gameday` (twenty of its files), `git`, `hook`,
-`host_stop` (ten of its files), `host_stop_controller::fault`, `json`, `ownership`, `paths`,
+`host_stop` (ten of its files), `host_stop_controller::fault`, `json`, `links` (two of its files), `ownership`, `paths`,
 `plants::files`, `process`, `python`, `python_errors`, `red_green::tree`, `rust_text`,
 `stream`, `temp_dir` and `text`. The third is the five build inputs of the build script's list
 `CHAOS_INPUTS`, which stand above the package's directory, so a digest line names each from that

@@ -156,6 +156,8 @@ frozen_paths:
   - crates/kestrike-tools/src/json.rs
   - crates/kestrike-tools/src/judges.rs
   - crates/kestrike-tools/src/lib.rs
+  - crates/kestrike-tools/src/links/mod.rs
+  - crates/kestrike-tools/src/links/registry.rs
   - crates/kestrike-tools/src/main.rs
   - crates/kestrike-tools/src/ownership.rs
   - crates/kestrike-tools/src/paths.rs

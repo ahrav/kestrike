@@ -199,6 +199,8 @@ const CHAOS_FILES: &[&str] = &[
     "src/json.rs",
     "src/judges.rs",
     "src/lib.rs",
+    "src/links/mod.rs",
+    "src/links/registry.rs",
     "src/main.rs",
     "src/ownership.rs",
     "src/paths.rs",
