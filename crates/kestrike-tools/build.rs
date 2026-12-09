@@ -17,14 +17,15 @@
 //! tracked one does. It writes only under `OUT_DIR`.
 //!
 //! `OUT_DIR/judges.rs` holds `JUDGES`, each judge's name, digest and hashed paths, `TEST_ONLY_PATHS`,
-//! `PRODUCTION_PATHS`, and the chaos judges' names, shared directories and shared files.
+//! `PRODUCTION_PATHS`, and the chaos judges' names, shared directories, shared files and build inputs.
 //! A digest is the SHA-256 of one line per hashed file in ascending byte order of the paths: the file's
-//! SHA-256 in lowercase hexadecimal, two spaces, the path and a line feed. The script watches each hashed
+//! SHA-256 in lowercase hexadecimal, two spaces, the path and a line feed. A path leads from the package's
+//! directory, so the path of a build input above it begins with `../../`. The script watches each hashed
 //! file by its own path, so an edit under a judge's directory reruns it when the edit changes a hashed file.
 //! Within `src/<judge>/`, `judges` hashes the `.rs` and `.json` files for which `test_named` returns
 //! `false`; `TEST_ONLY` excludes paths and `PRODUCTION` includes them. A judge of `CHAOS_JUDGES` hashes
-//! the directories of `CHAOS_DIRECTORIES` the same way and the files of `CHAOS_FILES`, this script among
-//! them.
+//! the directories of `CHAOS_DIRECTORIES` the same way, the files of `CHAOS_FILES`, this script, the
+//! crate's root and the package's manifest among them, and the build inputs of `CHAOS_INPUTS`.
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -123,8 +124,7 @@ const PRODUCTION: &[&str] = &["src/readiness/folds_recorded.json"];
 
 /// The judges of the chaos tools. Each one's digest covers its own directory, the directories of
 /// `CHAOS_DIRECTORIES` with the same `.rs` and `.json` filter and the same `test_named`, `TEST_ONLY`
-/// and `PRODUCTION` rules, and the files of `CHAOS_FILES`: every file of this package that a chaos
-/// tool's verdict runs through.
+/// and `PRODUCTION` rules, the files of `CHAOS_FILES` and the build inputs of `CHAOS_INPUTS`.
 const CHAOS_JUDGES: &[&str] = &["chaos_harness", "chaos_judges"];
 
 const CHAOS_DIRECTORIES: &[&str] = &[
@@ -135,8 +135,11 @@ const CHAOS_DIRECTORIES: &[&str] = &[
 ];
 
 /// Each entry names a regular file outside `CHAOS_DIRECTORIES` and satisfies the path checks of
-/// `shared_file`.
+/// `shared_file`. The case `judge_digests::the_chaos_judges_hash_what_the_chaos_tools_reach` holds the
+/// list to the files the chaos tools reach, with the package's manifest `Cargo.toml` and the crate's
+/// root `src/lib.rs`.
 const CHAOS_FILES: &[&str] = &[
+    "Cargo.toml",
     "build.rs",
     "src/args.rs",
     "src/classes.rs",
@@ -189,6 +192,7 @@ const CHAOS_FILES: &[&str] = &[
     "src/host_stop_controller/mod.rs",
     "src/json.rs",
     "src/judges.rs",
+    "src/lib.rs",
     "src/main.rs",
     "src/ownership.rs",
     "src/paths.rs",
@@ -214,6 +218,22 @@ const CHAOS_FILES: &[&str] = &[
     "src/tools/chaos_run_scenario.rs",
     "src/tools/chaos_validate_contract.rs",
     "src/tools/mod.rs",
+];
+
+/// The package's directory below the repository's top level; `ABOVE` leads from it to that top.
+const PLACE: &str = "crates/kestrike-tools";
+const ABOVE: &str = "../../";
+
+/// The build inputs above the package's directory that each judge of `CHAOS_JUDGES` hashes. Each
+/// entry is `ABOVE` and the path of a regular file below the repository's top, and satisfies the checks
+/// of `input_file`: Cargo's configuration file, the workflow whose `STABLE` line `scripts/tool.sh`
+/// reads for the toolchain it builds with, the lock file, the workspace's manifest and that launcher.
+const CHAOS_INPUTS: &[&str] = &[
+    "../../.cargo/config.toml",
+    "../../.github/workflows/agent-checks.yml",
+    "../../Cargo.lock",
+    "../../Cargo.toml",
+    "../../scripts/tool.sh",
 ];
 
 fn test_named(name: &[u8]) -> bool {
@@ -302,6 +322,10 @@ fn judges(package: &Path) -> Result<String, String> {
                 shared_file(package, file)?;
                 hashed.push((*file).to_owned());
             }
+            for input in CHAOS_INPUTS {
+                input_file(package, input)?;
+                hashed.push((*input).to_owned());
+            }
         }
         hashed.sort_unstable();
         let mut lines = String::new();
@@ -338,20 +362,25 @@ fn judges(package: &Path) -> Result<String, String> {
     text.push_str(&format!(
         "];\nconst TEST_ONLY_PATHS: &[&str] = &{TEST_ONLY:?};\nconst PRODUCTION_PATHS: &[&str] = \
          &{PRODUCTION:?};\nconst SHARING_JUDGES: &[&str] = &{CHAOS_JUDGES:?};\nconst SHARED_DIRECTORIES: \
-         &[&str] = &{CHAOS_DIRECTORIES:?};\nconst SHARED_FILES: &[&str] = &{CHAOS_FILES:?};\n"
+         &[&str] = &{CHAOS_DIRECTORIES:?};\nconst SHARED_FILES: &[&str] = &{CHAOS_FILES:?};\nconst \
+         SHARED_INPUTS: &[&str] = &{CHAOS_INPUTS:?};\n"
     ));
     Ok(text)
+}
+
+fn spelled(path: &str) -> bool {
+    !path.contains(['\\', '\n', '\r'])
+        && path.trim_end() == path
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
 }
 
 /// `shared_file` passes a path of `CHAOS_FILES` that stands as a regular file under directories of the
 /// package, outside `CHAOS_DIRECTORIES`. It rejects a path with a component other than a name, a
 /// backslash, a line feed, a carriage return or trailing whitespace.
 fn shared_file(package: &Path, file: &str) -> Result<(), String> {
-    if file.contains(['\\', '\n', '\r'])
-        || file.trim_end() != file
-        || Path::new(file)
-            .components()
-            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    if !spelled(file)
         || CHAOS_DIRECTORIES
             .iter()
             .any(|directory| Path::new(file).starts_with(directory))
@@ -361,8 +390,57 @@ fn shared_file(package: &Path, file: &str) -> Result<(), String> {
              backslash, line feed, carriage return or trailing whitespace"
         ));
     }
-    let mut at = package.to_owned();
-    let mut parts = Path::new(file).components().peekable();
+    regular_below(package, file, "CHAOS_FILES")
+}
+
+/// `input_file` passes a path of `CHAOS_INPUTS`: `ABOVE`, then a path that stands as a regular file
+/// under directories of the repository's top. The top is the directory two levels above the package,
+/// and the script requires the package to stand at `PLACE` below it with a directory at each of the two
+/// components, so `ABOVE` leads from the package's directory to the top through no link. It rejects a
+/// path whose rest holds a component other than a name, a backslash, a line feed, a carriage return or
+/// trailing whitespace, and a rest at or below `PLACE`.
+fn input_file(package: &Path, input: &str) -> Result<(), String> {
+    let Some(below) = input.strip_prefix(ABOVE).filter(|below| {
+        !below.is_empty() && spelled(below) && !Path::new(below).starts_with(PLACE)
+    }) else {
+        return Err(format!(
+            "{input}: CHAOS_INPUTS names {ABOVE} and a path of ordinary components outside {PLACE}, with \
+             no backslash, line feed, carriage return or trailing whitespace"
+        ));
+    };
+    let top = package
+        .parent()
+        .and_then(Path::parent)
+        .filter(|top| top.join(PLACE) == package);
+    let Some(top) = top else {
+        return Err(format!(
+            "{}: the package stands at {PLACE} below the repository's top, where {input} is hashed",
+            package.display()
+        ));
+    };
+    let mut at = top.to_owned();
+    for part in Path::new(PLACE).components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{}: a directory above the package is a link or another entry, so {input} names \
+                     no file of the repository's top",
+                    at.display()
+                ));
+            }
+            Err(error) => return Err(format!("{}: {error}", at.display())),
+        }
+    }
+    regular_below(top, below, "CHAOS_INPUTS")
+}
+
+/// `regular_below` passes where `relative`, a path of ordinary components, names a regular file of
+/// `base` with a directory at each component above it. `list` names the list in a refusal.
+fn regular_below(base: &Path, relative: &str, list: &str) -> Result<(), String> {
+    let mut at = base.to_owned();
+    let mut parts = Path::new(relative).components().peekable();
     while let Some(part) = parts.next() {
         at.push(part);
         let last = parts.peek().is_none();
@@ -371,7 +449,7 @@ fn shared_file(package: &Path, file: &str) -> Result<(), String> {
             Ok(metadata) if !last && metadata.is_dir() => {}
             Ok(_) => {
                 return Err(format!(
-                    "{}: a file of CHAOS_FILES is a regular file under directories, and this is a link \
+                    "{}: a file of {list} is a regular file under directories, and this is a link \
                      or another entry",
                     at.display()
                 ));

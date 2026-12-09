@@ -695,24 +695,54 @@ the toolchain nor the built image. The judges are `acceptance`, `chaos_harness`,
 prints it again, followed by two spaces and `-`. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`.
 
 The digests of the two chaos judges, `chaos_harness` and `chaos_judges`, cover every file of the
-package that a chaos tool's verdict runs through, so each of the two names the same set. The set is the
+package that a chaos tool's verdict runs through and the build inputs that decide what the tool's
+image holds, so each of the two names the same set. The set has three parts. The first is the
 production files of `src/chaos_contract/`, `src/chaos_harness/`, `src/chaos_judges/` and
-`src/chaos_replay/`, taken by the name rule and the two lists below, and the files of the build
-script's list `CHAOS_FILES`: `build.rs`, `src/judges.rs`, `src/main.rs`, `src/tools/mod.rs`, the ten
+`src/chaos_replay/`, taken by the name rule and the two lists below. The second is the files of the
+build script's list `CHAOS_FILES`: the package's manifest `Cargo.toml`, which holds the version a
+receipt names, the dependencies and their features; `build.rs`; the crate's root `src/lib.rs`, which
+declares each module and the file it stands in; `src/judges.rs`, `src/main.rs`, `src/tools/mod.rs`, the ten
 tool roots `src/tools/chaos_*.rs`, and each module file that those files and the four directories reach
 through a path led by `crate`, `super` or `self` or named by a `use`, taken transitively, with the
 `mod.rs` of each module above a reached one. At this writing the reached modules are `args`, `classes`,
-`decimal`, `environ`, `fixtures`, `gameday`, `git`, `hit_gate::refusal`, `hook`, `host_stop` (ten of its
-files), `host_stop_controller::fault`, `json`, `natural`, `ownership`, `paths`, `plants::files`,
-`process`, `python`, `python_errors`, `red_green::tree`, `rust_text`,
-`stream`, `temp_dir` and `text`. The case
+`decimal`, `environ`, `fixtures` (five of its files), `gameday` (twenty of its files), `git`, `hook`,
+`host_stop` (ten of its files), `host_stop_controller::fault`, `json`, `ownership`, `paths`,
+`plants::files`, `process`, `python`, `python_errors`, `red_green::tree`, `rust_text`,
+`stream`, `temp_dir` and `text`. The third is the five build inputs of the build script's list
+`CHAOS_INPUTS`, which stand above the package's directory, so a digest line names each from that
+directory:
+
+- `../../.cargo/config.toml`, Cargo's configuration file, which sets the compiler's flags;
+- `../../.github/workflows/agent-checks.yml`, the workflow whose `STABLE` line is the toolchain pin
+  that `scripts/tool.sh` reads and builds with;
+- `../../Cargo.lock`, which names each resolved dependency's version and checksum, those of `sha2` and
+  `libc` among them;
+- `../../Cargo.toml`, the workspace's manifest, which holds the profile settings;
+- `../../scripts/tool.sh`, the launcher, which sets the build's command line and environment.
+
+`judges::inputs` gives the five, and `judges::below_top` gives a hashed path below the repository's
+top, where `frozen_paths` names it. The case
 `cargo test -p kestrike-tools --test tools -- judge_digests::the_chaos_judges_hash_what_the_chaos_tools_reach`
 derives the set from the sources and names each path that `CHAOS_FILES` lacks or holds beyond it, and
 `judge_digests::the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges` holds `frozen_paths` of
-`chaos/project.yaml` to the same set. The crate's root `src/lib.rs`, the dependencies Cargo resolved, the
-toolchain and the built image stay outside the set. `judges::tree_digest` computes a judge's digest
+`chaos/project.yaml` to the same set, beside the contract's own two files. The case
+`judge_digests::the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_digest`,
+run with `--exact` and `--nocapture`, prints the inventory: each file of the set and the contract's
+two files by its path below the repository's top with its SHA-256, as `sha256sum` prints it there, and
+then the two digests. `judges::tree_digest` computes a judge's digest
 from the files of a tree it is given, by the build script's rule, so a reader of a receipt compares
 the digest it names with the tree it judges.
+
+Four inputs of a chaos tool's image stay outside the set, since no path of the repository names
+them. The digest binds the toolchain's pinned name, and the launcher builds only with a toolchain
+installed under that name; the installed files of that toolchain, under `RUSTUP_HOME`, stay outside.
+The lock file binds each dependency's version and checksum; the unpacked sources Cargo compiles,
+under `CARGO_HOME`, stay outside. Cargo also reads a configuration file of `CARGO_HOME` and of each
+directory above the checkout, and the build's environment beyond the variables the launcher clears
+or sets; both stay outside. The built image stays outside: a digest names the sources and inputs a
+build read, and two builds of one set can differ. A build the launcher did not start, such as a test
+executable or a `cargo run`, compiles in the same digest under whatever profile, flags and toolchain
+built it.
 
 A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
@@ -725,7 +755,9 @@ test build made before the link. The build also stops with the path on a link or
 another entry of a judge's directory that is neither a regular file nor a directory, on an entry of either
 list that names no regular file of a judge's directory, on an
 entry of `TEST_ONLY` that the name rule leaves out or of `PRODUCTION` that it hashes, on a judge with no
-hashed file, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
+hashed file, on a file of `CHAOS_FILES` or `CHAOS_INPUTS` that is absent, a link or another entry, or
+stands under a link, on a package that stands elsewhere than `crates/kestrike-tools` below the
+repository's top, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
 escapes, a carriage return, which splits the line a reader compares, or trailing whitespace, which Cargo
 trims from a watched path, so the watch line would name another file: the message quotes the path and
 asks for a rename. The tool `gameday-judge` is named
