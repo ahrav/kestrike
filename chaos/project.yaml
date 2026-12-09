@@ -102,6 +102,7 @@ frozen_paths:
   - crates/kestrike-tools/src/chaos_harness/
   - crates/kestrike-tools/src/chaos_judges/
   - crates/kestrike-tools/src/chaos_replay/
+  - crates/kestrike-tools/Cargo.toml
   - crates/kestrike-tools/build.rs
   - crates/kestrike-tools/src/args.rs
   - crates/kestrike-tools/src/classes.rs
@@ -154,6 +155,7 @@ frozen_paths:
   - crates/kestrike-tools/src/host_stop_controller/mod.rs
   - crates/kestrike-tools/src/json.rs
   - crates/kestrike-tools/src/judges.rs
+  - crates/kestrike-tools/src/lib.rs
   - crates/kestrike-tools/src/main.rs
   - crates/kestrike-tools/src/ownership.rs
   - crates/kestrike-tools/src/paths.rs
@@ -179,6 +181,11 @@ frozen_paths:
   - crates/kestrike-tools/src/tools/chaos_run_scenario.rs
   - crates/kestrike-tools/src/tools/chaos_validate_contract.rs
   - crates/kestrike-tools/src/tools/mod.rs
+  - .cargo/config.toml
+  - .github/workflows/agent-checks.yml
+  - Cargo.lock
+  - Cargo.toml
+  - scripts/tool.sh
   - chaos/project.yaml
   - chaos/approval-policy.md
 freeze: the owner's merge of a change to chaos/, named by its full commit id
