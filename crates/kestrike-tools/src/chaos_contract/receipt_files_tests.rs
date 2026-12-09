@@ -127,12 +127,12 @@ fn a_history_is_read_as_it_stands_through_a_link() {
     assert_eq!(history(&link).expect("no refusal"), second);
 }
 
+const PIPED: &str = "KESTRIKE_TOOLS_HISTORY_FIFO";
+
 #[test]
 #[ignore = "a child of a_history_is_read_from_a_fifo_with_a_writer, which bounds its time"]
 fn history_reads_what_a_fifo_s_writer_sends() {
-    let scratch = Scratch::new("chaos-contract-receipt-files");
-    let piped = scratch.0.join("piped");
-    fifo(&piped);
+    let piped = std::path::PathBuf::from(std::env::var_os(PIPED).expect("the parent's FIFO"));
     let sent = piped.clone();
     let writer = std::thread::spawn(move || {
         let mut pipe = std::fs::OpenOptions::new()
@@ -151,8 +151,12 @@ fn history_reads_what_a_fifo_s_writer_sends() {
 #[test]
 fn a_history_is_read_from_a_fifo_with_a_writer() {
     let name = "chaos_contract::receipt_files::tests::history_reads_what_a_fifo_s_writer_sends";
+    let scratch = Scratch::new("chaos-contract-receipt-files");
+    let piped = scratch.0.join("piped");
+    fifo(&piped);
     let mut child = Command::new(std::env::current_exe().expect("this executable"))
         .args(["--exact", name, "--ignored"])
+        .env(PIPED, &piped)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

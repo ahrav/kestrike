@@ -30,12 +30,13 @@ fn judge_ends_the_check_where_the_status_call_fails_for_a_long_component() {
     let refused = checker
         .judge(Some(&Text::from("a")), &long_command())
         .expect_err("a component of 300 bytes");
-    assert!(
-        refused.line().to_string().starts_with(
-            "validate_contract: the check itself failed and decided nothing: OSError: "
-        ),
-        "{}",
-        refused.line()
+    assert_eq!(
+        refused.line().to_string(),
+        format!(
+            "validate_contract: the check itself failed and decided nothing: OSError: [Errno 36] \
+             File name too long: '/{}",
+            "n".repeat(167)
+        )
     );
 }
 
