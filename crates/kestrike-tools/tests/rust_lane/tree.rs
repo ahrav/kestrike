@@ -293,7 +293,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn lock_fixture_creates_exclusively_and_returns_the_created_file() {
+    fn a_lock_file_is_planted_only_where_no_name_stands() {
         let lane = Lane::new();
         let tree = lane.tree();
         let name = Path::new("Cargo.lock");

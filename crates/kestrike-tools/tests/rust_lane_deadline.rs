@@ -1144,7 +1144,7 @@ fn listed_judges_the_marker_and_the_command_line_of_one_read() {
 }
 
 #[test]
-fn a_marked_process_that_leaves_before_cmdline_is_omitted() {
+fn a_process_that_leaves_between_two_reads_of_it_is_not_listed() {
     let token = b"RUNNER_TRACKING_ID=ours";
     let marked = b"RUNNER_TRACKING_ID=ours\0";
     for code in [libc::ENOENT, libc::ESRCH] {
