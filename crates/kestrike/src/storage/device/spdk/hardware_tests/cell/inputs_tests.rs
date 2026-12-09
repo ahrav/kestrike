@@ -1154,3 +1154,140 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
     let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
     assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));
 }
+
+/// `Reader::base` rejects `KESTRIKE_CELL_STATE` for the device directory, its parent, its `state` child, and a path beneath a dangling symlink. The measure input check reports `KESTRIKE_CELL_STATE` for the device directory's `state` child.
+#[test]
+fn a_state_directory_that_overlaps_the_device_directory_is_refused_as_the_inputs_are_read() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let device = Path::new(super::device::DEVICE_DIR);
+    let present = std::fs::symlink_metadata(device).is_ok();
+    let dangling = scratch.path().join("dangling");
+    std::os::unix::fs::symlink(scratch.path().join("missing"), &dangling).unwrap();
+    let read = |state: &Path| {
+        let changed = given(&whole, &[("STATE", state.to_str().unwrap())]);
+        Reader(&|name| changed.get(name).cloned().map(Into::into))
+            .base()
+            .map(drop)
+    };
+    assert_eq!(read(&scratch.path().join("state")), Ok(()));
+    let rows = [
+        device.to_owned(),
+        device.join("state"),
+        device.parent().unwrap().to_owned(),
+        dangling.join("state"),
+    ];
+    for state in &rows {
+        assert_eq!(
+            read(state),
+            Err("KESTRIKE_CELL_STATE".to_owned()),
+            "{state:?}"
+        );
+    }
+    let state = device.join("state");
+    let refused = refusal(&whole, &[("STATE", state.to_str().unwrap())]);
+    assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"));
+    assert_eq!(std::fs::symlink_metadata(device).is_ok(), present);
+}
+
+#[test]
+fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of_an_unread_device_directory()
+ {
+    use super::owner::Overlap;
+    use std::io::ErrorKind;
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let state = scratch.path().join("state");
+    let stepped = scratch.path().join("missing/../state");
+    let read = |state: &Path, overlap: Overlap| {
+        let changed = given(&whole, &[("STATE", state.to_str().unwrap())]);
+        let reader = Reader(&|name| changed.get(name).cloned().map(Into::into));
+        let placed = |asked: &Path| {
+            assert_eq!(asked, state);
+            overlap
+        };
+        let read = reader.base_by(&placed);
+        read.map(|(base, unread)| (base.state, unread))
+    };
+    let refused = Err("KESTRIKE_CELL_STATE".to_owned());
+    let link = scratch.path().join("looping");
+    std::os::unix::fs::symlink(&link, &link).unwrap();
+    let looping = std::fs::metadata(&link).unwrap_err().kind();
+    assert_eq!(format!("{looping:?}"), "FilesystemLoop");
+    let unread = super::owner::overlap(&state, &link);
+    assert_eq!(unread, Overlap::DeviceUnread(looping));
+    let rows = [
+        (&state, Overlap::Apart, Ok((state.clone(), None))),
+        (&state, Overlap::Overlapping, refused.clone()),
+        (
+            &state,
+            Overlap::StateUnread(ErrorKind::PermissionDenied),
+            refused.clone(),
+        ),
+        (
+            &state,
+            Overlap::StateUnread(ErrorKind::InvalidInput),
+            refused.clone(),
+        ),
+        (
+            &state,
+            Overlap::DeviceUnread(looping),
+            Ok((state.clone(), Some(looping))),
+        ),
+        (
+            &stepped,
+            Overlap::StateUnread(ErrorKind::InvalidInput),
+            Ok((stepped.clone(), None)),
+        ),
+        (&stepped, Overlap::Overlapping, refused.clone()),
+        (
+            &stepped,
+            Overlap::StateUnread(ErrorKind::PermissionDenied),
+            refused.clone(),
+        ),
+        (&stepped, Overlap::StateUnread(looping), refused.clone()),
+        (
+            &stepped,
+            Overlap::DeviceUnread(looping),
+            Ok((stepped.clone(), Some(looping))),
+        ),
+    ];
+    for (row, (state, overlap, expected)) in rows.into_iter().enumerate() {
+        assert_eq!(read(state, overlap), expected, "row {row}");
+    }
+    let device = scratch.path().join("device");
+    let read = |state: &Path| {
+        let changed = given(&whole, &[("STATE", state.to_str().unwrap())]);
+        let reader = Reader(&|name| changed.get(name).cloned().map(Into::into));
+        let read = reader.base_by(&|state| super::owner::overlap(state, &device));
+        read.map(|(base, unread)| (base.state, unread))
+    };
+    let turned = link.join("../state");
+    let unread = super::owner::overlap(&turned, &device);
+    assert_eq!(unread, Overlap::StateUnread(looping));
+    assert_eq!(
+        read(&turned),
+        refused,
+        "a parent step behind a looping link"
+    );
+    let unread = super::owner::overlap(&stepped, &device);
+    assert_eq!(unread, Overlap::StateUnread(ErrorKind::InvalidInput));
+    assert_eq!(read(&stepped), Ok((stepped.clone(), None)));
+    for state in [&stepped, &turned] {
+        let refused = refusal(&whole, &[("STATE", state.to_str().unwrap())]);
+        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{state:?}");
+    }
+    assert!(!scratch.path().join("missing").exists());
+    let source = include_str!("inputs.rs");
+    let refusing = "(_, Some(kind)) => Err(format!(\"device-directory view {kind:?}\")),";
+    let stopping = "self.base_by(placed).map(|(base, _)| base)";
+    for wired in [refusing, stopping, "self.stop_base_by(&placed)"] {
+        assert_eq!(source.matches(wired).count(), 1, "{wired}");
+    }
+    let stop = "pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {\n    let caller = (0, (own_euid(), &Host::system()));\n    let units = |base: &Base| Systemd::new(base.limit_s);\n    stop_as(\n        var,\n        &super::inputs::placed,\n        caller,\n        kind,\n        units,\n        &mut clock_us,\n    )\n}";
+    assert_eq!(include_str!("commands.rs").matches(stop).count(), 1);
+    let binders = include_str!("binding/kinds.rs");
+    let reread = "fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {\n    let local = Local::of(var, binder)?;\n    local.recorded()?;\n    let base = Reader(var).stop_base()?;";
+    assert_eq!(binders.matches(reread).count(), 1);
+    assert_eq!(binders.matches("Reader(var).base()").count(), 0);
+}

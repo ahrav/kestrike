@@ -1,8 +1,11 @@
 //! The state directory's files: a publish replaces a regular file whole, and a directory, a link and a FIFO are refused without a wait.
 use std::os::unix::ffi::OsStrExt;
 
-use super::owner_tests::Scratch;
-use super::state::{TEXT_LIMIT, publish, read, read_bounded, remove};
+use super::owner_tests::{Scratch, own_uid, staged_mode};
+use super::state::{
+    TEXT_LIMIT, aside, cleared, cleared_by, lock_file, lock_path, locked_by, made_private,
+    made_private_by, private_dir, publish, read, read_bounded, remove, staging,
+};
 
 /// A publish replaces a regular file and a read returns the last bytes; a directory and a link are refused by both, a FIFO's read returns an error at once, and no staged file stays behind.
 #[test]
@@ -49,6 +52,323 @@ fn a_file_is_published_whole_and_an_entry_of_another_kind_is_refused() {
         .collect();
     left.sort();
     assert_eq!(left, ["fifo", "link", "long", "taken", "target"]);
+}
+
+/// `private_dir` returns `Ok(false)` for a missing path and `Ok(true)` for a mode-0700 directory owned by the supplied UID. It reports `InvalidData` for an owner or mode mismatch or a symlink at the path.
+#[test]
+fn a_private_directory_is_held_to_the_user_it_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("device");
+    assert!(!private_dir(&dir, own_uid()).unwrap());
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(private_dir(&dir, own_uid()).unwrap());
+    let other = private_dir(&dir, own_uid() + 1).unwrap_err();
+    assert_eq!(other.kind(), std::io::ErrorKind::InvalidData);
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let linked = private_dir(&link, own_uid()).unwrap_err();
+    assert_eq!(linked.kind(), std::io::ErrorKind::InvalidData);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let mode = private_dir(&dir, own_uid()).unwrap_err();
+    assert_eq!(mode.kind(), std::io::ErrorKind::InvalidData);
+    for bits in [0o1700, 0o2700, 0o4700] {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits)).unwrap();
+        assert_eq!(staged_mode(&dir), Some(bits));
+        let special = private_dir(&dir, own_uid()).unwrap_err();
+        assert_eq!(special.kind(), std::io::ErrorKind::InvalidData, "{bits:o}");
+    }
+    let file = scratch.path().join("file");
+    std::fs::write(&file, b"").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(staged_mode(&file), Some(0o700));
+    let regular = private_dir(&file, own_uid()).unwrap_err();
+    assert_eq!(regular.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn an_empty_staging_directory_is_removed_for_its_owner_and_kept_for_another_user() {
+    let scratch = Scratch::new();
+    let staged = staging(&scratch.path().join("device"), 7).unwrap();
+    std::fs::create_dir(&staged).unwrap();
+    let other = cleared(&staged, own_uid() + 1).unwrap_err();
+    assert_eq!(other.kind(), std::io::ErrorKind::InvalidData);
+    assert!(std::fs::symlink_metadata(&staged).unwrap().is_dir());
+    let unread = |_: &std::path::Path| Err(std::io::Error::from_raw_os_error(libc::EIO));
+    let failed = cleared_by(&staged, own_uid(), &unread).unwrap_err();
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    assert!(std::fs::symlink_metadata(&staged).unwrap().is_dir());
+    cleared(&staged, own_uid()).unwrap();
+    assert_eq!(staged_mode(&staged), None);
+    cleared(&staged, own_uid()).unwrap();
+}
+
+#[test]
+fn a_contended_lock_is_tried_one_hundred_times_with_a_pause_between_two_attempts() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let device = scratch.path().join("device");
+    let opened = || lock_file(&device, own_uid()).unwrap();
+    let (holder, waiter) = (opened(), opened());
+    holder.try_lock().unwrap();
+    let mut pauses = 0;
+    let blocked = locked_by(&waiter, &mut || pauses += 1).unwrap_err();
+    assert_eq!(blocked.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(pauses, 99);
+
+    drop(holder);
+    for freed in [3, 99] {
+        waiter.unlock().unwrap();
+        let mut holder = Some(opened());
+        holder.as_ref().unwrap().try_lock().unwrap();
+        let mut pauses = 0;
+        let taken = locked_by(&waiter, &mut || {
+            pauses += 1;
+            if pauses == freed {
+                drop(holder.take());
+            }
+        });
+        taken.unwrap();
+        assert_eq!(
+            pauses, freed,
+            "the attempt behind pause {freed} takes the lock"
+        );
+        let late = opened();
+        assert!(matches!(
+            late.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    }
+}
+
+#[test]
+fn a_lock_file_that_is_a_link_or_no_private_file_of_its_user_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let device = scratch.path().join("device");
+    let path = lock_path(&device).unwrap();
+    assert_eq!(path, scratch.path().join(".device.staging.lock"));
+    drop(lock_file(&device, own_uid()).unwrap());
+    assert_eq!(staged_mode(&path), Some(0o600));
+    let other = lock_file(&device, own_uid() + 1).unwrap_err();
+    assert_eq!(other.kind(), std::io::ErrorKind::InvalidData);
+    for mode in [0o640, 0o604, 0o660, 0o606] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let open = lock_file(&device, own_uid()).unwrap_err();
+        assert_eq!(open.kind(), std::io::ErrorKind::InvalidData, "{mode:o}");
+        let refused = made_private(&device).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{mode:o}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    let target = scratch.path().join("target");
+    std::fs::write(&target, b"").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let linked = lock_file(&device, own_uid()).unwrap_err();
+    assert_eq!(linked.raw_os_error(), Some(libc::ELOOP));
+    let refused = made_private(&device).unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(libc::ELOOP));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let taken = lock_file(&device, own_uid()).unwrap_err();
+    assert_eq!(taken.raw_os_error(), Some(libc::EISDIR));
+    assert_eq!(staged_mode(&device), None, "nothing created");
+    let staged = staging(&device, std::process::id()).unwrap();
+    assert_eq!(staged_mode(&staged), None, "nothing staged");
+    std::fs::remove_dir(&path).unwrap();
+    made_private(&device).unwrap();
+    assert_eq!(staged_mode(&device), Some(0o700));
+}
+
+#[test]
+fn a_creator_that_waited_stages_nothing_for_a_directory_installed_meanwhile() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let device = scratch.path().join("device");
+    let mut holder = Some(lock_file(&device, own_uid()).unwrap());
+    holder.as_ref().unwrap().try_lock().unwrap();
+    let unused = |_: &std::path::Path, _: &std::path::Path| -> std::io::Result<()> {
+        panic!("a directory installed during the wait needs no installation")
+    };
+    let mut pauses = 0;
+    let mut installed = || {
+        pauses += 1;
+        let mut creating = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut creating, 0o700);
+        creating.create(&device).unwrap();
+        std::fs::write(device.join("entry"), b"theirs\n").unwrap();
+        drop(holder.take());
+    };
+    made_private_by(&device, &unused, &mut installed).unwrap();
+    assert_eq!(pauses, 1);
+    assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"theirs\n");
+    let staged = staging(&device, std::process::id()).unwrap();
+    assert_eq!(staged_mode(&staged), None);
+    lock_file(&device, own_uid()).unwrap().try_lock().unwrap();
+}
+
+/// The duplicate shares the creator's open file description, so closing the creator's descriptor alone would leave the lock held.
+#[test]
+fn a_first_creation_unlocks_its_lock_while_a_duplicate_of_its_descriptor_stays_open() {
+    use std::os::fd::{BorrowedFd, OwnedFd};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let device = std::fs::canonicalize(scratch.path())
+        .unwrap()
+        .join("device");
+    let path = lock_path(&device).unwrap();
+    let kept = std::cell::RefCell::new(Vec::<OwnedFd>::new());
+    let installing = |staged: &std::path::Path, live: &std::path::Path| {
+        for entry in std::fs::read_dir("/proc/self/fd").unwrap() {
+            let entry = entry.unwrap();
+            if !std::fs::read_link(entry.path()).is_ok_and(|target| target == path) {
+                continue;
+            }
+            let fd = entry.file_name().to_str().unwrap().parse().unwrap();
+            // SAFETY: `fd` names this case's lock file, which `made_private_by` holds open until `installing` returns.
+            let held = unsafe { BorrowedFd::borrow_raw(fd) };
+            kept.borrow_mut().push(held.try_clone_to_owned().unwrap());
+        }
+        aside(staged, live)
+    };
+    let mut unpaused = || panic!("an uncontended lock needs no pause");
+    made_private_by(&device, &installing, &mut unpaused).unwrap();
+    let mut kept = kept.into_inner();
+    let duplicate = kept.pop().map(std::fs::File::from);
+    let duplicate = duplicate.filter(|_| kept.is_empty());
+    let duplicate = duplicate.expect("premise: the creator holds one descriptor of its lock file");
+    let fresh = lock_file(&device, own_uid()).unwrap();
+    fresh.try_lock().unwrap();
+    fresh.unlock().unwrap();
+    duplicate.try_lock().unwrap();
+    assert!(
+        matches!(fresh.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "premise: the duplicate locks the lock file"
+    );
+}
+
+/// Under a set-group-ID parent, `mkdir` with mode 0700 inherits the set-group-ID bit and creates a mode-02700 directory. `made_private` installs a mode-0700 directory and clears the staging name.
+#[test]
+fn a_first_creation_under_a_set_group_id_parent_installs_mode_0700() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let parent = scratch.path().join("parent");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o2700)).unwrap();
+    assert_eq!(staged_mode(&parent), Some(0o2700));
+    let plain = parent.join("plain");
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&plain)
+        .unwrap();
+    assert_eq!(
+        staged_mode(&plain),
+        Some(0o2700),
+        "the bit a mkdir inherits"
+    );
+    let device = parent.join("device");
+    made_private(&device).unwrap();
+    assert_eq!(staged_mode(&device), Some(0o700));
+    assert_eq!(
+        staged_mode(&staging(&device, std::process::id()).unwrap()),
+        None
+    );
+}
+
+fn inode(path: &std::path::Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).unwrap();
+    (meta.dev(), meta.ino())
+}
+
+/// `made_private_by` preserves an existing private directory and its entries. If another creator installs the live directory between the check and the rename, `made_private_by` preserves the winner and removes its own staging directory. It succeeds for mode 0700 and returns `InvalidData` for mode 0750. If this process's staging path holds a file or a non-empty directory, `made_private` preserves the entry and returns `InvalidData`. If another process's staging path holds a file, `made_private` preserves the file and creates the live directory.
+#[test]
+fn a_live_directory_that_stands_is_kept_and_a_foreign_staging_entry_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let device = scratch.path().join("device");
+    let mut creating = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut creating, 0o700);
+    creating.create(&device).unwrap();
+    std::fs::write(device.join("entry"), b"kept\n").unwrap();
+    let unused = |_: &std::path::Path, _: &std::path::Path| -> std::io::Result<()> {
+        panic!("a standing directory needs no installation")
+    };
+    let mut unpaused = || panic!("an uncontended lock needs no pause");
+    made_private_by(&device, &unused, &mut unpaused).unwrap();
+    assert_eq!(std::fs::read(device.join("entry")).unwrap(), b"kept\n");
+
+    for (name, winner, entry) in [
+        ("raced", 0o700, true),
+        ("empty", 0o700, false),
+        ("open", 0o750, false),
+    ] {
+        let raced = scratch.path().join(name);
+        let identity = std::cell::Cell::new(None);
+        let racing = |staged: &std::path::Path, live: &std::path::Path| {
+            creating.create(live).unwrap();
+            std::fs::set_permissions(live, std::fs::Permissions::from_mode(winner)).unwrap();
+            if entry {
+                std::fs::write(live.join("entry"), b"theirs\n").unwrap();
+            }
+            identity.set(Some(inode(live)));
+            aside(staged, live)
+        };
+        let made = made_private_by(&raced, &racing, &mut unpaused);
+        assert_eq!(
+            Some(inode(&raced)),
+            identity.get(),
+            "{name}: the winner stands"
+        );
+        match winner {
+            0o700 => made.unwrap(),
+            _ => assert_eq!(made.unwrap_err().kind(), std::io::ErrorKind::InvalidData),
+        }
+        assert_eq!(staged_mode(&raced), Some(winner), "{name}");
+        assert_eq!(
+            std::fs::read(raced.join("entry")).ok().is_some(),
+            entry,
+            "{name}"
+        );
+        let staged = staging(&raced, std::process::id()).unwrap();
+        assert_eq!(staged_mode(&staged), None, "{name}");
+    }
+
+    let foreign = scratch.path().join("foreign");
+    let own = staging(&foreign, std::process::id()).unwrap();
+    std::fs::write(&own, b"a file\n").unwrap();
+    let refused = made_private(&foreign).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(&own).unwrap(), b"a file\n");
+    std::fs::remove_file(&own).unwrap();
+    creating.create(&own).unwrap();
+    std::fs::write(own.join("entry"), b"kept\n").unwrap();
+    let refused = made_private(&foreign).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(own.join("entry")).unwrap(), b"kept\n");
+    assert_eq!(staged_mode(&foreign), None);
+    std::fs::remove_dir_all(&own).unwrap();
+    let other = staging(&foreign, i32::MAX as u32).unwrap();
+    std::fs::write(&other, b"a file\n").unwrap();
+    made_private(&foreign).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"a file\n");
+    assert_eq!(staged_mode(&foreign), Some(0o700));
+}
+
+#[test]
+fn a_publish_under_a_regular_file_returns_its_lookup_error_with_no_step() {
+    let scratch = Scratch::new();
+    let file = scratch.path().join("file");
+    std::fs::write(&file, b"kept\n").unwrap();
+    let (published, reached) = super::owner_tests::scripted(Vec::new(), Box::new(|_| {}), || {
+        publish(&file, "record", b"line\n")
+    });
+    assert_eq!(
+        published.unwrap_err().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
+    assert_eq!(reached, []);
+    assert_eq!(std::fs::read(&file).unwrap(), b"kept\n");
 }
 
 #[test]

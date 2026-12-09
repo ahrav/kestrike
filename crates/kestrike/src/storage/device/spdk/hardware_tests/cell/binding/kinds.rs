@@ -519,7 +519,7 @@ fn start_command(var: Var<'_>) -> i32 {
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     local.recorded()?;
-    let base = Reader(var).base()?;
+    let base = Reader(var).stop_base()?;
     if identity_serial(&base.state, &base).is_ok_and(|held| held != local.stated.serial) {
         return Err(
             "the state directory's device has another serial than the stated one".to_owned(),

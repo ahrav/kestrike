@@ -88,7 +88,12 @@ Every command exits 2 for this text, a refused input or a state directory of ano
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the
-SHA-256 of the owner line, ahead of the owner file cell-owner. A shape has a warm guard where the bitmaps a warm
+SHA-256 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop:
+a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws
+are equal. A failed draw cuts the stop with `owner-nonce` ahead of the warm-envelope charge and of the
+checkpoint's writes: the owner file, its scope line and the authorization stay as they stood. The stop still
+runs the volume's shutdown.
+A shape has a warm guard where the bitmaps a warm
 load keeps take at most 2^26 bytes, as the measure's usage text sizes them; for such a shape the clean stop first
 charges the warm attach of its checkpoint against the budget of one attach, 2^28 bytes, and, where that charge
 is refused, ends with `warm-envelope` and the refusal named, writing and publishing nothing. For an owner file
@@ -98,6 +103,47 @@ it. An open refuses a canonical owner file naming this device whose cell-owner-s
 with nothing attached and both files kept. A zeroing removes the owner file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
+A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
+the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
+serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
+names it; any other owner file that passes those checks and fits the shape's layout opens cold as the fallback with
+the reason Unauthorized, and an unreadable line, or a device directory that is no directory of mode 0700 of the
+cell's user, refuses the open (owner-file). A state directory at, inside or holding the device directory is
+refused (state-directory), by its spelling or by its resolved path, or by its device and inode where a bind mount
+gives one directory two names, as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>, and each
+command refuses such a KESTRIKE_CELL_STATE ahead of any act. These checks read the two directories and their
+ancestors alone: a mount of the device directory below the state directory is read by none of them, and the host's
+layout must not make one. Where a check cannot read the device directory or /var/lib, for a cause other than an
+absent entry, each command but stop exits 2 (`device-directory view <kind>`). stop goes on there to end the unit
+and release the device, unless the checks that need no such read show such a KESTRIKE_CELL_STATE.
+Every tenure must see the host's device directory: an open, a clean stop or a zeroing whose mount namespace, root,
+/var/lib or /var/lib/kestrike-cell is not the one process 1 of the host sees, or cannot be compared with it, or whose
+/var/lib or an ancestor of it is owned by a user other than root or writable by its group or others, is refused
+(device-directory) ahead of any use of the device directory; the caller's root must be the same mount as process
+1's root, by its mount id. A device directory that is a symbolic link, or that holds an entry that is itself a
+directory, is refused the same
+way (device-directory). The operator's precondition: the same device directory and /var/lib stay in place and
+visible during each tenure and between successive tenures of the device, across reboots too, with no change of an
+ancestor and no host mount that redirects or hides either. The cell does not detect a breach of that precondition,
+and the claim holds only while it is kept. Every build that runs a tenure on the device must hold the
+authorization: a tenure that a build without it runs in another state directory revokes nothing, and the first
+directory's next open then attempts a warm load behind it; the load's own checks of the session and of the
+checkpoint it reads from the medium decide whether that open is warm. The first clean stop creates the device
+directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
+the file /var/lib/.kestrike-cell.staging.lock, which it creates with mode 0600 and leaves in place, and removes
+only that staging name, where it is an empty directory of the cell's user; a file or a non-empty directory there,
+or a lock file that is no private regular file of the cell's user, cuts the stop (owner-authorization). A creator
+tries the lock up to 100 times and pauses 10 ms between a try that finds it held and the next; where the
+hundredth try still finds it held, the clean stop is cut with `owner-authorization WouldBlock`. A
+staging directory a process left when it ended stays until the
+operator removes it with `rmdir /var/lib/.kestrike-cell.staging.<pid>`, or until a later process given the same ID
+removes it at a first creation of its own, while it stands empty.
+A cold open, a tenure's first fill or invalidation, a clean stop and a zeroing
+revoke the line durably ahead of their first write. The state directory's owner lock holds one user of the device
+from the line's read through each revocation inside that directory; no lock spans two state directories, so the
+claim covers tenures of one device that run one after another and none that overlap. A tenure on another host
+revokes nothing here, and a medium and line rolled back together, or a line restored from a copy, lie outside
+the claim.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
 a unit of the cycle still active or a start or stop of the state directory still running. start exits 1
 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the
