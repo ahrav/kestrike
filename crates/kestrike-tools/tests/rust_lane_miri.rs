@@ -12,6 +12,7 @@ use kestrike_tools::selector::load_registry;
 use regex::Regex;
 
 use crate::pre_push_checks::push::{Run, top};
+use crate::restart::{executable, shell_word};
 use crate::rust_lane::{Lane, cancelled_workflow_pins};
 use crate::suite_with_selection::{member, texts};
 
@@ -128,6 +129,14 @@ fn provision(lane: &Lane) {
         let (directory, name) = lane.tree().parent(Path::new(relative), true).unwrap();
         directory.create(&name, &bytes).unwrap();
     }
+    executable(
+        &lane.path("scripts/tool.sh"),
+        &format!(
+            "#!/bin/sh\nexec {} {} \"$@\"\n",
+            shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
+            shell_word(lane.dir())
+        ),
+    );
 }
 
 fn scoped(lane: &Lane, scope: &str) -> Command {

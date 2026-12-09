@@ -240,7 +240,7 @@ fn a_refusal_step_that_tolerates_its_failure_under_a_quoted_key_is_refused() {
     );
     let refused = fork_refusal(&flow).expect_err("a flow mapping is a step of another form");
     assert!(refused.contains("holds a key of another form"), "{refused}");
-    let timeout = "    timeout-minutes: 15\n";
+    let timeout = "    runs-on: ubuntu-24.04\n";
     for key in ["continue-on-error", "'continue-on-error'"] {
         let tolerant = planted(gate, timeout, &format!("{timeout}    {key}: true\n"));
         assert_eq!(
@@ -372,7 +372,7 @@ fn a_refusal_that_runs_under_another_shell_is_refused() {
             "{key}"
         );
     }
-    let timeout = "    timeout-minutes: 15\n";
+    let timeout = "    runs-on: ubuntu-24.04\n";
     let defaults = planted(
         gate,
         timeout,

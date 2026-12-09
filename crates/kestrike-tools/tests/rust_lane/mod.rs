@@ -28,6 +28,7 @@ pub(crate) mod fixture;
 mod group_number;
 pub(crate) mod lock;
 pub(crate) mod peak_attempt;
+mod quarantine;
 pub(crate) mod receipt;
 mod records;
 pub(crate) mod scan;
@@ -35,6 +36,7 @@ pub(crate) mod suite;
 mod support;
 pub(crate) mod tool;
 pub(crate) mod tree;
+mod verus;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};

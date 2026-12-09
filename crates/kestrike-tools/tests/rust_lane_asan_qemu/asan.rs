@@ -481,7 +481,7 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
             "the sanitized build of failover_unit has no measured deadline",
             &MID,
         ),
-        (MissingControl, "select-tests.py listing", &MID),
+        (MissingControl, "select-tests listing", &MID),
         (CutRun, "run", &["timeout"]),
         (
             FailedControl,
