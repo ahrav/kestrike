@@ -1612,3 +1612,78 @@ mod drain {
         assert_eq!(&byte, b"x");
     }
 }
+
+mod communicate {
+    use std::io;
+    use std::process::{Child, Command, Stdio};
+
+    use crate::git::{Uncommunicated, communicated, communicated_by};
+
+    fn shell(script: &str) -> Child {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the shell starts")
+    }
+
+    fn waited(pid: libc::pid_t) -> Option<i32> {
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        let found = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+        (found == -1).then(|| io::Error::last_os_error().raw_os_error().expect("an errno"))
+    }
+
+    #[test]
+    fn both_streams_are_read_to_their_end_with_the_exit() {
+        let read = communicated(shell("printf out; printf err >&2; exit 3")).expect("the output");
+        assert_eq!(read.status.and_then(|status| status.code()), Some(3));
+        assert_eq!(
+            (read.stdout.as_slice(), read.stderr.as_slice()),
+            (&b"out"[..], &b"err"[..])
+        );
+        let wide = communicated(shell(
+            "head -c 300000 /dev/zero; head -c 70000 /dev/zero >&2",
+        ))
+        .expect("the output");
+        assert_eq!((wide.stdout.len(), wide.stderr.len()), (300_000, 70_000));
+        assert!(wide.status.is_some_and(|status| status.success()));
+    }
+
+    /// The stand-in ignores SIGPIPE and SIGTERM and writes a line each 0.01 seconds, 3,000 times,
+    /// so pipe closure leaves the loop running and SIGKILL can end it early.
+    #[test]
+    fn a_refused_reservation_kills_and_reaps_the_child() {
+        let script = "trap '' PIPE TERM; i=0; while [ $i -lt 3000 ]; do echo line; sleep 0.01; \
+                      i=$((i+1)); done 2>/dev/null";
+        let child = shell(script);
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        let mut asked = 0;
+        let refused = communicated_by(child, &mut |_, _| {
+            asked += 1;
+            false
+        });
+        assert!(
+            matches!(refused, Err(Uncommunicated::Memory)),
+            "{refused:?}"
+        );
+        assert_eq!(asked, 1);
+        assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+    }
+
+    /// The case reaps the child itself first, so the wait of `communicated` fails with `ECHILD`,
+    /// the error of a wait where SIGCHLD is ignored.
+    #[test]
+    fn a_wait_that_finds_no_child_gives_the_output_and_no_status() {
+        let child = shell("printf out; exit 3");
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
+        let read = communicated(child).expect("the output");
+        assert_eq!(read.status, None);
+        assert_eq!(read.stdout, b"out");
+    }
+}
