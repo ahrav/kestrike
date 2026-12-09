@@ -106,11 +106,7 @@ fn the_rows_hold_the_hooks_checks_in_run_order() {
             row.image,
             matches!(
                 row.check,
-                Check::SelectTests
-                    | Check::Admit
-                    | Check::Reconcile
-                    | Check::Links
-                    | Check::Replay
+                Check::SelectTests | Check::Admit | Check::Reconcile | Check::Links | Check::Replay
             ),
             "{:?}",
             row.check
