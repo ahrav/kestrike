@@ -22,6 +22,11 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| {
         *python::WORD
     ))
 });
+static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(
+        r"\b(?:pure[ \t]+(?:val|def)|action|def|val|type|var|const|run|temporal|assume|import|export)\b",
+    )
+});
 static WORD: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!("[A-Za-z_]{}*", *python::WORD)));
 static QUOTED: LazyLock<Regex> =
@@ -74,8 +79,8 @@ pub(in crate::quint_check) fn entries(case: &Case, own_init: Option<&str>) -> BT
     names
 }
 
-/// `bare` blanks each brace inside a string or a comment. It returns a `Refusal` for an unterminated
-/// string or block comment, or for one whose nonblank continuation line lacks a three-space prefix.
+/// `bare` blanks strings and comments while preserving byte offsets and line breaks. It refuses an
+/// unterminated span or a nonblank continuation line that starts with fewer than three spaces.
 fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
     let mut out = String::with_capacity(text.len());
     let (mut end, mut counted, mut at) = (0, 0, 0);
@@ -99,8 +104,8 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
         }
         out.push_str(&text[end..m.start()]);
         out.extend(
-            span.chars()
-                .map(|c| if matches!(c, '{' | '}') { ' ' } else { c }),
+            span.bytes()
+                .map(|byte| if byte == b'\n' { '\n' } else { ' ' }),
         );
         end = m.end();
     }
@@ -123,6 +128,7 @@ pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Ite
     let (mut found, mut block) = (Vec::new(), Vec::new());
     let mut opened: Option<(&str, &str)> = None;
     let (mut closed, mut depth) = (false, 0usize);
+    let (mut parens, mut brackets) = (0usize, 0usize);
     let paired = lines.iter().zip(bared.split('\n')).take(last).skip(first);
     for (&line, plain) in paired {
         let level = line.starts_with("  ") && !line.starts_with("   ");
@@ -168,14 +174,38 @@ pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Ite
             opened = opening;
             closed = false;
         }
-        for brace in plain.chars().filter(|c| matches!(c, '{' | '}')) {
-            if brace == '{' {
-                depth += 1;
-            } else if depth == 0 {
-                let reason = "a line that closes a brace its item does not hold open";
-                return Err(refused(case, reason, line));
-            } else {
-                depth -= 1;
+        let mut declarations = DECLARATION.find_iter(plain).peekable();
+        for (offset, byte) in plain.bytes().enumerate() {
+            let starts_declaration = declarations
+                .next_if(|item| item.start() == offset)
+                .is_some();
+            if starts_declaration
+                && depth == 0
+                && parens == 0
+                && brackets == 0
+                && !(opening.is_some() && offset == 2)
+            {
+                let before = plain[..offset].trim();
+                if !(before.is_empty() || before.ends_with('=') || before.ends_with("=>")) {
+                    return Err(refused(
+                        case,
+                        "a second declaration on an item's line",
+                        line,
+                    ));
+                }
+            }
+            match byte {
+                b'{' => depth += 1,
+                b'}' if depth == 0 => {
+                    let reason = "a line that closes a brace its item does not hold open";
+                    return Err(refused(case, reason, line));
+                }
+                b'}' => depth -= 1,
+                b'(' => parens += 1,
+                b')' => parens = parens.saturating_sub(1),
+                b'[' => brackets += 1,
+                b']' => brackets = brackets.saturating_sub(1),
+                _ => {}
             }
         }
         closed |= closing;
