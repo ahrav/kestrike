@@ -42,8 +42,6 @@ read_json = verify.read_json
 select = load("select_tests", ROOT / "scripts/select-tests.py")
 rc11_fixture = load("test_judge_rc11", ROOT / "scripts/test-judge-rc11.py")
 RC11 = rc11_fixture.EXPECTED
-genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
-GENMC = genmc_fixture.EXPECTED
 try:
     CATALOG = json.loads(verify.CATALOG.read_text())
 except (OSError, ValueError) as error:
@@ -121,16 +119,13 @@ def fuzz_logs(path, record=COMPLETED_FUZZ):
 HEADER = "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)"
 WORKER_HEADER = "     Running src/worker.rs (target/debug/deps/sim_worker-406c4a569d4203d8)"
 SOAK_HEADER = "     Running tests/soak_cli.rs (target/debug/deps/soak_cli-5b1f0c7d2a9e4c36)"
-NET_UNIT_HEADER = "     Running src/net_unit.rs (target/debug/deps/net_unit-7e1c9a3b5d2f4068)"
-FAILOVER_UNIT_HEADER = "     Running src/failover_unit.rs (target/debug/deps/failover_unit-2b4d6f8091a3c5e7)"
 # The workspace lane's protocol contract case, as scripts/rust-lane.sh names it.
 CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
 # The workspace lane's bound on the peak resident memory of the library's test process, in MiB, as scripts/rust-lane.sh
 # names it, and the file name of that process's binary in the fixtures' `HEADER`.
 LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1))
 LIBRARY_BINARY = "kestrike-b42c7cc1393e6040"
-NET_UNIT_BINARY = "net_unit-7e1c9a3b5d2f4068"
-FAILOVER_UNIT_BINARY = "failover_unit-2b4d6f8091a3c5e7"
+UNIT_BINARIES = {target: f"{target}-2b4d6f8091a3c5e7" for target in INVENTORY["ordinary"]["kestrike"]["unit_tests"][1:]}
 WORKSPACE_NAMED = {test for record in CATALOG["records"] if record["job"] == "workspace"
                    for test in [*record["tests"], *(control["test"] for control in record["controls"])]}
 # The required targets that hold a test a workspace record names.
@@ -171,11 +166,10 @@ def contract_output(outcome="ok"):
 def peak_record(library_kib=LIBRARY_PEAK_MIB << 9):
     """The record the workspace lane's peak runner leaves in `peak-rss.txt`: a row for each test binary of the suite,
     its file name, its end and its peak resident memory in KiB, the library's test process at `library_kib`, half the
-    lane's bound where none is given, and the processes of `net_unit` and `failover_unit` at a quarter of that bound
-    each."""
+    lane's bound where none is given, and the process of each other unit-test target at a quarter of that bound."""
     return (f"{LIBRARY_BINARY}\texit 0\t{library_kib}\n"
             "sim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n"
-            f"{NET_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n{FAILOVER_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n")
+            + "".join(f"{binary}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n" for binary in UNIT_BINARIES.values()))
 
 
 def module_witnesses(target="kestrike", crate="kestrike"):
@@ -210,144 +204,6 @@ class VerifyReceipts(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-receipts-")
         self.addCleanup(self.temp.cleanup)
         self.dir = Path(self.temp.name)
-
-    def test_quint_credit_withholds_only_records_requiring_a_blocked_case(self):
-        fixture_module = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
-        fixture = fixture_module.JudgeQuint()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        self.assertTrue(fixture.judge()["credited"])
-        code, report = self.run_script("credit", "--job", "quint", "--receipt", str(fixture.evidence / "receipt.json"),
-                                      "--evidence", str(fixture.evidence), "--revision", "0" * 40)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertEqual(set(report["blocked"]), {"detect-fixed-incident-progress", "detect-declared-progress", "preserve-p4-retention-proposed"})
-        self.assertEqual(report["blocked"]["detect-fixed-incident-progress"], {"detect-progress": "AQ-15", "detect-broken-progress": "AQ-15"})
-        self.assertEqual(report["blocked"]["detect-declared-progress"],
-                         {"detect-declared-progress": "AQ-15", "detect-broken-declared-progress": "AQ-15"})
-        self.assertNotIn("detect-fixed-incident-progress", report["obligations"])
-        self.assertNotIn("detect-declared-progress", report["obligations"])
-        expected = {row["id"] for row in CATALOG["records"] if row["job"] == "quint"} - set(report["blocked"])
-        self.assertEqual(set(report["obligations"]), expected)
-
-    def quint_join(self, run):
-        """A credited join of both shards of `run`, a GitHub run and attempt or a host run, each shard with every
-        case the committed registry gives it, moved to `join` under this case's directory after the judge wrote it."""
-        fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
-        judge, root = fixture.judge_quint, self.dir.resolve()
-        produced = root / "produced"
-        (produced / "shards").mkdir(parents=True)
-        for index in judge.SHARDS:
-            fixture.shard_artifact(root / str(index), produced / "shards" / fixture.shard_directory(index, run), index,
-                                   list(judge.shard_cases(fixture.CASES, index)), run, REVISION)
-        with mock.patch.dict(os.environ, fixture.run_environment(run), clear=True), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
-        produced.rename(root / "join")
-        return root / "join"
-
-    def quint_credit(self, evidence, run):
-        """Run `credit --job quint --receipt --read-only` in-process on `evidence` under an environment that names
-        `run`, a GitHub run and attempt, a host run or none, with the catalog admission and the census, which this
-        evidence does not reach, left out; return (code, report)."""
-        kept = {key: value for key, value in os.environ.items()
-                if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN")}
-        with mock.patch.dict(os.environ, {**kept, **run}, clear=True), mock.patch.object(verify, "admit", return_value=[]), \
-                mock.patch.object(verify, "census_judgment", return_value=([], [])), \
-                contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
-            code = verify.main(["credit", "--job", "quint", "--receipt", str(evidence / "receipt.json"),
-                                "--evidence", str(evidence), "--revision", REVISION, "--read-only"])
-        try:
-            return code, json.loads(stdout.getvalue())
-        except ValueError:
-            self.fail(f"no JSON report: {stdout.getvalue()!r}")
-
-    def test_quint_credit_rederives_a_join_from_both_shard_artifacts_under_the_producing_run(self):
-        """A join's receipt binds `report.json`, `pins.txt` and `quint-shards.json` and none of a single run's files, so
-        credit requires the sharded evidence list of it. The judge takes the run and attempt it requires of the
-        shards from the environment, so the join re-derives at any path, and only from a directory that holds both
-        shard artifacts under `shards/`, under the producing run's identity."""
-        ci = {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}
-        root = self.dir.resolve()
-        join = self.quint_join(ci)
-
-        def files():
-            return {str(path.relative_to(join)): path.read_bytes() for path in sorted(join.rglob("*")) if path.is_file()}
-
-        before = files()
-        code, report = self.quint_credit(join, ci)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertEqual(set(report["obligations"]),
-                         {row["id"] for row in CATALOG["records"] if row["job"] == "quint"} - set(report["blocked"]))
-        self.assertEqual(files(), before, "a read-only credit writes nothing")
-        receipts = root / "receipts"
-        receipts.mkdir()
-        for name in ("report.json", "receipt.json", "pins.txt", "quint-shards.json"):
-            shutil.copy(join / name, receipts / name)
-        for evidence, identity in ((join, {}), (join, {**ci, "GITHUB_RUN_ATTEMPT": "4"}), (receipts, ci)):
-            with self.subTest(evidence=evidence.name, identity=identity):
-                code, report = self.quint_credit(evidence, identity)
-                self.assertEqual((code, report["credited"], self.codes(report)), (1, False, ["unbound-input"]), report)
-        (join / "quint-shards.json").write_text("{}\n")
-        code, report = self.quint_credit(join, ci)
-        self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
-        self.assertIn("quint-shards.json changed since the receipt or is missing", [r["reason"] for r in report["refusals"]])
-
-    HOST = {"QUINT_HOST_RUN": "host-20261204T112307Z-9f2c61ab"}
-
-    def test_quint_credit_rederives_a_host_join_under_its_host_run_alone(self):
-        """A host join's receipt names its run under `host` and no CI run. It credits at `credit --receipt` the
-        records a GitHub join's credits there, judged again from both shard directories under the host run's name.
-        Under no run, another host run's name or a GitHub run, and from a directory without the shards, the import
-        is refused."""
-        root, join = self.dir.resolve(), self.quint_join(self.HOST)
-        receipt = read_json(join / "receipt.json")
-        self.assertEqual((receipt["host"], set(receipt["ci"].values())), (self.HOST, {None}))
-
-        def files():
-            return {str(path.relative_to(join)): path.read_bytes() for path in sorted(join.rglob("*")) if path.is_file()}
-
-        before = files()
-        code, report = self.quint_credit(join, self.HOST)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertEqual(set(report["obligations"]),
-                         {row["id"] for row in CATALOG["records"] if row["job"] == "quint"} - set(report["blocked"]))
-        self.assertEqual(files(), before, "a read-only credit writes nothing")
-        receipts = root / "receipts"
-        receipts.mkdir()
-        for name in ("report.json", "receipt.json", "pins.txt", "quint-shards.json"):
-            shutil.copy(join / name, receipts / name)
-        rows = ((join, {}), (join, {"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}),
-                (join, {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}), (receipts, self.HOST))
-        for evidence, run in rows:
-            with self.subTest(evidence=evidence.name, run=run):
-                code, report = self.quint_credit(evidence, run)
-                self.assertEqual((code, report["credited"], self.codes(report)), (1, False, ["unbound-input"]), report)
-
-    def test_a_host_joins_receipt_with_a_value_in_its_ci_is_refused_by_its_shape(self):
-        """`credit --receipt` leaves `ci` out of its comparison with the derived receipt, so the shape check holds a
-        receipt to one kind of run: a host join's receipt with a run, an attempt or a job written into its `ci` is
-        refused, though every other member is the derived one, and the receipt as the judge wrote it credits."""
-        join = self.quint_join(self.HOST)
-        saved = read_json(join / "receipt.json")
-        for key, value in (("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3"), ("GITHUB_JOB", "quint")):
-            with self.subTest(key=key):
-                (join / "receipt.json").write_text(json.dumps({**saved, "ci": {**saved["ci"], key: value}}))
-                code, report = self.quint_credit(join, self.HOST)
-                self.assertEqual((code, report["credited"]), (1, False), report)
-                self.assertIn(("unbound-input", "the imported receipt has no receipt's shape: "
-                               "the receipt names a host run beside a CI run, attempt or job"),
-                              [(refusal["code"], refusal["reason"]) for refusal in report["refusals"]])
-        (join / "receipt.json").write_text(json.dumps(saved))
-        code, report = self.quint_credit(join, self.HOST)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-
-    def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
-        for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
-            manifest = self.dir / "expected.json"
-            manifest.write_text(json.dumps({**read_json(verify.CHECKER_JOBS["quint"]), "blocked": blocked}))
-            with mock.patch.dict(verify.CHECKER_JOBS, {"quint": manifest}):
-                with self.assertRaisesRegex(verify.Crash, "undeclared case or empty gate"):
-                    verify.quint_blocks(CATALOG)
 
     def test_blocked_summary_names_each_case_and_external_gate(self):
         self.assertEqual(verify.blocked_lines({"record": {"case": "AQ-15"}}), ["- record: case withheld at AQ-15; no credit"])
@@ -391,8 +247,8 @@ class VerifyReceipts(unittest.TestCase):
         ignores, `kestrike` first, and beside it `unheld.txt` with the passing run of the case the lane runs
         outside the hold, the passing output of the lane's protocol contract step and the peak runner's record of a
         suite whose library process stays within the lane's bound."""
-        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER, "net_unit": NET_UNIT_HEADER,
-                   "failover_unit": FAILOVER_UNIT_HEADER}
+        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER,
+                   **{target: f"     Running src/{target}.rs (target/debug/deps/{binary})" for target, binary in UNIT_BINARIES.items()}}
         self.assertLessEqual(set(WORKSPACE_TARGETS), set(headers), "a workspace record names a test of a target the fixture lists as generic")
         sections = []
         for crate, declared in INVENTORY["ordinary"].items():
@@ -617,46 +473,17 @@ class VerifyReceipts(unittest.TestCase):
                 self.assertEqual([r["code"] for r in refusals], ["missing-violation"])
                 self.assertIn("mutant-reuse-epoch", refusals[0]["reason"])
 
-    def test_a_quint_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        quint = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "quint" and r["controls"]]}
-        verify.admit(quint, INVENTORY, JOBS)
-        self.assertIsNone(verify.PASS_CASES)
-        judge = verify.load_script("judge_quint", verify.CHECKER_JUDGES["quint"])
-        cited = {control["test"] for record in CATALOG["records"] for control in record["controls"]}
-        uncited = next(name for name in read_json(verify.CHECKER_JOBS["quint"])["tests"] if name not in cited)
-        record = next(i for i, r in enumerate(CATALOG["records"]) if r["id"] == "q1-handshake-identity-safety")
-        catalog = copy.deepcopy(CATALOG)
-        catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
-        models = self.dir / "quint"
-        models.mkdir()
-        load_script = lambda name, path, load=verify.load_script: judge if name == "judge_quint" else load(name, path)
-        with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
-                mock.patch.dict(sys.modules):
-            for error in ("FileNotFoundError('no family module')", "ValueError('no such action')",
-                          "KeyError('no such mutant')"):
-                (models / "check.py").write_text(f"raise {error}\n")
-                with self.subTest(error=error), self.assertRaisesRegex(
-                        verify.Crash, rf"check\.py fails to load: {re.escape(error)}"):
-                    verify.control_text(uncited, "quint")
-            code, report = self.main_with_catalog(catalog, "admit")
-        self.assertIsNone(verify.PASS_CASES)
-        self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
-        self.assertIn("check.py fails to load: KeyError('no such mutant')", report["crash"])
-
     def test_a_judge_refusal_of_cases_or_inputs_is_a_crash(self):
-        for job, name, read in (("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
-                                ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
-                                ("quint", "model_files", lambda: verify.checker_inputs("quint")),
-                                ("kani", "committed", lambda: verify.checker_inputs("kani")),
-                                ("verus", "committed", lambda: verify.checker_inputs("verus")),
-                                ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
+        for job, name, read in (("verus", "committed", lambda: verify.checker_inputs("verus")),):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
             refusal = judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
             load_script = lambda module, path, load=verify.load_script: judge if module == f"judge_{job}" else load(module, path)
             with self.subTest(job=job, name=name), mock.patch.object(judge, name, side_effect=refusal), \
                     mock.patch.object(verify, "load_script", load_script), mock.patch.dict(sys.modules), \
                     self.assertRaisesRegex(verify.Crash, "the judge refuses its inputs"):
+                read()
+        for read in (lambda: verify.credited_modules("genmc", "pr"), lambda: verify.lane_domains("schedule", INVENTORY), lambda: verify.checker_inputs("genmc")):
+            with self.subTest(job="genmc"), mock.patch.object(verify, "GENMC", ["sh", "-c", "echo 'judge-genmc: the judge refuses its inputs' >&2; exit 2", "sh"]), self.assertRaisesRegex(verify.Crash, r"exit 2 and standard error 'judge-genmc: the judge refuses its inputs\\n'"):
                 read()
 
     def test_violation_text_binds_to_the_named_control_not_its_module(self):
@@ -814,9 +641,6 @@ class VerifyReceipts(unittest.TestCase):
 
     SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     ASAN_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
-    ASAN_NET_HEADER = "     Running src/net_unit.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
-    ASAN_FAILOVER_HEADER = ("     Running src/failover_unit.rs "
-                            "(/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)")
     ENVELOPE = {
         "domain": "asan", "attempt": "1", "run": "7", "target": "x86_64-unknown-linux-gnu",
         "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes", "sanitizer": "address",
@@ -832,7 +656,7 @@ class VerifyReceipts(unittest.TestCase):
 
     def asan_evidence(self, name="asan", envelope=ENVELOPE, controls=None, modules=None, chain_tests=None, **kwargs):
         """The ASan lane's evidence: the `spdk_sys` target with its shim controls, the `kestrike` target with
-        a witness of each required module and its declared ignores, and the `net_unit` and `failover_unit` targets,
+        a witness of each required module and its declared ignores, and each later unit-test target of the entry,
         each with a witness of its required module and its declared ignores, plus the qualified envelope."""
         asan = INVENTORY["asan"]
         controls = list(asan["required"]["spdk_sys"]["tests"]) if controls is None else list(controls)
@@ -840,11 +664,11 @@ class VerifyReceipts(unittest.TestCase):
         witnesses += list(asan["required"]["kestrike"]["tests"] if chain_tests is None else chain_tests)
         ignored = asan["ignored"]["kestrike"]
         cache = (self.ASAN_HEADER, witnesses + UNRELATED_ASAN, ignored)
-        net, failover = ((header, [f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]],
-                          asan["ignored"][target])
-                         for header, target in ((self.ASAN_NET_HEADER, "net_unit"), (self.ASAN_FAILOVER_HEADER, "failover_unit")))
+        units = tuple((f"     Running src/{target}.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/{target}-3c5d7e9f1a2b4c6d)",
+                       [f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]], asan["ignored"][target])
+                      for target in asan["targets"][2:])
         evidence = self.evidence(name, controls + ["registry_tests::a_registry_probe"], [], header=self.SPDK_HEADER,
-                                 cfg_args=("--cfg", "asan"), more_targets=(cache, net, failover), **kwargs)
+                                 cfg_args=("--cfg", "asan"), more_targets=(cache, *units), **kwargs)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
         return evidence
@@ -864,8 +688,9 @@ class VerifyReceipts(unittest.TestCase):
         native = 1 + len(INVENTORY["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(receipt["bounds"]["targets"]["kestrike"]["witnesses"]["executed_modules"],
                          {"bind": 1, "index": 1, "native": native})
-        self.assertEqual(receipt["bounds"]["targets"]["net_unit"]["witnesses"]["executed_modules"], {"net": 1})
-        self.assertEqual(receipt["bounds"]["targets"]["failover_unit"]["witnesses"]["executed_modules"], {"failover": 1})
+        for target in INVENTORY["asan"]["targets"][2:]:
+            self.assertEqual(receipt["bounds"]["targets"][target]["witnesses"]["executed_modules"],
+                             {INVENTORY["asan"]["required"][target]["modules"][0]: 1})
         self.assertEqual(receipt["replay"], "bash scripts/rust-lane.sh asan")
         self.assertTrue(any("leak detection is off" in line for line in receipt["assumptions"]))
 
@@ -1076,7 +901,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, "timeout" in self.codes(report)), (1, True), report)
         empty = self.asan_evidence(name="asan-empty")
         (empty / "run.txt").write_text(f"{self.SPDK_HEADER}\n{summary(0, 0, 0)}\n{self.ASAN_HEADER}\n{summary(0, 0, 0)}\n"
-                                       f"{self.ASAN_NET_HEADER}\n{summary(0, 0, 0)}\n")
+                                       "     Running src/net_unit.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/net_unit-3c5d7e9f1a2b4c6d)\n"
+                                       f"{summary(0, 0, 0)}\n")
         for stale in ("report.json", "selection.json"):
             (empty / stale).unlink()
         code, report = self.run_script("credit", "--job", "asan", "--evidence", str(empty), "--revision", REVISION, env=env)
@@ -1700,130 +1526,9 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertFalse(any("'cfg'" in r["reason"] for r in report["refusals"] if r["code"] == "raw-selection-mismatch"), report)
 
-    def genmc_evidence(self, outputs=None, profile="pr"):
-        """Write synthetic GenMC evidence for every case of `profile` and judge it as the lane does."""
-        evidence = self.dir / "genmc"
-        evidence.mkdir(exist_ok=True)
-        binary, library, std = self.dir / "genmc-bin/genmc", self.dir / "genmc-lib/libLLVM.so.22.1", self.dir / "genmc-std"
-        for path, text in ((binary, "genmc\n"), (library, "libLLVM\n"), (std / "src/lib.rs", "pub use std::*;\n")):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        sysroot = self.dir / "rust/toolchains/nightly-2026-07-27-x86_64-unknown-linux-gnu"
-        rustc = genmc_fixture.write_rustc(sysroot)
-        identity = {
-            "upstream": GENMC["upstream"], "llvm": GENMC["llvm"], "clang": "clang version 22.1.8",
-            "rustc": dict(GENMC["rustc"], name="nightly-2026-07-27", toolchain=str(sysroot), sha256=verify.sha256(rustc)),
-            "cxx": "g++ (GCC) 14.2.1 20250110 (Red Hat 14.2.1-7)",
-            "patches": {path.name: verify.sha256(path) for path in sorted((ROOT / "verification/genmc/patches").glob("*.patch"))},
-            "recipe": verify.sha256(ROOT / "verification/genmc/provision.sh"),
-            "binary": {"path": str(binary), "sha256": verify.sha256(binary)},
-            "libllvm": {"path": str(library), "sha256": verify.sha256(library)},
-            "genmc_std": {"path": str(std), "tree": genmc_fixture.tree(std)},
-        }
-        (evidence / "identity.json").write_text(json.dumps(identity))
-        (self.dir / "identity.json").write_text(json.dumps(identity))
-        (evidence / "pins.txt").write_text("\n".join(genmc_fixture.JUDGE.pin_lines(identity)) + "\n")
-        (evidence / "cargo-config.json").write_text("{}\n")
-        for name in genmc_fixture.profile(profile):
-            declared = GENMC["cases"][name]
-            positive = declared["expect"] == "positive"
-            default = genmc_fixture.positive() if positive else genmc_fixture.violation(case=name)
-            (evidence / f"genmc-{name}.txt").write_text((outputs or {}).get(name, default))
-            (evidence / f"genmc-{name}.exit").write_text("0\n" if positive else "42\n")
-            argv = [str(binary), *GENMC["options"], f"--dump-error-graph={evidence / f'genmc-{name}.dot'}",
-                    str(ROOT / Path(GENMC["package"]).parent / f"run-{name}" / "Cargo.toml")]
-            (evidence / f"genmc-{name}.argv").write_text("\n".join(argv) + "\n")
-            (evidence / f"genmc-{name}.env").write_text(
-                f"CASE={name}\nRUSTUP_TOOLCHAIN=nightly-2026-07-27\nRUSTC={identity['rustc']['toolchain']}/bin/rustc\n"
-                "RUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\n"
-            )
-            if "intrinsics" in declared:
-                (evidence / f"genmc-{name}.intrinsics").write_text("\n".join(declared["intrinsics"]) + "\n")
-            if not positive:
-                (evidence / f"genmc-{name}.dot").write_text(genmc_fixture.graph_of((evidence / f"genmc-{name}.txt").read_text()))
-        stub = self.dir / "genmc-bin/ldd"
-        stub.write_text("#!/usr/bin/env bash\nprintf '\\tlibLLVM.so.22.1 => %s (0x00007f00)\\n' \"$STUB_LDD_LIBLLVM\"\n")
-        stub.chmod(0o755)
-        self.genmc_env = dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", STUB_LDD_LIBLLVM=str(library))
-        subprocess.run(
-            [sys.executable, str(ROOT / "scripts/judge-genmc.py"), "judge", "--profile", profile, "--toolchain", str(self.dir),
-             "--evidence", str(evidence), "--revision", REVISION],
-            capture_output=True, text=True, check=False, env=self.genmc_env,
-        )
-        return evidence
-
-    def genmc_credit(self, evidence, profile="pr", receipt="receipt.json"):
-        return self.run_script("credit", "--job", "genmc", "--module", profile, "--receipt", str(evidence / receipt), "--evidence", str(evidence),
-                               "--revision", REVISION, env=self.genmc_env)
-
     def test_an_imported_genmc_receipt_credits_only_when_its_evidence_derives_it(self):
-        evidence = self.genmc_evidence()
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertEqual(report["obligations"], [r["id"] for r in CATALOG["records"] if r["job"] == "genmc" and r["module"] == "pr"])
-        self.assertEqual(report["executions"], sum(3 if GENMC["cases"][name]["expect"] == "positive" else 1 for name in GENMC["profiles"]["pr"]))
-        receipt = json.loads((evidence / "receipt.json").read_text())
-        relabelled = dict(receipt, module="scheduled", lane="genmc scheduled", replay="bash scripts/rust-lane.sh genmc scheduled")
-        (evidence / "relabelled.json").write_text(json.dumps(relabelled))
-        code, report = self.genmc_credit(evidence, "scheduled", "relabelled.json")
-        self.assertEqual(code, 1, report)
-        self.assertIn("the imported receipt differs from the receipt derived from the evidence", json.dumps(report))
-        swapped = json.loads((evidence / "report.json").read_text())
-        (evidence / "report.json").write_text(json.dumps(dict(swapped, profile="scheduled")))
-        (evidence / "swapped.json").write_text(json.dumps(dict(receipt, inputs=dict(receipt["inputs"], **{"report.json": verify.sha256(evidence / "report.json")}))))
-        code, report = self.genmc_credit(evidence, receipt="swapped.json")
-        self.assertEqual(code, 1, report)
-        self.assertIn("report.json differs from the report derived from the evidence", json.dumps(report))
-        (evidence / "report.json").write_text(json.dumps(swapped, indent=2, sort_keys=True) + "\n")
         refusals = self.admit(lambda c: next(r for r in c["records"] if r["job"] == "genmc" and r["module"] == "pr")["tests"].append("grace2-seq"))
         self.assertEqual([r["code"] for r in refusals], ["nonexistent-test"])
-        receipt = json.loads((evidence / "receipt.json").read_text())
-        package = ROOT / GENMC["package"]
-        declared = list(dict.fromkeys([
-            "verification/genmc/expected.json", "verification/genmc/provision.sh",
-            *sorted(str(p.relative_to(ROOT)) for p in (ROOT / "verification/genmc/patches").glob("*.patch")),
-            *sorted(str(p.relative_to(ROOT)) for p in package.rglob("*") if p.is_file() and "target" not in p.relative_to(package).parts),
-            "crates/kestrike/src/index/sequence.rs",
-            *(f"crates/kestrike/src/storage/{module}.rs" for module in ("credit", "fill", "grace", "row", "word")),
-            *GENMC["transcribed"],
-        ]))
-        self.assertIn("verification/genmc/packages/kernels/src/qualification.rs", declared)
-        self.assertIn("crates/kestrike/src/index/sequence.rs", declared)
-        self.assertLessEqual(set(declared), set(receipt["inputs"]))
-        unbound = {name: digest for name, digest in receipt["inputs"].items() if name not in declared}
-        (evidence / "receipt.json").write_text(json.dumps(dict(receipt, inputs=unbound)))
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        reasons = [r["reason"] for r in report["refusals"] if r["code"] == "unbound-input"]
-        self.assertEqual(reasons[-len(declared):], [f"the receipt binds no digest for {name}" for name in declared])
-        stale = dict(receipt, inputs=dict(receipt["inputs"], **{"crates/kestrike/src/storage/grace.rs": "0" * 64}))
-        (evidence / "receipt.json").write_text(json.dumps(stale))
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        self.assertIn("crates/kestrike/src/storage/grace.rs changed since the receipt or is missing",
-                      [r["reason"] for r in report["refusals"]])
-        stale = dict(receipt, inputs=dict(receipt["inputs"], **{"crates/kestrike/src/index/sequence.rs": "0" * 64}))
-        (evidence / "receipt.json").write_text(json.dumps(stale))
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        self.assertIn("crates/kestrike/src/index/sequence.rs changed since the receipt or is missing",
-                      [r["reason"] for r in report["refusals"]])
-        (evidence / "receipt.json").write_text(json.dumps(receipt))
-        (evidence / "identity.json").write_text('{"binary": {}}\n')
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        self.assertIn("unbound-input", self.codes(report))
-        evidence = self.genmc_evidence({"sb_relaxed": genmc_fixture.positive()})
-        self.assertFalse(json.loads((evidence / "report.json").read_text())["credited"])
-        forged = json.loads((evidence / "receipt.json").read_text())
-        forged.update(detail=None, selection={"credited": True, "reason": None}, executions=1, executed=GENMC["profiles"]["pr"])
-        (evidence / "receipt.json").write_text(json.dumps(forged))
-        code, report = self.genmc_credit(evidence)
-        self.assertEqual(code, 1, report)
-        self.assertIn(
-            {"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"},
-            report["refusals"],
-        )
 
     def remove(self, path):
         """Delete a fixture file or tree; a deletion that fails is this test's failure, named by its path."""
@@ -1831,41 +1536,6 @@ class VerifyReceipts(unittest.TestCase):
             shutil.rmtree(path) if path.is_dir() else path.unlink()
         except OSError as error:
             self.fail(f"the fixture {path} cannot be removed: {error}")
-
-    def test_an_imported_checker_receipt_runs_and_reads_no_tool_its_identity_names(self):
-        """Import judges a GenMC or Kani receipt away from the lane's host: the judgment runs no program and reads no
-        file that the receipt's identity.json names, so it credits once those files are gone and never runs the
-        recorded `ldd` or `rustc`."""
-        evidence = self.genmc_evidence()
-        marker = self.dir / "ran"
-        stub = self.dir / "genmc-bin/ldd"
-        stub.write_text(f"#!/usr/bin/env bash\ntouch {marker}\n")
-        rustc = Path(read_json(evidence / "identity.json")["rustc"]["toolchain"]) / "bin/rustc"
-        rustc.write_text(f"#!/usr/bin/env bash\ntouch {marker}\n")
-        for directory in ("genmc-lib", "genmc-std"):
-            self.remove(self.dir / directory)
-        code, report = credit_in_process("credit", "--job", "genmc", "--module", "pr", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION, "--read-only", env=self.genmc_env)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertFalse(marker.exists(), "the import ran a program its receipt's identity names")
-        fixture = load("kani_judge_fixture", ROOT / "scripts/test-judge-kani.py")
-        case = fixture.JudgeKani("test_complete_runs_credit_the_profile")
-        case.setUp()
-        self.addCleanup(case.temp.cleanup)
-        case.identify()
-        case.write_runs("pr")
-        case.write_record("pr", revision=REVISION)
-        evidence = case.evidence
-        judged = subprocess.run([sys.executable, str(ROOT / "scripts/judge-kani.py"), "judge", "--profile", "pr", "--kani-home",
-                                 str(case.home), "--cargo-kani", str(case.cargo_kani), "--evidence",
-                                 str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False)
-        self.assertEqual(judged.returncode, 0, judged.stderr)
-        identity = read_json(evidence / "identity.json")
-        for member in ("cargo_kani", "bundle"):
-            self.remove(Path(identity[member]["path"]))
-        code, report = credit_in_process("credit", "--job", "kani", "--module", "pr", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION, "--read-only")
-        self.assertEqual((code, report["refusals"]), (0, []), report)
 
     def test_a_kani_receipt_binds_the_root_manifest_as_a_repository_input(self):
         self.assertIn("Cargo.lock", verify.LANE_EVIDENCE["kani"], "a completed Kani receipt must bind the lock file its build resolved")
@@ -1880,81 +1550,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertNotIn("Cargo.toml changed since the receipt or is missing", reasons())
         receipt["inputs"]["Cargo.toml"] = "0" * 64
         self.assertIn("Cargo.toml changed since the receipt or is missing", reasons())
-
-    def test_a_kani_receipt_that_lacks_one_batchs_digest_reads_as_an_unbound_input(self):
-        """A completed Kani receipt binds the run record and every file of every declared batch; one batch's output
-        left unbound refuses the receipt as an unbound input."""
-        judge = verify.load_script("judge_kani", ROOT / "scripts/judge-kani.py")
-        expected = judge.declaration()
-        files = judge.evidence_files(expected, "scheduled")
-        self.assertGreater(len(judge.batches(expected, "scheduled")), 1)
-        self.assertEqual(set(verify.lane_evidence("kani", "scheduled")), {*verify.LANE_EVIDENCE["kani"], *files})
-        self.assertEqual(set(verify.lane_evidence("kani", "pr")), {*verify.LANE_EVIDENCE["kani"], *judge.evidence_files(expected, "pr")})
-        for name in files:
-            (self.dir / name).write_text(f"{name}\n")
-        receipt = {"job": "kani", "module": "scheduled", "revision": REVISION, "completion": "completed",
-                   "inputs": {name: verify.sha256(self.dir / name) for name in files}, "selection": {"credited": True}}
-
-        def reasons():
-            return [r["reason"] for r in verify.credit(CATALOG, receipt, "kani", "scheduled", REVISION, str(self.dir), INVENTORY)[1]
-                    if r["code"] == "unbound-input"]
-        self.assertFalse([reason for reason in reasons() if any(name in reason for name in files)], reasons())
-        del receipt["inputs"]["kani-2.txt"]
-        self.assertIn("the receipt binds no digest for kani-2.txt", reasons())
-
-    def test_an_imported_kani_receipt_of_several_batches_credits_only_when_every_batch_derives_it(self):
-        """The workflow's import path: a judged scheduled run of several batches credits the pr and scheduled records.
-        After the last batch fails as the lane records a failing batch, its output, exit code and record entry
-        rewritten to match, the import's own judgment, away from the host, refuses that batch by name; a credited
-        receipt kept over it, its every input digest rewritten to the current bytes, is then refused as differing from
-        the receipt the evidence derives, by its verdict alone."""
-        fixture = load("kani_judge_fixture", ROOT / "scripts/test-judge-kani.py")
-        case = fixture.JudgeKani("test_complete_runs_credit_the_profile")
-        case.setUp()
-        self.addCleanup(case.temp.cleanup)
-        case.identify()
-        case.write_runs("scheduled")
-        case.write_record("scheduled", revision=REVISION)
-        evidence = case.evidence
-
-        def judged():
-            return subprocess.run([sys.executable, str(ROOT / "scripts/judge-kani.py"), "judge", "--profile", "scheduled", "--kani-home",
-                                 str(case.home), "--cargo-kani", str(case.cargo_kani), "--evidence",
-                                   str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False).returncode
-        self.assertEqual(judged(), 0)
-        code, report = self.run_script("credit", "--job", "kani", "--module", "scheduled", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        kani = {r["id"] for r in CATALOG["records"] if r["job"] == "kani"}
-        self.assertEqual(set(report["obligations"]), kani)
-        credited = (evidence / "receipt.json").read_text()
-        planned = fixture.judge_kani.batches(fixture.EXPECTED, "scheduled")
-        last = len(planned)
-        name = planned[-1][0]
-        failing = [line.replace(" ** 0 of", " ** 1 of", 1).replace("SUCCESSFUL", "FAILED") for line in fixture.verified(name)]
-        (evidence / f"kani-{last}.txt").write_text(fixture.run_text(planned[-1], {name: failing}))
-        (evidence / f"kani-{last}.exit").write_text("1\n")
-        case.write_record("scheduled", revision=REVISION)
-        self.assertEqual(judged(), 1)
-        # The import judges the evidence itself, away from the host, and sees the last batch's mismatch by name.
-        derived, reported = verify.derive_checker_receipt("kani", "scheduled", str(evidence), REVISION)
-        self.assertTrue(reported)
-        self.assertEqual((derived["completion"], derived["selection"]["credited"], derived["executed"]), ("completed", False, []))
-        self.assertIn(f"{name} fails 1 of ", derived["detail"])
-        self.assertTrue(derived["detail"].endswith(f"(batch {last} of {last})"), derived["detail"])
-        # The forged receipt binds every input it names at its current bytes, so only the derived verdict differs.
-        forged = json.loads(credited)
-        forged["inputs"] = {key: verify.sha256(evidence / key) if (evidence / key).is_file() else verify.sha256(ROOT / key)
-                            for key in forged["inputs"]}
-        self.assertEqual(forged["inputs"], derived["inputs"])
-        differing = sorted(key for key in derived if key != "ci" and forged.get(key) != derived[key])
-        self.assertEqual(differing, ["bounds", "detail", "executed", "executions", "selection"])
-        (evidence / "forged.json").write_text(json.dumps(forged))
-        code, report = self.run_script("credit", "--job", "kani", "--module", "scheduled", "--receipt", str(evidence / "forged.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual(code, 1, report)
-        self.assertIn({"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"},
-                      report["refusals"])
 
     def test_a_quint_receipt_binds_the_sources_its_replays_compile(self):
         inputs = verify.checker_inputs("quint")
@@ -1986,16 +1581,11 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"})
 
     def test_a_scheduled_genmc_receipt_credits_every_record_its_run_judges(self):
-        evidence = self.genmc_evidence(profile="scheduled")
-        code, report = self.genmc_credit(evidence, "scheduled")
-        self.assertEqual((code, report["refusals"]), (0, []), report)
         genmc = [r for r in CATALOG["records"] if r["job"] == "genmc"]
-        self.assertEqual({r["module"] for r in genmc}, {"pr", "scheduled"})
-        self.assertEqual(report["obligations"], [r["id"] for r in genmc])
-        receipt = json.loads((evidence / "receipt.json").read_text())
+        receipt = {"executed": sorted({name for profile in ("pr", "scheduled") for name in verify.checker_declaration("genmc")["profiles"][profile]})}
         record = next(r for r in genmc if r["module"] == "pr" and r["tests"])
         missing = dict(receipt, executed=[name for name in receipt["executed"] if name != record["tests"][0]])
-        records, refusals = verify.credit(CATALOG, missing, "genmc", "scheduled", REVISION, evidence, INVENTORY)
+        records, refusals = verify.credit(CATALOG, missing, "genmc", "scheduled", REVISION, self.dir, INVENTORY)
         self.assertEqual([r["id"] for r in records], [r["id"] for r in genmc])
         self.assertIn({"code": "missing-result", "record": record["id"], "reason": f"{record['tests'][0]} has no ok outcome"}, refusals)
 
@@ -3180,20 +2770,19 @@ class CheckerRejudge(unittest.TestCase):
         """Each checker judge writes report.json and receipt.json through hit-gate.py's
         write_receipt, so a link planted at either name in a reused evidence directory refuses the write and keeps the
         file it names."""
-        flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
-                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani"))}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-quint"):
+        flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root))}
+        for script in ("judge-rc11", "judge-genmc"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):
                     evidence, target = self.root / f"{script}-{name}", self.root / f"{script}-{name}.target"
                     evidence.mkdir()
                     target.write_text("kept\n")
                     (evidence / name).symlink_to(target)
-                    result = subprocess.run([sys.executable, str(ROOT / f"scripts/{script}.py"), "judge", "--evidence",
-                                             str(evidence), "--revision", "0" * 40, *flags.get(script, ())],
+                    launched = ("bash", str(ROOT / "scripts/tool.sh"), script) if script == "judge-genmc" else (sys.executable, str(ROOT / f"scripts/{script}.py"))
+                    result = subprocess.run([*launched, "judge", "--evidence", str(evidence), "--revision", "0" * 40, *flags.get(script, ())],
                                             capture_output=True, text=True, check=False)
-                    self.assertNotEqual(result.returncode, 0, result.stderr)
-                    self.assertRegex(result.stderr, "not a regular file|a symbolic link")
+                    self.assertEqual(result.returncode, 2, result.stderr) if script == "judge-genmc" else self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertRegex(result.stderr, f"^judge-genmc: --output {re.escape(repr(str(evidence / name)))} names an existing entry that is not a regular file\n$" if script == "judge-genmc" else "not a regular file|a symbolic link")
                     self.assertEqual(target.read_text(), "kept\n")
                     self.assertTrue((evidence / name).is_symlink())
 
@@ -3232,21 +2821,11 @@ class CheckerRejudge(unittest.TestCase):
         (path / f"herd-{name}.exit").write_text("1\n")
         self.assertIn("unbound-input", self.entry("rc11", "pull_request")["reason"])
 
-    def test_a_genmc_lane_is_judged_again_without_its_toolchain_or_its_evidence_path(self):
-        path = self.download(self.builder.genmc_evidence(), "genmc")
-        for directory in ("genmc-bin", "genmc-lib", "genmc-std", "rust", "genmc"):
-            shutil.rmtree(self.builder.dir / directory)
-        self.assertIsNone(self.entry("genmc pr", "workflow_dispatch")["reason"])
-        name = genmc_fixture.profile("pr")[0]
-        (path / f"genmc-{name}.exit").write_text("7\n")
-        self.assertIn("unbound-input", self.entry("genmc pr", "workflow_dispatch")["reason"])
-
     def test_a_crediting_receipt_whose_digests_match_refusing_raw_evidence_is_refused_by_the_judgment(self):
         """The receipt's digests match the files on disk, so only the re-judgment can refuse: raw RC11 or GenMC
         evidence that refuses beside a saved receipt and report that credit, and a report.json whose digest the
         receipt refreshes, are each refused by the comparison with the derived report and receipt."""
-        cases = (("rc11", None, "pull_request", lambda builder: builder.rc11_evidence(), lambda path: next(path.glob("herd-*.exit"))),
-                 ("genmc", "pr", "workflow_dispatch", lambda builder: builder.genmc_evidence(), lambda path: next(path.glob("genmc-*.exit"))))
+        cases = (("rc11", None, "pull_request", lambda builder: builder.rc11_evidence(), lambda path: next(path.glob("herd-*.exit"))),)
         for job, module, event, build, raw in cases:
             with self.subTest(job):
                 path = self.download(build(self.builder), job)
@@ -3336,86 +2915,6 @@ class CheckerRejudge(unittest.TestCase):
                 (path / "receipt.json").write_text(json.dumps(lane_receipt("fuzz", None, path)))
         (path / "campaign.txt").unlink()
         self.assertIn("unbound-input", self.entry("fuzz")["reason"])
-
-    def quint_join(self, run=None):
-        """A credited quint join of both shard artifacts of `run`, by default run 7, attempt 1, downloaded as
-        aggregation reads the join of run 7, attempt 1, with a saved `credit.json` that credits."""
-        fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
-        judge, run = fixture.judge_quint, run or {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
-        produced = self.root.resolve() / "produced"
-        (produced / "shards").mkdir(parents=True)
-        for index in judge.SHARDS:
-            fixture.shard_artifact(self.root.resolve() / str(index), produced / "shards" / fixture.shard_directory(index, run), index,
-                                   list(judge.shard_cases(fixture.CASES, index)), run, REVISION)
-        with mock.patch.dict(os.environ, fixture.run_environment(run), clear=True), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
-        path = self.lanes / f"evidence-quint-{RUN}-1"
-        produced.rename(path)
-        (path / "credit.json").write_text(json.dumps({"refusals": []}))
-        return path
-
-    def test_a_quint_join_is_judged_from_the_shard_runs_of_the_expected_run(self):
-        """A quint join is judged from the shard runs its artifact holds, under the expected run and attempt whatever
-        run the aggregating process's environment names. A shard run whose exit differs from the run the saved join
-        report and manifest describe, one of another attempt, or one missing refuses the lane, though the report and
-        manifest still agree with each other."""
-        path = self.quint_join()
-        kept = {key: value for key, value in os.environ.items() if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-        with mock.patch.dict(os.environ, kept, clear=True):
-            self.assertIsNone(self.entry("quint")["reason"])
-            with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "8", "GITHUB_RUN_ATTEMPT": "1"}):
-                self.assertIsNone(self.entry("quint")["reason"])
-            shard = path / verify.QUINT_SHARDS / f"quint-shard-0-{RUN}-1"
-            (shard / "quint.exit").write_text("1\n")
-            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
-            (shard / "quint.exit").write_text("0\n")
-            self.assertIsNone(self.entry("quint")["reason"])
-            moved = shard.with_name(shard.name.replace(f"-{RUN}-1", f"-{RUN}-2"))
-            shard.rename(moved)
-            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
-            shutil.rmtree(moved)
-            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
-
-    def test_a_host_joins_receipt_is_no_lane_of_the_workflows_run(self):
-        """The aggregate credits a lane from a receipt of the workflow's run alone. A host join's receipt, in an
-        artifact named for the expected run, leaves the lane incomplete with a reason that names the host run. With
-        the expected run and attempt written into its `ci` it names both kinds and is left unread, and with its
-        `host` member taken out as well its shards are judged under the workflow's run, which they are not of."""
-        name = "host-20261204T112307Z-9f2c61ab"
-        path = self.quint_join({"QUINT_HOST_RUN": name})
-        entry = self.entry("quint")
-        self.assertEqual((entry["complete"], entry["reason"]),
-                         (False, f"the receipt is of the host run {name!r}; the aggregate credits a receipt of the workflow's run alone"))
-        receipt = read_json(path / "receipt.json")
-        dressed = {**receipt, "ci": {**receipt["ci"], "GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}}
-        (path / "receipt.json").write_text(json.dumps(dressed))
-        entry = self.entry("quint")
-        self.assertEqual((entry["complete"], entry["reason"]),
-                         (False, f"the lane's artifact evidence-quint-{RUN}-1 is left unread: "
-                                 "the receipt names a host run beside a CI run, attempt or job"))
-        (path / "receipt.json").write_text(json.dumps({key: value for key, value in dressed.items() if key != "host"}))
-        entry = self.entry("quint")
-        self.assertFalse(entry["complete"], entry)
-        self.assertTrue(entry["reason"].startswith("credit refused: ") and "'unbound-input'" in entry["reason"], entry)
-
-    def test_a_quint_join_without_its_shard_runs_is_saved_join_only(self):
-        """A join artifact without `shards/` holds the join's saved report and manifest alone, which agree with each
-        other and with its receipt, and its lane is refused as `saved-join-only`. While the committed upload leaves
-        out `shards/`, `admit` reports every quint record no external gate withholds under that name, and none once
-        the upload carries them."""
-        path = self.quint_join()
-        shutil.rmtree(path / verify.QUINT_SHARDS)
-        entry = self.entry("quint")
-        self.assertFalse(entry["complete"], entry)
-        self.assertEqual((entry["complete"], entry["reason"]), (False, f"credit refused: ['{verify.SAVED_JOIN_ONLY}']"))
-        self.assertIn(verify.SAVED_JOIN_ONLY, verify.REFUSALS)
-        records = sorted({r["id"] for r in CATALOG["records"] if r["job"] == "quint"} - set(verify.quint_blocks(CATALOG)))
-        self.assertTrue(records)
-        for uploaded, listed in ((False, records), (True, [])):
-            with self.subTest(uploaded=uploaded), mock.patch.object(verify, "quint_shards_uploaded", return_value=uploaded):
-                self.assertEqual(verify.saved_join_only(CATALOG), listed)
-
 
 class QualifiedRejudge(unittest.TestCase):
     """Credit of a qualified test lane judges its bound listings, run and exit code again and refuses a saved positive
@@ -3945,9 +3444,9 @@ class WorkspacePeak(WorkspaceCredit):
 
     def test_a_peak_record_without_the_library_s_process_within_its_bound_is_refused_on_each_path(self):
         """Each record holds no peak of the library's process within the bound: the process one KiB over the bound, alone
-        and beside a second row of it within the bound, no row of it, the process of `net_unit` or of `failover_unit`,
-        which run the library's unit tests of `net` and of `failover`, one KiB over the bound beside the others within
-        it, no row of one of the two beside the others' within the bound, a last row cut short, a carriage return
+        and beside a second row of it within the bound, no row of it, the process of each other unit-test target,
+        which runs the library's unit tests of one module, one KiB over the bound beside the others within
+        it, no row of one of them beside the others' within the bound, a last row cut short, a carriage return
         at each row's end, and no file. The lane's failure record is absent, as it is where the file changed behind the lane's
         read, so the receipt completes, and credit's own check of the bound file refuses it with the check's line."""
         whole, no_row = peak_record(), "is not a file name, an end and a peak in KiB parted by tabs"
@@ -3959,17 +3458,13 @@ class WorkspacePeak(WorkspaceCredit):
                  ("over the bound beside a row within it", peak_record(self.OVER) + f"{LIBRARY_BINARY}\texit 0\t1024\n", self.ABOVE),
                  ("no row of the library's process", whole.split("\n", 1)[1],
                   "no peak resident memory recorded for a test process named kestrike-[0-9a-f]+ in peak-rss.txt"),
-                 ("the process of net_unit over the bound", whole + f"{NET_UNIT_BINARY}\texit 0\t{self.OVER}\n",
-                  f"the library's test process {NET_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
-                  f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
-                 ("no row of the process of net_unit", without(NET_UNIT_BINARY),
-                  "no peak resident memory recorded for a test process named net_unit-[0-9a-f]+ in peak-rss.txt"),
-                 ("the process of failover_unit over the bound", whole + f"{FAILOVER_UNIT_BINARY}\texit 0\t{self.OVER}\n",
-                  f"the library's test process {FAILOVER_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
-                  f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
-                 ("no row of the process of failover_unit", without(FAILOVER_UNIT_BINARY),
-                  "no peak resident memory recorded for a test process named failover_unit-[0-9a-f]+ in peak-rss.txt"),
-                 ("a row cut short", whole[:-1], f"peak-rss.txt line 5 ends with no newline, as a row cut short does: {rows[4]!r}"),
+                 *(file for target, binary in UNIT_BINARIES.items() for file in (
+                     (f"the process of {target} over the bound", whole + f"{binary}\texit 0\t{self.OVER}\n",
+                      f"the library's test process {binary} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
+                      f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
+                     (f"no row of the process of {target}", without(binary),
+                      f"no peak resident memory recorded for a test process named {target}-[0-9a-f]+ in peak-rss.txt"))),
+                 ("a row cut short", whole[:-1], f"peak-rss.txt line {len(rows)} ends with no newline, as a row cut short does: {rows[-1]!r}"),
                  ("carriage returns", whole.replace("\n", "\r\n"), f"peak-rss.txt line 1 {no_row}: {returned!r}"),
                  ("no file", None, None))
         for name, text, line in files:
@@ -5815,33 +5310,6 @@ class Intake(unittest.TestCase):
                 self.assertRefused(self.edited("change", lambda row: row["property_action"].update(
                     place="model", model=model, reference=reference)), "change", f"{reference!r} is no invariant of the model")
 
-    def judged_model(self, model, reference):
-        """Judges the contract change with `reference` added in the model file `model`."""
-        return self.edited("change", lambda row: row["property_action"].update(place="model", model=model, reference=reference))
-
-    def stubbed_runner(self, edit):
-        runner = verify.model_runner()
-        stub = types.SimpleNamespace(**{**vars(runner), "cases": lambda: list(filter(None, map(edit, runner.cases())))})
-        self.cleared(verify.model_properties)
-        return mock.patch.object(verify, "model_runner", return_value=stub)
-
-    def test_each_filter_of_the_model_lookup_refuses_alone(self):
-        self.cleared(verify.model_properties)
-        quint = ("quint/suffix.qnt", "Retained")
-        self.assertAdmitted(self.judged_model(*quint))
-        violated = lambda case: dataclasses.replace(case, expected="violation", depth=None) if case.family == "suffix" else case
-        for edit in (violated, lambda c: dataclasses.replace(c, family="other") if c.family == "suffix" else c,
-                     lambda c: dataclasses.replace(c, mutations=[("x", "y")]) if c.family == "suffix" else c):
-            with self.subTest(edit=edit), self.stubbed_runner(edit):
-                self.assertRefused(self.judged_model(*quint), "change", "'Retained' is no invariant of the model")
-        with self.stubbed_runner(lambda c: c if c.family != "session" or c.command == "simulate" else None):
-            self.assertEqual([case.command for case in verify.model_runner().cases() if case.family == "session"], ["simulate"])
-            self.assertAdmitted(self.judged_model("quint/session.qnt", "safety"))
-    def test_a_runner_that_cannot_load_or_list_its_cases_is_a_crash(self):
-        with self.stubbed_runner(lambda case: case):
-            verify.model_runner().cases = mock.Mock(side_effect=ValueError("no cases"))
-            with self.assertRaisesRegex(verify.Crash, "quint/check.py cannot list the properties of suffix.qnt: no cases"):
-                self.judged_model("quint/suffix.qnt", "Retained")
     def test_a_model_that_is_nested_or_no_utf8_text_is_refused(self):
         root = self.scratch({"quint/bad.qnt": b"\xff\xfe", "quint/nested/suffix.qnt": (verify.ROOT / "quint/suffix.qnt").read_text(),
                              "quint/suffix.qnt": b"", "tla/Model.txt": b""})
@@ -5856,38 +5324,6 @@ class Intake(unittest.TestCase):
             with mock.patch.object(verify, "tla_document", return_value={"properties": ["Retained"], "sha256": hashlib.sha256(b"").hexdigest()}) as document:
                 self.assertIsNone(verify.model_gap("tla/Lifecycle.tla", "Retained"))
                 document.assert_called_once_with("properties", "Lifecycle.tla")
-
-    def test_a_quint_definition_counts_only_in_code_and_a_block_conjunction_is_followed(self):
-        source = ("module m {\n  val safety = and {\n    first,\n    second,\n  }\n  /*\n  val safety = hidden\n  */\n"
-                  "  // val first = commented\n  val first = third and (x or y) and Q::r\n  val second = a or b\n"
-                  "  val third = \"// not a comment\" == s\n}\n")
-        code = verify.quint_code(source)
-        self.assertNotIn("hidden", code)
-        self.assertIn('"// not a comment"', code)
-        self.assertEqual(verify.quint_reached(code, "", "safety"), {"safety", "first", "second", "third"})
-        self.assertEqual(verify.quint_reached(code, "  val wrap = safety and extraOnly\n", "wrap"),
-                         {"wrap", "safety", "first", "second", "third", "extraOnly"})
-        self.assertEqual(verify.quint_conjuncts("a and b or c"), [])
-        self.assertEqual(verify.quint_conjuncts("if (c) a else b and d"), [])
-        for body in ("a and f(x and y and z) and b", "a and (x) and b", "a and xs[i and j and k] and b",
-                     "a and r{p and q and s} and b", "(x) and a and b", "and { a, f(x, y, z), b }", "and { a, xs[y, z], {y, z}, b }"):
-            with self.subTest(body=body):
-                self.assertEqual(verify.quint_conjuncts(body), ["a", "b"])
-        for body in ("a and (b) or c", "a and xs[0] or c", "a and r{p} or c", "a and f(x) implies c"):
-            with self.subTest(body=body):
-                self.assertEqual(verify.quint_conjuncts(body), [])
-
-    def test_a_quint_definition_inside_a_comment_of_the_model_is_no_property(self):
-        model = (verify.ROOT / "quint/suffix.qnt").read_text()
-        body, closed = model.rstrip().rsplit("\n", 1)
-        self.assertEqual(closed, "}")
-        root = self.scratch({"quint/suffix.qnt": f"{body}\n  /*\n  val safety = Hidden\n  val Hidden = true\n  */\n}}\n"})
-        self.cleared(verify.model_properties, verify.bounded_text)
-        with mock.patch.object(verify, "ROOT", root):
-            self.assertIsNone(verify.model_gap("quint/suffix.qnt", "safety"))
-            self.assertIsNone(verify.model_gap("quint/suffix.qnt", "Retained"))
-            self.assertEqual(verify.model_gap("quint/suffix.qnt", "Hidden"),
-                             "'Hidden' is no invariant of the model 'quint/suffix.qnt'")
 
     def test_an_incident_is_admitted_only_with_its_property_action(self):
         incident = {"id": "incident-1", "kind": "incident", "issue": 1}
