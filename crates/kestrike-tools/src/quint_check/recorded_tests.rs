@@ -925,9 +925,12 @@ fn each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its
 fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     let documents = [
         ("burst", include_str!("burst_recorded.json"), 33),
+        ("episode", include_str!("episode_recorded.json"), 47),
         ("gate", include_str!("gate_recorded.json"), 39),
         ("grace", include_str!("grace_recorded.json"), 36),
+        ("identity", include_str!("identity_recorded.json"), 32),
         ("lookup", include_str!("lookup_recorded.json"), 35),
+        ("parked", include_str!("parked_recorded.json"), 45),
     ];
     let dir = Scratch::new("retired-module");
     let quint = dir.0.join("quint");
