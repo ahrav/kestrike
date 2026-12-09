@@ -1173,6 +1173,9 @@ fn lane_receipts(dir: &Path, label: &str, instances: [&str; 2], doubled: bool) -
 /// leaves that run uncredited.
 #[test]
 fn the_real_lane_admits_two_receipts_the_hardware_lane_wrote_once_its_roles_name_two_hosts() {
+    let recorded_text = include_str!("lane_recorded.json");
+    assert!(!recorded_text.contains("/home/") && !recorded_text.contains("/data/"));
+    assert!(!recorded_text.contains("amzn2023"));
     let manifest = utf8(at(&LANE_RUN, "manifest"));
     let digest = python::hexdigest(manifest.as_bytes());
     let receipts = items(at(&LANE_RUN, "receipts"));

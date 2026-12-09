@@ -469,6 +469,8 @@ fn each_judge_row(root: &Path) {
 
 #[test]
 fn the_recorded_file_names_the_commit_and_the_blobs_of_its_recording() {
+    assert!(!RECORDED.contains("/home/") && !RECORDED.contains("/data/"));
+    assert!(!RECORDED.contains("amzn2023"));
     let read = [
         "scripts/test-inventory.json",
         "scripts/test-registry.json",

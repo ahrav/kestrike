@@ -434,6 +434,8 @@ fn each_recorded_document_names_a_commit_of_the_history_and_the_script_s_blob_th
         include_str!("started_recorded.json"),
     ];
     for text in documents {
+        assert!(!text.contains("/home/") && !text.contains("/data/"));
+        assert!(!text.contains("amzn2023"));
         let document = document(text);
         let head = object(document.get("recorded"));
         let commit = string(head.get("commit"));

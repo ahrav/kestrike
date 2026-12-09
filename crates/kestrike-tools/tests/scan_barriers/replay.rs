@@ -331,10 +331,24 @@ fn replayed(row: &Object, top_files: &Object) -> (std::process::Output, Object) 
         .envs(environment(row))
         .current_dir(&laid.work)
         .stdin(Stdio::null());
-    let output = bounded(command, WITHIN);
+    let mut output = bounded(command, WITHIN);
+    output.stdout = marked_stream(&output.stdout, &laid.case);
+    output.stderr = marked_stream(&output.stderr, &laid.case);
     let after = changed(snapshot(&laid.work), object(row.get("files")));
     let _ = fs::remove_dir_all(&laid.case);
     (output, after)
+}
+
+pub(super) fn marked_stream(bytes: &[u8], scratch: &Path) -> Vec<u8> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text
+            .replace(
+                scratch.to_str().expect("the case path is UTF-8"),
+                "<scratch>",
+            )
+            .into_bytes(),
+        Err(_) => bytes.to_vec(),
+    }
 }
 
 /// `compared` returns one line for each mismatch of `row` against the run: the exit code, and each
@@ -418,6 +432,9 @@ const DECLARATION_BLOB: &str = "46d4efd1279c4142d5dbb8fb621af3a5971c9df8";
 
 #[test]
 fn the_record_names_the_base_s_script_and_declaration_and_counts_its_cases() {
+    let text = include_str!("replay_recorded.json");
+    assert!(!text.contains("/home/") && !text.contains("/data/"));
+    assert!(!text.contains("amzn2023"));
     let recorded = object(document().get("recorded"));
     assert_eq!(string(recorded.get("base")), BASE);
     assert_eq!(string(recorded.get("script")), SCRIPT_BLOB);
