@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::chaos_contract::locale;
 use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 use crate::tools::chaos_validate_contract::{
-    Prepared, arm_on, closed_at_start, disarm, prepare_removing, settle,
+    Prepared, arm_on, arm_reported, closed_at_start, disarm, prepare_removing, settle,
 };
 
 use super::core::interpreter::{self, Point};
@@ -98,17 +98,27 @@ fn localized() -> bool {
 }
 
 /// `arm` applies `stage` to the binary's allocator. For [`Stage::Fault`] it leaks the line and
-/// installs it. For [`Stage::Receipt`] it leaks the line and the receipt's name and keeps the
+/// installs it, through `arm_reported` with the leaked `cannot` where the stage carries one.
+/// For [`Stage::Receipt`] it leaks the line and the receipt's name and keeps the
 /// prepared record in `prepared`; a name that `CString::new` refuses or a directory that cannot
 /// be duplicated installs the line alone. [`Stage::Created`] installs the kept record and
 /// [`Stage::Settled`] ends its removal, each without allocating.
 fn arm(stage: Stage<'_>, prepared: &Cell<Option<Prepared>>) {
     match stage {
         Stage::Fault {
+            line,
+            exit,
+            cannot: Some(cannot),
+            ..
+        } => {
+            let line = Box::leak(line.into_boxed_str());
+            arm_reported(line, exit, Box::leak(cannot.into_boxed_str()));
+        }
+        Stage::Fault {
             descriptor,
             line,
             exit,
-            cannot: _,
+            cannot: None,
         } => arm_on(descriptor, Box::leak(line.into_boxed_str()), exit),
         Stage::Receipt {
             descriptor,
@@ -168,11 +178,12 @@ fn archive() -> Option<u64> {
 /// output through [`Unbuffered`], so a write that descriptor 1 refuses reaches the judgement as
 /// the script's `os.write` raises it.
 ///
-/// `run` sets the process's codec to the codec of the locale the environment names
+/// After selecting the standard-error writer, `run` sets the process's codec to the codec of
+/// the locale the environment names
 /// ([`locale::of_environment`]), with which the evidence decodes its listed names. For a
 /// codeset with [`locale::Unknown::startup`], `run` writes that text on standard error and
-/// returns the interpreter's exit, 1. Under another codeset the validator holds no codec for,
-/// the process's codec stays UTF-8.
+/// returns the interpreter's exit, 1, even if the write fails. Under another codeset the
+/// validator holds no codec for, the process's codec stays UTF-8.
 ///
 /// In a process under an address space limit, `run` installs the family's footprint with the
 /// room of the limit ([`interpreter::install`]). Where the limit refuses the interpreter's
@@ -194,13 +205,6 @@ fn archive() -> Option<u64> {
 /// pass. If allocation fails after the judge creates the receipt but before it reports the
 /// verdict, the allocator removes the receipt.
 pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -> u8 {
-    if let Err(error) = catch_file_size_signal() {
-        let line = format!("{tool}: SIGXFSZ cannot be caught: {error}\n");
-        return emit(io::stderr().as_fd(), &line).map_or(120, |()| INVALID.exit());
-    }
-    let asked = localized();
-    let prepared = Cell::new(None);
-    let arming = |stage: Stage<'_>| arm(stage, &prepared);
     let (mut closed, mut stderr) = (Closed, io::stderr().lock());
     let err: &mut dyn io::Write = match closed_at_start(2) {
         true => &mut closed,
@@ -216,6 +220,13 @@ pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -
             }
         }
     }
+    if let Err(error) = catch_file_size_signal() {
+        let line = format!("{tool}: SIGXFSZ cannot be caught: {error}\n");
+        return emit(io::stderr().as_fd(), &line).map_or(120, |()| INVALID.exit());
+    }
+    let asked = localized();
+    let prepared = Cell::new(None);
+    let arming = |stage: Stage<'_>| arm(stage, &prepared);
     if let Some(limit) = limit() {
         arming(Stage::Fault {
             descriptor: libc::STDERR_FILENO,
