@@ -152,10 +152,10 @@ Init == x = 0
 Live == {x}
 Held(p) == p \in Live
 Room(p) == Held(p)
-Admit == Room(x) /\ x' = 1
+Admit == x' = IF Room(2) THEN 2 ELSE 1
 Next == Admit
 Spec == Init /\ [][Next]_vars
-Safe == x <= 1
+Safe == x \in {0, 1}
 ====
 ",
         )
@@ -194,6 +194,21 @@ Safe == x <= 1
             "the mutation anchor reaches module text of Identity.tla outside Free",
         ),
         (
+            "\nFree == 0",
+            "\nFree == 1",
+            "the mutation anchor reaches module text of Identity.tla outside Free",
+        ),
+        (
+            room,
+            "    /\\ FALSE\nRoom(p) == Held(p)",
+            "the mutation changes definitions of Identity.tla other than Room",
+        ),
+        (
+            room,
+            "SpareRoom(p) == Held(p)",
+            "the mutation changes definitions of Identity.tla other than Room",
+        ),
+        (
             room,
             "Room(p) == TRUE\nExtra == TRUE",
             "the mutation changes definitions of Identity.tla other than Room",
@@ -206,7 +221,10 @@ Safe == x <= 1
     ] {
         case.mutation = Some((anchor.into(), replacement.into()));
         assert_eq!(
-            kill_basis(&case, &scratch.0).map_err(|error| error.to_string()),
+            kill_basis(&case, &scratch.0).map_err(|error| match error {
+                crate::tla_check::Error::Refused(reason) => reason.to_string(),
+                other => panic!("expected an edit refusal, got {other:?}"),
+            }),
             Err(format!("admit-over-share: {reason}")),
             "{anchor:?} -> {replacement:?}"
         );

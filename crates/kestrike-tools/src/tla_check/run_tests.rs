@@ -11,8 +11,29 @@ pub(in crate::tla_check) fn directory(path: &Path) {
 }
 
 pub(in crate::tla_check) fn java(path: &Path, script: &str) -> Environ {
+    let path_value = std::env::join_paths([path])
+        .unwrap_or_else(|error| panic!("java fixture directory must be one PATH entry: {error}"));
     crate::fixtures::tests::script(&path.join("java"), script);
-    vec![("PATH".into(), path.as_os_str().to_owned())]
+    vec![("PATH".into(), path_value)]
+}
+
+#[test]
+fn the_java_fixture_refuses_a_path_separator_before_writing() {
+    let scratch = Scratch::new("tlc-java-path");
+    let split = scratch.0.join("prefix:suffix");
+    directory(&split);
+    let panic = std::panic::catch_unwind(|| java(&split, "#!/bin/sh\nexit 99\n"))
+        .expect_err("a split PATH must be refused");
+    assert!(
+        panic
+            .downcast_ref::<String>()
+            .unwrap()
+            .starts_with("java fixture directory must be one PATH entry:")
+    );
+    assert_eq!(
+        fs::symlink_metadata(split.join("java")).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
 }
 
 pub(in crate::tla_check) fn printed_line(line: &str) -> String {
@@ -149,59 +170,87 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
     let trace = "Error: The behavior up to this point is:\nState 1: <Initial predicate>\n";
     let lose = "State 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>";
     let decide = "State 3: <Decide(2) line 1, col 1 to line 1, col 2 of module Device>\n";
-    for (name, target, body, property, status, steps, progress, digest) in [
-        (
-            "duplicate-credit",
-            "Lifecycle",
-            "OData == x' = 1\nNext == OData\nPublishedComplete == x <= 1\n",
-            "Error: Invariant PublishedComplete is violated.",
-            12_u64,
-            "State 2: <OData line 1, col 1 to line 1, col 2 of module Lifecycle>\n".to_owned(),
-            "RUN  duplicate-credit\nPASS duplicate-credit (<seconds>s)\n",
-            Some("fc6ebdbe28f903945dc85e2060eb5652caad0b3f52fb165eb6f5c9f5278f89e0"),
-        ),
-        (
-            "DevNoRaceLoss",
-            "Device",
-            "Lose(n) == x' = n\nNext == Lose(2)\n",
-            "Error: Action property DevNoRaceLoss is violated.",
-            13,
-            format!("{lose}\r\n"),
-            "RUN  DevNoRaceLoss\nPASS DevNoRaceLoss (<seconds>s)\n",
-            Some("830bee7c92f42acc4c1a8d40e346dee9ee050c1f2b4e3146ee5996a7f91ba1e6"),
-        ),
-        (
-            "DevNoRaceLoss",
-            "Device",
-            "Lose(n) == x' = n\nNext == Lose(2)\n",
-            "Error: Action property DevNoRaceLoss is violated.",
-            13,
-            format!("{lose}\n{decide}"),
-            "RUN  DevNoRaceLoss\n",
-            None,
-        ),
+    struct Row<'a> {
+        case: Case,
+        status: u64,
+        steps: &'a str,
+        progress: &'a str,
+        result: Result<&'a str, &'a str>,
+    }
+    let mut lifecycle = Case::new(
+        "duplicate-credit",
+        "Trace.cfg",
+        "LifecycleMC",
+        "Lifecycle.tla",
+        &["OData"],
+    );
+    lifecycle.expected = "Error: Invariant PublishedComplete is violated.".into();
+    lifecycle.mutation = Some(("x' = 1".into(), "x' = 2".into()));
+    let mut device = Case::new(
+        "DevNoRaceLoss",
+        "Trace.cfg",
+        "DeviceMC",
+        "DeviceMC.tla",
+        &[],
+    );
+    device.expected = "Error: Action property DevNoRaceLoss is violated.".into();
+    device.ends = vec!["Lose".into()];
+    for Row {
+        case,
+        status,
+        steps,
+        progress,
+        result: expected,
+    } in [
+        Row {
+            case: lifecycle,
+            status: 12,
+            steps: "State 2: <OData line 1, col 1 to line 1, col 2 of module Lifecycle>\n",
+            progress: "RUN  duplicate-credit\nPASS duplicate-credit (<seconds>s)\n",
+            result: Ok("fc6ebdbe28f903945dc85e2060eb5652caad0b3f52fb165eb6f5c9f5278f89e0"),
+        },
+        Row {
+            case: device.clone(),
+            status: 13,
+            steps: &format!("{lose}\r\n"),
+            progress: "RUN  DevNoRaceLoss\nPASS DevNoRaceLoss (<seconds>s)\n",
+            result: Ok("830bee7c92f42acc4c1a8d40e346dee9ee050c1f2b4e3146ee5996a7f91ba1e6"),
+        },
+        Row {
+            case: device,
+            status: 13,
+            steps: &format!("{lose}\n{decide}"),
+            progress: "RUN  DevNoRaceLoss\n",
+            result: Err("DevNoRaceLoss: the counterexample does not end with a step of ['Lose']"),
+        },
     ] {
+        use std::os::unix::ffi::OsStrExt;
+
         let scratch = Scratch::new("tlc-run-named-trace");
-        let source = scratch.0.join("source");
-        let output = scratch.0.join("output");
+        let fixture = scratch.0.join(OsStr::from_bytes(b"fixture-\xff"));
+        directory(&fixture);
+        let source = fixture.join("source");
+        let output = fixture.join("output");
         directory(&source);
         directory(&output);
-        let file = format!("{target}.tla");
-        let root = format!("{target}MC");
-        let model = format!(
-            "---- MODULE {target} ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\n{body}Spec == Init /\\ [][Next]_vars\n====\n"
+        let (name, root, property) = (&case.name, &case.module, &case.expected);
+        let label = format!(
+            "{name} ({})",
+            if expected.is_ok() { "pass" } else { "refusal" }
         );
-        let wrapper = format!("---- MODULE {root} ----\nEXTENDS {target}\n====\n");
-        new_file(&source.join(&file), model.as_bytes()).unwrap();
-        new_file(&source.join(format!("{root}.tla")), wrapper.as_bytes()).unwrap();
-        new_file(&source.join("Trace.cfg"), b"SPECIFICATION Spec\n").unwrap();
-        let mut case = Case::new(name, "Trace.cfg", &root, &file, &[]);
-        case.expected = property.into();
-        if name == "duplicate-credit" {
-            case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
+        let lifecycle_model = concat!(
+            "---- MODULE Lifecycle ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\n",
+            "OData == x' = 1\nNext == OData\nPublishedComplete == x \\in {0, 1}\n",
+            "Spec == Init /\\ [][Next]_vars\n====\n"
+        );
+        let root_model = if case.mutation.is_some() {
+            new_file(&source.join(&case.target), lifecycle_model.as_bytes()).unwrap();
+            "---- MODULE LifecycleMC ----\nEXTENDS Lifecycle\n====\n"
         } else {
-            case.ends = vec!["Lose".into()];
-        }
+            "---- MODULE DeviceMC ----\nSpec == TRUE\n====\n"
+        };
+        new_file(&source.join(format!("{root}.tla")), root_model.as_bytes()).unwrap();
+        new_file(&source.join("Trace.cfg"), b"SPECIFICATION Spec\n").unwrap();
         let log = format!("{property}\n{trace}{steps}");
         let program = format!(
             "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf 'Semantic processing of module {root}\\r\\n' ;;\n  tlc2.TLC) printf '%s' '{log}'; exit {status} ;;\n  *) exit 99 ;;\nesac\n"
@@ -213,14 +262,57 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
             &output,
             Path::new("recording.jar"),
             &Integer::from(1_u64),
-            &java(&scratch.0, &program),
+            &java(&fixture, &program),
             &mut out,
         );
         let retained = output.join(name);
+        let tlc_path = retained.join("tlc.log");
+        match expected {
+            Ok(digest) => {
+                let record =
+                    result.unwrap_or_else(|error| panic!("{label}: unexpected refusal: {error}"));
+                assert_eq!(record.get("case"), Some(&string(name.as_str())));
+                assert_eq!(record.get("expected"), Some(&string(property.as_str())));
+                assert_eq!(
+                    record.get("returncode"),
+                    Some(&Value::Integer(Integer::from(status)))
+                );
+                let logs = object_of(record.get("logs").unwrap());
+                assert_eq!(
+                    logs.get("tlc.log"),
+                    Some(&string(digest)),
+                    "{label}: recorded TLC digest"
+                );
+                if let Some((anchor, replacement)) = &case.mutation {
+                    let edited = lifecycle_model.replacen(anchor, replacement, 1);
+                    assert_eq!(
+                        fs::read(retained.join(&case.target)).unwrap(),
+                        edited.as_bytes(),
+                        "{label}: retained mutation"
+                    );
+                    let inputs = object_of(record.get("inputs").unwrap());
+                    assert_eq!(
+                        inputs.get(case.target.as_str()),
+                        Some(&string(python::hexdigest(edited.as_bytes()))),
+                        "{label}: recorded mutation digest"
+                    );
+                }
+            }
+            Err(reason) => {
+                let Err(RunFailure::Runtime(sentence)) = result else {
+                    panic!("{label}: expected a runtime refusal, got {result:?}");
+                };
+                assert_eq!(
+                    sentence,
+                    format!("{reason}; see {}", shown(&tlc_path)),
+                    "{label}"
+                );
+            }
+        }
         assert_eq!(
-            fs::read(retained.join("tlc.log")).unwrap(),
+            fs::read(&tlc_path).unwrap(),
             log.as_bytes(),
-            "{name}: retained TLC log"
+            "{label}: retained TLC log"
         );
         let sany = format!(
             "SANY args: -Xmx4g -XX:+UseParallelGC -cp recording.jar tla2sany.SANY {root}.tla\nSemantic processing of module {root}\n"
@@ -228,36 +320,20 @@ fn named_violation_runs_match_the_recorded_progress_and_logs() {
         assert_eq!(
             fs::read(retained.join("sany.log")).unwrap(),
             sany.as_bytes(),
-            "{name}: retained SANY log"
+            "{label}: retained SANY log"
         );
         let out: String = std::str::from_utf8(&out)
             .unwrap()
             .split_inclusive('\n')
-            .map(printed_line)
+            .map(|line| {
+                let masked = printed_line(line);
+                if line.starts_with("PASS ") {
+                    assert_ne!(masked, line, "{label}: numeric PASS duration");
+                }
+                masked
+            })
             .collect();
-        assert_eq!(out, progress, "{name}: progress");
-        if let Some(digest) = digest {
-            let record = result.unwrap();
-            assert_eq!(record.get("case"), Some(&string(name)));
-            assert_eq!(record.get("expected"), Some(&string(property)));
-            assert_eq!(
-                record.get("returncode"),
-                Some(&Value::Integer(Integer::from(status)))
-            );
-            let logs = object_of(record.get("logs").unwrap());
-            assert_eq!(
-                logs.get("tlc.log"),
-                Some(&string(digest)),
-                "{name}: recorded TLC digest"
-            );
-        } else {
-            assert_eq!(
-                failure(&result.unwrap_err(), &output).get("sentence"),
-                Some(&string(
-                    "DevNoRaceLoss: the counterexample does not end with a step of ['Lose']; see <output>/DevNoRaceLoss/tlc.log"
-                ))
-            );
-        }
+        assert_eq!(out, progress, "{label}: progress");
     }
 }
 

@@ -471,36 +471,93 @@ fn made_action_name_spellings_match_the_recorded_case_shape() {
         "Small.cfg",
         "Small",
         "Small.tla",
-        &["Serve"],
+        &[],
     );
     let mut admitted = base.clone();
     admitted.ends = super::owned(&["Serve", "Commit"]);
     admitted.coverage = super::owned(&["Serve²"]);
     assert_eq!(admitted.clone().checked().unwrap(), admitted);
 
-    for (ends, coverage, diagnostic) in [
-        (&["Se-rve"][..], &["Serve"][..], "ends ('Se-rve',)"),
+    for (ends, coverage, liveness, diagnostic) in [
+        (&["Se-rve"][..], &["Serve"][..], false, "ends ('Se-rve',)"),
         (
             &["Serve", "Com mit"],
             &["Serve"],
+            false,
             "ends ('Serve', 'Com mit')",
         ),
-        (&[], &["Serve", ""], "coverage ('Serve', '')"),
-        (&[], &["Serve\u{301}"], "coverage ('Serve\u{301}',)"),
-        (&[], &["Serve\n"], r"coverage ('Serve\n',)"),
-        (&[], &["Serve\u{378}"], r"coverage ('Serve\u0378',)"),
-        (&[], &["Serve\u{870}"], r"coverage ('Serve\u0870',)"),
+        (&["A-B"], &["Serve"], true, "ends ('A-B',)"),
+        (&["Serve"], &["Serve", ""], false, "coverage ('Serve', '')"),
+        (
+            &["Serve"],
+            &["Serve\u{301}"],
+            false,
+            "coverage ('Serve\u{301}',)",
+        ),
+        (&["Serve"], &["Serve\n"], false, r"coverage ('Serve\n',)"),
+        (
+            &["Serve"],
+            &["Serve\u{378}"],
+            false,
+            r"coverage ('Serve\u0378',)",
+        ),
+        (
+            &["Serve"],
+            &["Serve\u{870}"],
+            false,
+            r"coverage ('Serve\u0870',)",
+        ),
     ] {
         let case = Case {
             ends: super::owned(ends),
             coverage: super::owned(coverage),
+            liveness,
             ..base.clone()
         };
         let diagnostic = recorded_support::unescaped(diagnostic, &['\u{378}', '\u{870}']);
         let expected =
             format!("successor-keeps-label: {diagnostic} is not a tuple of action names");
         assert_eq!(
-            case.checked().map_err(|error| error.to_string()),
+            case.checked().map_err(|error| match error {
+                Error::Refused(reason) => reason.to_string(),
+                other => panic!("expected an action-name refusal, got {other:?}"),
+            }),
+            Err(expected)
+        );
+    }
+
+    let mut mutated = Case {
+        name: "admit-over-share".into(),
+        mutation: Some(("TRUE".into(), "FALSE".into())),
+        ..base
+    };
+    mutated.expected = "Error: Invariant Capacity² is violated.".into();
+    assert_eq!(killing(&mutated).unwrap().as_deref(), Some("Capacity²"));
+    mutated.expected = "xError: Invariant Capacity is violated.".into();
+    assert_eq!(killing(&mutated).unwrap(), None);
+    for (outcome, written) in [
+        (
+            "Error: Invariant Capacity\u{301} is violated.",
+            "Error: Invariant Capacity\u{301} is violated.",
+        ),
+        (
+            "Error: Invariant Capacity-1 is violated.",
+            "Error: Invariant Capacity-1 is violated.",
+        ),
+        (
+            "Error: Invariant Capacity is violated.\n",
+            r"Error: Invariant Capacity is violated.\n",
+        ),
+    ] {
+        mutated.expected = outcome.into();
+        let expected = format!(
+            "admit-over-share: the kill rules read no violated property in the outcome '{written}'"
+        );
+        assert_eq!(
+            killing(&mutated).map_err(|error| match error {
+                Error::Refused(reason) => reason.to_string(),
+                other => panic!("expected an outcome refusal, got {other:?}"),
+            }),
             Err(expected)
         );
     }
