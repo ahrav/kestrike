@@ -68,7 +68,7 @@ const FAMILIES: [Family; 3] = [
     },
 ];
 
-/// The form of a declared case. A probe runs on the first declared case of its form.
+/// The form of a declared case. A probe runs on the case [`Declared`] places for its form.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Typecheck,
@@ -526,7 +526,8 @@ fn searched(form: &Form, search: Search) -> String {
 /// The count of states the report of a violation of `form`'s case holds under `trace`.
 fn given(form: &Form, trace: Trace) -> usize {
     match trace {
-        Trace::Initial | Trace::Order => 2,
+        Trace::Initial => 1,
+        Trace::Order => 2,
         Trace::Late => form.last() + 1,
         Trace::Early => form.last().saturating_sub(1),
         Trace::End => form.recipe + 1,
@@ -899,8 +900,9 @@ static ERROR_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\berror\b
 static ENDPOINT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^arg=127\.0\.0\.1:([0-9]+)$").unwrap());
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?\+00:00$")
-        .unwrap()
+    let day = "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])";
+    let time = r"([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,6})?";
+    Regex::new(&format!(r"^{day}T{time}\+00:00$")).unwrap()
 });
 static SECONDS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""seconds": ([0-9.e-]+)"#).unwrap());
@@ -943,7 +945,7 @@ fn port(digits: &str) -> Result<u16, String> {
 }
 
 /// `valid` holds what a comparison writes as markers, read before they are marked. Every endpoint
-/// a case's log names is a port above zero. The record's date is a UTC time. Each result's seconds
+/// a case's log names is a port above zero. The record's date has the form of a UTC time. Each result's seconds
 /// are a finite number at or above zero, and the `PASS` lines of standard output name the results'
 /// cases and seconds in order. Each result's port is null, or a port above zero that the result's
 /// command names behind `--server-endpoint` and that is the one endpoint the case's log names.
@@ -1023,8 +1025,8 @@ fn valid(run: &Run) -> Result<(), String> {
     Ok(())
 }
 
-/// `regular` opens `path` once, following no link and waiting for no writer, and reads the opened
-/// file where it is a regular file.
+/// `regular` opens `path` once, following no link at its last component and waiting for no
+/// writer, and reads the opened file where it is a regular file.
 fn regular(path: &Path) -> Result<Vec<u8>, String> {
     let mut file = OpenOptions::new()
         .read(true)
@@ -1763,10 +1765,17 @@ fn each_changed_exit_stream_file_and_marked_value_of_a_run_fails_its_own_compari
         file(record, r#""seconds": [0-9.e-]+"#, r#""seconds": 77.25"#),
         "standard output's PASS lines are not the results' cases and seconds"
     );
-    assert_eq!(
-        file(record, r#""date": "[^"]+""#, r#""date": "{date}""#),
-        "results.json: the date is no UTC time"
-    );
+    for date in [
+        r#""date": "{date}""#,
+        r#""date": "2026-12-09T25:00:00+00:00""#,
+        r#""date": "2026-13-09T05:00:00+00:00""#,
+        r#""date": "2026-12-09T05:00:00""#,
+    ] {
+        assert_eq!(
+            file(record, r#""date": "[^"]+""#, date),
+            "results.json: the date is no UTC time"
+        );
+    }
     assert_eq!(
         altered(&|run| run.stdout = run.stdout.replace("PASS episode-safety", "PASS another")),
         "standard output's PASS lines are not the results' cases and seconds"
