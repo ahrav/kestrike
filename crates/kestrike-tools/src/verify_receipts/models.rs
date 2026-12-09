@@ -240,11 +240,19 @@ fn unmutated(case: &Passing, source: &Path) -> Result<bool, Fault> {
 /// `module_text` returns the text of `module` in `joins`: from the first line that is
 /// `module <module> {` through the first line behind it that is `}`, each with its line feed.
 /// It searches for the name as plain text, so a name of any length and with any character is
-/// read.
+/// read. The search goes on one byte behind the start of a header that opens no line, so a
+/// header that overlaps it is found.
 fn module_text<'a>(joins: &'a str, module: &str) -> Option<&'a str> {
     let head = format!("module {module} {{\n");
-    let opens = |at: &usize| *at == 0 || joins.as_bytes()[*at - 1] == b'\n';
-    let at = joins.match_indices(&head).map(|(at, _)| at).find(opens)?;
+    let mut from = 0;
+    let at = loop {
+        let at = from + joins[from..].find(&head)?;
+        if at == 0 || joins.as_bytes()[at - 1] == b'\n' {
+            break at;
+        }
+        // The header starts with the one byte of `m`, so the next byte starts a character.
+        from = at + 1;
+    };
     let body = at + head.len();
     let end = if joins[body..].starts_with("}\n") {
         body

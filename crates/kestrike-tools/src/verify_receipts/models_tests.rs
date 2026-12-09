@@ -258,6 +258,27 @@ fn a_join_case_s_module_name_of_any_length_and_text_is_read_as_plain_text() {
     assert_eq!(gap_of(&top.0, &cases, "quint/joins.qnt", "Unreached"), None);
 }
 
+/// A header that starts inside a line names no module, and the header of the next line, which
+/// overlaps it, does: the name `a {`, a line feed and `module a` is found in a model whose
+/// first line is `xmodule a {`.
+#[test]
+fn a_header_inside_a_line_hides_no_header_that_overlaps_it() {
+    let model = "xmodule a {\nmodule a {\nmodule a {\n  val Held = true\n}\n";
+    let top = planted("joins.qnt", model);
+    let cases = format!(
+        "[{}]",
+        checking(
+            "join-overlap-safety",
+            "join",
+            "Held",
+            "joins.qnt",
+            model,
+            r#""a {\nmodule a""#
+        )
+    );
+    assert_eq!(gap_of(&top.0, &cases, "quint/joins.qnt", "Held"), None);
+}
+
 /// A case of a family the runner lists checks the model of its family's name, whatever the
 /// family. A case whose input differs from the committed model, and a case of another family,
 /// make no definition of the model a property.
