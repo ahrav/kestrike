@@ -4,6 +4,11 @@
 //! row's `start` names in kibibytes, and compares standard output, standard error, the exit
 //! status and the receipt with what the frozen script gave under the same limit.
 //!
+//! The tool and the interpreter exhaust memory at different stages under one limit. A row whose
+//! `start` names `tool_address_space` records the script's result for an exhaustion at a stage
+//! that the tool reaches under that other limit: the replay starts the tool under
+//! `tool_address_space` and compares its result with the row's own.
+//!
 //! The script's interpreter sets its character-type locale at its start, and the C library maps
 //! the host's locale archive for a locale it finds there. A row whose `start` names
 //! `locale_archive` holds a result that rests on that mapping: the recorder's archive has the
@@ -147,7 +152,8 @@ fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
 }
 
 /// `started` runs the built binary for `row` from the tree's top under the row's address space
-/// limit, which a shell sets ahead of the binary, with the null device as standard input and
+/// limit, or under its `tool_address_space` where the row's `start` names one, which a shell
+/// sets ahead of the binary, with the null device as standard input and
 /// each output stream as the row's `start` names it: a file beside the tree, a `broken` or a
 /// `full` stream, or a `closed` one, which the shell closes ahead of the binary. `started`
 /// kills a tool that runs past [`LIMIT`], waits for it and panics, and panics where a signal
@@ -158,6 +164,7 @@ fn started(tree: &Tree, row: &Object) -> Outcome {
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
     let limit = whole(row, "address_space").expect("a row names its address space limit");
+    let limit = whole(row, "tool_address_space").unwrap_or(limit);
     let mut script = format!("ulimit -v {limit} && exec \"$@\"");
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
         if end(row, name) == "closed" {
