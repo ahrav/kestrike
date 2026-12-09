@@ -4174,7 +4174,7 @@ Abstractions:
 | `TokenNamesLiveIncarnation` | Every armed token names its own buffer's live incarnation, and each buffer's device references are exactly the armed tokens naming it. |
 | `FreesOnlyWhenBothReleased` | A buffer is free exactly when its handle ended and no device reference remains. |
 
-[mempool_check.py](mempool_check.py) checks `safety`, the conjunction of the
+[mempool.rs](../crates/kestrike-tools/src/quint_check/mempool.rs) checks `safety`, the conjunction of the
 four, with the free scheduler at `BOUND = 8` steps. Twelve reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 outcome of every action: an acquire, an acquire of a buffer in a later
@@ -4251,7 +4251,7 @@ Abstractions:
 | `FailedRestartReturnsEvery` | After a failed restart whose stops were proven, the device holds no chain and none of the chains it held stays off the free stack. |
 | `UnprovenStopKeepsHeld` | An unproven first stop loses the link, and an unproven stop, in recovery or at the hand-back, leaves the device's chains and the pool as they were. |
 
-[custody_check.py](custody_check.py) checks `safety`, the conjunction of the
+[custody.rs](../crates/kestrike-tools/src/quint_check/custody.rs) checks `safety`, the conjunction of the
 four, with the free scheduler at `BOUND = 5` steps: 214,106 distinct
 states. Twenty-three reachability witnesses, each checked as the inverted
 invariant `not(witness)`, reach every outcome of every action:
@@ -6412,7 +6412,7 @@ Abstractions:
 | `RefundOnce` | A cancel or a drop takes exactly the builder's remaining charge out of the escrow. |
 | `CompleteAtLast` | A builder's remaining charge is zero exactly when every extent is placed, and a placement reports completion only at the last extent. |
 
-[escrow_check.py](escrow_check.py) checks `safety`, the conjunction of the
+[escrow.rs](../crates/kestrike-tools/src/quint_check/escrow.rs) checks `safety`, the conjunction of the
 eight, with the free scheduler at `BOUND = 12` steps at both volumes.
 Twenty-three reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: promises of 2 and 3
@@ -8286,7 +8286,7 @@ Abstractions:
 | `LoadsBeforeOrAfter` | After a crash the file loads each mark as it was before the interrupted write or as that write made it. |
 | `ReturnedMarksAreDurable` | The file holds every mark at or above the watermark of the last call that returned, and the client's watermark is the file's. |
 
-[marklog_check.py](marklog_check.py) checks `safety`, the conjunction of the
+[marklog.rs](../crates/kestrike-tools/src/quint_check/marklog.rs) checks `safety`, the conjunction of the
 four, and each invariant alone, with the free scheduler at `BOUND = 6`
 steps. Fourteen reachability witnesses, each checked as the inverted
 invariant `not(witness)`, reach every step choice and every outcome of the
