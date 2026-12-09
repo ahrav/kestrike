@@ -388,10 +388,13 @@ pub fn steps(job: &str) -> Result<Vec<Keyed>, String> {
     for line in lines(sequence).into_iter().skip(1) {
         if let Some(first) = line.strip_prefix("      - ") {
             found.push(vec![format!("        {first}")]);
+        } else if let Some(open) = found
+            .last_mut()
+            .filter(|_| line.starts_with("        ") || strip_str(&line).is_empty())
+        {
+            open.push(line);
         } else if strip_str(&line).is_empty() || strip_str(&line).starts_with('#') {
             continue;
-        } else if let Some(open) = found.last_mut().filter(|_| line.starts_with("        ")) {
-            open.push(line);
         } else {
             return Err(format!("{line:?} under steps stands outside every step"));
         }

@@ -258,6 +258,35 @@ fn a_conjunct_appended_to_the_refusal_s_or_the_verifier_s_condition_is_refused()
 }
 
 #[test]
+fn a_line_that_starts_with_a_hash_inside_a_folded_command_is_read_as_the_command_s_text() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let gate = jobs.get("rust-gate");
+    let command = "          python3 scripts/verify-receipts.py gate\n";
+    let disabled = planted(gate, command, &format!("          # disabled\n{command}"));
+    let read = steps(&disabled).expect("the planted job reads");
+    let verifier = read
+        .iter()
+        .find(|step| step.find("name") == Some("Every selected Rust lane succeeded"))
+        .expect("the verifier step stands");
+    assert!(
+        verifier
+            .get("run")
+            .starts_with("# disabled python3 scripts/verify-receipts.py gate "),
+        "{:?}",
+        verifier.get("run")
+    );
+    let folded = planted(
+        gate,
+        "        run: exit 1\n",
+        "        run: >-\n          # disabled\n          exit 1\n",
+    );
+    assert_eq!(
+        fork_refusal(&folded),
+        Err("the refusal does not run exit 1".into())
+    );
+}
+
+#[test]
 fn a_step_behind_the_refusal_that_runs_on_a_fork_is_refused() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     let gate = jobs.get("rust-gate");
