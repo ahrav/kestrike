@@ -198,8 +198,20 @@ fn judge_finds_a_judge_tool_whose_library_stands_under_the_root_and_tests_any_ot
     assert_eq!(judged(&scratch.0), lacking(early));
     let aside = scratch.0.join("aside");
     fs::rename(scratch.0.join(linked), &aside).expect("a file moves aside");
-    symlink(&aside, scratch.0.join(linked)).expect("a link to the file under its name");
+    symlink(scratch.0.join("absent"), scratch.0.join(linked)).expect("a link to no file");
     assert_eq!(judged(&scratch.0), lacking(linked));
+    fs::remove_file(scratch.0.join(linked)).expect("the link leaves");
+    symlink(&aside, scratch.0.join(linked)).expect("a link to the file under its name");
+    assert_eq!(judged(&scratch.0), lacking(early));
+    fs::remove_dir(scratch.0.join(early)).expect("the directory leaves");
+    fs::copy(top.join(early), scratch.0.join(early)).expect("the earlier file returns");
+    assert_eq!(judged(&scratch.0), lacking(late));
+    fs::copy(top.join(late), scratch.0.join(late)).expect("the file returns");
+    assert_eq!(judged(&scratch.0), scripts);
+    let (crates, moved) = (scratch.0.join("crates"), scratch.0.join("moved"));
+    fs::rename(&crates, &moved).expect("a directory above the library moves aside");
+    symlink(&moved, &crates).expect("a link to the directory under its name");
+    assert_eq!(judged(&scratch.0), scripts);
 }
 
 #[test]

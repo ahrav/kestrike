@@ -25,6 +25,7 @@
 mod command;
 mod contract;
 mod contract_child;
+mod contract_freeze;
 mod contract_host;
 mod harness;
 mod judges;

@@ -184,4 +184,8 @@ fn project_names_the_first_file_of_the_judges_library_outside_frozen_paths() {
         unfrozen(&["chaos/"]),
         [tool(".cargo/config.toml"), script.to_owned()]
     );
+    // The recorded rows `191.a-script-row-with-no-valid-entry` and
+    // `191.a-script-row-with-no-entry` hold the frozen script's result for a script's path.
+    assert_eq!(unfrozen(&[]), [tool(".cargo/config.toml")]);
+    assert_eq!(unfrozen(&["../outside"]), [tool(".cargo/config.toml")]);
 }

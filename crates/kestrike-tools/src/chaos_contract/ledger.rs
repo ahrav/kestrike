@@ -67,52 +67,18 @@ fn is_file(path: &Path) -> Result<bool, Refusal> {
     Ok(status.st_mode & libc::S_IFMT == libc::S_IFREG)
 }
 
-/// `stands` holds where `file`, a relative path of ordinary components, names a regular file under
-/// `root` through directories alone: `lstat` finds a directory at each component above the last
-/// and a regular file at the last, as the build script requires of a file it hashes.
-///
-/// # Errors
-///
-/// `stands` returns the `decided nothing` refusal for a failure of `lstat` outside those
-/// [`ownership::ignored`] names.
-fn stands(root: &Path, file: &Text) -> Result<bool, Refusal> {
-    let Some(file) = file.to_os() else {
-        return Ok(false);
-    };
-    let below = Path::new(&file);
-    let last = below.components().count().saturating_sub(1);
-    let mut at = root.to_owned();
-    for (index, component) in below.components().enumerate() {
-        at.push(component);
-        let kind = match std::fs::symlink_metadata(&at) {
-            Ok(status) => status.file_type(),
-            Err(error) if ownership::ignored(&error) => return Ok(false),
-            Err(error) => return Err(Refusal::raised_by(&python_text::system_at(&error, &at))),
-        };
-        let fits = if index == last {
-            kind.is_file()
-        } else {
-            kind.is_dir()
-        };
-        if !fits {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 impl Checker {
     /// Under `--root`, `judge` takes the first word of the command as a judge tool's name or as
     /// a path. A judge tool's name stands for the files of [`judge_files`]: `judge` appends the
-    /// first of them that fails [`stands`] under the root, in parentheses, to the
+    /// first of them that fails [`is_file`] under the root, in parentheses, to the
     /// detail of `missing-judge-script`. If the first word is not a judge tool's name, `judge`
     /// treats that word as a repository-relative path: an invalid path produces `bad-judge-path`,
     /// and a valid path that fails the regular-file check produces `missing-judge-script`.
     ///
     /// # Errors
     ///
-    /// `judge` returns the [`Refusal`] of [`is_file`] for the script or of [`stands`] for a file
-    /// of the library.
+    /// `judge` returns the [`Refusal`] of [`is_file`] for the script or for a file of the
+    /// library.
     pub fn judge(&mut self, row: Option<&Text>, command: &Value) -> Result<(), Refusal> {
         let words = match command {
             Value::String(command) => command.split(),
@@ -139,9 +105,9 @@ impl Checker {
                 (true, root) => {
                     let mut absent = None;
                     for file in judge_files() {
-                        let stands = match root {
-                            Some(root) => stands(root, &file)?,
-                            None => false,
+                        let stands = match (root, file.to_os()) {
+                            (Some(root), Some(below)) => is_file(&root.join(below))?,
+                            _ => false,
                         };
                         if !stands {
                             absent = Some(file);

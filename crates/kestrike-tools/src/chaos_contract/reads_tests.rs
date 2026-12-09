@@ -652,10 +652,13 @@ fn resolved_words_a_link_loop_as_python_s_resolve_does() {
 /// The frozen script under Python 3.9.25 resolves `--root`, the ledger and `--project` through
 /// a chain of 992 links, each the target of the one before, and ends in a `RecursionError` at
 /// 993; where a check resolves the root for a path's place under it, the counts are 989 and
-/// 990. A link whose target is the chain's first link nests one deeper than the chain.
+/// 990. A link whose target is the chain's first link nests one deeper than the chain. The case
+/// runs on a thread of `SMALL_STACK` bytes, an eighth of a thread's default stack.
 #[test]
 fn resolved_ends_a_chain_of_links_where_python_passes_its_recursion_limit() {
-    crate::paths::tests::on_main_thread_stack(chain_of_links);
+    use crate::paths::tests::{SMALL_STACK, on_stack};
+
+    on_stack(SMALL_STACK, chain_of_links);
 }
 
 fn chain_of_links() {

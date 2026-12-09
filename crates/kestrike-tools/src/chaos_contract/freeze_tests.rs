@@ -463,3 +463,35 @@ fn a_listing_record_cuts_its_path_at_the_first_tab_and_takes_three_words() {
         ["x", "100644", "x"].map(String::from)
     );
 }
+
+/// Each position is the one in the `UnicodeEncodeError` of `os.lstat(Path(root) / path)` under
+/// Python 3.9.25 and UTF-8, the codec of this executable, which refuses U+D800.
+#[test]
+fn below_counts_the_root_s_text_in_the_position_of_a_path_the_codec_refuses() {
+    use super::below;
+
+    let path = Text::from_code_points([0x74, 0x2f, 0xd800]).expect("a lone surrogate");
+    let refused = |root: &str| {
+        let refusal = below(Path::new(root), &path).expect_err("a path without bytes");
+        refusal.line().to_string()
+    };
+    let words = |position: usize| {
+        format!(
+            "validate_contract: the check itself failed and decided nothing: \
+             UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position \
+             {position}: surrogates not allowed"
+        )
+    };
+    for (root, position) in [
+        (".", 2),
+        ("tree", 7),
+        ("../tree", 10),
+        ("/", 3),
+        ("//", 4),
+        ("r\u{e9}", 5),
+    ] {
+        assert_eq!(refused(root), words(position), "{root}");
+    }
+    let plain = below(Path::new("tree"), &Text::from("t/a")).expect("a path with bytes");
+    assert_eq!(plain, Path::new("tree/t/a"));
+}
