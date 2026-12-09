@@ -5,7 +5,7 @@
 /// Each family of the run table, in name order.
 pub const RUN_TABLE: &[&str] = &[
     "coverage", "extent", "fill", "join", "keyops", "mint", "overlap", "pool", "prefix",
-    "preserve", "put", "read", "visit",
+    "preserve", "put", "read", "tenure", "visit",
 ];
 
 #[cfg(target_os = "linux")]

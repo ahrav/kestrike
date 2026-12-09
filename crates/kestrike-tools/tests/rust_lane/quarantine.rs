@@ -793,6 +793,34 @@ fn a_malformed_recipe_is_unusable_and_later_rows_still_run() {
 }
 
 #[test]
+fn a_recipe_whose_key_query_cannot_start_is_unusable_and_later_rows_still_run() {
+    let quarantine = Quarantine::new();
+    quarantine.outcome("pass");
+    let nul = "bash scripts/tool.sh reproduce-test --package kestrike --test a\0b";
+    let laned = quarantine.lane(
+        &[(CHURN, nul), (HISTORY, &recipe("store_history", HISTORY))],
+        &[],
+    );
+    assert_eq!(laned.code, Some(1), "{}", laned.shown());
+    assert!(!laned.output.contains("Traceback"), "{}", laned.output);
+    let line = format!("::error::{CHURN}: unusable recipe");
+    assert!(laned.output.contains(&line), "{}", laned.output);
+    let refused = format!(
+        "- `{CHURN}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with"
+    );
+    let verdict = format!("- `{HISTORY}`: not reproduced in 2 attempts (exit 0)");
+    let places = [&refused, &verdict].map(|line| laned.summary.find(line.as_str()));
+    assert!(
+        matches!(places, [Some(first), Some(second)] if first < second),
+        "{places:?}\n{}",
+        laned.summary
+    );
+    let registry = fs::read_to_string(quarantine.work.join("scripts/test-registry.json"))
+        .expect("the registry reads");
+    assert!(registry.contains("a\\u0000b"), "the registry holds the NUL");
+}
+
+#[test]
 fn each_end_of_the_key_query_but_its_credited_one_is_an_unusable_recipe() {
     let quarantine = Quarantine::new();
     quarantine.outcome("pass");

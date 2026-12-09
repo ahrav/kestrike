@@ -260,7 +260,6 @@ const DISPATCH_REFUSALS: &[&str] = &[
     "standbys-replay",
     "suffix-safety",
     "suffix-typecheck",
-    "tenure-replay",
     "unreadable-trace",
     "violation-after",
     "violation-bound",

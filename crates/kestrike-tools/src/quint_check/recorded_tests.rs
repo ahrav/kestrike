@@ -1141,6 +1141,11 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
             !matches!(name, "creation" | "keyops" | "loss" | "standbys" | "tenure"),
             "{name}"
         );
+        assert_eq!(
+            matches!(family.binds_traces, Traces::Pending),
+            matches!(name, "creation" | "standbys"),
+            "{name}"
+        );
     }
     for &name in EIGHT.iter().chain(&SEVEN) {
         let path = dir.0.join(format!("{name}.qnt"));
