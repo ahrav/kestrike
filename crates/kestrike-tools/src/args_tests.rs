@@ -1,7 +1,8 @@
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
 
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
-use crate::text::Text;
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
+use crate::text::{Text, text};
 
 fn given(value: &Text) -> Result<(), String> {
     if value.is_empty() {
@@ -1222,4 +1223,223 @@ fn two_positional_rows_take_the_values_argparse_gives_them_in_the_tables_order()
         positional(&required, &["a", "--", "--", "b"]),
         refused("the following arguments are required: --inputs")
     );
+}
+
+fn codes(codes: &[u32]) -> Text {
+    Text::from_code_points(codes.iter().copied()).expect("code points")
+}
+
+fn decoded(args: &[Text]) -> Parsed<Values<Text>, Text> {
+    let reader = Reader::new(
+        "tool",
+        "usage: tool [options]",
+        "help\n",
+        Prefixes::Refuse,
+        &OPTIONS,
+    );
+    reader.parse_decoded(args)
+}
+
+/// Under GB2312 the bytes `6D C3 A0` decode to `m` and two escapes and the bytes `6D A8 A4` to
+/// `m` and U+00E0; both texts encode back to the UTF-8 bytes `6D C3 A0`.
+#[test]
+fn two_decoded_arguments_of_one_utf_8_form_stay_two_values() {
+    let escapes = codes(&[0x6d, 0xdcc3, 0xdca0]);
+    let letter = codes(&[0x6d, 0xe0]);
+    assert_ne!(escapes, letter);
+    assert_eq!(escapes.to_os(), letter.to_os());
+    let attached = |name: &str, value: &Text| text!(name, "=", value);
+    for args in [
+        vec![
+            Text::from("--base"),
+            escapes.clone(),
+            Text::from("--head"),
+            letter.clone(),
+        ],
+        vec![attached("--base", &escapes), attached("--head", &letter)],
+        vec![
+            attached("--head", &letter),
+            Text::from("--base"),
+            escapes.clone(),
+        ],
+    ] {
+        let Parsed::Run(values) = decoded(&args) else {
+            panic!("{args:?} is read");
+        };
+        assert_eq!(values.get("--base"), Some(&escapes), "{args:?}");
+        assert_eq!(values.get("--head"), Some(&letter), "{args:?}");
+        assert_eq!(values.all("--shard"), &[] as &[Text], "{args:?}");
+    }
+}
+
+#[test]
+fn a_decoded_refusal_holds_each_argument_as_its_code_points() {
+    let lead = "usage: tool [options]\ntool: error: ";
+    let letter = codes(&[0x2d, 0x2d, 0x62, 0xe9]);
+    let escape = codes(&[0x2d, 0x2d, 0x62, 0xdce9]);
+    let spelled = Text::from("--b\\udce9");
+    let refusal = decoded(&[letter.clone(), escape.clone(), spelled.clone()]);
+    let wanted = text!(
+        lead,
+        "unrecognized arguments: ",
+        letter,
+        " ",
+        escape,
+        " ",
+        spelled,
+        "\n"
+    );
+    assert_eq!(
+        refusal,
+        Parsed::Refused {
+            code: 2,
+            text: wanted.clone()
+        }
+    );
+    // As a `String` the escape and its six-character spelling read alike; the text keeps them
+    // apart.
+    assert_eq!(
+        wanted.to_string(),
+        format!("{lead}unrecognized arguments: --b\u{e9} --b\\udce9 --b\\udce9\n")
+    );
+    let digits = codes(&[0x30, 0xdce9]);
+    let judged = decoded(&[Text::from("--max-mutants"), digits]);
+    let wanted = text!(lead, "argument --max-mutants: a positive integer\n");
+    assert_eq!(
+        judged,
+        Parsed::Refused {
+            code: 2,
+            text: wanted
+        }
+    );
+    let flag = [HELP, DRY_RUN];
+    let reader = Reader::new("tool", "usage", "help\n", Prefixes::Select, &flag);
+    let explicit = codes(&[0xe9, 0xdce9]);
+    let refusal = reader.parse_decoded(&[text!("--dry-run=", explicit)]);
+    let wanted = Text::from(
+        "usage\ntool: error: argument --dry-run: ignored explicit argument '\u{e9}\\udce9'\n",
+    );
+    assert_eq!(
+        refusal,
+        Parsed::Refused {
+            code: 2,
+            text: wanted
+        }
+    );
+    let ambiguous = [HELP, value(&["--base"], any), value(&["--bare"], any)];
+    let reader = Reader::new("tool", "usage", "help\n", Prefixes::Select, &ambiguous);
+    let prefix = text!("--ba=", escape);
+    let wanted = text!("ambiguous option: ", prefix, " could match --base, --bare");
+    assert_eq!(reader.reads_decoded(&prefix), Err(wanted));
+    assert_eq!(reader.reads_decoded(&Text::from("--")), Ok(Reads::End));
+    assert_eq!(reader.reads_decoded(&letter), Ok(Reads::Unknown));
+    assert_eq!(reader.reads_decoded(&codes(&[0xe9])), Ok(Reads::Value));
+    assert_eq!(
+        reader.reads_decoded(&Text::from("--bas")),
+        Ok(Reads::Option)
+    );
+}
+
+const DRY_RUN: Opt = Opt {
+    names: &["--dry-run"],
+    kind: Kind::Flag,
+};
+
+/// `Text::from_os` gives the decoded form of a word that is UTF-8 with escapes, so the two
+/// readings of such words agree: each value's text encodes back to the word's value, and the
+/// refusal's text displays as the word reader's `String`.
+#[test]
+fn a_decoded_reading_of_utf_8_words_gives_what_the_word_reading_gives() {
+    let table = [
+        HELP,
+        POSITIONAL,
+        DRY_RUN,
+        value(&["--base"], given),
+        value(&["--bare"], any),
+        value(&["--max-mutants"], positive),
+        Opt {
+            names: &["--kind"],
+            kind: Kind::Choice {
+                required: false,
+                choices: &["one", "two"],
+            },
+        },
+        Opt {
+            names: &["--each"],
+            kind: Kind::Many {
+                required: false,
+                check: given,
+            },
+        },
+    ];
+    let reader = Reader::new("tool", "usage: tool", "help\n", Prefixes::Select, &table);
+    let rows: [&[&[u8]]; 22] = [
+        &[b"a"],
+        &[],
+        &[b"-h"],
+        &[b"--help=x"],
+        &[b"-hx\xe9"],
+        &[b"a", b"--base", b"r\xc3\xa9"],
+        &[b"a", b"--base=r\xe9", b"--bare", b"\xc3"],
+        &[b"a", b"--ba", b"x"],
+        &[b"a", b"--ba=\xe9"],
+        &[b"a", b"--bas", b""],
+        &[b"a", b"--max-mutants", b"0\xe9"],
+        &[b"a", b"--max-mutants=7"],
+        &[b"a", b"--kind", b"tw\xc3\xb3"],
+        &[b"a", b"--kind=two"],
+        &[b"a", b"--each", b"x", b"\xff", b"--dry-run"],
+        &[b"a", b"--each"],
+        &[b"a", b"--dry-run=\xe9"],
+        &[b"a", b"--b\xe9", b"--c\xc3\xa9", b"b"],
+        &[b"--", b"-\xe9"],
+        &[b"-\xe9"],
+        &[b"a", b"-1", b"- \xe9"],
+        &[b"--base"],
+    ];
+    for row in rows {
+        let words: Vec<OsString> = row
+            .iter()
+            .map(|word| OsStr::from_bytes(word).to_owned())
+            .collect();
+        let texts: Vec<Text> = words.iter().map(|word| Text::from_os(word)).collect();
+        let back = |text: &Text| text.to_os().expect("a decoded word encodes");
+        let (known, known_decoded) = (
+            reader.parse_known(&words),
+            reader.parse_known_decoded(&texts),
+        );
+        let decoded = match known_decoded {
+            Parsed::Run((values, extras)) => {
+                for option in &table {
+                    let name = option.names[0];
+                    let Parsed::Run((words, _)) = &known else {
+                        panic!("{row:?}: the word reading runs");
+                    };
+                    let texts: Vec<OsString> = values.all(name).iter().map(back).collect();
+                    assert_eq!(words.all(name), texts, "{row:?} {name}");
+                    assert_eq!(words.flag(name), values.flag(name), "{row:?} {name}");
+                }
+                Parsed::Run(extras.iter().map(back).collect::<Vec<_>>())
+            }
+            Parsed::Help(text) => Parsed::Help(text),
+            Parsed::Refused { code, text } => Parsed::Refused {
+                code,
+                text: text.to_string(),
+            },
+        };
+        assert_eq!(known.map(|(_, extras)| extras), decoded, "{row:?}");
+        let whole = match reader.parse_decoded(&texts) {
+            Parsed::Run(_) => Parsed::Run(()),
+            Parsed::Help(text) => Parsed::Help(text),
+            Parsed::Refused { code, text } => Parsed::Refused {
+                code,
+                text: text.to_string(),
+            },
+        };
+        assert_eq!(reader.parse(&words).map(drop), whole, "{row:?}");
+        for (word, text) in words.iter().zip(&texts) {
+            let read = reader.reads_decoded(text).map_err(|text| text.to_string());
+            assert_eq!(reader.reads(word), read, "{row:?}");
+        }
+    }
 }
