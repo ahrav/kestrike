@@ -361,8 +361,13 @@ fn changed(before: &Listing, after: &Listing) -> Value {
 }
 
 /// `planted` makes the row's tree: the declared models, a registry whose row `CAbandon` holds the
-/// row's anchors, the row's file with its mode, and its links. Each anchor's `path` defaults to the
-/// row's `cited` value.
+/// row's anchors, the row's file with its mode, and its links. Each anchor takes the row's `cited`
+/// value as its `path`, so the tool reads the file whose reader answer the replay compares.
+///
+/// # Errors
+///
+/// `planted` returns `Err` if an anchor is not an object, an anchor already contains `path`, or
+/// `mode` is not an integer.
 fn planted(row: &Value, name: &str) -> Result<Tree, String> {
     let mut tree = Tree::new("replay");
     let (models, registry) = declared_models("crates/planted/item.rs", "fn braces(");
@@ -371,18 +376,24 @@ fn planted(row: &Value, name: &str) -> Result<Tree, String> {
     }
     fs::write(tree.path(REGISTRY), registry).expect("the registry is written");
     let cited = field(row, name, "cited")?.clone();
-    let anchors = list(row, "anchors").iter().map(|anchor| {
+    let mut anchors = Vec::new();
+    for anchor in list(row, "anchors") {
+        let Value::Object(members) = anchor else {
+            return Err(format!("{name}: an anchor is no object"));
+        };
+        if members.get("path").is_some() {
+            return Err(format!(
+                "{name}: an anchor holds a path beside the row's cited file"
+            ));
+        }
         let mut held = Object::new();
         held.insert("path", cited.clone());
-        let Value::Object(members) = anchor else {
-            panic!("{name}: an anchor is an object");
-        };
         for (key, value) in members.iter() {
             held.insert(key.clone(), value.clone());
         }
-        Value::Object(held)
-    });
-    let anchors = Value::Array(anchors.collect());
+        anchors.push(Value::Object(held));
+    }
+    let anchors = Value::Array(anchors);
     tree.change_row("CAbandon", |rows, at| {
         object(&mut rows[at]).insert("anchors", anchors);
     });
@@ -763,6 +774,17 @@ fn the_replay_refuses_a_damaged_document() {
                 let stated = part(row, "stated");
                 stated.insert("answer", answer.expect("an answer"));
                 stated.insert("tool", tool.expect("a tool result"));
+            }),
+        ),
+        (
+            "file-item: an anchor holds a path beside the row's cited file",
+            Box::new(|d| {
+                let Some(Value::Array(anchors)) = row(d, "file-item").get_mut("anchors") else {
+                    panic!("the row holds anchors");
+                };
+                object(&mut anchors[0]).insert("path", string("docs/anchors.txt"));
+                object(&mut anchors[0]).insert("quote", string("one"));
+                object(&mut anchors[0]).remove("digest");
             }),
         ),
         (
