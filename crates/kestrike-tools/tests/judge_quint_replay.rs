@@ -24,6 +24,11 @@
 //! `<program>: error: ` and normalizes matched OS-error text by error number. The replay compares
 //! the exit status and all remaining bytes exactly.
 //!
+//! Each word's replay, and the control that alters a verdict, runs in a process of its own through
+//! [`apart`]: a start of this executable with the case's exact name. That process holds the
+//! document, each case's input texts and the threads that start the rows, at most [`STARTS`] at one
+//! time.
+//!
 //! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
 //! intentionally changes its expected result, and document why.
 
@@ -33,7 +38,8 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use kestrike_tools::environ::Environ;
@@ -103,9 +109,16 @@ const KEPT: [&str; 7] = [
 /// when the checkout requires a fresh build.
 const WITHIN: Duration = Duration::from_secs(1800);
 
-/// `STARTS` caps the starts that run at one time, over every case of this module, where the host
-/// has that many processors.
-const STARTS: usize = 16;
+/// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
+/// The six replays of a word and the control that alters a verdict each run in a process of their
+/// own, so the cases of this module together run at most seven times as many.
+const STARTS: usize = 7;
+
+/// `APART` marks a process that [`apart`] started to run one case of this module.
+const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
+
+/// `CASE` bounds one case in a process of its own.
+const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
@@ -725,14 +738,18 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
     for case in selected.into_iter().take(first) {
         let directory = path.join(&case.name);
         make(&directory);
-        let mut texts = inputs()
+        let listed = &inputs()
             .get(&case.name)
             .unwrap_or_else(|| panic!("the checkout's runner lists no case {}", case.name))
-            .texts
-            .clone();
-        texts.push(("quint.log".to_owned(), fixture.logs[case.log].clone()));
-        for (file, text) in pairs(own("texts", &case.name)) {
-            match texts.iter_mut().find(|(name, _)| *name == file) {
+            .texts;
+        let mut texts: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|(file, text)| (file.as_str(), text.as_str()))
+            .collect();
+        texts.push(("quint.log", &fixture.logs[case.log]));
+        let own_texts = pairs(own("texts", &case.name));
+        for (file, text) in &own_texts {
+            match texts.iter_mut().find(|(name, _)| name == file) {
                 Some(slot) => slot.1 = text,
                 None => texts.push((file, text)),
             }
@@ -741,10 +758,10 @@ fn cases(path: &Path, entry: &Object, fixture: &Fixture) {
         let without = own("without", &case.name)
             .map_or_else(Vec::new, |files| texts_of(files, of).expect(of));
         for (file, text) in texts {
-            if let Some((_, target)) = links.iter().find(|(name, _)| *name == file) {
-                symlink(target, directory.join(&file)).expect("the link is made");
-            } else if !without.contains(&file) {
-                put(&directory.join(&file), &text);
+            if let Some((_, target)) = links.iter().find(|(name, _)| name == file) {
+                symlink(target, directory.join(file)).expect("the link is made");
+            } else if !without.iter().any(|name| name == file) {
+                put(&directory.join(file), text);
             }
         }
     }
@@ -991,24 +1008,9 @@ fn normalized(text: &str, scratch: &Path, row: &Row, digests: &[(String, String)
     text
 }
 
-/// `admitted` blocks until fewer starts run than the smaller of [`STARTS`] and the host's
-/// processors, and counts one more until the returned guard drops.
-fn admitted() -> impl Drop {
-    static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
-    struct Slot;
-    impl Drop for Slot {
-        fn drop(&mut self) {
-            *RUNNING.0.lock().expect("the starts' lock") -= 1;
-            RUNNING.1.notify_one();
-        }
-    }
-    let most = std::thread::available_parallelism().map_or(1, |count| count.get().min(STARTS));
-    let mut running = RUNNING.0.lock().expect("the starts' lock");
-    while *running >= most {
-        running = RUNNING.1.wait(running).expect("the starts' lock");
-    }
-    *running += 1;
-    Slot
+/// The most starts one case runs at one time: the smaller of [`STARTS`] and the host's processors.
+fn most() -> usize {
+    std::thread::available_parallelism().map_or(1, |count| count.get().min(STARTS))
 }
 
 /// A row's directory, removed when the value drops.
@@ -1025,7 +1027,6 @@ impl Drop for Scratch {
 /// the start gave. The directory is removed when `started` returns.
 fn started(row: &Row, document: &Document) -> Given {
     let fixture = &document.fixture;
-    let _slot = admitted();
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
@@ -1284,16 +1285,28 @@ fn replayed(
     if rows.is_empty() {
         return Err(format!("no row of {word} ran"));
     }
-    let differences = std::thread::scope(|scope| {
-        let starts: Vec<_> = rows
-            .iter()
-            .map(|row| scope.spawn(|| differences(row, &started(row, document))))
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut found = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(row) = rows.get(at) else {
+                return found;
+            };
+            found.push((at, differences(row, &started(row, document))));
+        }
+    };
+    let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
+        let starts: Vec<_> = (0..most().min(rows.len()))
+            .map(|_| scope.spawn(work))
             .collect();
         starts
             .into_iter()
             .flat_map(|start| start.join().expect("a row's start ends"))
             .collect()
     });
+    found.sort_by_key(|&(at, _)| at);
+    let differences = found.into_iter().flat_map(|(_, found)| found).collect();
     Ok(Replayed {
         executed: rows.len(),
         differences,
@@ -1321,34 +1334,86 @@ fn settled(word: &str) {
     );
 }
 
+/// `apart` runs `body` in a process of its own. Without [`APART`] it starts this executable with
+/// the exact name of `case`, a case of this module, and with [`APART`] set, where the case calls
+/// `apart` again and `body` runs. It requires that process to exit 0 within [`CASE`] with one
+/// passed case, and prints each line the process wrote about a row it passed over.
+///
+/// The rows' texts, each case's input texts among them, then stand in the memory of the started
+/// process. Each start of a child copies the starting process's page tables while the allocator's
+/// locks are held, so those texts add nothing to the starts of the executable's other cases.
+fn apart(case: &str, body: impl FnOnce()) {
+    if std::env::var_os(APART).is_some() {
+        return body();
+    }
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
+    command
+        .arg("--exact")
+        .arg(crate::case_id(module_path!(), case))
+        .arg("--nocapture")
+        .env(APART, "1");
+    let output = bounded(command, CASE);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout
+        .lines()
+        .filter(|line| line.contains(": passed over, "))
+    {
+        println!("{line}");
+    }
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{case} in a process of its own exited with {}\n{stdout}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn shard_gives_what_the_script_gave_on_each_row() {
-    settled("shard");
+    apart(
+        stringify!(shard_gives_what_the_script_gave_on_each_row),
+        || settled("shard"),
+    );
 }
 
 #[test]
 fn judge_gives_what_the_script_gave_on_each_row() {
-    settled("judge");
+    apart(
+        stringify!(judge_gives_what_the_script_gave_on_each_row),
+        || settled("judge"),
+    );
 }
 
 #[test]
 fn pins_gives_what_the_script_gave_on_each_row() {
-    settled("pins");
+    apart(
+        stringify!(pins_gives_what_the_script_gave_on_each_row),
+        || settled("pins"),
+    );
 }
 
 #[test]
 fn derive_gives_what_the_script_s_function_gave_on_each_row() {
-    settled("derive");
+    apart(
+        stringify!(derive_gives_what_the_script_s_function_gave_on_each_row),
+        || settled("derive"),
+    );
 }
 
 #[test]
 fn outcomes_gives_what_the_script_s_runner_gave() {
-    settled("outcomes");
+    apart(
+        stringify!(outcomes_gives_what_the_script_s_runner_gave),
+        || settled("outcomes"),
+    );
 }
 
 #[test]
 fn properties_gives_what_the_verifier_s_function_gave_on_each_model() {
-    settled("properties");
+    apart(
+        stringify!(properties_gives_what_the_verifier_s_function_gave_on_each_model),
+        || settled("properties"),
+    );
 }
 
 fn text() -> String {
@@ -1487,22 +1552,27 @@ fn a_document_without_one_of_its_refusing_rows_fails_the_replay() {
 /// credit. The row compares equal as recorded and differs in its status once altered.
 #[test]
 fn a_row_with_an_altered_verdict_fails_the_replay() {
-    let mut document = recorded();
-    let only = |row: &Row| row.name == "a_named_failure_is_a_mismatch";
-    let unaltered = replayed(&document, "pins", &only).expect("the row runs");
-    assert_eq!((unaltered.executed, unaltered.differences), (1, Vec::new()));
-    let row = document
-        .rows
-        .iter_mut()
-        .find(|row| row.word == "pins" && only(row))
-        .expect("the document holds the row");
-    assert_eq!(row.status, 1);
-    row.status = 0;
-    let altered = replayed(&document, "pins", &only).expect("the row runs");
-    assert_eq!(altered.differences.len(), 1, "{:?}", altered.differences);
-    assert!(
-        altered.differences[0].contains("status: the script exited 0, the tool Some(1)"),
-        "{:?}",
-        altered.differences
+    apart(
+        stringify!(a_row_with_an_altered_verdict_fails_the_replay),
+        || {
+            let mut document = recorded();
+            let only = |row: &Row| row.name == "a_named_failure_is_a_mismatch";
+            let unaltered = replayed(&document, "pins", &only).expect("the row runs");
+            assert_eq!((unaltered.executed, unaltered.differences), (1, Vec::new()));
+            let row = document
+                .rows
+                .iter_mut()
+                .find(|row| row.word == "pins" && only(row))
+                .expect("the document holds the row");
+            assert_eq!(row.status, 1);
+            row.status = 0;
+            let altered = replayed(&document, "pins", &only).expect("the row runs");
+            assert_eq!(altered.differences.len(), 1, "{:?}", altered.differences);
+            assert!(
+                altered.differences[0].contains("status: the script exited 0, the tool Some(1)"),
+                "{:?}",
+                altered.differences
+            );
+        },
     );
 }

@@ -469,7 +469,8 @@ whatever the report's code, with the join's run read from `GITHUB_RUN_ID` and `G
 `QUINT_HOST_RUN`; `model-files`, each path a receipt binds, one a line, the judge's own sources behind the
 models; `blocked-cases`, the registry's blocked mapping with the registry's digest; `outcomes`, each case's
 `expected` word with its `invariant` and `temporal` properties by name; and `properties FILE`, the properties the passing cases of a model check with the
-digest of the model text read. The judgment words read the runner's cases from `quint-check cases` and each
+digest of the model text read. The judgment words read the runner's cases from the listing of
+`quint-check cases`, which computes no input text of a run table family for them, and each
 case's command, inputs, constants and log judgment from one child that loads `quint/check.py`
 (`crates/kestrike-tools/src/quint_check/served.rs`), a start that ends with the change that deletes
 `quint/check.py`.
