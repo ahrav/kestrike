@@ -3,6 +3,7 @@
 //! runners, the gate's steps and the events that start a run. The cases read the checkout's files in the
 //! test's own process. A case that names a missing job fails with the job's name.
 
+mod event_policy;
 pub mod selector;
 pub mod workflow;
 
@@ -569,15 +570,18 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
     assert!(
         [steps[2], steps[4]]
             .iter()
-            .chain(&steps[6..])
+            .chain(&steps[5..])
             .all(|step| step.contains(guard)),
         "{steps:?}"
     );
-    let toolchain = "if: >-\n          always() && (github.event_name == 'schedule' ||\n          \
-                     github.event_name == 'workflow_dispatch')\n        run: |\n          \
-                     rustup toolchain install \"$STABLE\" --profile minimal\n          \
-                     bash scripts/tool.sh judge-tlc -h > /dev/null";
-    assert!(steps[5].ends_with(toolchain), "{}", steps[5]);
+    let toolchain = format!(
+        "if: >-\n          {guard}\n        run: |\n          \
+         if [ \"$GITHUB_EVENT_NAME\" = schedule ] || [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ]; then\n            \
+         rustup toolchain install \"$STABLE\" --profile minimal\n            \
+         bash scripts/tool.sh judge-tlc -h > /dev/null\n          \
+         fi"
+    );
+    assert!(steps[5].ends_with(&toolchain), "{}", steps[5]);
     assert!(
         steps[5].starts_with(
             "name: Pinned toolchain and the judge-tlc build\n        timeout-minutes: 10\n"
