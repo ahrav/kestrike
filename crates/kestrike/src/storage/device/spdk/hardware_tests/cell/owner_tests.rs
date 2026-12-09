@@ -9006,6 +9006,114 @@ fn a_state_directory_that_shares_an_identity_or_a_staging_name_with_the_device_d
     }
 }
 
+/// When the device leaf's identity read fails, `overlap_by` gives `Overlapping` and `StateUnread` precedence over `DeviceUnread`.
+#[test]
+fn an_unread_device_leaf_yields_to_each_overlap_shown_without_it_and_to_an_unread_state_path() {
+    use owner::Overlap::{DeviceUnread, Overlapping, StateUnread};
+    use std::path::{Path, PathBuf};
+    let scratch = Scratch::new();
+    let root = std::fs::canonicalize(scratch.path()).unwrap();
+    let at = |below: &str| root.join(below);
+    let (state, device) = (at("a/b/state"), at("c/d/device"));
+    let denied = std::io::ErrorKind::PermissionDenied;
+    let reading = |named: Vec<(PathBuf, (u64, u64))>, failing: Vec<PathBuf>| {
+        move |path: &Path| {
+            if failing.iter().any(|failed| failed == path) {
+                return Err(denied.into());
+            }
+            let found = named.iter().find(|(name, _)| name == path);
+            found
+                .map(|(_, read)| *read)
+                .ok_or(std::io::ErrorKind::NotFound.into())
+        }
+    };
+    let alias = vec![(at("a/b"), (9, 9)), (at("c/d"), (9, 9))];
+    let leaf = vec![device.clone()];
+    let rows = [
+        (
+            state.clone(),
+            vec![(state.clone(), (1, 2))],
+            leaf.clone(),
+            DeviceUnread(denied),
+        ),
+        (
+            state.clone(),
+            vec![(state.clone(), (1, 2)), (at("c"), (1, 2))],
+            leaf.clone(),
+            Overlapping,
+        ),
+        (
+            at("a/b/device/state"),
+            alias.clone(),
+            leaf.clone(),
+            Overlapping,
+        ),
+        (
+            at("a/b/.device.staging.7/state"),
+            alias.clone(),
+            leaf.clone(),
+            Overlapping,
+        ),
+        (
+            at("a/b/devices/state"),
+            alias,
+            leaf.clone(),
+            DeviceUnread(denied),
+        ),
+        (
+            state.clone(),
+            Vec::new(),
+            vec![device.clone(), at("a")],
+            StateUnread(denied),
+        ),
+        (
+            state.clone(),
+            vec![(state.clone(), (1, 2))],
+            vec![at("c")],
+            DeviceUnread(denied),
+        ),
+    ];
+    for (row, (dir, named, failing, overlap)) in rows.into_iter().enumerate() {
+        let read = reading(named, failing);
+        assert_eq!(
+            owner::overlap_by(&dir, &device, &read),
+            overlap,
+            "row {row}"
+        );
+    }
+    let unasked = |path: &Path| -> std::io::Result<(u64, u64)> {
+        panic!("an unexpected identity read of {path:?}")
+    };
+    let spelled = at("c/d/.device.staging.7/state");
+    assert_eq!(owner::overlap_by(&spelled, &device, &unasked), Overlapping);
+
+    for name in ["y/real", "z/real"] {
+        std::fs::create_dir_all(at(name)).unwrap();
+    }
+    let (parent, other) = (at("z/real"), at("y/real"));
+    let looped = parent.join("device");
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let looping = std::fs::metadata(&looped).unwrap_err().kind();
+    assert_eq!(format!("{looping:?}"), "FilesystemLoop");
+    let leading = parent.join(".device.staging.7");
+    std::os::unix::fs::symlink(&other, &leading).unwrap();
+    let linked = leading.join("state");
+    assert_eq!(owner::overlap(&linked, &looped), Overlapping);
+    let device_link = at("device-link");
+    std::os::unix::fs::symlink(&parent, &device_link).unwrap();
+    let aliased = device_link.join(".device.staging.7/state");
+    assert_eq!(owner::overlap(&aliased, &looped), Overlapping);
+    let apart = other.join("state");
+    assert_eq!(owner::overlap(&apart, &looped), DeviceUnread(looping));
+
+    let turning = at("turning");
+    std::os::unix::fs::symlink(&turning, &turning).unwrap();
+    let beyond = turning.join("device");
+    assert_eq!(owner::overlap(&apart, &beyond), DeviceUnread(looping));
+    let beside = turning.join(".device.staging.7/state");
+    assert_eq!(owner::overlap(&beside, &beyond), Overlapping);
+}
+
 pub(super) fn staged_mode(path: &std::path::Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(path)
