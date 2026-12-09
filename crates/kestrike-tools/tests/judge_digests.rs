@@ -973,6 +973,7 @@ fn the_table_names_each_judge_with_ordered_paths() {
             "acceptance",
             "hardware_lane",
             "hit_gate",
+            "kani",
             "measurement_frame",
             "readiness",
             "recovery_packages",

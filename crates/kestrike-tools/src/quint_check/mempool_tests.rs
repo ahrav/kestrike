@@ -1,4 +1,6 @@
-//! Mempool cases against the rows recorded from the script.
+//! The tests compare mempool cases with the rows recorded from the script. The document holds the blob
+//! of `quint/mempool_check.py`, `5c7f565e0171bf4ac13dc55a23e33980c2b523dd`, which the tests compare
+//! with the frozen module's blob.
 
 use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
 use super::super::recorded_tests::control;
