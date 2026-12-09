@@ -16,9 +16,11 @@
 //! [`Starts::run`] ends a start early at a signal that [`Terminations::recorded`] returns and at
 //! the end of that wait. It then closes the write end of the supervisor's standard input, waits
 //! up to [`SLACK`] for the supervisor's exit. A supervisor that still runs then has not stopped
-//! its tool, so the start sends SIGKILL to the process group of each child of the supervisor,
-//! the tool's session among them, then to the supervisor, and waits up to [`GRACE`] for the
-//! supervisor's exit.
+//! its tool, so the start sends the supervisor SIGSTOP, waits until it reads as stopped, sends
+//! SIGKILL to the process group of each of its children, the tool's session among them, then
+//! to the supervisor, and waits up to [`GRACE`] for the supervisor's exit. A supervisor that
+//! does not read as stopped gets the SIGKILL alone, and the crash says that no group was
+//! killed.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -211,7 +213,7 @@ impl Starts {
                         "; its supervisor is unreaped {} s behind a SIGKILL",
                         GRACE.as_secs()
                     ),
-                    Err(error) => format!("; its supervisor cannot be stopped: {error}"),
+                    Err(error) => format!("; its supervisor's stop failed: {error}"),
                 };
                 return Err(crash(&format!("{}{left}", cut.reason(limit))));
             }
@@ -388,21 +390,58 @@ fn stopped(supervisor: &mut Child) -> io::Result<Left> {
     let tools = kill_tools(supervisor.id());
     supervisor.kill()?;
     let reaped = process::exited_within(supervisor, GRACE, None)?.is_some();
-    tools.map_err(|error| io::Error::other(format!("its children may run on: {error}")))?;
+    tools.map_err(|error| io::Error::other(format!("its tool may run on: {error}")))?;
     Ok(if reaped { Left::AtKill } else { Left::Unreaped })
+}
+
+/// The longest wait for a supervisor to read as stopped behind its SIGSTOP.
+const STOPPING: Duration = Duration::from_secs(2);
+
+/// `settled` polls for up to `bound` until every thread of the process `pid` reads as stopped or
+/// exited: the state `T`, `Z` or `X` behind the command's closing parenthesis in each
+/// `/proc/<pid>/task/<thread>/stat`. A stopped process reaps no child, so the ids of its
+/// children name them while it stands stopped. It returns whether they all read so inside
+/// `bound`.
+///
+/// # Errors
+///
+/// `settled` returns the error of the listing of the threads. A thread whose record cannot be
+/// read has exited.
+pub(super) fn settled(pid: u32, bound: Duration) -> io::Result<bool> {
+    let cutoff = Instant::now().checked_add(bound);
+    loop {
+        let mut stopped = true;
+        for thread in std::fs::read_dir(format!("/proc/{pid}/task"))? {
+            let record = std::fs::read_to_string(thread?.path().join("stat"));
+            let state = record.as_deref().ok().and_then(|record| {
+                let (_, fields) = record.rsplit_once(") ")?;
+                fields.chars().next()
+            });
+            stopped &= matches!(state, Some('T' | 'Z' | 'X') | None);
+        }
+        if stopped {
+            return Ok(true);
+        }
+        if cutoff.is_none_or(|cutoff| Instant::now() >= cutoff) {
+            return Ok(false);
+        }
+        thread::sleep(FIRST_PAUSE);
+    }
 }
 
 /// `kill_tools` sends SIGKILL to the process group of each child of the running `supervisor`,
 /// which the caller holds unreaped. The supervisor starts its tool as the leader of a session,
 /// and so of a process group, of its own, which a SIGKILL to the supervisor alone leaves
-/// running. `kill_tools` first sends the supervisor SIGSTOP, so the supervisor reaps no child
-/// and each id read from `/proc/<supervisor>/task/<thread>/children` names that child at the
-/// kill. A child that leads no group is left to the end of the supervisor.
+/// running. `kill_tools` first sends the supervisor SIGSTOP and waits up to [`STOPPING`] until
+/// [`settled`] reads every thread of it as stopped, so the supervisor reaps no child and each
+/// id read from `/proc/<supervisor>/task/<thread>/children` names that child at the kill. A
+/// child that leads no group is left to the end of the supervisor.
 ///
 /// # Errors
 ///
 /// `kill_tools` returns the error of the SIGSTOP, of a read under `/proc` and of a kill other
-/// than `ESRCH`.
+/// than `ESRCH`. Where the supervisor does not read as stopped inside [`STOPPING`], it sends no
+/// group a signal and returns an error that says so.
 fn kill_tools(supervisor: u32) -> io::Result<()> {
     let sent = |id: libc::pid_t, signal: libc::c_int| {
         // SAFETY: `kill` takes two integers and reads no memory of this process.
@@ -413,6 +452,12 @@ fn kill_tools(supervisor: u32) -> io::Result<()> {
     };
     let id = libc::pid_t::try_from(supervisor).map_err(io::Error::other)?;
     sent(id, libc::SIGSTOP)?;
+    if !settled(supervisor, STOPPING)? {
+        return Err(io::Error::other(format!(
+            "the supervisor did not read as stopped within {} s, so no group was killed",
+            STOPPING.as_secs()
+        )));
+    }
     for thread in std::fs::read_dir(format!("/proc/{supervisor}/task"))? {
         let children = std::fs::read_to_string(thread?.path().join("children"))?;
         for child in children.split_ascii_whitespace() {

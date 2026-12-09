@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::starts::{AT_CLOSE, Limit, SLACK, Starts};
+use super::starts::{AT_CLOSE, Limit, SLACK, Starts, settled};
 use crate::paths::tests::Scratch;
 
 const BRIEF: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 10);
@@ -166,6 +166,21 @@ fn a_supervisor_killed_past_the_slack_leaves_no_tool_running() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(tool.trim().parse::<u32>().is_ok() && !runs(), "{tool}");
+}
+
+/// A process that runs does not read as stopped inside the bound, so a start sends its children
+/// no signal: this test process reads as running for the whole bound, and a bound of zero
+/// seconds takes one reading.
+#[test]
+fn a_running_process_does_not_read_as_stopped_inside_the_bound() {
+    let began = Instant::now();
+    let bound = Duration::from_millis(200);
+    assert_eq!(settled(std::process::id(), bound).ok(), Some(false));
+    assert!(began.elapsed() >= bound, "{:?}", began.elapsed());
+    assert_eq!(
+        settled(std::process::id(), Duration::ZERO).ok(),
+        Some(false)
+    );
 }
 
 /// At the end of the wait the start closes the supervisor's standard input and waits for the
