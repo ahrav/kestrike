@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(target_os = "linux")]
 use std::path::Path;
 
 use crate::json::{Object, UniqueError, Value};
@@ -14,11 +15,17 @@ pub(super) struct Model {
     pub(super) kinds: Vec<Text>,
 }
 
+/// One row of the registry. [`input_paths`] reads `anchors` on every target; the check, which builds
+/// on Linux alone, reads the other fields.
 pub(super) struct Row {
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     pub(super) model: Text,
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     pub(super) kind: Text,
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     pub(super) name: Text,
     pub(super) anchors: Option<Vec<Object>>,
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     pub(super) abstraction: bool,
 }
 
@@ -27,6 +34,7 @@ pub(super) struct Registry {
     pub(super) rows: Vec<Row>,
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn read(root: &Path) -> Result<Registry, Text> {
     let bytes = std::fs::read(root.join(REGISTRY))
         .map_err(|error| text!("unreadable ", REGISTRY, ": ", error.to_string()))?;
@@ -263,11 +271,13 @@ fn text_field<'a>(object: &'a Object, key: &str, label: &Text) -> Result<&'a Tex
 
 /// `utf8` reads `path` as strict UTF-8 with `\r\n` and `\r` as `\n`. Its error is the read's
 /// `io::Error` text or the decode's `Utf8Error` text.
+#[cfg(target_os = "linux")]
 pub(super) fn utf8(path: &Path) -> Result<String, String> {
     decoded(std::fs::read(path).map_err(|error| error.to_string())?)
 }
 
 /// `decoded` reads `bytes` as [`utf8`] reads a file's bytes.
+#[cfg(target_os = "linux")]
 pub(super) fn decoded(bytes: Vec<u8>) -> Result<String, String> {
     let read = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;
     Ok(newlines(read))
