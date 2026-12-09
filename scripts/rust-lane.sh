@@ -2467,10 +2467,10 @@ def load(name, path):
 def recipe_key(recipe, env):
     if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
         return None
-    out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
     try:
+        out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
         key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
-    except ValueError:
+    except (OSError, ValueError):
         return None
     return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
 
