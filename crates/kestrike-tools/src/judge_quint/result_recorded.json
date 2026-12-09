@@ -1,10 +1,10 @@
 {
  "recorded": {
-  "commit": "85ce4bf705ab496ae1879d36354b5676fef483c7",
+  "commit": "b7e41a32a2464e0fe4ceb5e133ccc86c342166c1",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/result_recorded.json",
   "blobs": {
-   "scripts/judge-quint.py": "07981c88102312de164f6b859935a838e2c31e28",
+   "scripts/judge-quint.py": "e3587bee08aafa337d0784ca114dd9bfb4770ab1",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json": "9c83ec07b773354c16ef2400451f057bbe251772",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ba.itf.json": "b85a32f775a524f483a0c72f8a80c819637d84a2",
    "crates/kestrike/src/failover/detect_route_fixtures/gray.itf.json": "218222744b3ed4c13a8636614a05ff8bb5385423",
