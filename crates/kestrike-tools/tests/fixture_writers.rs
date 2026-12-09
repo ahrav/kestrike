@@ -757,7 +757,7 @@ pub(super) fn top() -> PathBuf {
 pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::beneath(&std::env::temp_dir())
     }
 
@@ -1017,7 +1017,7 @@ fn stand_in(
     script
 }
 
-fn run(tool: &str, args: &[&OsStr]) -> Output {
+pub(super) fn run(tool: &str, args: &[&OsStr]) -> Output {
     Command::new(BINARY)
         .arg(top())
         .arg(tool)
