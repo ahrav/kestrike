@@ -29,6 +29,7 @@ pub(super) enum Output {
     Failed,
     Bare,
     Capped,
+    BoundOnly,
 }
 
 pub(super) struct Fixture<'a> {
@@ -156,13 +157,20 @@ impl<'a> Fixture<'a> {
                 ),
                 header, filtered
             ),
-            Output::Passing | Output::Bare | Output::Capped => {
+            Output::Passing | Output::Bare | Output::Capped | Output::BoundOnly => {
                 let lines = if matches!(kind, Output::Capped) {
                     "serve-search-shallow: Incomplete Totals { alphabet: 12, depth: 5 }\n"
                 } else {
                     ""
                 };
-                let outcomes = self.outcomes(matches!(kind, Output::Passing));
+                let mut outcomes =
+                    self.outcomes(matches!(kind, Output::Passing | Output::BoundOnly));
+                if matches!(kind, Output::BoundOnly) {
+                    let completed = "serve-search-shallow: Exhaustive Totals";
+                    assert_eq!(outcomes.matches(completed).count(), 1);
+                    outcomes =
+                        outcomes.replacen(completed, "serve-search-shallow: Incomplete Totals", 1);
+                }
                 format!(
                     "{header}\n\nrunning {passed} tests\n{lines}{outcomes}\ntest result: ok. {passed} passed; 0 failed; 0 ignored; 0 measured; {filtered} filtered out; finished in 0.00s\n"
                 )

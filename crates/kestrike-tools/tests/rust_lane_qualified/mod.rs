@@ -177,6 +177,14 @@ fn a_qualified_lane_refuses_a_zero_selection_an_interruption_a_missing_summary_a
             &["selection-refused"],
             true,
         ),
+        (
+            "incomplete search with its witness",
+            "search",
+            Output::BoundOnly,
+            0,
+            &["selection-refused"],
+            true,
+        ),
     ] {
         let fixture = Fixture::new(job);
         let (step, credit) = fixture.run(output, exit);
@@ -208,6 +216,17 @@ fn a_qualified_lane_refuses_a_zero_selection_an_interruption_a_missing_summary_a
                 .filter(|row| member(row, "credited") == &Value::Bool(false))
                 .collect();
             assert!(!rows.is_empty(), "{example}: {report:?}");
+            if matches!(output, Output::BoundOnly) {
+                let [row] = rows.as_slice() else {
+                    panic!("the search bound blocks one row: {rows:?}");
+                };
+                assert_eq!(string(member(row, "id")), "serve-search-shallow");
+                let reasons = words(member(row, "reasons"));
+                assert!(
+                    matches!(reasons.as_slice(), [reason] if reason.starts_with("bound incomplete: 0 lines match")),
+                    "{reasons:?}"
+                );
+            }
             for row in rows {
                 let (id, kind) = (string(member(row, "id")), string(member(row, "kind")));
                 let reasons = words(member(row, "reasons")).join("; ");
