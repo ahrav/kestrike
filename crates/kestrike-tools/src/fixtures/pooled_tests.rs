@@ -499,6 +499,31 @@ fn an_unlimited_quint_exit_still_reports_the_child_status() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn pooled_quint_refuses_executable_text_without_a_shebang() {
+    use super::super::quint::{Failure, run_with_limit};
+
+    let scratch = Scratch::new("pooled-quint-format");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "printf 'started\\n' > started\nexit 9\n");
+    let result = run_with_limit(
+        quint.as_os_str(),
+        &[],
+        &scratch.0,
+        Stdio::null,
+        Some(Duration::from_secs(5)),
+    );
+    assert!(
+        !scratch.0.join("started").try_exists().unwrap(),
+        "{result:?}"
+    );
+    assert!(
+        matches!(&result, Err(Failure::Start(error)) if error.raw_os_error() == Some(libc::ENOEXEC)),
+        "{result:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn pooled_children_close_inheritable_descriptors() {
     let scratch = Scratch::new("pool-close-fds");
     let exe = scratch.0.join("quint");
