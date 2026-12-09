@@ -145,7 +145,7 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
     if refusal.find("continue-on-error").is_some() {
         return Err("the refusal step holds continue-on-error".into());
     }
-    if !refusal.find("if").is_some_and(|found| found.contains(FORK)) {
+    if refusal.find("if") != Some(FORK) {
         return Err("the first step is not the fork refusal".into());
     }
     if refusal.find("run") != Some("exit 1") {
@@ -161,10 +161,7 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
         .iter()
         .find(|step| step.find("name") == Some("Every selected Rust lane succeeded"))
         .ok_or("no verifier step follows the checkout")?;
-    if !results
-        .find("if")
-        .is_some_and(|found| found.contains(OWN_REPOSITORY))
-    {
+    if results.find("if") != Some(OWN_REPOSITORY) {
         return Err("the verifier step lacks the same-repository condition".into());
     }
     if !results
@@ -220,6 +217,30 @@ fn a_refusal_step_that_tolerates_its_failure_under_a_quoted_key_is_refused() {
             Err("the gate job holds continue-on-error".into()),
             "{key}"
         );
+    }
+}
+
+#[test]
+fn a_conjunct_appended_to_the_refusal_s_or_the_verifier_s_condition_is_refused() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let gate = jobs.get("rust-gate");
+    for (behind, refusal) in [
+        (
+            "!= github.repository\n        run: exit 1\n",
+            "the first step is not the fork refusal",
+        ),
+        (
+            "== github.repository\n        env:\n",
+            "the verifier step lacks the same-repository condition",
+        ),
+    ] {
+        let (condition, next) = behind.split_once('\n').expect("two lines");
+        let never = planted(
+            gate,
+            behind,
+            &format!("{condition}\n          && false\n{next}"),
+        );
+        assert_eq!(fork_refusal(&never), Err(refusal.into()), "{behind:?}");
     }
 }
 
