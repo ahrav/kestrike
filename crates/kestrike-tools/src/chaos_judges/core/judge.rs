@@ -18,18 +18,18 @@ use std::io::{self, Write};
 use std::os::fd::AsFd as _;
 use std::path::Path;
 
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer};
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
 use crate::judges;
 use crate::python;
 use crate::text::text;
 
-use super::evidence::{Evidence, STATUS_FRAME};
-use super::read::{class_of, created_under, removed_under};
+use super::evidence::{Evidence, FRAMES, Frames};
+use super::read::{class_of, created_under, removed_under, words_of};
 use super::receipt::{Judged, KEY, LIBRARY, Start, receipt_for, receipt_place, stamp_now};
 use super::values::{cut, fault, held, named, object, quoted, shown, string};
-use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, Verdict, parse, read_regular};
+use super::{Code, INCOMPLETE, INVALID, LEDGER_BYTES, ReadError, Verdict, parse, read_regular};
 
 /// The ledger section a judge's row stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,12 +77,10 @@ pub trait Family {
         None
     }
 
-    /// The depth of the interpreter's call stack inside `Evidence.status` where the family's script
-    /// first calls it, counting the script's module as 1. The script reads a sweep status of 994 less
-    /// this depth nested arrays and objects, and its walk of the status raises `RecursionError` past
-    /// the interpreter's 1,000 calls. The default is the depth of `chaos/judges/core/validity.py`.
-    fn status_frame(&self) -> usize {
-        STATUS_FRAME
+    /// The depths of the interpreter's call stack at the first reads of the family's script. The
+    /// default is the depths of `chaos/judges/core/validity.py`.
+    fn frames(&self) -> Frames {
+        FRAMES
     }
 }
 
@@ -164,15 +162,34 @@ fn usage(tool: &str, width: usize) -> String {
     format!("{prefix}{}\n", wrapped.join(&pad))
 }
 
-/// `columns` gives the width `argparse` wraps its usage at: the positive whole number of `COLUMNS`
-/// or 80, minus two with a floor of zero.
-fn columns() -> usize {
-    let set = std::env::var("COLUMNS").ok();
-    let columns = set.and_then(|columns| columns.trim().parse::<usize>().ok());
-    columns
-        .filter(|&columns| columns > 0)
-        .unwrap_or(80)
-        .saturating_sub(2)
+/// `terminal` asks the terminal on descriptor 1 for its window size and gives its columns, or
+/// `None` where the descriptor is no terminal.
+fn terminal() -> Option<u16> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: `TIOCGWINSZ` writes one `winsize` through the pointer, which names `size` for the
+    // length of the call.
+    let answered = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut size) };
+    (answered == 0).then_some(size.ws_col)
+}
+
+/// `columns` gives the width `argparse` wraps its usage at, minus two with a floor of zero. For
+/// a `set` that [`integer`] reads as a positive number, the width is that number, capped at
+/// `usize::MAX`. For any other `set`, the width is the columns of `terminal`, or 80 for `None`.
+fn columns(set: Option<&OsStr>, terminal: Option<u16>) -> usize {
+    let read = set.and_then(|value| integer(&Text::from_os(value)).ok());
+    let digits = read.map(|columns| columns.to_string());
+    let positive =
+        digits.filter(|digits| !digits.starts_with('-') && digits.bytes().any(|b| b != b'0'));
+    let columns = match positive {
+        Some(digits) => digits.parse::<usize>().unwrap_or(usize::MAX),
+        None => terminal.map_or(80, usize::from),
+    };
+    columns.saturating_sub(2)
 }
 
 fn unreadable(class: &str, words: &Text) -> Verdict {
@@ -223,9 +240,12 @@ fn rows_under(
     descriptor: usize,
 ) -> Result<(Object, Vec<Object>), Verdict> {
     let path = top.join("chaos").join("ledger.json");
-    let data = read_regular(None, &path, LEDGER_BYTES).map_err(|error| {
-        let (class, words) = error.raised(&Text::from_os(path.as_os_str()), descriptor);
-        unreadable(class, &words)
+    let data = read_regular(None, &path, LEDGER_BYTES).map_err(|error| match error {
+        ReadError::Memory => fault("MemoryError: "),
+        error => {
+            let (class, words) = error.raised(&Text::from_os(path.as_os_str()), descriptor);
+            unreadable(class, &words)
+        }
     })?;
     let ledger = parse(&data).map_err(|error| match error {
         error if error.memory() => fault("MemoryError: "),
@@ -325,7 +345,7 @@ fn decided(
         return Err(fault(words));
     };
     let evidence = parts.evidence.insert(Evidence::open(directory)?);
-    evidence.status_frame = family.status_frame();
+    evidence.frames = family.frames();
     evidence.file_descriptor = descriptors.1;
     let names = held(evidence.run(), "scenario").clone();
     let unhashable = match &names {
@@ -417,10 +437,21 @@ fn filed(folder: &File, name: &OsStr, text: &str, created: &mut bool) -> io::Res
     written.and(closed)
 }
 
+/// Why the digest of the judges' sources in the judged tree is not read: the class Python 3.9
+/// gives the error and the words of its `str`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unhashed {
+    pub class: &'static str,
+    pub words: Text,
+}
+
 /// `judge` runs one judgement of the row that `args` name and returns the exit code: the verdict's, or
 /// 2 for a rejected start or a reporting failure. When the argument reader refuses the arguments,
 /// `judge` writes the reader's `<tool>: error: <words>` line and then the start line to `err`, each
-/// refusal line in one write. When `args` request a receipt, `judge` creates it exclusively, writes it
+/// refusal line in one write. `judge` reads the digest of the judges' sources under `start.top`
+/// ahead of the ledger: a failed read, and a digest other than the build's, end the start with
+/// `<row>: cannot read the judge: <class>: <words>` on `err` and exit 2. When `args` request a
+/// receipt, `judge` creates it exclusively, writes it
 /// and closes it before writing the verdict. `judge` writes the whole verdict line to `out` and flushes
 /// `out`. If any step fails after receipt creation, `judge` tries once to remove the receipt's name
 /// from the opened receipt directory and returns 2 whether or not the removal succeeds.
@@ -436,34 +467,53 @@ pub fn judge(
 ) -> u8 {
     let hashed = || {
         judges::tree_digest(LIBRARY, start.top).map_err(|error| match error {
-            judges::TreeError::Io { error, .. } => class_of(&error),
-            _ => "ValueError",
+            judges::TreeError::Io { path, error } => Unhashed {
+                class: class_of(&error),
+                words: words_of(&error, Some(&Text::from_os(path.as_os_str()))),
+            },
+            other => Unhashed {
+                class: "ValueError",
+                words: Text::from(other.to_string()),
+            },
         })
     };
     judge_hashed(start, args, family, out, err, &hashed)
 }
 
 /// `judge_hashed` is [`judge`] with `hashed`, which gives the digest of the judges' sources in the
-/// judged tree or the class of the error that left them unread.
+/// judged tree or the error that left them unread. A caller that judges a tree without the tool's
+/// sources passes a `hashed` that gives the build's digest, [`judges::digest`] of [`LIBRARY`].
 ///
-/// A digest at the start that differs from the digest the build compiled in ends the start with
-/// `cannot read the judge` and exit 2. If the initial digest matches the compiled digest,
-/// `judge_hashed` calls `hashed` again behind the decision: another digest is the invalid verdict
-/// `a judge file changed while the judge ran`, and an error is a verdict that cannot be reported. If
-/// the initial call returns an error, as in a tree without the tool's sources, the judgement runs
-/// with the compiled digest and `hashed` is called once.
-fn judge_hashed(
+/// An error at the start, and a digest that differs from the digest the build compiled in, end the
+/// start with `cannot read the judge` and exit 2. `judge_hashed` calls `hashed` again behind the
+/// decision: another digest is the invalid verdict `a judge file changed while the judge ran`, and
+/// an error is a verdict that cannot be reported.
+pub fn judge_hashed(
     start: &Start<'_>,
     args: &[OsString],
     family: &mut dyn Family,
     out: &mut dyn Write,
     err: &mut dyn Write,
-    hashed: &dyn Fn() -> Result<String, &'static str>,
+    hashed: &dyn Fn() -> Result<String, Unhashed>,
+) -> u8 {
+    let width = columns(std::env::var_os("COLUMNS").as_deref(), terminal());
+    judge_within(start, args, family, out, err, hashed, width)
+}
+
+/// `judge_within` is [`judge_hashed`] with the usage block wrapped at `width` columns.
+fn judge_within(
+    start: &Start<'_>,
+    args: &[OsString],
+    family: &mut dyn Family,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    hashed: &dyn Fn() -> Result<String, Unhashed>,
+    width: usize,
 ) -> u8 {
     let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let tool = start.tool;
     let started = format!("start the judge as {tool} <row-id> --evidence DIR [--receipt FILE]");
-    let block = usage(tool, columns());
+    let block = usage(tool, width);
     let reader = Reader::new(
         tool,
         block.trim_end_matches('\n'),
@@ -486,13 +536,20 @@ fn judge_hashed(
     };
     let row_id = Text::from_os(values.get("row").expect("the row is required"));
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
-    let loaded = hashed().ok();
-    if loaded.as_deref().is_some_and(|loaded| loaded != compiled) {
-        let words = ": cannot read the judge: ValueError: the judge was not built from the sources \
-                     its tree holds";
-        warn(text!(row_id, words));
-        return INVALID.exit();
-    }
+    let loaded = match hashed() {
+        Ok(loaded) if loaded == compiled => loaded,
+        Ok(_) => {
+            let words = ": cannot read the judge: ValueError: the judge was not built from the \
+                         sources its tree holds";
+            warn(text!(row_id, words));
+            return INVALID.exit();
+        }
+        Err(unread) => {
+            let head = ": cannot read the judge: ";
+            warn(text!(row_id, head, unread.class, ": ", unread.words));
+            return INVALID.exit();
+        }
+    };
     let directory = values.get("--evidence").expect("--evidence is required");
     let asked = values.get("--receipt").map(Text::from_os);
     // The script's parser reads `--receipt=--` as an empty list, which asks for no receipt.
@@ -528,13 +585,19 @@ fn judge_hashed(
         .evidence
         .as_mut()
         .and_then(|evidence| evidence.digests().err());
+    // The script's `main` catches `OSError` alone around the digests, so its interpreter ends a
+    // refused reservation there with a traceback, whose last line is `MemoryError`, and exit 1.
+    if matches!(unread, Some(ReadError::Memory)) {
+        warn(Text::from("MemoryError"));
+        return 1;
+    }
     if let Some(error) = &unread {
         let head = "an evidence file could not be read for the receipt's digest: ";
         (code, detail) = (INCOMPLETE, cut(&text!(head, error.sentence()), 600));
     }
-    let rehashed = loaded.as_ref().map(|_| hashed());
-    if let (Some(loaded), Some(Ok(after))) = (&loaded, &rehashed)
-        && loaded != after
+    let rehashed = hashed();
+    if let Ok(after) = &rehashed
+        && loaded != *after
     {
         let changed = "a judge file changed while the judge ran";
         (code, detail) = (INVALID, Text::from(changed));
@@ -571,7 +634,7 @@ fn judge_hashed(
     });
     let mut created = false;
     let filed = match folder.as_ref().zip(receipt.as_deref()) {
-        Some(_) if matches!(rehashed, Some(Err(_))) => Ok(()),
+        Some(_) if rehashed.is_err() => Ok(()),
         Some(((folder, name), text)) => filed(folder, name, text, &mut created),
         None => Ok(()),
     };
@@ -581,7 +644,7 @@ fn judge_hashed(
     let mixed = parts.scenario.as_ref().map(|row| held(row, "id"));
     let unsorted = folder.is_some() && mixed.is_some_and(|id| string(id).is_none());
     let reported = match (rehashed, filed, unsorted) {
-        (Some(Err(class)), _, _) => Err(class),
+        (Err(unread), _, _) => Err(unread.class),
         (_, Err(error), _) => Err(class_of(&error)),
         (_, Ok(()), true) => Err("TypeError"),
         (_, Ok(()), false) => {

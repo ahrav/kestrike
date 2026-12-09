@@ -7,7 +7,7 @@ use crate::python::str_3_9 as named;
 
 use super::super::core::values::{held, member};
 use super::super::core::{Code, Evidence, Family, HELD, Section, Verdict, scenario_profiles};
-use super::shared::{SCOPE, entries, reach_keys, sound};
+use super::shared::{FRAMES, SCOPE, entries, reach_keys, sound};
 
 /// `Validity` returns `HELD` on success and propagates the failing check's `Verdict` on error.
 pub struct Validity;
@@ -17,10 +17,8 @@ impl Family for Validity {
         Section::Scenarios
     }
 
-    /// `chaos/judges/reach/validity.py` first calls `Evidence.status` at depth 5 of the interpreter's
-    /// call stack, so it reads a sweep status of 989 nested arrays.
-    fn status_frame(&self) -> usize {
-        5
+    fn frames(&self) -> super::super::core::Frames {
+        FRAMES
     }
 
     fn decide(

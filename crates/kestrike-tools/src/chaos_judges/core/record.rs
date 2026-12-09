@@ -252,7 +252,7 @@ impl Evidence {
         let mut status = Object::new();
         for (key, value) in read.iter() {
             if !WALL_CLOCK_KEYS.iter().any(|clock| *key == *clock) {
-                if let Some(raised) = walked(value, self.status_frame + 2) {
+                if let Some(raised) = walked(value, self.frames.status + 2) {
                     return Err(fault(raised));
                 }
                 status.insert(key.clone(), without_wall_clock(value));

@@ -17,7 +17,8 @@ use crate::text::text;
 
 use super::super::core::values::{Count, count, cut, fault, held, member, object, string};
 use super::super::core::{
-    Evidence, INVALID, Verdict, distinct, identity, recorded_exit, scenario_profiles, trusted,
+    Evidence, Frames, INVALID, Verdict, distinct, identity, recorded_exit, scenario_profiles,
+    trusted,
 };
 
 /// The suspect classes of a control or history run that let its planted defect or declared failure
@@ -50,6 +51,14 @@ pub const COVERAGE: [&str; 10] = [
     "healthy",
     "faults",
 ];
+/// The depths at which a reach judge's script first makes each read: its `sound` calls
+/// `Evidence.status` and `Evidence.suspects` ahead of `trusted`.
+pub const FRAMES: Frames = Frames {
+    status: 5,
+    recorded: 6,
+    history: 7,
+    suspects: 5,
+};
 /// The totals keys that hold the sweep's verdict on reach.
 pub const REACH_KEYS: [&str; 2] = ["no_pass", "unreached"];
 /// The sweep lists a profile outside the controls under `no_pass` when it has at least `NO_PASS_RUNS`

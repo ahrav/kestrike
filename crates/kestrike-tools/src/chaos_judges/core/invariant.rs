@@ -19,7 +19,7 @@ use crate::json::{Integer, Object, Text, Value};
 use crate::python;
 use crate::text::text;
 
-use super::evidence::Evidence;
+use super::evidence::{Evidence, Frames};
 use super::judge::{Family, Section};
 use super::listing::{Declared, declaration, kinds};
 use super::rows::{distinct, scenario_profiles};
@@ -193,10 +193,10 @@ impl Family for Invariant {
         Section::Invariants
     }
 
-    /// `chaos/judges/core/invariant.py` first calls `Evidence.status` one call above the depth of
-    /// `chaos/judges/core/validity.py`.
-    fn status_frame(&self) -> usize {
-        6
+    /// `chaos/judges/core/invariant.py` calls `trusted` from `decide`, so its `recorded` runs at
+    /// depth 5 of the interpreter's call stack.
+    fn frames(&self) -> Frames {
+        Frames::under(5)
     }
 
     fn decide(
