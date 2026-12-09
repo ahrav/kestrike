@@ -140,13 +140,17 @@ fn spaces(count: i64) -> String {
 }
 
 /// `width` gives the columns that `COLUMNS` specifies in `environ`, capped at `i64::MAX`,
-/// minus 2. The width is 78 when `COLUMNS` is absent, is refused by [`integer`] or is below 1.
-fn width(environ: &Environ) -> i64 {
+/// minus 2. If `environ` lacks `COLUMNS`, [`integer`] rejects its value, or its value is below 1,
+/// the columns are those of `terminal`, or 80 for `None`.
+fn width(environ: &Environ, terminal: Option<u16>) -> i64 {
     let columns = get(environ, "COLUMNS")
         .and_then(|value| integer(&Text::from_os(value)).ok())
         .map(|columns| columns.to_string())
         .filter(|digits| !digits.starts_with('-') && digits.bytes().any(|digit| digit != b'0'))
-        .map_or(80, |digits| digits.parse::<i64>().unwrap_or(i64::MAX));
+        .map_or_else(
+            || terminal.map_or(80, i64::from),
+            |digits| digits.parse::<i64>().unwrap_or(i64::MAX),
+        );
     columns.saturating_sub(2)
 }
 
@@ -585,12 +589,8 @@ fn indexes(args: &[OsString]) -> bool {
         .is_some_and(|arg| arg == b"-h=")
 }
 
-/// `run` uses `prog` in the usage text and in the parser's refusals, wrapped for the `COLUMNS`
-/// of `environ`. It returns 0 after the help on `out`, before reading the ledger, and for a
-/// contract with zero findings, with the claim on `out` under `--claim`; 1 with the findings on
-/// `out`, or on `err` under `--claim`; 2 for a refused command line and for a refusal whose line
-/// opens with `validate_contract: ` on `err`; and 120 for a failed write to `err` and for a
-/// failed write to `out` of fewer than [`BUFFERED`] bytes, which `run` names on `err`.
+/// `run` calls [`run_on`] with `terminal` set to `None`, so [`width`] uses the `COLUMNS` of
+/// `environ`, or 80 columns.
 pub fn run(
     prog: &str,
     args: &[OsString],
@@ -598,7 +598,26 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    let width = width(environ);
+    run_on(prog, args, environ, None, out, err)
+}
+
+/// `run_on` uses `prog` in usage text and parser errors. It wraps usage text for the `COLUMNS`
+/// of `environ`, or for `terminal`, the columns of the terminal on standard output, where
+/// `COLUMNS` supplies no positive integer. It returns 0 after writing help to `out`, before
+/// reading the ledger, and for a
+/// contract with zero findings, with the claim on `out` under `--claim`; 1 with the findings on
+/// `out`, or on `err` under `--claim`; 2 for a refused command line and for a refusal whose line
+/// opens with `validate_contract: ` on `err`; and 120 for a failed write to `err` and for a
+/// failed write to `out` of fewer than [`BUFFERED`] bytes, which `run_on` names on `err`.
+pub fn run_on(
+    prog: &str,
+    args: &[OsString],
+    environ: &Environ,
+    terminal: Option<u16>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let width = width(environ, terminal);
     let usage = usage(prog, width);
     let help = help(&usage, width);
     let reader = Reader::new(prog, &usage, &help, Prefixes::Select, &OPTIONS);
