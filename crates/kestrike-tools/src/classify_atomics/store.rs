@@ -45,9 +45,75 @@ pub enum End {
         errno: Option<i32>,
     },
     /// The rejected entry identifies which traversal reached the depth limit.
-    GlobDepth { entry: Text, limit: usize },
+    GlobDepth {
+        entry: Text,
+        limit: usize,
+    },
     /// An entry without object members ends iteration after any earlier refusals.
     WordEntry,
+    /// A scanned list names a file whose source is unavailable.
+    SiteSource(Text),
+    /// A name the scans match holds a surrogate.
+    NameEncoding,
+    /// A writer's `via` is a number, a boolean, a list or an object.
+    Via,
+    /// A declared-read lookup encounters `null`, a number or a boolean in a surface's `reads`.
+    Reads,
+    /// A writer's `path` is a list or an object.
+    WriterPath,
+    /// A surface's `foreign` is `null`, a number or a boolean, or one of its entries holds a list or an object.
+    Foreign,
+    /// A static's name contains a non-word character.
+    StaticName(Text),
+    /// Catalog errors include a non-object catalog or record, a missing `records` member, a record without
+    /// `id`, `job`, `tests` or `controls`, a collection Python cannot iterate, a control without `test`, and a
+    /// list or an object as an id or a test.
+    Catalog,
+    /// A check or a witness test is a list or an object.
+    Unhashable,
+    /// A surface's `operations` or `writers` is a value Python cannot iterate.
+    Listed,
+    /// The witness reader failed with this message.
+    Witness(String),
+    Surface(Text, Box<End>),
+}
+
+impl std::fmt::Display for End {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            End::UnhashablePath => "a list or an object names a source path".to_owned(),
+            End::PathEncoding => "a source path holds a surrogate".to_owned(),
+            End::PathNul => "a source path holds a NUL".to_owned(),
+            End::SourceMemory => "a source read cannot reserve its memory".to_owned(),
+            End::SourceEncoding => "a source is no UTF-8 text".to_owned(),
+            End::MissingSpanSource => "the fn spans of an unreadable source are asked".to_owned(),
+            End::GlobEntry => "a list of paths holds an entry that is no text".to_owned(),
+            End::AbsoluteGlob => "a glob names an absolute path".to_owned(),
+            End::GlobPattern => "a glob holds an embedded ** or a descending range".to_owned(),
+            End::GlobIo { path, kind, errno } => format!(
+                "the glob cannot read {}: {kind:?}{}",
+                path.display(),
+                errno.map_or_else(String::new, |e| format!(" (errno {e})"))
+            ),
+            End::GlobDepth { entry, limit } => {
+                format!("the glob {} passes {limit} levels", entry.repr())
+            }
+            End::WordEntry => "a words entry is no object".to_owned(),
+            End::SiteSource(name) => format!("{} reads as no source", name.repr()),
+            End::NameEncoding => "a scanned name holds a surrogate".to_owned(),
+            End::Via => "a writer's via is no text".to_owned(),
+            End::Reads => "a surface's reads cannot be searched".to_owned(),
+            End::WriterPath => "a writer's path is a list or an object".to_owned(),
+            End::Foreign => "a surface's foreign entries cannot be read".to_owned(),
+            End::StaticName(name) => format!("the static name {} is no word", name.repr()),
+            End::Catalog => "the catalog's records cannot be read".to_owned(),
+            End::Unhashable => "a check or a witness test is a list or an object".to_owned(),
+            End::Listed => "a surface's operations or writers cannot be iterated".to_owned(),
+            End::Witness(error) => format!("the witness reader failed: {error}"),
+            End::Surface(name, inner) => format!("surface {}: {inner}", name.repr()),
+        };
+        f.write_str(&text)
+    }
 }
 
 /// Newline-normalized UTF-8 source and its byte-aligned production and scanned views.
@@ -71,6 +137,10 @@ pub struct Store {
     files: HashMap<Text, Result<Option<Source>, End>>,
     other: Vec<Value>,
     pub(super) globs: HashMap<Vec<Text>, Arc<[Text]>>,
+    pub(super) definitions: HashMap<(Text, Text), Option<String>>,
+    pub(super) accessors: HashMap<Text, Vec<(Text, String)>>,
+    #[cfg(test)]
+    pub(crate) overlay: HashMap<Text, Arc<(String, Analysis)>>,
 }
 
 /// Production text includes comments and literals; scanned text blanks their bytes.
@@ -162,6 +232,10 @@ impl Store {
             files: HashMap::new(),
             other: Vec::new(),
             globs: HashMap::new(),
+            definitions: HashMap::new(),
+            accessors: HashMap::new(),
+            #[cfg(test)]
+            overlay: HashMap::new(),
         }
     }
 
@@ -179,7 +253,17 @@ impl Store {
         match path {
             Value::String(name) => {
                 if !self.files.contains_key(name) {
-                    self.files.insert(name.clone(), read(&self.top, name));
+                    #[cfg(test)]
+                    let read = |top: &Path, name: &Text| match self.overlay.get(name) {
+                        Some(parts) => Ok(Some(Source {
+                            original: parts.0.clone(),
+                            analysis: parts.1.clone(),
+                            spans: OnceCell::new(),
+                        })),
+                        None => read(top, name),
+                    };
+                    let source = read(&self.top, name);
+                    self.files.insert(name.clone(), source);
                 }
                 self.files[name]
                     .as_ref()
@@ -222,6 +306,23 @@ impl Store {
             let s = flat(s);
             !s.is_empty() && flat(src).contains(&s)
         }))
+    }
+    #[cfg(test)]
+    pub(crate) fn sources(
+        &self,
+        known: impl Fn(&Text) -> bool,
+    ) -> Vec<(Text, Arc<(String, Analysis)>)> {
+        self.files
+            .iter()
+            .filter(|(name, _)| !known(name))
+            .filter_map(|(name, source)| {
+                let source = source.as_ref().ok()?.as_ref()?;
+                Some((
+                    name.clone(),
+                    Arc::new((source.original.clone(), source.analysis.clone())),
+                ))
+            })
+            .collect()
     }
     #[cfg(test)]
     pub(crate) fn parsed(&self, name: &Text) -> bool {

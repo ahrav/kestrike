@@ -687,7 +687,7 @@ compiler_bound() {
 }
 
 workspace() {
-  local built record
+  local built record began status=0
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -700,6 +700,14 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
+  # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
+  # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
+  began=$SECONDS
+  deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+    || status=$?
+  echo "classify-atomics build took $((SECONDS - began)) s of its 4m deadline"
+  [ "$status" -eq 0 ] \
+    || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
   # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
@@ -798,9 +806,9 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
-  # The census self-test runs after judge writes the suite's evidence, so a census break fails the lane
+  # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
-  step census deadline 5m python3 scripts/test-classify-atomics.py
+  step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
@@ -1716,12 +1724,12 @@ genmc() {
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
-  step identity python3 scripts/judge-genmc.py identity --toolchain "$prefix" --evidence "$EVIDENCE"
+  step identity bash scripts/tool.sh judge-genmc identity --toolchain "$prefix" --evidence "$EVIDENCE"
   std=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["genmc_std"]["path"])' "$EVIDENCE/identity.json")
   toolchain=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["rustc"]["toolchain"])' "$EVIDENCE/identity.json")
   ln -sfn "$std" "$package/genmc-std"
-  mapfile -t options < <(python3 scripts/judge-genmc.py options)
-  mapfile -t cases < <(python3 scripts/judge-genmc.py cases --profile "$profile")
+  mapfile -t options < <(bash scripts/tool.sh judge-genmc options)
+  mapfile -t cases < <(bash scripts/tool.sh judge-genmc cases --profile "$profile")
   [ "${#cases[@]}" -gt 0 ] || fail "the $profile profile names no GenMC case"
   for case in "$@"; do
     member=0
@@ -1752,7 +1760,7 @@ genmc() {
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
   (cd "$package/kernels" && cargo -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
-  step config python3 scripts/judge-genmc.py config --evidence "$EVIDENCE"
+  step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
   rm -f "$EVIDENCE"/genmc-*
@@ -1778,7 +1786,7 @@ genmc() {
   [ "$#" -eq 0 ] || return 0
   lock_check
   code=0
-  python3 scripts/judge-genmc.py judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
+  bash scripts/tool.sh judge-genmc judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -2373,8 +2381,8 @@ hardware() {
 # budget while the timer counts at most 480 s. The operator check ahead of the platform check and the
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
-# 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
-# of that deadline. The
+# 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
+# build and the tool's build each get what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
 # processors; each run started with an empty build directory. These timings apply only to the
 # tool build on that host.
@@ -2395,19 +2403,29 @@ fis() {
     summary "### FIS: unrun"
     fail "this kestrike-fis host carries no operator contract; set KESTRIKE_FIS_OPERATOR"
   fi
-  local refusal begun=$SECONDS budget
-  if ! refusal=$(bash scripts/tool.sh hardware-lane platform 2>&1); then
+  local refusal begun=$SECONDS budget left
+  local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
+  # The check's launcher builds the tools binary, so a hung compile fails when the builds' allowance expires.
+  deadline "${allowance}s" bash scripts/tool.sh hardware-lane platform > "$EVIDENCE/fis-platform.txt" 2>&1 \
+    || code=$?
+  refusal=$(cat "$EVIDENCE/fis-platform.txt")
+  rm -f "$EVIDENCE/fis-platform.txt"
+  if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
+    [ "$code" -ne 124 ] \
+      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir fis
-  # The build is bounded by the allowance the step leaves it, so a hung compile fails here rather than run the
-  # step to its timeout.
-  deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
+  # The allowance reserves FIS_LEAST_BUDGET_SECONDS for the campaign and 120 s for the summary.
+  left=$((allowance - (SECONDS - begun)))
+  [ "$left" -gt 0 ] \
+    || fail "the platform check took the builds' allowance; the kestrike library tests did not build"
+  deadline "${left}s" \
     "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run > "$EVIDENCE/fis-build.txt" 2>&1 \
     || fail "the kestrike library tests did not build before the campaign; see fis-build.txt"
-  local left=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS - (SECONDS - begun)))
+  left=$((allowance - (SECONDS - begun)))
   [ "$left" -gt 0 ] \
     || fail "the kestrike library tests took the build's allowance; the fis-controller tool did not build"
   deadline "${left}s" bash scripts/tool.sh fis-controller --help >> "$EVIDENCE/fis-build.txt" 2>&1 \

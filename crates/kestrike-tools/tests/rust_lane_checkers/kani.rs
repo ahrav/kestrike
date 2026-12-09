@@ -258,7 +258,6 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
     for script in [
         "rust-lane.sh",
         "judge-kani.py",
-        "judge-genmc.py",
         "judge-rc11.py",
         "judge-verus.py",
         "hit-gate.py",

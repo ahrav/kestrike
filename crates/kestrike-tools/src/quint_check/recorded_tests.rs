@@ -1138,7 +1138,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
     for &(name, family) in DISPATCH.0 {
         assert_eq!(
             matches!(family.binds_traces, Traces::None),
-            !matches!(name, "creation" | "keyops" | "loss" | "standbys" | "tenure"),
+            !matches!(name, "creation" | "detect" | "keyops" | "loss" | "route" | "standbys" | "tenure"),
             "{name}"
         );
         assert_eq!(
