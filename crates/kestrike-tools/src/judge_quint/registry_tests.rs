@@ -544,11 +544,11 @@ fn the_receipt_verifiers_statements_the_control_rows_run_through_are_the_recorde
 const SWITCHED: [(&str, &str); 2] = [
     (
         "CHECKER_JUDGES",
-        "2848a68ab798c9ec96259b267f5428e8a45cfc41c9704ffb1dbd3017537f678a",
+        "be9721c1a09426542177089f1e1b2baae55b3b2071e14a76984483673e8ac97c",
     ),
     (
         "runner_cases",
-        "ed6c3897cd160cf3f2b9b0df5a36fbf486fc8bc478ffdfe925aa7b32b795c134",
+        "6b3a37cb955e8362ff5fdcada8e10358fc7a2c27c753a91c53866515c122f74f",
     ),
 ];
 

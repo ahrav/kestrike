@@ -399,25 +399,30 @@ const ADMISSION_SCRIPT: &str = "scripts/verify-receipts.py";
 /// The option's spelling between double quotes, as the script's parser declares it.
 const QUOTED_BASE_OPTION: &[u8] = b"\"--base\"";
 
-/// `admission_base` returns [`main_base`] of `tip` when the tip's [`ADMISSION_SCRIPT`] holds
-/// [`QUOTED_BASE_OPTION`], and `None` otherwise. It reads the script with the batch read, which refuses
-/// a body shorter than the size Git declares, and settles a miss through [`unread`]. The function
-/// propagates errors from both reads and from [`main_base`].
-pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text>, Failure> {
+pub(crate) const ADMIT_TARGET: &str = "KESTRIKE_ADMIT_TOOLS_TARGET";
+
+#[derive(Debug, Default)]
+pub(super) struct Admission {
+    pub(super) base: Option<Text>,
+    pub(super) builds: bool,
+}
+
+pub(super) fn admission(reads: Reads<'_>, tip: &Text) -> Result<Admission, Failure> {
     let tip_id = tip.to_str().expect("a tip of the plan is a full object id");
     let script = match blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?.pop() {
         Some(Some(bytes)) => Some(bytes),
         _ => unread(reads, tip, &[ADMISSION_SCRIPT])?.pop().flatten(),
     };
-    let takes_base = script.is_some_and(|bytes| {
-        bytes
-            .windows(QUOTED_BASE_OPTION.len())
-            .any(|window| window == QUOTED_BASE_OPTION)
-    });
-    if !takes_base {
-        return Ok(None);
-    }
-    main_base(reads, tip)
+    let bytes = script.as_deref().unwrap_or_default();
+    let holds = |mark: &[u8]| bytes.windows(mark.len()).any(|window| window == mark);
+    Ok(Admission {
+        base: if holds(QUOTED_BASE_OPTION) {
+            main_base(reads, tip)?
+        } else {
+            None
+        },
+        builds: holds(ADMIT_TARGET.as_bytes()),
+    })
 }
 
 /// `printed` runs `git cat-file blob <commit>:<path>` and returns the blob bytes on success, or for a

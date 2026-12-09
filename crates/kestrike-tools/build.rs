@@ -90,7 +90,7 @@ fn write_lists() -> Result<(), String> {
 }
 
 /// The judges in ascending order of their names' bytes, which is the order of `OUT_DIR/judges.rs`.
-const JUDGES: [&str; 11] = [
+const JUDGES: [&str; 12] = [
     "acceptance",
     "hardware_lane",
     "hit_gate",
@@ -102,6 +102,7 @@ const JUDGES: [&str; 11] = [
     "scan_tag_compare",
     "selector",
     "sizing_worksheet",
+    "tla_check",
 ];
 
 /// Files that test code alone reads, named `*.rs` or `*.json`, for which `test_named` is false.
