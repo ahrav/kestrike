@@ -67,10 +67,10 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The count of the rows for which [`conditional`] gives `false`.
-const UNCONDITIONAL: usize = 38;
+const UNCONDITIONAL: usize = 44;
 
 /// The count of the rows for which [`conditional`] gives `true`.
-const CONDITIONAL: usize = 10;
+const CONDITIONAL: usize = 14;
 
 fn unhex(digits: &str) -> Vec<u8> {
     assert!(
@@ -303,14 +303,24 @@ fn unframed(recorded: &str) -> String {
 
 /// `owed` gives the row whose result the tool owes for `row`: `row` itself, or, for a row whose
 /// `start` holds `exhausts`, `row` with the standard output, the standard error, the exit and
-/// the receipt of the row [`faulted`] gives. A row with `exhausts` records a limit under which
-/// the tool exhausts memory while parsing the row's document during the decision.
+/// the receipt of the row [`faulted`] gives, or, for a row whose `start` holds
+/// `exhausts_hashing`, with those of the row [`unhashed`] gives. A row with `exhausts` records
+/// a limit under which the tool exhausts memory during the decision, a row with
+/// `exhausts_at_the_ledger` a limit under which it does so ahead of the ledger's row, and a row
+/// with `exhausts_hashing` a limit under which the tool exhausts memory while it hashes the
+/// judges' sources at the start. The tool owes the script's result for the stage in which the
+/// tool exhausts, whatever the script gave under the row's own limit.
 fn owed(document: &Document, row: &Object) -> Object {
     let start = row.get("start").and_then(object).expect("a row's start");
-    if start.get("exhausts").is_none() {
+    let form = if start.get("exhausts").is_some() {
+        faulted(document, row, false)
+    } else if start.get("exhausts_at_the_ledger").is_some() {
+        faulted(document, row, true)
+    } else if start.get("exhausts_hashing").is_some() {
+        unhashed(document, row)
+    } else {
         return row.clone();
-    }
-    let form = faulted(document, row);
+    };
     let mut owed = row.clone();
     for key in ["stdout", "stderr", "exit", "written"] {
         let value = form.get(key).expect("a row holds each part of its result");
@@ -322,12 +332,13 @@ fn owed(document: &Document, row: &Object) -> Object {
 /// `faulted` gives the row of `document` that records the script's result for a `MemoryError`
 /// during the decision for `row`'s command: the row with the tool, the arguments, the
 /// environment and planted `integers` of `row` and with `: invalid: judge fault: MemoryError: `
-/// in a standard output, exit 2 and a receipt.
+/// in a standard output, exit 2 and a receipt, and, with `unread`, a receipt whose `rows` holds
+/// no row, the fault ahead of the ledger's row.
 ///
 /// # Panics
 ///
 /// `faulted` panics where `document` holds no such row.
-fn faulted<'a>(document: &'a Document, row: &Object) -> &'a Object {
+fn faulted<'a>(document: &'a Document, row: &Object, unread: bool) -> &'a Object {
     let plant = |row: &Object| {
         let start = row.get("start").and_then(object).expect("a row's start");
         start.get("integers").cloned()
@@ -341,8 +352,41 @@ fn faulted<'a>(document: &'a Document, row: &Object) -> &'a Object {
             && matches!(other.get("exit"), Some(Value::Integer(code)) if code.to_string() == "2")
             && !items_of(other, "written").is_empty()
     };
-    let found = document.rows().find(|other| same(other) && fault(other));
+    let bare = |other: &Object| {
+        let texts = items_of(other, "written").iter().filter_map(object);
+        let mut texts = texts.filter_map(|entry| entry.get("text").and_then(string));
+        texts.any(|text| text.contains("\"rows\": {}"))
+    };
+    let mut rows = document.rows();
+    let found = rows.find(|other| same(other) && fault(other) && (!unread || bare(other)));
     found.unwrap_or_else(|| panic!("{}: no row holds its fault", text_of(row, "id")))
+}
+
+/// `unhashed` gives the row of `document` that records the script's result for a `MemoryError`
+/// while it hashes the judge's sources at the start of `row`'s command: the row with the tool,
+/// the arguments and the environment of `row`, with ordinary output streams, with a traceback
+/// that names the frame `in sources` and ends with `MemoryError`, with exit 1 and no receipt.
+///
+/// # Panics
+///
+/// `unhashed` panics where `document` holds no such row.
+fn unhashed<'a>(document: &'a Document, row: &Object) -> &'a Object {
+    let same = |other: &Object| {
+        let command = ["tool", "args", "env"];
+        let start = other.get("start").and_then(object).expect("a row's start");
+        let plain = ["stdout", "stderr", "integers"];
+        command.iter().all(|key| other.get(key) == row.get(key))
+            && plain.iter().all(|key| start.get(key).is_none())
+    };
+    let traced = |other: &Object| {
+        let stderr = text_of(other, "stderr");
+        stderr.contains(", in sources\n")
+            && stderr.ends_with("\nMemoryError\n")
+            && matches!(other.get("exit"), Some(Value::Integer(code)) if code.to_string() == "1")
+            && items_of(other, "written").is_empty()
+    };
+    let found = document.rows().find(|other| same(other) && traced(other));
+    found.unwrap_or_else(|| panic!("{}: no row holds its traceback", text_of(row, "id")))
 }
 
 fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
@@ -360,11 +404,15 @@ fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
 }
 
 /// `replay` takes the rows for which [`conditional`] gives `conditional_rows`, starts each
-/// that is [`eligible`] and gives the ids of the rows it started and of the rows it left.
+/// that is [`eligible`] and gives the ids of the rows it started and of the rows it left. A row
+/// whose `start` names a class under `diverges` passes where [`differences`] finds a
+/// difference, and `replay` prints that row's differences under its class.
 ///
 /// # Panics
 ///
-/// `replay` panics with each started row that differs and its differences.
+/// `replay` panics with each started row whose `start` names no `diverges` class and whose
+/// result differs, with its differences, and with each row that names a class and shows no
+/// difference.
 fn replay(conditional_rows: bool) -> (Vec<String>, Vec<String>) {
     let (document, _) = document(NAME);
     let since = now();
@@ -381,8 +429,14 @@ fn replay(conditional_rows: bool) -> (Vec<String>, Vec<String>) {
             continue;
         }
         let found = differences(&document, row, &since);
-        if !found.is_empty() {
-            faults.push(format!("{id}: {}", found.join("; ")));
+        let start = row.get("start").and_then(object).expect("a row's start");
+        match start.get("diverges").and_then(string) {
+            Some(class) if found.is_empty() => {
+                faults.push(format!("{id}: gives its recorded result, so `{class}` is gone"));
+            }
+            Some(class) => println!("divergence, {class}: {id}: {}", found.join("; ")),
+            None if !found.is_empty() => faults.push(format!("{id}: {}", found.join("; "))),
+            None => {}
         }
         ran.push(id);
     }
