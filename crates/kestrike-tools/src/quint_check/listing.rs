@@ -82,7 +82,26 @@ pub fn run(top: &Path) -> u8 {
 
 /// `listed` returns every case of the checkout at `top` in runner order, each with its `inputs`.
 pub(crate) fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
-    let script = match bridge::made(top).map_err(Unlisted::Failed)? {
+    gathered(top, bridge::made, |case, source| {
+        DISPATCH.inputs(case, source)
+    })
+}
+
+/// `listed_fields` returns the cases of [`listed`] in the same order for a caller that reads a
+/// case's fields alone. Each case holds an empty `inputs` and a null `module`. The listing stays
+/// complete where an input text or a projection of a model would be refused.
+pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
+    gathered(top, bridge::made_fields, |_, _| Ok(InputTexts::new()))
+}
+
+/// `gathered` merges the cases `script` gives for `top` with the library's, taking each library
+/// case's `inputs` from `inputs`.
+fn gathered(
+    top: &Path,
+    script: impl Fn(&Path) -> Result<bridge::Made, String>,
+    inputs: impl Fn(&Case, &Path) -> Result<InputTexts, super::Refusal>,
+) -> Result<Vec<Value>, Unlisted> {
+    let script = match script(top).map_err(Unlisted::Failed)? {
         bridge::Made::Cases(cases) => cases,
         bridge::Made::Refused(sentence) => return Err(Unlisted::Refused(sentence)),
     };
@@ -100,7 +119,7 @@ pub(crate) fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
             .iter()
             .filter(|case| RUN_TABLE.contains(&case.fields().family.as_str()))
         {
-            let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
+            let inputs = inputs(case, &source).map_err(refused)?;
             library.push(case_value(case, &inputs).map_err(Unlisted::Failed)?);
         }
     }

@@ -302,6 +302,93 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
     assert_eq!(both.into_iter().cloned().collect::<BTreeSet<_>>(), declared);
 }
 
+/// `recorded_shard` returns the SHA-256 of the standard output that the replay document's row
+/// `shard_0_lists_its_cases` holds for `shard --shard 0`.
+fn recorded_shard() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/judge_quint_replay_recorded.json");
+    let text = fs::read_to_string(&path).expect("the replay document reads");
+    let Ok(Value::Object(document)) = json::parse_unique(&text) else {
+        panic!("the replay document is no JSON object");
+    };
+    let Some(Value::Array(rows)) = document.get("rows") else {
+        panic!("the replay document holds no rows");
+    };
+    let digests: Vec<String> = rows
+        .iter()
+        .filter_map(|row| match row {
+            Value::Object(row)
+                if row.get("name") == Some(&Value::String("shard_0_lists_its_cases".into())) =>
+            {
+                match row.get("stdout") {
+                    Some(Value::Object(stdout)) => match stdout.get("sha256") {
+                        Some(Value::String(digest)) => Some(digest.to_string()),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let [digest] = digests.as_slice() else {
+        panic!(
+            "the replay document holds {} rows of shard 0",
+            digests.len()
+        );
+    };
+    digest.clone()
+}
+
+/// `shard` derives its names from the runner's case declarations. The scratch checkout holds the
+/// committed runner, models and registry with one changed constant in `replay.qnt`, whose input
+/// text the runner refuses. The listing with input texts, `quint-check cases`, is the control and
+/// exits 2 with a line that names `REPEATS` as the constant bound to another value.
+/// `shard --shard 0` prints the names the replay document records for the committed checkout.
+#[test]
+fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_recorded() {
+    let scratch = Scratch::new();
+    let models = scratch.0.join("quint");
+    fs::create_dir(&models).expect("the scratch quint directory is made");
+    for entry in fs::read_dir(tree().join("quint")).expect("the models list") {
+        let entry = entry.expect("a model entry");
+        if entry.file_type().expect("the entry's type").is_file() {
+            fs::copy(entry.path(), models.join(entry.file_name())).expect("a model is copied");
+        }
+    }
+    let registry = scratch.0.join("verification/quint");
+    fs::create_dir_all(&registry).expect("the scratch registry directory is made");
+    fs::copy(
+        tree().join("verification/quint/expected.json"),
+        registry.join("expected.json"),
+    )
+    .expect("the registry is copied");
+    let replay = models.join("replay.qnt");
+    let text = fs::read_to_string(&replay).expect("the replay model reads");
+    assert_eq!(text.matches("REPEATS = 2)").count(), 1);
+    fs::write(&replay, text.replace("REPEATS = 2)", "REPEATS = 3)")).expect("the model is written");
+
+    let listing = Command::new(BINARY)
+        .arg(&scratch.0)
+        .args(["quint-check", "cases"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("the runner's tool starts");
+    assert_eq!(listing.status.code(), Some(2));
+    assert!(listing.stdout.is_empty());
+    let sentence = String::from_utf8_lossy(&listing.stderr);
+    assert!(
+        sentence.starts_with("replay.qnt binds ['REPEATS'] other than the runner's constants"),
+        "{sentence}"
+    );
+
+    let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &[]);
+    assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
+    assert_eq!(
+        kestrike_tools::python::hexdigest(ended.out.as_bytes()),
+        recorded_shard()
+    );
+}
+
 #[test]
 fn model_files_prints_the_librarys_listing_with_the_judges_sources_behind_it() {
     let ended = ran(&["model-files"], &[]);
