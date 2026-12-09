@@ -588,24 +588,23 @@ def scan_tool_binary():
     """Build the tools binary once, into a fresh directory of this process's own under the checkout's `target/` that
     `atexit` removes, and return its path, or the `Crash` of a failed setup or build, with the last line of the
     launcher's last 64 KiB of output for a build. The launcher runs in a session of its own, whose group this process
-    kills past 900 seconds. In a fork of `contained` the call returns the parent's cached result, a failure included,
-    and a `Crash` where the parent built none."""
-    if getattr(contained, "forked", False):
-        return Crash("the tools binary is built by the aggregate's parent, which built none")
+    kills past 900 seconds and at a SIGTERM or SIGINT, which stay blocked, in this process alone, from ahead of the
+    start until the handlers that kill the group stand. In a fork of `contained` the call returns the parent's cached
+    result, a failure included, and a `Crash` where the parent built none."""
+    if getattr(contained, "forked", False): return Crash("the tools binary is built by the aggregate's parent, which built none")
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
     try:
         built = Path(tempfile.mkdtemp(prefix="verify-receipts-tools-", dir=(ROOT / "target").mkdir(exist_ok=True) or ROOT / "target"))
         atexit.register(lambda maker=os.getpid(): os.getpid() == maker and shutil.rmtree(built, ignore_errors=True))
         with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
-                                                                "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
+                                                                "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask)) as done:
             group, maker = done.pid, os.getpid()
 
             def stop():
                 if os.getpid() == maker and done.poll() is None:
                     os.killpg(group, signal.SIGKILL)
-                    try:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
                         done.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        pass
 
             def ended(number, frame):
                 stop()
@@ -613,21 +612,22 @@ def scan_tool_binary():
                 os.kill(os.getpid(), number)
 
             atexit.register(stop)
-            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT)
-                    if signal.getsignal(number) is not signal.SIG_IGN}
+            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT) if signal.getsignal(number) is not signal.SIG_IGN}
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
             try:
                 done.wait(timeout=getattr(scan_tool_binary, "seconds", 900))
             except subprocess.TimeoutExpired:
                 os.killpg(group, signal.SIGKILL)
                 done.wait()
             finally:
-                for number, prior in held.items():
-                    signal.signal(number, prior)
+                for number, prior in held.items(): signal.signal(number, prior)
             log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
             tail = log.read()
         binary = next(built.glob("*/debug/kestrike-tools"), None)
     except OSError as error:
         return Crash(f"the tools binary is not built: {error}")
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     if done.returncode or binary is None:
         return Crash(f"the tools binary is not built: {(tail.decode('utf-8', 'replace').strip().splitlines() or [''])[-1]}")
     return binary
