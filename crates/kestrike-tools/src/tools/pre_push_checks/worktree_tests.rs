@@ -617,12 +617,14 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             skipped.is_some(),
             matches!(
                 row.check,
-                Check::HostStop
+                Check::SelectTests
+                    | Check::HostStop
                     | Check::Gameday
                     | Check::Suite
                     | Check::TlaCheck
                     | Check::Replay
                     | Check::Judges
+                    | Check::Reconcile
                     | Check::Links
                     | Check::LinksSelfTest
             ),
@@ -654,6 +656,11 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     assert_eq!(
         line,
         "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them"
+    );
+    let line = unrunnable(Check::Reconcile, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the Verus reconciliation runs on Linux alone, so this host does not run it"
     );
     let line = unrunnable(Check::Replay, false).expect("the row is skipped off Linux");
     assert_eq!(

@@ -1,97 +1,14 @@
 #!/usr/bin/env python3
-"""Credit declared items from a complete, whole-package run of the pinned Verus.
-
-Usage:
-  python3 scripts/judge-verus.py command
-  python3 scripts/judge-verus.py identity --verus PATH --evidence DIR
-  python3 scripts/judge-verus.py judge --evidence DIR [--revision SHA]
-  python3 scripts/judge-verus.py reconcile
-
-`verification/verus/expected.json` declares the tool pins, command, verified
-count, production sources and items eligible for credit. `command`,
-`identity`, `judge` and `reconcile` check the declaration: a JSON object whose
-`verus` pins are strings, whose `tests` is a map, whose `sources` is a list of
-paths and whose `verified` is a positive integer. Its `command` is a list of
-UTF-8 strings that starts with `verus`, holds `--no-cheating` and has no
-argument with a NUL or line break. Each other argument that starts with `-` is
-the flag `--compile` or one of `--crate-type`, `--crate-name`, `--edition`,
-`--emit` and `--out-dir` with its value after `=` or in the next argument. A
-value never starts with `-`, so Verus reads `--no-cheating` as a flag, and the
-one remaining argument is the operand `src/lib.rs`. Any other option, such as
-`--verify-module`, `--no-verify` or `--log-dir`, refuses the declaration.
-`command` prints one argument per line to standard output and exits 0; for a
-refused declaration it prints the reason to standard error, nothing to
-standard output, and exits 2. The lane runs `command` before `identity`, so a
-refused declaration fails before an `identity` refusal reinstalls the cached
-release.
-`identity` hashes the install tree before running its programs. A matching
-digest allows the version checks; the recorded Verus release, commit,
-platform, toolchain, Z3 version and `VERUS_Z3_PATH` must identify the pinned
-tools and the bundled solver. `identity` exits 0 for the pinned install and 2
-otherwise.
-
-`reconcile` checks the trust inventory against the current sources and exits 0
-when it matches or 2 otherwise. In `inventory.json`, each audited source has
-one reviewed digest and at least one row naming it. Rows hold string `item`,
-`class` and `source` fields and an optional string `text`, and classify items
-as verified, trusted, excluded or tested. The scan covers the package Rust
-sources and declared production sources, read as UTF-8 with each CRLF read as
-LF and comments blanked; a block comment that never closes refuses its file. A
-strict form is a detected spelling of `admit`, `assume`, `external_body`,
-`assume_specification`, `assume_termination`,
-`externals_available_without_declaration`, `axiom fn` or
-`external_fn_specification`, the names strict mode rejects in the forms that
-grant an assumption. A strict form fails even inside a trusted quote, which
-includes a `deny` attribute naming one of them. Each remaining escape must fit
-within a trusted quote with one non-overlapping match in its source.
-
-The package root holds only attributes and `pub mod NAME;` declarations, each
-name declared once. A root attribute holds no character literal or bracket
-outside a string, and a crate attribute names no `path`, `cfg` or `cfg_attr`.
-A module's one `#[path = "..."]` attribute selects its file; a module without
-one resolves to `NAME.rs` or `NAME/mod.rs` beside the root, and a module with
-both files refuses the root. A module attribute that names `path`, `cfg` or
-`cfg_attr` in any other form refuses the root. For each credited
-`module::name`, the module's file must be a scanned source whose
-comment-blanked text holds `fn`, whitespace, the identifier `name` and then
-`(` or `<`. This establishes a text match: a string literal or a nested module
-in that file can satisfy it, and it does not show that Verus checked the
-function. The verified count applies to the package.
-
-`judge` requires a matching identity, a passing inventory check and a
-`verus.argv` whose bytes are the declared command, one argument and a line
-feed each. `verus.argv`, `tree.txt` and `pins.txt` must be UTF-8. Verus must
-exit 0 and print one results line with the declared count, written in ASCII
-digits, and zero errors. A malformed results line fails verification first;
-otherwise a line starting with `error` fails verification and stays the reason
-when the run also prints several well-formed results lines. The prerequisites
-parsed from `verus.d` must include the package root, and those of `verus.d`
-and `cargo.d` must include every declared production source. Every `.rs` path
-parsed from `verus.d` must belong to the scan. The judge rejects a line in the
-ordinary build's `tree.txt` that starts with `vstd` or with `verus_` plus one
-or more word characters when a space follows the name.
-
-After deriving a verdict and its receipt, `judge` writes `report.json` and
-`receipt.json` in the evidence directory. The receipt lists all declared items
-for credit and zero executions for a refusal. A refusal receipt binds each
-readable input file inside the repository. Reported verdicts return 0 for
-credit, 1 for verification failure and 2 for tool failure or drift. After the
-declaration, identity and command checks pass, a recorded verifier exit of
-124, 130 or 143 returns 3. An identity record nested past the parser's depth
-is a tool failure. An input the receipt cannot hash or read returns 2 without
-a report, and a report or receipt the judge cannot write returns 2.
+"""Functions of the Verus judge that scripts/verify-receipts.py, scripts/judge-kani.py, scripts/judge-quint.py,
+scripts/judge-tlc.py and the model-links child load. The commands are those of `bash scripts/tool.sh judge-verus`.
 """
 
-import argparse
 import hashlib
 import importlib.util
-import json
 import os
 import re
-import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,7 +30,7 @@ def load_rc11():
 
 
 rc11 = load_rc11()
-Refusal, sha256, read_json, git_revision = rc11.Refusal, rc11.sha256, rc11.read_json, rc11.git_revision
+Refusal, sha256, read_json = rc11.Refusal, rc11.sha256, rc11.read_json
 INTERRUPTED = rc11.INTERRUPTED
 CREDITED, FAILED, TOOL_FAILURE, INCOMPLETE = rc11.CREDITED, rc11.MISMATCH, rc11.TOOL_FAILURE, rc11.INCOMPLETE
 VERDICTS = {CREDITED: "credited", FAILED: "verification failure", TOOL_FAILURE: "tool failure", INCOMPLETE: "incomplete"}
@@ -242,39 +159,6 @@ def install_digest(root):
         for path in paths
     ]
     return {"sha256": hashlib.sha256("".join(f"{line}\n" for line in lines).encode()).hexdigest(), "files": len(files)}
-
-
-def identity(args):
-    """Record the installation's identity, then refuse unless it is the declared one.
-
-    The install tree is digested first, and its programs run only when that digest is the declared
-    one. `VERUS_Z3_PATH` selects the solver the launcher hands to the verifier, so the record keeps
-    it beside the solver it identifies.
-    """
-    expected, verus = read_json(EXPECTED), Path(args.verus)
-    check_declaration(expected)
-    install = install_digest(verus.parent)
-    record = {"binary": {"path": str(verus)}, "install": install, "z3_path": os.environ.get("VERUS_Z3_PATH")}
-    if install["sha256"] == expected["verus"]["install"]:
-        version = subprocess.run([str(verus), "--version"], capture_output=True, text=True, check=False).stdout
-        fields = dict(re.findall(r"^\s*(\w+): (.+)$", version, re.M))
-        z3 = subprocess.run([str(verus.parent / "z3"), "--version"], capture_output=True, text=True, check=False).stdout.strip()
-        record.update(
-            version=fields.get("Version"), platform=fields.get("Platform"), z3=z3,
-            toolchain=(fields.get("Toolchain") or "").split(" ")[0],
-            commit=read_json(verus.parent / "version.json")["verus"].get("commit"),
-        )
-    evidence = Path(args.evidence)
-    evidence.mkdir(parents=True, exist_ok=True)
-    rc11.write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
-    rc11.write_output(evidence / "pins.txt",
-        f"- verus {record.get('version')} at {record.get('commit')}; {record.get('platform')}; toolchain {record.get('toolchain')}\n"
-        f"- {record.get('z3')} at {record['z3_path']}\n"
-        f"- install tree sha256 {install['sha256']} over {install['files']} files\n"
-    )
-    check_identity(expected, record)
-    print(json.dumps({"identity": str(evidence / "identity.json")}))
-    return CREDITED
 
 
 def check_identity(expected, record):
@@ -582,61 +466,5 @@ def derive(evidence, revision):
     return report, receipt(evidence, revision, completion, code, reason, results, expected)
 
 
-def run_judge(args):
-    evidence = Path(args.evidence)
-    report, derived = derive(evidence, args.revision or git_revision())
-    rc11.write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
-    derived["inputs"]["report.json"] = sha256(evidence / "report.json")
-    rc11.write_output(evidence / "receipt.json", json.dumps(derived, indent=2, sort_keys=True) + "\n")
-    print(json.dumps(report, sort_keys=True))
-    if report["reason"]:
-        print(f"judge-verus: {report['reason']}", file=sys.stderr)
-    return report["code"]
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Pin the Verus installation and judge the verification package run.",
-        formatter_class=partial(argparse.HelpFormatter, width=78),
-    )
-    parser.add_argument("command", choices=["command", "identity", "judge", "reconcile"])
-    parser.add_argument("--verus")
-    parser.add_argument("--evidence")
-    parser.add_argument("--revision")
-    args = parser.parse_args(argv)
-    if args.command == "command":
-        try:
-            expected = read_json(EXPECTED)
-            check_declaration(expected)
-            print("\n".join(expected["command"]))
-        except Refusal as error:
-            print(f"judge-verus: {error}", file=sys.stderr)
-            return TOOL_FAILURE
-        return CREDITED
-    if args.command == "reconcile":
-        try:
-            check_inventory(read_json(EXPECTED))
-        except (Refusal, OSError, KeyError) as error:
-            print(f"judge-verus: {error}", file=sys.stderr)
-            return TOOL_FAILURE
-        print("judge-verus: the trust inventory matches its sources")
-        return CREDITED
-    if not args.evidence:
-        parser.error(f"{args.command} needs --evidence")
-    if args.command == "identity":
-        if not args.verus:
-            parser.error("identity needs --verus")
-        try:
-            return identity(args)
-        except (Refusal, OSError, KeyError) as error:
-            print(f"judge-verus: {error}", file=sys.stderr)
-            return TOOL_FAILURE
-    try:
-        return run_judge(args)
-    except (Refusal, OSError, KeyError) as error:
-        print(f"judge-verus: {error}", file=sys.stderr)
-        return TOOL_FAILURE
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit("judge-verus: this file holds functions other judges load; start bash scripts/tool.sh judge-verus")
