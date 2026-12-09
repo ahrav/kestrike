@@ -96,6 +96,7 @@ fn read_rows(document: &str) -> Result<Vec<Value>, String> {
 }
 
 struct Evidence {
+    status: Value,
     stdout: String,
     stderr: String,
     made: bool,
@@ -109,7 +110,21 @@ fn refusal(row: &Object) -> (&str, &str) {
     (text(kind), text(message))
 }
 
-fn compare_end(row: &Object, end: End) -> Result<(), String> {
+fn recorded_status(status: Option<i32>) -> Value {
+    status.map_or(Value::Null, |status| {
+        json::parse_unique(&status.to_string()).unwrap()
+    })
+}
+
+fn compare_end(row: &Object, end: End, status: &Value) -> Result<(), String> {
+    let expected = row.get("status").unwrap();
+    if expected != status {
+        return Err(format!(
+            "child status differs: recorded {}, observed {}",
+            json::dump(expected).trim_end(),
+            json::dump(status).trim_end()
+        ));
+    }
     let code = row.get("code").unwrap();
     let wants_result = row.get("result").unwrap() != &Value::Null;
     let wants_refusal = row.get("refusal").unwrap() != &Value::Null;
@@ -225,7 +240,7 @@ fn replay(
             executed += 1;
         });
         match (end, evidence) {
-            (Some(end), Some(evidence)) => compare_end(row, end)
+            (Some(end), Some(evidence)) => compare_end(row, end, &evidence.status)
                 .and_then(|()| compare_evidence(row, evidence))
                 .map_err(|error| format!("{label}: {error}"))?,
             (None, None) => (),
@@ -272,6 +287,7 @@ fn stand_in(row: &Object, scratch: &Path, call: &mut Call<'_>) -> Evidence {
         single.take().unwrap()
     });
     Evidence {
+        status: get("status").clone(),
         stdout: text(get("stdout")).replace("{seconds}", "0.01"),
         stderr: text(get("stderr")).into(),
         made: *get("made") == Value::Bool(true),
@@ -336,6 +352,7 @@ fn a_missing_row_or_output_and_zero_calls_are_refused() {
     );
     assert_eq!(
         replay(DOCUMENT, |_, _, _| Some(Evidence {
+            status: Value::Null,
             stdout: String::new(),
             stderr: String::new(),
             made: false,
