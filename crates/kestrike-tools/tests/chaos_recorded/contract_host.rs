@@ -71,9 +71,10 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// The environment of each `git` command that makes the planted tree a repository. With the same
 /// files it gives the commit the same id on every host.
-const GIT: [(&str, &str); 9] = [
+const GIT: [(&str, &str); 10] = [
     ("PATH", "/usr/bin:/bin"),
     ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
     ("GIT_CONFIG_GLOBAL", "/dev/null"),
     ("GIT_AUTHOR_NAME", "replay"),
     ("GIT_AUTHOR_EMAIL", "replay@example.invalid"),
@@ -216,7 +217,14 @@ pub(super) fn planted() -> (Scratch, String) {
     scratch.directory(b"three");
     scratch.directory(b"three/fr\xe9");
     scratch.write(b"three/fr\xe9/a.txt", "frozen\n");
-    scratch.git(&["init", "-q", "-b", "main", "--object-format=sha1"]);
+    scratch.git(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
     let added = [
         "ledger.json",
         "one.yaml",
