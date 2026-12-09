@@ -625,26 +625,28 @@ fn a_join_removes_the_failure_of_an_earlier_single_run() {
 #[test]
 fn the_tools_build_starts_from_sources_the_commit_holds() {
     let refused = [
-        "crates/kestrike-tools/src/extra.rs",
-        "crates/kept-threads/build.rs",
-        "crates/unit-test-attribute/src/extra.rs",
-        "scripts/tool.sh",
+        ("crates/kestrike-tools/src/extra.rs", "", "??"),
+        ("crates/kept-threads/build.rs", "", "??"),
+        ("crates/unit-test-attribute/src/extra.rs", "", "??"),
+        ("scripts/tool.sh", "", "??"),
+        ("crates/kestrike-tools/src/extra.rs", "extra.rs\n", "!!"),
     ];
-    for path in refused {
+    for (path, ignore, mark) in refused {
         let lane = Lane::new();
         let root = rooted(&lane, true);
         written(&root.join(path), "\n");
+        written(&root.join(".gitignore"), ignore);
         let step = lane.run(quint(&lane, &root, &["quint", "1"]));
         assert_eq!(step.code, Some(1), "{path}: {}", shown(&step));
         assert_eq!(calls(&lane), "identity\n", "{path}");
         assert_eq!(
             lane.read("evidence/failure.txt"),
-            format!("the trace writer's sources differ from the commit: ?? {path}\n")
+            format!("the trace writer's sources differ from the commit: {mark} {path}\n")
         );
     }
     let passed = [
         ("crates/kestrike/src/extra.rs", ""),
-        ("crates/kestrike-tools/src/extra.rs", "extra.rs\n"),
+        ("crates/kestrike/src/extra.rs", "extra.rs\n"),
         (".cargo/config.toml", ""),
     ];
     for (path, ignore) in passed {
