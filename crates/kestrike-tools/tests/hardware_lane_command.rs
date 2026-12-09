@@ -390,7 +390,7 @@ fn the_head_names_the_frozen_script_s_commit_and_each_loaded_file_s_blob() {
             _ => panic!("the head holds its loaded files"),
         })
     };
-    // The commit's first parent holds the same four blobs.
+    // The commit's first parent holds the same blobs of the three scripts.
     let parent = "779398c7b6cd7a22cb1c55de0d5a919ff8acaae4";
     assert_eq!(
         altered(&|head| head.insert("commit", word(parent))),
