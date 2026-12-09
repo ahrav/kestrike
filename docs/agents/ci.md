@@ -837,11 +837,13 @@ when the step's test selection or the nightly pin changes.
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
   `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
-  the runner as `bash scripts/tool.sh quint-check`, which replaces its own
-  process with `quint/check.py` and the same operands, so the lane's
-  deadline signals the script as before, and the judge credits a run
-  recorded under that command alone; the first start of the launcher builds
-  the tool inside that deadline. Schedule and dispatch split every declared case
+  the runner as `bash scripts/tool.sh quint-check`. With a nonempty run table,
+  the Rust tool owns the output directory, `results.json` and the exit. It runs
+  registered families through the native executor and legacy cases through
+  interpreter children. The deadline signals the tool, which stops the
+  running case's session. With an empty table the tool replaces itself with
+  the script. The judge credits this command alone; its deadline includes
+  the first launcher build. See [the tools guide](tools.md). Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. Each job has a 360-minute deadline. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
