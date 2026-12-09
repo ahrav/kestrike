@@ -113,7 +113,8 @@ fn embedded_nul() -> Refusal {
 /// # Errors
 ///
 /// `resolved` returns a `decided nothing` refusal. It reports `ValueError` for an embedded NUL, the
-/// class of [`system`] for a resolver error with an OS error code, and `RuntimeError` for other
+/// class of [`system`] for a resolver error with an OS error code, with the name of the link where
+/// [`paths::resolve_naming`] gives one, and `RuntimeError` for other
 /// resolver errors. For a `paths::Loop` without an OS error code, successful [`paths::realpath`]
 /// resolution gives the message `Symlink loop from ` followed by the `repr` of the resolved path,
 /// the words of Python's `Path.resolve`.
@@ -121,9 +122,10 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
     if path.as_os_str().as_bytes().contains(&0) {
         return Err(embedded_nul());
     }
-    paths::resolve(path).map_err(|error: io::Error| {
+    paths::resolve_naming(path).map_err(|(error, link)| {
         if error.raw_os_error().is_some() {
-            return Refusal::raised_by(&system(&error, None));
+            let link = link.map(|link| Text::from_os(OsStr::from_bytes(&link)));
+            return Refusal::raised_by(&system(&error, link.as_ref()));
         }
         let looped = error
             .get_ref()

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::ownership::{SHARED, real_uid, shared_directories_for};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
-    resolve_spelled, resolve_spelled_text, single, within,
+    resolve_naming, resolve_spelled, resolve_spelled_text, single, within,
 };
 use crate::text::Text;
 
@@ -1068,4 +1068,37 @@ fn a_sticky_directory_of_another_account_is_refused() {
     assert_eq!(exposed(&scratch.0, uid, root), None);
     assert_eq!(first(other, other), uid != 0);
     assert!(!first(other, uid));
+}
+
+/// `/proc/1/cwd` is a link whose `readlink` the kernel denies a user who may not inspect process
+/// 1. When `read_link` succeeds, both `resolve` and `resolve_naming` succeed on `/proc/1/cwd`.
+#[test]
+fn resolve_naming_names_the_link_the_walk_cannot_read_and_resolve_keeps_its_error() {
+    let unreadable = Path::new("/proc/1/cwd");
+    let Err(denied) = fs::read_link(unreadable) else {
+        assert!(resolve(unreadable).is_ok() && resolve_naming(unreadable).is_ok());
+        return;
+    };
+    let scratch = Scratch::new("paths-unread");
+    symlink(unreadable, scratch.0.join("through")).expect("a link to the link");
+    for path in [
+        unreadable.to_owned(),
+        unreadable.join("below"),
+        scratch.0.join("through/below"),
+    ] {
+        let plain = resolve(&path).expect_err("the link is unread");
+        assert_eq!(plain.raw_os_error(), denied.raw_os_error(), "{path:?}");
+        assert!(plain.get_ref().is_none(), "{path:?}");
+        let (error, link) = resolve_naming(&path).expect_err("the link is unread");
+        assert_eq!(error.raw_os_error(), denied.raw_os_error(), "{path:?}");
+        assert_eq!(link.as_deref(), Some(&b"/proc/1/cwd"[..]), "{path:?}");
+    }
+    let plain = scratch.0.join("missing/name");
+    assert_eq!(
+        resolve_naming(&plain).map_err(|(_, link)| link),
+        resolve(&plain).map_err(|_| None)
+    );
+    symlink("loop", scratch.0.join("loop")).expect("a link to itself");
+    let (looped, link) = resolve_naming(&scratch.0.join("loop")).expect_err("a loop");
+    assert_eq!((looped.raw_os_error(), link), (None, None));
 }

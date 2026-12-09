@@ -86,6 +86,40 @@ pub(crate) fn resolve_spelled_text(path: &Text) -> io::Result<Text> {
     Ok(text)
 }
 
+/// `resolve_naming` resolves `path` as [`resolve`] does.
+///
+/// # Errors
+///
+/// `resolve_naming` returns the errors of [`resolve`]. Where the walk cannot read a link that
+/// `lstat` reports, the error comes with the bytes the failed `readlink` call was given, the name
+/// Python's `os.readlink` puts in its exception.
+pub(crate) fn resolve_naming(path: &Path) -> Result<PathBuf, (io::Error, Option<Vec<u8>>)> {
+    let mut unread = None;
+    let parsed = parsed(path.as_os_str().as_bytes());
+    let seen = &mut HashMap::new();
+    let walked = walk_naming(
+        Vec::new(),
+        &parsed,
+        seen,
+        0,
+        Mode::Lenient,
+        BYTES,
+        &mut unread,
+    );
+    let (joined, _) = match walked {
+        Ok(walked) => walked,
+        Err(error) => return Err((error, unread)),
+    };
+    let absolute = if joined.starts_with(b"/") {
+        joined
+    } else {
+        let base = std::env::current_dir().map_err(|error| (error, None))?;
+        join(base.as_os_str().as_bytes(), &joined)
+    };
+    let resolved = PathBuf::from(OsString::from_vec(normalize(&absolute)));
+    unlooped(resolved, |path| Text::from_os(path.as_os_str())).map_err(|error| (error, None))
+}
+
 /// `parsed` drops empty and `.` components, joins the rest with `/`, and preserves one leading `/`.
 fn parsed(raw: &[u8]) -> Vec<u8> {
     let mut parsed: Vec<u8> = if raw.starts_with(b"/") {
@@ -460,19 +494,33 @@ fn unencodable() -> io::Error {
     )
 }
 
-/// `walk` resolves `rest` from `path` and returns the result with `true`, or, after meeting a link that is
+/// `walk` delegates to [`walk_naming`] and returns the underlying I/O error when `readlink` fails.
+fn walk(
+    path: Vec<u8>,
+    rest: &[u8],
+    seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
+    depth: usize,
+    mode: Mode,
+    spelling: Spelling,
+) -> io::Result<(Vec<u8>, bool)> {
+    walk_naming(path, rest, seen, depth, mode, spelling, &mut None)
+}
+
+/// `walk_naming` resolves `rest` from `path` and returns the result with `true`, or, after meeting a link that is
 /// still being resolved, the path with that link and the unread components appended and `false`. `seen`
 /// maps each link met so far to its resolved path, or to `None` while that link is being resolved.
 /// `path`, `rest`, the keys of `seen` and the result are in `spelling`, whose `os` gives the bytes of each
 /// `lstat` and `readlink` call and whose `spelled` converts the target returned by `read_link`. The
-/// nesting error names the bytes of the `lstat` call.
-fn walk(
+/// nesting error names the bytes of the `lstat` call. Where a `readlink` call fails, `unread` takes
+/// the bytes the call was given.
+fn walk_naming(
     mut path: Vec<u8>,
     mut rest: &[u8],
     seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
     depth: usize,
     mode: Mode,
     spelling: Spelling,
+    unread: &mut Option<Vec<u8>>,
 ) -> io::Result<(Vec<u8>, bool)> {
     if let Some(stripped) = rest.strip_prefix(b"/") {
         rest = stripped;
@@ -525,10 +573,17 @@ fn walk(
                 String::from_utf8_lossy(&named)
             )));
         }
-        let target = std::fs::read_link(OsStr::from_bytes(&named))?;
+        let target = match std::fs::read_link(OsStr::from_bytes(&named)) {
+            Ok(target) => target,
+            Err(error) => {
+                *unread = Some(named.into_owned());
+                return Err(error);
+            }
+        };
         let target = (spelling.spelled)(target.into_os_string());
         seen.insert(next.clone(), None);
-        let (resolved, complete) = walk(path, &target, seen, depth + 1, mode, spelling)?;
+        let (resolved, complete) =
+            walk_naming(path, &target, seen, depth + 1, mode, spelling, unread)?;
         if !complete {
             return Ok((join(&resolved, rest), false));
         }

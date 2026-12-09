@@ -636,3 +636,21 @@ fn resolved_words_a_link_loop_as_python_s_resolve_does() {
         );
     }
 }
+
+/// The frozen script reports `PermissionError: [Errno 13] Permission denied: '/proc/1/cwd'` for
+/// `--root /proc/1/cwd` and for `--root /proc/1/cwd/x` (Python 3.9.25, a user who may not inspect
+/// process 1). When `read_link` succeeds, the test returns early.
+#[test]
+fn resolved_names_the_link_it_cannot_read_as_python_s_readlink_does() {
+    if fs::read_link("/proc/1/cwd").is_ok() {
+        return;
+    }
+    for path in ["/proc/1/cwd", "/proc/1/cwd/x"] {
+        let refused = resolved(Path::new(path)).expect_err("the link is unread");
+        assert_eq!(
+            line(&refused),
+            "validate_contract: the check itself failed and decided nothing: PermissionError: \
+             [Errno 13] Permission denied: '/proc/1/cwd'"
+        );
+    }
+}
