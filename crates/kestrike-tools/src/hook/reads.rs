@@ -393,30 +393,10 @@ pub(super) fn sent_commits(
     Ok(sent)
 }
 
-/// The admission's script, whose text at a tip decides whether its `admit` takes a base.
-const ADMISSION_SCRIPT: &str = "scripts/verify-receipts.py";
-
-/// The option's spelling between double quotes, as the script's parser declares it.
-const QUOTED_BASE_OPTION: &[u8] = b"\"--base\"";
-
-/// `admission_base` returns [`main_base`] of `tip` when the tip's [`ADMISSION_SCRIPT`] holds
-/// [`QUOTED_BASE_OPTION`], and `None` otherwise. It reads the script with the batch read, which refuses
-/// a body shorter than the size Git declares, and settles a miss through [`unread`]. The function
-/// propagates errors from both reads and from [`main_base`].
+/// `admission_base` returns [`main_base`] of `tip`: the admission runs in the hook's own image, which
+/// takes a base whatever the tip's sources hold. The function propagates the errors of
+/// [`main_base`].
 pub(super) fn admission_base(reads: Reads<'_>, tip: &Text) -> Result<Option<Text>, Failure> {
-    let tip_id = tip.to_str().expect("a tip of the plan is a full object id");
-    let script = match blob_bytes(reads, &[format!("{tip_id}:{ADMISSION_SCRIPT}")])?.pop() {
-        Some(Some(bytes)) => Some(bytes),
-        _ => unread(reads, tip, &[ADMISSION_SCRIPT])?.pop().flatten(),
-    };
-    let takes_base = script.is_some_and(|bytes| {
-        bytes
-            .windows(QUOTED_BASE_OPTION.len())
-            .any(|window| window == QUOTED_BASE_OPTION)
-    });
-    if !takes_base {
-        return Ok(None);
-    }
     main_base(reads, tip)
 }
 

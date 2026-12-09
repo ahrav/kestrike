@@ -106,7 +106,7 @@ macro_rules! fixtures {
     };
 }
 
-/// The traces `quint/standbys_fixtures.py` writes: the directed recipes, then 32 seeded runs of 24 steps of the
+/// The traces `standbys_fixtures` writes: the directed recipes, then 32 seeded runs of 24 steps of the
 /// model's `step`, each named `step_` and its seed in hexadecimal.
 const FIXTURES: [(&str, &str); 97] = fixtures![
     "recipe_conflictBeforeDesignation",
@@ -1953,7 +1953,7 @@ fn each_standby_request_falls_on_its_model_step_and_page_zero_reads_pass_through
 #[test]
 #[ignore = "generated standbys traces; the quint lane runs it with Quint on PATH"]
 fn generated_standbys_traces_replay() {
-    let traces = ReplayScratch::run("standbys", "standbys_fixtures.py", &["--timeout", "0"]);
+    let traces = ReplayScratch::tool("standbys", "standbys_fixtures", &["--timeout", "0"]);
     let mut actions = 0;
     for (name, committed) in FIXTURES {
         let generated = traces.trace(name);
