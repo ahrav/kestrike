@@ -2003,7 +2003,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS= refusal= held summary made
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested refusal= held summary made
   local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
@@ -2101,7 +2101,8 @@ quint() {
   hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
     | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
   [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
-  trap '[ -z "$QUINT_TOOLS" ] || rm -rf "$QUINT_TOOLS"' EXIT
+  unset -v QUINT_TOOLS
+  trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
   QUINT_TOOLS=$(mktemp -d target/quint-tools.XXXXXX) || fail "mktemp could not make the Quint lane's tools directory under target"
   made=$(cd "$QUINT_TOOLS" && pwd -P && printf x) || fail "the Quint lane's tools directory $QUINT_TOOLS cannot be entered"

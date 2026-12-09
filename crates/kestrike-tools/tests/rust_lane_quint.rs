@@ -185,6 +185,26 @@ fn a_tools_directory_that_cannot_be_made_ends_the_lane_and_leaves_an_inherited_o
 }
 
 #[test]
+fn a_failed_build_under_an_inherited_name_and_a_missing_summary_removes_the_lanes_directory_alone()
+{
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let inherited = lane.path("inherited");
+    written(&inherited.join("kept"), "kept\n");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_BUILD", "fails")
+        .env("QUINT_TOOLS", &inherited)
+        .env("GITHUB_STEP_SUMMARY", lane.path("missing/summary.md"));
+    let step = lane.run(command);
+    assert_ne!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\ntools\n");
+    let (directory, _) = built(&lane, &root);
+    assert_eq!(read(&inherited.join("kept")), "kept\n");
+    assert!(absent(&directory), "the lane removes its build");
+}
+
+#[test]
 fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
