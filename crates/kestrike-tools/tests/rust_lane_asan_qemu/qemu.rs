@@ -19,6 +19,7 @@ const TCG_MEASUREMENT: &str = concat!(
 );
 const BASE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4b\x4a\x2c\x4e\x55\xc8\xcc\xcb\x2c\x29\x4a\xcc\x4d\x2b\x06\x00\xbc\x0f\x77\x53\x0e\x00\x00\x00";
 const EXE: &str = "target/kestrike-0123abcd";
+const EXECUTABLE: &[u8] = b"\x7fELF the library test executable";
 const INPUTS: &str = "guest-inputs.env";
 const HEADER: &str = "     Running unittests src/lib.rs (target/debug/deps/kestrike-0123abcd)";
 
@@ -205,7 +206,7 @@ fn suite(fx: &Fixture) {
     fx.write("stub-list.txt", listing(&[(HEADER, &names)]));
     fx.write("stub-ignored.txt", listing(&[(HEADER, &ignores)]));
     let exe = fx.lane.path(EXE);
-    fx.write(EXE, b"\x7fELF the library test executable");
+    fx.write(EXE, EXECUTABLE);
     let exe = json::text(&Value::String(exe.to_str().unwrap().into()));
     fx.write("stub-build.txt", format!(concat!(
         "{{\"reason\":\"build-script-executed\"}}\n",
@@ -243,11 +244,10 @@ fn lane_minutes() -> [u64; 2] {
 
 fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
     let combined = fx.lane.bytes(&fx.lane.path("evidence/guest-initrd.img"));
-    let base = fx.lane.bytes(&fx.lane.path("initrd.img"));
-    assert!(combined.starts_with(&base));
-    let appended = &combined[base.len()..];
+    assert!(combined.starts_with(BASE));
+    let appended = &combined[BASE.len()..];
     let padding = appended.iter().take_while(|&&byte| byte == 0).count();
-    let start = base.len().checked_add(padding).unwrap();
+    let start = BASE.len().checked_add(padding).unwrap();
     assert_eq!(
         (
             start % 4,
@@ -294,8 +294,14 @@ fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
         .arg(installed);
     let extracted = crate::restart::bounded(extract, LIMIT);
     assert!(extracted.status.success(), "{extracted:?}");
-    let executable = fx.lane.bytes(&fx.lane.path(EXE));
-    assert_eq!(extracted.stdout, executable, "installed executable bytes");
+    assert_eq!(extracted.stdout, EXECUTABLE, "installed executable bytes");
+    for (path, supplied) in [(EXE, EXECUTABLE), ("initrd.img", BASE)] {
+        assert_eq!(
+            fx.lane.bytes(&fx.lane.path(path)),
+            supplied,
+            "the lane left {path} as the fixture supplied it"
+        );
+    }
     assert!(
         entries
             .iter()
@@ -304,7 +310,7 @@ fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
     );
     assert_eq!(
         string(member(envelope, "executable"), "sha256"),
-        hexdigest(&executable)
+        hexdigest(EXECUTABLE)
     );
     let initrd = string(member(envelope, "initrd"), "sha256");
     assert_eq!(initrd, hexdigest(&combined));
