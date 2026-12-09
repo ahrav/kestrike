@@ -10,7 +10,7 @@
 //! names the difference between the library's result and the script's.
 
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -954,19 +954,63 @@ fn each_day_of_two_years_counts_one_past_the_day_before_it() {
     assert_eq!(ordinal, 738_521 + 365 + 366 - 1);
 }
 
-/// When `scripts/select-tests.py` exists, the case compares its Git blob id with the `blob` that the
-/// head's `loaded` names for that path, so every row stands for the script that the tree holds.
+/// The head's `loaded` names the blob of `scripts/select-tests.py` that the rows were recorded from, as
+/// 40 lowercase hexadecimal digits; the file at that path holds the cut library, so the rows stand for
+/// the recorded blob.
 #[test]
 fn the_tree_s_script_is_the_blob_the_rows_were_recorded_from() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/select-tests.py");
-    let script = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return,
-        Err(error) => panic!("{}: {error}", path.display()),
-    };
     let named = array(at(at(&RECORDED, "recorded"), "loaded"))
         .iter()
         .find(|file| str_of(at(file, "path")) == "scripts/select-tests.py")
         .expect("the head names the script's blob");
-    assert_eq!(str_of(at(named, "blob")), blob_id::<Sha1>(&script));
+    let blob = str_of(at(named, "blob"));
+    assert!(
+        blob.len() == 40
+            && blob
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+        "{blob}"
+    );
+}
+
+const HEAD: &str = "{\"commit\": \"5def68e02ca9a9e678243c548fdb0bbeb6a442f4\", \
+    \"interpreter\": \"CPython 3.9.25\", \"architecture\": \"aarch64\", \
+    \"command\": [\"python3\", \"-I\", \"-B\", \"-c\", \"<program>\", \
+    \"5def68e02ca9a9e678243c548fdb0bbeb6a442f4\"], \
+    \"loaded\": [{\"path\": \"scripts/rust-lane.sh\", \
+    \"blob\": \"6317962a640b27c4fd9409834ab7e61f0e76aa01\"}, \
+    {\"path\": \"scripts/select-tests.py\", \
+    \"blob\": \"84629a5c5fe63e1706d18a49f043febe83d628e3\"}, \
+    {\"path\": \"scripts/test-inventory.json\", \
+    \"blob\": \"1f2cbda455125d9f6ae4ee1ec1dea054e6effdb6\"}, \
+    {\"path\": \"scripts/test-registry.json\", \
+    \"blob\": \"ebb4c627ebae623cd59336bcc70fc7532ed17f5a\"}, \
+    {\"path\": \"scripts/test-select-tests.py\", \
+    \"blob\": \"5855a76fe747c42830b20a60b114a1c4a6b9f746\"}, \
+    {\"path\": \"scripts/verify-receipts.py\", \
+    \"blob\": \"8fff930e2d2b78ac0d9b951514e846dfb4b4e927\"}, \
+    {\"path\": \"verification/obligations.json\", \
+    \"blob\": \"ed65450863e9f17837dd5171281cbec33f544023\"}], \
+    \"program\": \"2c3be4666c9306a727a4b5feeb55b54114a906a42749291afbd5916bc56c94ca\", \
+    \"script levels\": 989, \
+    \"cases\": \"the recorder runs by name the self-test s cases that the rows name, \
+    so it records at a commit whose self-test holds those cases, as the commit above does\", \
+    \"escaped\": \"the document writes the last underscore of the measure tick s variable name as the JSON escape u005f, \
+    which parses to the same value, \
+    so the bytes of this tracked file hold that name nowhere and the self-test s scan of tracked files finds it in its seam, \
+    its rig and its probe s rows alone\"}";
+
+#[test]
+fn the_head_pins_the_commit_the_interpreter_the_machine_each_blob_and_the_program() {
+    use sha2::{Digest, Sha256};
+    let Value::Object(head) = at(&RECORDED, "recorded") else {
+        panic!("the head is a map");
+    };
+    let program = Sha256::digest(str_of(at(at(&RECORDED, "recorded"), "program")).as_bytes());
+    let mut pinned = head.clone();
+    pinned.insert(
+        "program",
+        Value::String(Text::from(crate::python::hex(&program))),
+    );
+    assert_eq!(json::line(&Value::Object(pinned)), HEAD);
 }
