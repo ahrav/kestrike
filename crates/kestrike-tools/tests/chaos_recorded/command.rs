@@ -61,8 +61,8 @@ use kestrike_tools::tools;
 use super::judges::{now, receipt};
 use super::named;
 use super::support::{
-    Document, Outcome, Part, Tree, document, items_of, object, rules, snapshot, string, text_of,
-    top, with_exit, with_text,
+    Document, Outcome, PLACE, Part, Tree, document, items_of, object, rules, snapshot, string,
+    text_of, top, with_exit, with_text,
 };
 use super::terminal::{drained, terminal};
 use crate::restart::executable;
@@ -172,6 +172,11 @@ pub(super) fn launcher(tree: &Tree) -> PathBuf {
     });
     let pin = pins.next().expect("the workflow pins a toolchain");
     assert_eq!(pins.next(), None, "the workflow pins one toolchain");
+    let named = |byte: u8| byte.is_ascii_alphanumeric() || b".-_".contains(&byte);
+    assert!(
+        !pin.is_empty() && pin.bytes().all(named),
+        "{pin:?} is no toolchain's name"
+    );
     placed(&root.join(WORKFLOW), workflow.as_bytes());
     let built = root.join(format!("target/tools/{HOST}/debug"));
     made(&built);
@@ -188,7 +193,10 @@ pub(super) fn launcher(tree: &Tree) -> PathBuf {
         made(&launch.join(directory));
     }
     let shown = launch.to_str().expect("the scratch path is UTF-8");
-    assert!(!shown.contains('\''), "the scratch path holds no quote");
+    assert!(
+        !shown.contains(['\'', ':']),
+        "the scratch path holds no quote and no colon, which ends an entry of PATH"
+    );
     let rustup = RUSTUP
         .replace("@LAUNCH@", shown)
         .replace("@HOST@", HOST)
@@ -519,19 +527,61 @@ fn copied(row: &Object, program: &str, recorded: &str) -> String {
         .replace(&format!("usage: {file} "), &format!("usage: {program} "))
 }
 
+/// `limited` gives the text a stream owes where the row's file size limit cut the script's
+/// output: the longest UTF-8 prefix of the whole output that fits within the byte limit after
+/// [`named`] rewrites it. The whole output is the stream of the row this row was recorded from,
+/// whose id is this row's id up to its last `.`. `limited` gives `None` when the recorded stream's
+/// byte length differs from the limit, the stream is no prefix of the whole output, or the whole
+/// output names the tree.
+fn limited(document: &Document, row: &Object, key: &str) -> Option<String> {
+    let blocks = match shape(row)?.get("file_size")? {
+        Value::Integer(blocks) => blocks.to_string().parse::<usize>().ok()?,
+        other => panic!("a file size limit is a count of blocks: {other:?}"),
+    };
+    let limit = blocks.checked_mul(512)?;
+    let cut = text_of(row, key);
+    let (plain, _) = text_of(row, "id").rsplit_once('.')?;
+    let whole = document
+        .rows()
+        .find(|other| text_of(other, "id") == plain)?;
+    let whole = text_of(whole, key);
+    if cut.len() != limit || !whole.starts_with(cut) || whole.contains(PLACE) {
+        return None;
+    }
+    let mut owed = named(row, whole);
+    let mut end = limit.min(owed.len());
+    while !owed.is_char_boundary(end) {
+        end -= 1;
+    }
+    owed.truncate(end);
+    Some(owed)
+}
+
 /// `adapter` gives the text each part of a row owes for a replay that started at `since`. A stream
-/// of a row whose `start` names a `program`, the tool's name, owes the text [`copied`] gives.
-fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String> {
+/// of a row whose `start` names a `program`, the tool's name, owes the text [`copied`] gives. For
+/// other streams, the adapter uses the text from [`limited`] only when `named::named(row)` is
+/// false and [`limited`] returns `Some`.
+fn adapter<'a>(
+    document: &'a Document,
+    since: &'a str,
+) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<String, String> + 'a {
     move |row, part, recorded, gave| {
         assert_eq!(rules(row, &[]), [""; 0]);
         let program = shape(row).and_then(|start| start.get("program").and_then(string));
         assert!(program.is_none_or(|program| program == tool_of(row)));
+        let cut = match part {
+            Part::Stdout => limited(document, row, "stdout"),
+            Part::Stderr => limited(document, row, "stderr"),
+            Part::File(_) => None,
+        };
         match (part, program) {
             (Part::Stdout | Part::Stderr, Some(program)) => Ok(copied(row, program, &recorded)),
             (Part::Stdout | Part::Stderr, None) if named::named(row) => {
                 Ok(named::built(&self::named(row, &recorded)))
             }
-            (Part::Stdout | Part::Stderr, None) => Ok(self::named(row, &recorded)),
+            (Part::Stdout | Part::Stderr, None) => {
+                Ok(cut.unwrap_or_else(|| self::named(row, &recorded)))
+            }
             (Part::File(_), _) if text_of(row, "tool").starts_with("chaos/judges/") => {
                 receipt(row, tool_of(row), &recorded, gave, since)
             }
@@ -560,7 +610,7 @@ fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
         (None, None) => unreachable!("a plain start has its stand-ins"),
     };
     match ran {
-        Ok(outcome) => outcome.differs(&tree, &before, row, &adapter(since)),
+        Ok(outcome) => outcome.differs(&tree, &before, row, &adapter(document, since)),
         Err(why) => vec![format!("start: {why}")],
     }
 }

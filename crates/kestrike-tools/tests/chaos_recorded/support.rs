@@ -430,8 +430,9 @@ fn spliced(old: &[u8], spans: &[Value]) -> Vec<u8> {
             value.to_string().parse().expect("a span's number")
         };
         let (offset, length) = (number(offset), number(length));
+        let ends = offset.checked_add(length);
         assert!(
-            at <= offset && offset + length <= old.len(),
+            at <= offset && ends.is_some_and(|end| end <= old.len()),
             "a span lies in its file"
         );
         out.extend_from_slice(&old[at..offset]);
@@ -556,18 +557,29 @@ impl Tree {
         tree
     }
 
+    /// `plain` accepts `.hidden` and `a/./b` because `Path::components` yields only normal
+    /// components for both. A leading `.` component, as in `./a`, makes `plain` return `false`.
+    pub fn plain(path: &str) -> bool {
+        let named = |part| matches!(part, std::path::Component::Normal(_));
+        !path.is_empty() && Path::new(path).components().all(named)
+    }
+
     /// # Panics
     ///
-    /// `below` panics for an empty path and for a path with a component that is no plain name: a
-    /// root, `.` or `..`.
+    /// `below` panics for a path that is not [`Tree::plain`], and for a path with a symbolic link
+    /// at a component above its last as the tree stands at the call.
     pub fn below(&self, path: &str) -> PathBuf {
-        let plain = Path::new(path)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)));
-        assert!(
-            plain && !path.is_empty(),
-            "{path:?} names no entry below the tree"
-        );
+        assert!(Self::plain(path), "{path:?} names no entry below the tree");
+        let mut above = self.root.clone();
+        let mut parts = Path::new(path).components().peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                break;
+            }
+            above.push(part);
+            let linked = fs::symlink_metadata(&above).is_ok_and(|status| status.is_symlink());
+            assert!(!linked, "{path:?} passes through a link below the tree");
+        }
         self.root.join(path)
     }
 
@@ -841,12 +853,20 @@ impl Outcome {
                 continue;
             }
             let held = &after[path];
+            let read = || match held {
+                Entry::File(_) => fs::read(tree.below(path)).map_err(|error| error.to_string()),
+                other => Err(format!("the entry is {other:?}")),
+            };
             if let Some(text) = entry.get("text").and_then(string) {
-                let gave = fs::read(tree.below(path)).unwrap_or_default();
-                match adapt(row, Part::File(path), tree.fill(text), &gave) {
-                    Ok(owed)
-                        if owed.as_bytes() == gave.as_slice() && matches!(held, Entry::File(_)) => {
+                let gave = match read() {
+                    Ok(gave) => gave,
+                    Err(why) => {
+                        found.push(format!("{path}: owed a file that reads: {why}"));
+                        continue;
                     }
+                };
+                match adapt(row, Part::File(path), tree.fill(text), &gave) {
+                    Ok(owed) if owed.as_bytes() == gave.as_slice() => {}
                     Ok(owed) => found.push(format!(
                         "{path}: owed {}, gave {}",
                         shown(owed.as_bytes()),
@@ -863,9 +883,15 @@ impl Outcome {
                     Some(Value::Integer(size)) => size.to_string(),
                     other => panic!("a digest entry's size is an integer: {other:?}"),
                 };
-                let gave = fs::read(tree.below(path)).unwrap_or_default();
+                let gave = match read() {
+                    Ok(gave) => gave,
+                    Err(why) => {
+                        found.push(format!("{path}: owed a file that reads: {why}"));
+                        continue;
+                    }
+                };
                 let same = hexdigest(&gave) == digest && gave.len().to_string() == size;
-                if !same || !matches!(held, Entry::File(_)) {
+                if !same {
                     found.push(format!(
                         "{path}: owed {size} bytes of the digest {digest}, gave {} bytes of {}",
                         gave.len(),
