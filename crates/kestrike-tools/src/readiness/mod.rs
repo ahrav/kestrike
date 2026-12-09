@@ -652,13 +652,14 @@
 //!
 //! ## The owning judges
 //!
-//! The owning judges ([`OWNING`]) are seven modules of this crate that grade evidence, each under
+//! The owning judges ([`OWNING`]) are eight modules of this crate, seven that grade evidence and
+//! `test_run`, the source of the tool `reproduce-test`, each under
 //! the digest [`crate::judges::digest`] gives its sources at build time, and the files of
 //! `OWNING.scripts` under `scripts/`, each under the SHA-256 of its bytes, among them
 //! `verify-receipts.py`, which the lane runner runs as a command. `judge` reads that map at its first step and again at its end, and
 //! refuses the run where a digest changed between the two reads.
 //!
-//! The receipt's digest of this module and of each of the seven judge modules is the build's. The
+//! The receipt's digest of this module and of each of the eight owning modules is the build's. The
 //! shared binary under `target/tools` follows Cargo's fingerprint, which compares file times. For
 //! a receipt credited against a revision, run
 //! `bash scripts/tool.sh --fresh-build DIR readiness judge`, which compiles the checkout's

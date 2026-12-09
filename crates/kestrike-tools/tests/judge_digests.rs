@@ -972,6 +972,7 @@ fn the_table_names_the_ten_judges_with_ordered_paths_under_each() {
             "scan_tag_compare",
             "selector",
             "sizing_worksheet",
+            "test_run",
         ]
     );
     for judge in NAMES {
