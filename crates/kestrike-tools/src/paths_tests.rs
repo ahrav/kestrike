@@ -1088,9 +1088,9 @@ fn resolve_naming_resolves_as_resolve_does_and_names_the_path_of_a_loop() {
     );
 }
 
-/// `/proc/1/cwd` is a link whose `readlink` the kernel denies a user who may not inspect process
-/// 1. The case asserts where `lstat` reports a link there and `readlink` fails with `EACCES`, and
-/// prints that it skipped elsewhere.
+/// `/proc/1/cwd` is a link whose `readlink` the kernel denies a user who may not inspect the
+/// process with PID 1. The test runs its assertions when `lstat` identifies the symlink and
+/// `readlink` fails with `EACCES`, and prints that it skipped elsewhere.
 #[cfg(target_os = "linux")]
 #[test]
 fn resolve_naming_names_the_link_the_walk_cannot_read_and_resolve_keeps_its_error() {

@@ -472,6 +472,10 @@ fn the_git_child_reads_the_standard_input_the_tool_was_given() {
 /// was given it: the script's line ends `closed` and `open`, exit 2.
 #[test]
 fn the_git_child_starts_without_a_standard_input_the_tool_started_without() {
+    assert!(
+        Path::new("/proc/self/fd").is_dir(),
+        "the stand-in's probe needs /proc mounted"
+    );
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let scratch = Scratch::new();
     let bin = scratch.0.join("bin");

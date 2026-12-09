@@ -3,7 +3,8 @@
 //! validator's refusal of a failed write. It wraps the usage and the help for the terminal on
 //! standard output where `COLUMNS` names no width, as the script's argument reader does. A standard
 //! descriptor that was closed at startup denotes an unavailable validator stream, as the
-//! script's interpreter holds `None` for it.
+//! script's interpreter holds `None` for it. On Linux, `record` identifies standard descriptors
+//! closed at startup; on other targets, each standard descriptor reads as open.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::sync::OnceLock;
@@ -40,7 +41,8 @@ extern "C" fn record() {
 #[unsafe(link_section = ".init_array")]
 static RECORD: extern "C" fn() = record;
 
-/// `closed_at_start` holds where the process started without descriptor `fd`, one of 0, 1 and 2.
+/// `closed_at_start` holds where the process started without descriptor `fd`, one of 0, 1 and 2,
+/// on Linux, and gives `false` on every other target.
 pub fn closed_at_start(fd: usize) -> bool {
     CLOSED
         .get(fd)
@@ -151,7 +153,7 @@ fn terminal() -> Option<u16> {
     (answered == 0).then_some(size.ws_col)
 }
 
-/// `block_size` gives the block size the status of descriptor 1 names, and [`CHUNK`] where the
+/// `block_size` gives the block size the status of descriptor 1 names, and 8,192 where the
 /// status call fails or names a size of 1 or less, as Python sizes the buffer of `sys.stdout`.
 fn block_size() -> usize {
     let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
@@ -169,7 +171,7 @@ fn block_size() -> usize {
 }
 
 /// Where SIGXFSZ cannot be caught, `run` writes one line on standard error and returns 2, or 120
-/// if `emit` returns an error. Where the process started without descriptor 0, `run` marks the
+/// if `emit` returns an error. Where [`closed_at_start`] holds for descriptor 0, `run` marks the
 /// null device the runtime opened there close-on-exec, so a Git child starts without the
 /// descriptor, as under the script; where the mark fails, `run` ends as for SIGXFSZ.
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
