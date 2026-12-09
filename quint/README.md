@@ -5,9 +5,11 @@ client peers: HELLO, CHALLENGE, CONFIRM, READY, data frames under the active
 session, client reboots with fresh boot nonces, a client reopening beside its
 active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
-environment sets `stable`. [check.py](check.py) runs every case and refuses
-any outcome other than the one the case declares; the scheduled and manual
-`quint` lane runs it, and `scripts/judge-quint.py` credits the run.
+environment sets `stable`. The tool `quint-check` runs every case and refuses
+any outcome other than the one the case declares: the families of its run
+table in its own process and each other case through [check.py](check.py).
+The scheduled and manual `quint` lane starts the tool, and
+`scripts/judge-quint.py` credits the run.
 
 ## Handlers and the client rule
 
