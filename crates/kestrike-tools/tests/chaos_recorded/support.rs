@@ -98,7 +98,11 @@ const MEMBERS: [&str; 10] = [
 /// `harness_stop_command_recorded.json` is one whole run of the harness with a stand-in for the
 /// campaign binary under a delegated cgroup, `<cgroup>`, with the signal the row names sent once
 /// the named file exists. The replay sends each signal of the row's `then` `after` seconds after
-/// the first signal. At startup, the harness ignores each signal listed in `ignored`. The
+/// the first signal. A row's `seconds` hold the bounds of the run record's count of seconds,
+/// `least` inclusive and `below` exclusive, with the script's own count as `recorded`; `processes`
+/// names the file where the stand-in writes its two process ids, which the replay checks after
+/// the run. The row field `seconds` is distinct from the `<seconds>` placeholder in a run record.
+/// At startup, the harness ignores each signal listed in `ignored`. The
 /// run's times stand as `<time>` and `<seconds>`, the digest of a file the run wrote as
 /// `<sha256:path>`, and a written file above 16,384 bytes as its digest and size.
 pub const DOCUMENTS: [(&str, &str, usize); 14] = [
