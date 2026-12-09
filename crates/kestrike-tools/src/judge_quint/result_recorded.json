@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "85ce4bf705ab496ae1879d36354b5676fef483c7",
+  "commit": "72adccc084267bbfbf46e474d16deb473b60fd00",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/result_recorded.json",
   "blobs": {
