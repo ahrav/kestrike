@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kestrike_tools::chaos_judges::core::receipt::stamp_at;
-use kestrike_tools::chaos_judges::core::{Family, Start, judge_hashed};
+use kestrike_tools::chaos_judges::core::{Family, Start, judge_within};
 use kestrike_tools::chaos_judges::{core, ordering, reach};
 use kestrike_tools::json::Object;
 use kestrike_tools::judges::digest;
@@ -25,6 +25,10 @@ use super::support::{
     Outcome, Part, Tree, document, found, items_of, replayed, rules, string, text_of, with_exit,
     with_text,
 };
+
+/// The width the recorder's argument reader wrapped a usage block at: two columns short of 80,
+/// with no `COLUMNS` and no terminal on standard output.
+const WIDTH: usize = 78;
 
 /// `tool_of` gives the file name of the row's script, the tool name the replay starts the row's
 /// family under.
@@ -66,13 +70,14 @@ fn judged(tree: &Tree, row: &Object) -> Outcome {
             .expect("the judges' directory has a digest")
             .to_owned())
     };
-    let exit = judge_hashed(
+    let exit = judge_within(
         &start,
         &args,
         family.as_mut(),
         &mut stdout,
         &mut stderr,
         &compiled,
+        WIDTH,
     );
     Outcome {
         stdout,
