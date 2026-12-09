@@ -38,7 +38,12 @@ block device.
   receipt validation scripts, run
   `bash scripts/tool.sh select-tests check` and
   `python3 scripts/verify-receipts.py admit`. Both must pass; Cargo checks do
-  not exercise these contracts. While editing qualified inventory rows,
+  not exercise these contracts. `check` runs the selector's rules and none of
+  its library's cases, which compare the inventory with the sources: after a
+  change to the inventory or under `crates/kestrike-tools/src/selector/`, also
+  run
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
+  While editing qualified inventory rows,
   get quick sample-line feedback with
   `bash scripts/tool.sh select-tests samples`, which refuses a row with no
   lines in `crates/kestrike-tools/src/selector/samples.json`;
