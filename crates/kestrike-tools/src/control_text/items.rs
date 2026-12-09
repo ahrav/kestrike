@@ -37,6 +37,21 @@ fn literal_end(source: &str, code: &str, name: &str) -> Option<usize> {
     })
 }
 
+/// `opens` holds where a header can start at the head of `tail`: behind its leading spaces and
+/// tabs stands `#[`, `pub`, `async` or `fn`, the four starts the pattern of [`prefix`] takes.
+fn opens(tail: &str) -> bool {
+    let bytes = tail.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() && (bytes[at] == b' ' || bytes[at] == b'\t') {
+        at += 1;
+    }
+    let rest = &bytes[at..];
+    rest.starts_with(b"#[")
+        || rest.starts_with(b"pub")
+        || rest.starts_with(b"async")
+        || rest.starts_with(b"fn")
+}
+
 pub(super) fn headers(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
     let word = !name.is_empty() && name.chars().all(is_word);
     let mut ranges = Vec::new();
@@ -46,21 +61,30 @@ pub(super) fn headers(source: &str, code: &str, name: &str) -> Vec<Range<usize>>
             continue;
         }
         let tail = &code[start..];
-        let end = if word {
-            NAMED
-                .captures(tail)
-                .and_then(|c| c.get(1))
-                .filter(|m| m.as_str() == name)
-                .map(|m| m.end())
-        } else {
-            literal_end(&source[start..], tail, name)
-        };
-        if let Some(offset) = end {
+        if !opens(tail) {
+            continue;
+        }
+        if let Some(offset) = header_end(&source[start..], tail, name, word) {
             ended = start + offset;
             ranges.push(start..ended);
         }
     }
     ranges
+}
+
+/// `header_end` gives the end of the header of `name` that starts at the head of `tail`, the masked
+/// code of `source` from one line start on, and `None` where no such header starts there. `word`
+/// says that `name` holds word characters alone.
+pub(super) fn header_end(source: &str, tail: &str, name: &str, word: bool) -> Option<usize> {
+    if word {
+        NAMED
+            .captures(tail)
+            .and_then(|c| c.get(1))
+            .filter(|m| m.as_str() == name)
+            .map(|m| m.end())
+    } else {
+        literal_end(source, tail, name)
+    }
 }
 
 pub(super) fn fn_spans(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {

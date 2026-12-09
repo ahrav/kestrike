@@ -54,3 +54,64 @@ fn an_id_that_opens_with_the_separator_shares_no_scopes_with_the_bare_name() {
         }
     }
 }
+
+/// `headers` skips a line start that cannot open a header. For every Rust test id the committed
+/// catalog cites, in every scope its module path reaches in any package, and in every item found
+/// there, the skip gives the headers the pattern gives at every line start, so the admission's
+/// report on the committed catalog is the report it gives with no skip. The counts hold the
+/// comparison to scopes that hold headers and to line starts the skip passes over.
+#[test]
+fn the_skip_of_a_line_start_keeps_every_header_of_a_test_the_committed_catalog_cites() {
+    use std::collections::BTreeSet;
+    use std::ffi::OsStr;
+
+    use super::Reader;
+    use crate::control_text::item_tests::at_every_line;
+    use crate::control_text::items::headers;
+    use crate::control_text::recorded_tests::{array, checkout, field, string};
+
+    let top = checkout();
+    let catalog = std::fs::read_to_string(top.join("verification/obligations.json")).unwrap();
+    let catalog = crate::json::parse_unique(&catalog).unwrap();
+    let mut cited = BTreeSet::new();
+    for record in array(field(&catalog, "records")) {
+        let tests = array(field(record, "tests")).iter();
+        let controls = array(field(record, "controls")).iter();
+        for test in tests.chain(controls.map(|control| field(control, "test"))) {
+            if string(test).contains("::") {
+                cited.insert(string(test));
+            }
+        }
+    }
+    let mut reader = Reader::new(top);
+    let (mut scopes, mut found, mut skipped) = (0, 0, 0);
+    for test in cited {
+        let name = test.rsplit("::").next().unwrap();
+        for scope in reader.scopes(test, OsStr::new("*")).unwrap().iter() {
+            let expected = at_every_line(&scope.text, &scope.code, name);
+            assert_eq!(headers(&scope.text, &scope.code, name), expected, "{test}");
+            scopes += 1;
+            found += expected.len();
+            skipped += scope
+                .code
+                .split('\n')
+                .filter(|line| {
+                    let line = line.trim_start_matches([' ', '\t']);
+                    !["#[", "pub", "async", "fn"]
+                        .iter()
+                        .any(|word| line.starts_with(word))
+                })
+                .count();
+            for item in scope.items(name) {
+                assert_eq!(
+                    headers(item, item, name),
+                    at_every_line(item, item, name),
+                    "{test}: {item}"
+                );
+            }
+        }
+    }
+    assert!(scopes >= 1000, "{scopes} scopes");
+    assert!(found >= 1000, "{found} headers");
+    assert!(skipped >= 1_000_000, "{skipped} line starts");
+}
