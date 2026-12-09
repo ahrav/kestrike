@@ -14,7 +14,7 @@ pub(crate) const MODEL: Model = Model {
     about: "Reconciler-creation model traces for the replay against `Reconciler`: the directed recipes and seeded runs of `step`.",
     name: "creation",
     style: Style::Format,
-    limit: Duration::from_secs(120),
+    limit: Some(Duration::from_secs(120)),
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
