@@ -73,7 +73,8 @@ the coverage report's own header and span lines are no candidates. Inside the
 block every line that holds the word `state` is a candidate, so a step whose
 action, field or value names the word reads as no step; in the traces of the
 registered cases the word stands in state headers alone, since no registered
-case names it in an identifier or a string. The
+case names it in an identifier or a string, which the cases of
+`crates/kestrike-tools/src/tla_check/definitions_tests.rs` pin. The
 checker numbers a
 trace's states from 1 with no gap: a block whose first header is another
 line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
@@ -109,8 +110,10 @@ lists the mutation cases whose outcome is the `TypeOK` violation. The
 `profiles` lists stay beside the map. The judge applies this static contract
 on every judgment, and the receipt verifier applies it through
 `credited_modules` where it credits a TLC receipt. Both run in the `tlc` job,
-on schedule and on a manual start, and no job applies the contract to the
-committed tree on a pull request. It checks in
+on schedule and on a manual start, and the case
+`the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case` of
+`crates/kestrike-tools/src/judge_tlc/contract_tests.rs` applies it to the
+committed tree on every pull request. It checks in
 this order and refuses the first breach as drift,
 by case or conjunct name: each runner case named once, in a tier a profile
 runs; an entry per case;
@@ -130,11 +133,14 @@ and they pin no count because the rule covers every violation. A count sees
 states: a guard edit that removes transitions between states that stay
 reachable keeps it, and so does an added fairness conjunct.
 
-After a lane run, print the entries of its cases with
+After a lane run, print the entries of its cases with the commands below. The
+tool `judge-tlc` runs on Linux, and `bash scripts/tool.sh` builds it with
+`rustup` and the stable toolchain that `.github/workflows/agent-checks.yml`
+pins.
 
 ```sh
 GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr
-python3 scripts/judge-tlc.py pins --evidence evidence
+bash scripts/tool.sh judge-tlc pins --evidence evidence
 ```
 
 `pins` reads the evidence directory a `scripts/rust-lane.sh tlc` run wrote, at
@@ -241,15 +247,16 @@ lane summary prints each entry, each refusal, or, when all three lists are
 empty, one line with those two numbers. The member is a report: it decides no
 verdict, exit code or credit.
 
-A refusal string `<case>: <reason>` names the first case by name whose log
-fails its digest check, is refused by the reader below, or lists a section
-span outside its module's committed text. The form
-`<case>: the span report failed: <error>` reports a failure of the rule or of
-anything else; its case is the model's first case by name, a label rather than
-the cause. The form `<model file>: <reason>`, with the bare file name such as
-`Recovery.tla`, reports a profile with no case of the model, a failure before
-the model's cases are selected, or a failure of the setup the three models
-share.
+A refusal string `<case>: <reason>` names the first case by name whose kept
+log text is missing, is refused by the reader below, lists a section span
+outside its module's committed text, or shows a section of its `coverage` as
+no section that ran. The form `<case>: the span report failed: <error>`
+reports a case whose log text the judgment kept none of, or an unreached
+span whose text cannot be read; for the latter its case is the model's first
+case by name, a label rather than the cause. The form
+`<model file>: <reason>`, with the bare file name such as `Recovery.tla`,
+reports a profile with no case of the model or a failure before the model's
+cases are selected.
 
 The reader takes the last complete coverage report of each log, the one a
 line `End of statistics.` or `End of statistics (` ends. A section is a
@@ -319,11 +326,13 @@ The unreached span report has these limits:
   leaves no entry. The case's `coverage`, not this report, checks that an
   action ran.
 - The rule's work grows with the square of the number of span lines a model's
-  cases list, and no reader caps a log's size. The time limits of the lane's
+  cases list, and the judge reads each log once, up to 1 GiB. The time limits of the lane's
   step and job bound it on the lane: a log with enough span lines to run past
   them ends the lane with no credit. At aggregation, `verify-receipts.py`
-  judges the lane again in a child process limited to `REJUDGE_SECONDS`, and a
-  judgment past it leaves the lane incomplete as `unbound-input`.
+  judges the lane again in a child process limited to `REJUDGE_SECONDS`, in which
+  each start of the tool `judge-tlc` is bounded to 60 seconds and 64 MiB of
+  output, and a judgment past either bound leaves the lane incomplete as
+  `unbound-input`.
 - Coverage is blind where a model has no state: session identity and replay
   are outside Lifecycle.
 - It describes the model-checking cases at their finite bounds and says
@@ -449,7 +458,7 @@ without abandonment (`Releases`), and `unproven-stop` (`Drains`).
 Every case is in the `pr` tier, so `--tier pr` and `--tier scheduled` run the
 same cases. Each TLC obligation record names the `pr` module.
 `scripts/rust-lane.sh tlc pr|scheduled` runs a profile under the JDK and jar
-pinned in `verification/tlc/expected.json`, and `scripts/judge-tlc.py` credits
+pinned in `verification/tlc/expected.json`, and the tool `judge-tlc` credits
 it when the installed JDK tree, the jar, the models and each case's generated
 configuration match that declaration and the run meets the
 [registry and kill rules](#registry-counts-and-kill-rules), among them each

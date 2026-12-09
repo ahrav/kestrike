@@ -30,6 +30,7 @@ mod grace;
 mod identity;
 mod join;
 mod judge;
+mod keyops;
 #[cfg(target_os = "linux")]
 pub mod listing;
 mod lookup;
@@ -48,6 +49,8 @@ pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
+#[cfg(target_os = "linux")]
+mod run;
 mod run_table;
 mod saturation;
 mod session;
@@ -74,13 +77,17 @@ mod names_tests;
 mod recorded_tests;
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod sweep_tests;
 
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]
 pub use command::{End, RunCase};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
+pub(crate) use loss::{REPLAY_STYLE as LOSS_REPLAY_STYLE, replay_jobs as loss_replay_jobs};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
+pub(crate) use traces::LIMIT as FIXTURE_LIMIT;
 pub use traces::{Declaration, Trace, Traces, verify_fixtures};

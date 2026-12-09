@@ -259,13 +259,109 @@ fn a_library_case_lists_its_command_its_depth_and_its_step() {
 }
 
 #[test]
-fn a_library_join_case_is_refused() {
+fn a_join_case_with_an_unknown_projection_is_refused() {
     let mut fields = CaseFields::new("join-x-safety");
     fields.family = "join".into();
     fields.invariant = Some("safety".into());
     let case = Case::try_from(fields).expect("the declaration is valid");
     assert_eq!(
         case_value(&case, &Vec::new()),
-        Err("the case \"join-x-safety\" is a join case, which the library lists without its projection module".to_owned())
+        Err("join-x-safety: names no projection".into())
     );
+}
+
+fn verify_digests(listing: &[Value], digests: &[Value]) -> Result<(), String> {
+    use crate::quint_check::case_tests::{array, object, text};
+
+    if listing.len() != digests.len() {
+        return Err(format!(
+            "{} cases, {} recorded digests",
+            listing.len(),
+            digests.len()
+        ));
+    }
+    for (at, (case, row)) in listing.iter().zip(digests).enumerate() {
+        let [name, digest] = array(row) else {
+            return Err(format!("invalid digest row {at}"));
+        };
+        let actual = text_of(object(case), "name");
+        if actual != text(name) {
+            return Err(format!("case {at}: {actual}, recorded {}", text(name)));
+        }
+        if crate::python::hexdigest(json::text(case).as_bytes()) != text(digest) {
+            return Err(format!("case {at}: {actual} differs from its digest"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_frozen_listing_holds_each_row_and_each_native_join_projection() {
+    use crate::quint_check::case_tests::{array, count, object, text};
+    use crate::quint_check::{recorded_tests, sweep_tests};
+
+    const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    for (path, id) in recorded_tests::blobs(RECORD).unwrap() {
+        assert_eq!(sweep_tests::frozen_blob(&path), id, "{path}");
+    }
+    let projections = recorded_tests::rows(RECORD, "joins").unwrap();
+    let digests = recorded_tests::rows(RECORD, "rows").unwrap();
+    assert_eq!(projections.len(), 23);
+    assert_eq!(digests.len(), 2607);
+
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = top.join("quint");
+    let loaded = DISPATCH.load_cases(&source).unwrap();
+    let native: Vec<_> = loaded
+        .cases()
+        .iter()
+        .filter(|case| case.fields().family == "join")
+        .map(|case| {
+            let inputs = DISPATCH.inputs(case, &source).unwrap();
+            checked(case_value(case, &inputs).unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(native.len(), 24);
+    assert_eq!(text_of(object(&native[0]), "name"), "join-typecheck");
+    assert_eq!(object(&native[0]).get("module"), Some(&Value::Null));
+
+    let bridge::Made::Cases(roster) = bridge::made(&top, &["join"]).unwrap() else {
+        panic!("the legacy roster lists its cases");
+    };
+    let roster = roster
+        .into_iter()
+        .map(checked)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let merged = merged(roster, native, &["join"]).unwrap();
+    assert_eq!(verify_digests(&merged, &digests), Ok(()));
+    let mut altered = digests.clone();
+    let Value::Array(first) = &mut altered[0] else {
+        panic!("the first digest row is an array");
+    };
+    let name = text(&first[0]).to_owned();
+    assert!(!name.starts_with("join-"));
+    first[1] = Value::String("0".repeat(64).into());
+    assert_eq!(
+        verify_digests(&merged, &altered),
+        Err(format!("case 0: {name} differs from its digest"))
+    );
+    for row in &projections {
+        let [ordinal, name, module] = array(row) else {
+            panic!("a projection row has a position, name and module");
+        };
+        let at: usize = count(ordinal).unwrap().to_string().parse().unwrap();
+        let actual = &merged[at];
+        let [digest_name, _] = array(&digests[at]) else {
+            panic!("a digest row has a name and digest");
+        };
+        assert_eq!(text_of(object(actual), "name"), text(name));
+        assert_eq!(
+            text_of(object(actual), "module"),
+            text(module),
+            "{}",
+            text(name)
+        );
+        assert_eq!(name, digest_name);
+    }
 }

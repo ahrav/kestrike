@@ -1,0 +1,502 @@
+//! Bounded Quint case execution. The leader's PID identifies the group until the caller reaps it.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::Path;
+use std::process::Child;
+use std::time::{Duration, Instant};
+
+use super::{Case, Command, End, Expected, LoadedCases, Refused};
+use crate::environ::{self, Environ};
+use crate::fixtures::close;
+use crate::json::{Integer, Object, Value};
+use crate::judge_quint::{read_bounded, read_opened};
+use crate::process::{self, GroupStop, GroupStopped, Interrupt, Leader, POLL};
+use crate::text::{Text, newlines, text};
+use crate::{python, shell, test_run};
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
+
+pub(crate) const CASE_SECONDS: u64 = 1100;
+pub(crate) const KILL_GRACE: Duration = Duration::from_secs(10);
+const PORT_DRAWS: usize = 128;
+pub(super) const WORKING_LOG_LIMIT: u64 = 256 * 1024 * 1024;
+pub(super) const WORKING_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Bounded {
+    Exited(i32),
+    Deadline,
+    Stopped(i32),
+}
+
+#[derive(Debug)]
+pub(super) enum ProcessError {
+    Refused(test_run::Stop),
+    Start(io::Error),
+    Wait(io::Error),
+    Stop(io::Error),
+    ReapedElsewhere,
+    StillRunning,
+}
+
+impl std::fmt::Display for ProcessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(error) => write!(f, "the case command was refused: {error}"),
+            Self::Start(error) => write!(f, "the case command cannot start: {error}"),
+            Self::Wait(error) => write!(f, "the case leader's state cannot be read: {error}"),
+            Self::Stop(error) => write!(f, "the case group cannot be stopped: {error}"),
+            Self::ReapedElsewhere => f.write_str("another waiter reaped the case leader"),
+            Self::StillRunning => f.write_str("the case leader outlived the group stop"),
+        }
+    }
+}
+
+fn run_bounded(
+    argv: &[OsString],
+    cwd: &Path,
+    environment: &Environ,
+    log: &File,
+    deadline: Duration,
+    grace: Duration,
+    interrupt: &Interrupt,
+) -> Result<Bounded, ProcessError> {
+    bounded(interrupt, deadline, grace, || {
+        let duplicate = || log.try_clone().map_err(ProcessError::Start);
+        test_run::start_with_files(argv, duplicate()?, duplicate()?, Some(cwd), environment)
+            .map_err(ProcessError::Refused)?
+            .map_err(ProcessError::Start)
+    })
+}
+
+pub(super) fn bounded(
+    interrupt: &Interrupt,
+    deadline: Duration,
+    grace: Duration,
+    start: impl FnOnce() -> Result<Child, ProcessError>,
+) -> Result<Bounded, ProcessError> {
+    if let Some(signal) = interrupt.recorded() {
+        return Ok(Bounded::Stopped(signal));
+    }
+    if Instant::now().checked_add(deadline).is_none() {
+        return Err(ProcessError::Wait(clock_range()));
+    }
+    let mut child = start()?;
+    let cutoff = Instant::now().checked_add(deadline);
+    let interrupted = || interrupt.recorded().is_some();
+    let waited = match cutoff {
+        Some(cutoff) => match process::leader_left_by(child.id(), Some(cutoff), POLL, &interrupted)
+        {
+            Ok(Leader::Running) if !interrupted() => process::leader(child.id()),
+            found => found,
+        },
+        None => Err(clock_range()),
+    };
+    if matches!(waited, Ok(Leader::Exited)) && !interrupted() {
+        let status = child.wait().map_err(ProcessError::Wait)?;
+        return Ok(Bounded::Exited(python::returncode(status)));
+    }
+    if matches!(waited, Ok(Leader::Reaped)) {
+        return Err(ProcessError::ReapedElsewhere);
+    }
+    stop_session(&mut child, grace)?;
+    waited.map_err(ProcessError::Wait)?;
+    Ok(interrupt
+        .recorded()
+        .map_or(Bounded::Deadline, Bounded::Stopped))
+}
+
+fn clock_range() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the deadline does not fit the monotonic clock",
+    )
+}
+
+fn case_stop(grace: Duration) -> GroupStop<'static> {
+    GroupStop::new(grace, None, Some(KILL_GRACE), POLL).with_leader_kill()
+}
+
+fn stop_session(child: &mut Child, grace: Duration) -> Result<(), ProcessError> {
+    match process::stop_group(child, &case_stop(grace)).map_err(ProcessError::Stop)? {
+        GroupStopped::Reaped(_) => {}
+        GroupStopped::ReapedElsewhere => return Err(ProcessError::ReapedElsewhere),
+        GroupStopped::Running => return Err(ProcessError::StillRunning),
+    }
+    Ok(())
+}
+
+fn shim(quint: &OsStr, session: bool) -> OsString {
+    let word = Text::from_os(quint);
+    let quoted = shell::join([&word]);
+    let header = "#!/bin/sh\n";
+    let script = if session {
+        text!(
+            header,
+            "if [ \"$1\" = run ]; then exec ",
+            &quoted,
+            " \"$@\" --backend typescript; fi\nexec ",
+            &quoted,
+            " \"$@\"\n"
+        )
+    } else {
+        text!(header, "exec ", &quoted, " \"$@\"\n")
+    };
+    script.to_os().expect("shell quoting preserves OS text")
+}
+
+fn free_port() -> io::Result<u16> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()
+        .map(|addr| addr.port())
+}
+
+#[derive(Debug)]
+enum PortClaim {
+    Claimed(u16, UdpSocket),
+    Stopped(i32),
+}
+
+fn claim_port(draw: impl Fn() -> io::Result<u16>, interrupt: &Interrupt) -> io::Result<PortClaim> {
+    for _ in 0..PORT_DRAWS {
+        if let Some(signal) = interrupt.recorded() {
+            return Ok(PortClaim::Stopped(signal));
+        }
+        let port = draw();
+        if let Some(signal) = interrupt.recorded() {
+            return Ok(PortClaim::Stopped(signal));
+        }
+        let port = port?;
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, port));
+        if let Some(signal) = interrupt.recorded() {
+            return Ok(PortClaim::Stopped(signal));
+        }
+        match socket {
+            Ok(socket) => return Ok(PortClaim::Claimed(port, socket)),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no loopback port could be claimed",
+    ))
+}
+
+fn create_log(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+fn incomplete(status: i32) -> bool {
+    status < 0 || [124, 130, 137, 143].contains(&status)
+}
+
+fn stopped(name: &str, signal: i32) -> Result<End, String> {
+    signal
+        .checked_add(128)
+        .and_then(|code| u8::try_from(code).ok())
+        .map(End::Stopped)
+        .ok_or_else(|| format!("{name}: invalid signal {signal}"))
+}
+
+fn deadline(given: Option<&Integer>, default_seconds: u64) -> Result<Duration, String> {
+    let zero = Integer::from(0u64);
+    let seconds = match given {
+        Some(given) if *given < zero => 0,
+        Some(given) if *given > zero => given
+            .to_string()
+            .parse()
+            .map_err(|_| "deadline exceeds a duration")?,
+        _ => default_seconds,
+    };
+    Ok(Duration::from_secs(seconds))
+}
+
+fn plain(name: &str) -> Result<&Path, String> {
+    let path = Path::new(name);
+    if path.file_name() == Some(path.as_os_str()) {
+        Ok(path)
+    } else {
+        Err(format!("{name:?} is not a plain file name"))
+    }
+}
+
+fn at(path: &Path, error: impl std::fmt::Display) -> String {
+    format!("{}: {error}", path.display())
+}
+
+fn mkdir(path: &Path) -> Result<(), String> {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .map_err(|e| at(path, e))
+}
+
+fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+    let result = (|| {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        let wrote = file.write_all(bytes).and_then(|()| {
+            if executable {
+                file.set_permissions(fs::Permissions::from_mode(0o755))?;
+            }
+            Ok(())
+        });
+        close(file).and(wrote)
+    })();
+    result.map_err(|e| at(path, e))
+}
+fn replay_environment(
+    quint: &OsStr,
+    session: bool,
+    directory: &Path,
+    environ: &Environ,
+) -> Result<Environ, String> {
+    let bin = directory.join("bin");
+    mkdir(&bin)?;
+    let script = shim(quint, session);
+    write_new(&bin.join("quint"), script.as_encoded_bytes(), true)?;
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
+    let mut environ = environ.clone();
+    environ::set(&mut environ, "PATH", path);
+    environ::remove(&mut environ, "TMPDIR");
+    Ok(environ)
+}
+
+fn clean_apalache(directory: &Path) -> Result<(), String> {
+    let path = directory.join("_apalache-out");
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => Err(at(&path, "is a symbolic link")),
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path).map_err(|e| at(&path, e)),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(at(&path, error)),
+    }
+}
+
+fn line(out: &mut dyn Write, text: std::fmt::Arguments<'_>) -> Result<(), String> {
+    writeln!(out, "{text}")
+        .and_then(|()| out.flush())
+        .map_err(|e| format!("standard output: {e}"))
+}
+
+/// Writes the evidence and progress lines of one case. The caller remains the sole waiter
+/// for its child, holds SIGCHLD at default or a handler with SA_NOCLDWAIT clear, and can
+/// signal the child and its process group.
+pub struct Runner<'a> {
+    pub(crate) environ: &'a Environ,
+    pub(crate) interrupt: &'a Interrupt,
+    out: &'a mut dyn Write,
+    seconds: u64,
+    grace: Duration,
+}
+
+impl<'a> Runner<'a> {
+    pub fn new(environ: &'a Environ, interrupt: &'a Interrupt, out: &'a mut dyn Write) -> Self {
+        Self {
+            environ,
+            interrupt,
+            out,
+            seconds: CASE_SECONDS,
+            grace: KILL_GRACE,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_bounds(mut self, seconds: u64, grace: Duration) -> Self {
+        self.seconds = seconds;
+        self.grace = grace;
+        self
+    }
+
+    pub fn run_case(
+        &mut self,
+        loaded: &LoadedCases<'_>,
+        case: &Case,
+        source: &Path,
+        output: &Path,
+        quint: &OsStr,
+        workers: &Integer,
+    ) -> End {
+        self.execute(loaded, case, source, output, quint, workers)
+            .unwrap_or_else(End::Failed)
+    }
+
+    fn execute(
+        &mut self,
+        loaded: &LoadedCases<'_>,
+        case: &Case,
+        source: &Path,
+        output: &Path,
+        quint: &OsStr,
+        workers: &Integer,
+    ) -> Result<End, String> {
+        let f = case.fields();
+        let directory = output.join(plain(&f.name)?);
+        mkdir(&directory)?;
+        let dispatch = loaded.dispatch();
+        let inputs = dispatch.inputs(case, source).map_err(|e| e.0)?;
+        for (name, text) in &inputs {
+            write_new(&directory.join(plain(name)?), text.as_bytes(), false)?;
+        }
+        let config = format!("{{\"workers\": {workers}}}\n");
+        write_new(&directory.join("tlc.json"), config.as_bytes(), false)?;
+        let claim = if f.command == Command::Tlc {
+            match claim_port(free_port, self.interrupt)
+                .map_err(|e| format!("{}: cannot claim a loopback port: {e}", f.name))?
+            {
+                PortClaim::Claimed(port, socket) => Some((port, socket)),
+                PortClaim::Stopped(signal) => return stopped(&f.name, signal),
+            }
+        } else {
+            None
+        };
+        let port = claim.as_ref().map(|(port, _)| *port);
+        let argv = loaded
+            .command(case, quint, &directory, port)
+            .map_err(|e| e.0)?;
+        let replay = (f.command == Command::Replay)
+            .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
+            .transpose()?;
+        let (cwd, environ) =
+            replay
+                .as_ref()
+                .map_or((directory.as_path(), self.environ), |environ| {
+                    (
+                        source
+                            .parent()
+                            .filter(|path| !path.as_os_str().is_empty())
+                            .unwrap_or(Path::new(".")),
+                        environ,
+                    )
+                });
+        let mut started_argv = argv.clone();
+        if f.command == Command::Replay
+            && started_argv.starts_with(&["cargo".into(), "test".into()])
+            && !started_argv[2..].iter().any(|arg| arg == "--locked")
+        {
+            started_argv.insert(2, "--locked".into());
+        }
+        let limit =
+            deadline(f.deadline.as_ref(), self.seconds).map_err(|e| format!("{}: {e}", f.name))?;
+        let started = Instant::now();
+        line(self.out, format_args!("RUN  {}", f.name))?;
+        let log_name = Path::new("quint.log");
+        let log_path = directory.join(log_name);
+        let mut log = create_log(&log_path).map_err(|e| at(&log_path, e))?;
+        let ended = run_bounded(
+            &started_argv,
+            cwd,
+            environ,
+            &log,
+            limit,
+            self.grace,
+            self.interrupt,
+        );
+        let retained = if let Ok(Bounded::Exited(status)) = &ended
+            && !incomplete(*status)
+        {
+            read_opened(&mut log, log_name, WORKING_LOG_LIMIT)
+        } else {
+            Ok(Vec::new())
+        };
+        close(log).map_err(|e| at(&log_path, e))?;
+        drop(claim);
+        let status = match ended.map_err(|e| format!("{}: {e}", f.name))? {
+            Bounded::Stopped(signal) => return stopped(&f.name, signal),
+            Bounded::Deadline => 124,
+            Bounded::Exited(status) => status,
+        };
+        clean_apalache(&directory)?;
+        if incomplete(status) {
+            return Ok(End::Incomplete(format!(
+                "{}: incomplete command exit {status}",
+                f.name
+            )));
+        }
+        let log = retained.map_err(|e| at(&log_path, e))?;
+        let log = newlines(String::from_utf8(log).map_err(|e| at(&log_path, e))?);
+        let status = Value::Integer(Integer::from(
+            u64::try_from(status).map_err(|e| e.to_string())?,
+        ));
+        let session = match (f.family.as_str(), f.command) {
+            ("session", Command::Replay | Command::Simulate) => {
+                let model = loaded
+                    .model("session")
+                    .ok_or_else(|| format!("{}: the load holds no session model", f.name))?;
+                super::SessionModel::new(model).map_err(|e| e.0)?
+            }
+            _ => super::SessionModel::no_session(),
+        };
+        let facts = super::judge(dispatch, case, &log, &status, &session).map_err(|e| match e {
+            Refused::Mismatch(reason)
+            | Refused::Incomplete(reason)
+            | Refused::Value(reason)
+            | Refused::Key(reason) => reason,
+        })?;
+        let seconds = Value::Float(started.elapsed().as_secs_f64());
+        let Some(Value::Float(seconds)) = python::round(&seconds, 2) else {
+            unreachable!("rounding a float returns a float")
+        };
+        line(
+            self.out,
+            format_args!("PASS {} ({}s)", f.name, python::repr_float(seconds)),
+        )?;
+        let mut record = Object::new();
+        let string = |text: &str| Value::String(Text::from(text));
+        record.insert("case", string(&f.name));
+        record.insert(
+            "command",
+            Value::Array(
+                argv.iter()
+                    .skip(1)
+                    .map(|arg| Value::String(Text::from_os(arg)))
+                    .collect(),
+            ),
+        );
+        record.insert(
+            "expected",
+            string(match f.expected {
+                Expected::Ok => "ok",
+                Expected::Violation => "violation",
+            }),
+        );
+        record.insert("returncode", status);
+        record.insert("seconds", Value::Float(seconds));
+        record.insert(
+            "port",
+            port.map_or(Value::Null, |port| {
+                Value::Integer(Integer::from(u64::from(port)))
+            }),
+        );
+        let constants = dispatch.constants(case).map_err(|e| e.0)?;
+        let mut members = Object::new();
+        for (key, value) in constants.entries() {
+            members.insert(key.as_str(), string(value));
+        }
+        record.insert("constants", Value::Object(members));
+        for (key, value) in facts.into_members() {
+            record.insert(key, value);
+        }
+        let mut digests = Object::new();
+        for (name, _) in &inputs {
+            let path = plain(name)?;
+            let read = read_bounded(&directory, path, WORKING_INPUT_LIMIT, close)
+                .map_err(|e| at(&directory.join(path), e))?;
+            digests.insert(name.as_str(), string(read.digest()));
+        }
+        record.insert("inputs", Value::Object(digests));
+        Ok(End::Passed(Value::Object(record)))
+    }
+}
