@@ -25,6 +25,7 @@ use crate::json::{self, Object, Text, Value};
 use crate::judges;
 use crate::python;
 use crate::text::text;
+use crate::tools::chaos_validate_contract::{reserve, short};
 
 use super::evidence::{Evidence, FRAMES, Frames};
 use super::interpreter;
@@ -551,8 +552,8 @@ fn uncaught(err: &mut dyn Write) -> u8 {
 /// from the opened receipt directory and returns 2 whether or not the removal succeeds.
 ///
 /// Where the system refuses the memory for the parsed form of an evidence document
-/// ([`interpreter::exhaust`]), `judge` returns the exit code from [`uncaught`] before
-/// creating a receipt or writing the verdict line.
+/// ([`interpreter::exhaust`]), `judge` reports the `INVALID` verdict of a judge fault,
+/// `judge fault: MemoryError: `, as the script's handler does around the decision.
 ///
 /// The caller sets the disposition of `SIGXFSZ` as the module states, so that a write past the soft
 /// file size limit fails with `EFBIG` and reaches this removal.
@@ -791,11 +792,15 @@ fn judged(
         "{}\n",
         text!(row_id, ": cannot report the verdict: ", MEMORY)
     );
-    // The script files the receipt of a judge fault and reports its verdict. A refused
-    // allocation ends the process, so with a receipt asked the stage's result is the script's
-    // for a receipt it cannot write.
+    // The script files the receipt of a judge fault and reports its verdict. With a receipt
+    // requested and `arming.is_some()`, the allocator holds a reserve through the stage and
+    // releases it at the first refused allocation; `short()` reports that refusal after
+    // `decided` returns. If the retried allocation fails outside `fallible`, the armed
+    // allocator writes `<row>: cannot report the verdict: MemoryError` on standard error and
+    // exits 2.
     if arming.is_some() && folder.is_some() {
         armed(arming, libc::STDERR_FILENO, &cannot, INVALID.exit());
+        reserve();
     } else if arming.is_some() {
         let detail = match family.scope() {
             Some(scope) => text!("judge fault: MemoryError: ; ", scope),
@@ -810,11 +815,15 @@ fn judged(
     // cannot affect the check after `decided`.
     let _ = interpreter::exhausted();
     let verdict = decided(start, &row_id, directory, family, &mut parts, descriptors);
-    // The system can refuse the tool the parsed form of an evidence document.
-    // The tool then ends as the script ends at a `MemoryError` outside its handler.
-    if interpreter::exhausted() {
-        return uncaught(err);
-    }
+    // The script catches a `MemoryError` raised from the ledger's read to the decision as a
+    // judge fault. A refused parse of an evidence document already gave that verdict, so the
+    // call to `interpreter::exhausted()` clears the exhaustion flag; `short()` replaces the
+    // decision's verdict with a judge fault if an allocation refusal released the reserve.
+    let _ = interpreter::exhausted();
+    let verdict = match short() {
+        true => Err(fault("MemoryError: ")),
+        false => verdict,
+    };
     let (mut code, mut detail) = match verdict {
         Ok(decided) => decided,
         Err(verdict) => (verdict.code(), verdict.detail().clone()),

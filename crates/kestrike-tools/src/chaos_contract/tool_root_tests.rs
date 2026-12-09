@@ -413,3 +413,102 @@ fn a_root_names_a_codeset_in_its_own_line_unless_the_interpreter_ends_at_it() {
     assert!(text.ends_with(" (most recent call first):\n<no Python frame>\n"));
     assert_eq!(fixed, Some(1));
 }
+
+/// `mapped` gives the bytes of address space the process holds, the first field of
+/// `/proc/self/statm` in pages, read with `open` and `read` into a buffer of the frame.
+fn mapped() -> Option<usize> {
+    let mut text = [0_u8; 64];
+    // SAFETY: the path is a NUL-terminated string, `read` writes at most the buffer's length
+    // behind the pointer, and the descriptor is closed once.
+    let got = unsafe {
+        let fd = libc::open(c"/proc/self/statm".as_ptr(), libc::O_RDONLY);
+        if fd < 0 {
+            return None;
+        }
+        let got = libc::read(fd, text.as_mut_ptr().cast(), text.len());
+        libc::close(fd);
+        got
+    };
+    let digits = text.get(..usize::try_from(got).ok()?)?;
+    let mut pages = 0_usize;
+    for digit in digits.iter().take_while(|byte| byte.is_ascii_digit()) {
+        pages = pages
+            .checked_mul(10)?
+            .checked_add(usize::from(digit - b'0'))?;
+    }
+    // SAFETY: `sysconf` takes an integer and reads no memory of the caller.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    pages.checked_mul(page)
+}
+
+/// The child holds the reserve and sets its address space limit one mebibyte above what it
+/// holds, so the system refuses a request of three mebibytes until the reserve's four are
+/// unmapped. The child exits 0 where the request is granted, `short` reports the refusal once
+/// and reports none at its second call.
+#[test]
+fn a_reserve_gives_its_room_to_the_first_allocation_the_system_refuses() {
+    /// `Mapped` asks the system for each block as a mapping of its own.
+    struct Mapped;
+
+    // SAFETY: `alloc` gives a new page-aligned mapping of the layout's size or null, and
+    // `dealloc` unmaps the mapping `alloc` gave for the same layout.
+    unsafe impl GlobalAlloc for Mapped {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let (access, kind) = (
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            );
+            // SAFETY: an anonymous private mapping with no address hint reads no memory of
+            // the caller.
+            let block =
+                unsafe { libc::mmap(std::ptr::null_mut(), layout.size(), access, kind, -1, 0) };
+            match block == libc::MAP_FAILED {
+                true => std::ptr::null_mut(),
+                false => block.cast(),
+            }
+        }
+
+        unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+            // SAFETY: the caller passes a block `alloc` gave with this layout.
+            unsafe { libc::munmap(block.cast(), layout.size()) };
+        }
+    }
+
+    let heap = Refusing(Mapped);
+    let large = Layout::from_size_align(3 << 20, 8).expect("a layout");
+    // SAFETY: the child of the fork calls `mmap`, `open`, `read`, `close`, `sysconf`,
+    // `setrlimit`, `munmap`, atomic stores and `_exit`, each safe in the child of a process
+    // with other threads. The layout has a nonzero size, and the child ends without releasing
+    // the block.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        super::reserve();
+        let limit = mapped()
+            .and_then(|held| held.checked_add(1 << 20))
+            .and_then(|limit| libc::rlim_t::try_from(limit).ok());
+        let Some(limit) = limit else {
+            // SAFETY: `_exit` takes an integer and does not return.
+            unsafe { libc::_exit(97) }
+        };
+        let limit = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: `setrlimit` reads one `rlimit` behind the pointer, which points to `limit`;
+        // `alloc` gets a layout of nonzero size; `_exit` takes an integer.
+        unsafe {
+            if libc::setrlimit(libc::RLIMIT_AS, &raw const limit) != 0 {
+                libc::_exit(97);
+            }
+            let block = std::hint::black_box(heap.alloc(large));
+            let code = match (block.is_null(), super::short(), super::short()) {
+                (false, true, false) => 0,
+                (true, _, _) => 98,
+                _ => 99,
+            };
+            libc::_exit(code);
+        }
+    }
+    assert!(child > 0, "the fork");
+    assert_eq!(exit_of(child), Some(0));
+}

@@ -247,24 +247,51 @@ fn unframed(recorded: &str) -> String {
 }
 
 /// `owed` gives the row whose result the tool owes for `row`: `row` itself, or, for a row whose
-/// `start` holds `exhausts`, the row with the script's result for a `MemoryError` outside its
-/// handler: an empty standard output, the traceback on standard error, exit 1 and no file.
-/// Such a row records a limit under which the script completes and the tool's parsed form of
-/// the row's document exceeds the limit.
-fn owed(row: &Object) -> Object {
+/// `start` holds `exhausts`, `row` with the standard output, the standard error, the exit and
+/// the receipt of the row [`faulted`] gives. A row with `exhausts` records a limit under which
+/// the tool exhausts memory while parsing the row's document during the decision.
+fn owed(document: &Document, row: &Object) -> Object {
     let start = row.get("start").and_then(object).expect("a row's start");
     if start.get("exhausts").is_none() {
         return row.clone();
     }
-    let mut owed = with_exit(&with_text(row, "stdout", ""), 1);
-    let traceback = "Traceback (most recent call last):\nMemoryError\n";
-    owed.insert("stderr", Value::String(traceback.into()));
-    owed.insert("written", Value::Array(Vec::new()));
+    let form = faulted(document, row);
+    let mut owed = row.clone();
+    for key in ["stdout", "stderr", "exit", "written"] {
+        let value = form.get(key).expect("a row holds each part of its result");
+        owed.insert(key, value.clone());
+    }
     owed
 }
 
+/// `faulted` gives the row of `document` that records the script's result for a `MemoryError`
+/// during the decision for `row`'s command: the row with the tool, the arguments, the
+/// environment and planted `integers` of `row` and with `: invalid: judge fault: MemoryError: `
+/// in a standard output, exit 2 and a receipt.
+///
+/// # Panics
+///
+/// `faulted` panics where `document` holds no such row.
+fn faulted<'a>(document: &'a Document, row: &Object) -> &'a Object {
+    let plant = |row: &Object| {
+        let start = row.get("start").and_then(object).expect("a row's start");
+        start.get("integers").cloned()
+    };
+    let same = |other: &Object| {
+        let command = ["tool", "args", "env"];
+        command.iter().all(|key| other.get(key) == row.get(key)) && plant(other) == plant(row)
+    };
+    let fault = |other: &Object| {
+        text_of(other, "stdout").contains(": invalid: judge fault: MemoryError: ")
+            && matches!(other.get("exit"), Some(Value::Integer(code)) if code.to_string() == "2")
+            && !items_of(other, "written").is_empty()
+    };
+    let found = document.rows().find(|other| same(other) && fault(other));
+    found.unwrap_or_else(|| panic!("{}: no row holds its fault", text_of(row, "id")))
+}
+
 fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
-    let owed = owed(row);
+    let owed = owed(document, row);
     let tree = Tree::build(document, row);
     tree.sources("chaos_judges");
     planted(&tree, row);
