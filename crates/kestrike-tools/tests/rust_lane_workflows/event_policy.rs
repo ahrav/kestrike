@@ -174,6 +174,12 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
         .iter()
         .find(|step| step.find("name") == Some("Every selected Rust lane succeeded"))
         .ok_or("no verifier step follows the checkout")?;
+    if let Some(key) = results
+        .names()
+        .find(|key| !["name", "if", "env", "run"].contains(key))
+    {
+        return Err(format!("the verifier step holds the key {key}"));
+    }
     if results.find("if") != Some(OWN_REPOSITORY) {
         return Err("the verifier step lacks the same-repository condition".into());
     }
@@ -354,6 +360,28 @@ fn a_verifier_step_whose_command_is_not_the_gate_alone_is_refused() {
             fork_refusal(&planted(gate, from, &to)),
             Err("the verifier step does not run the gate".into()),
             "{to:?}"
+        );
+    }
+}
+
+#[test]
+fn a_verifier_step_with_a_key_beside_its_four_is_refused() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let gate = jobs.get("rust-gate");
+    let last = "          --action \"$EVENT_ACTION\"\n";
+    for (key, value) in [
+        ("shell", "bash -n {0}"),
+        ("continue-on-error", "true"),
+        ("'continue-on-error'", "true"),
+    ] {
+        let tolerant = planted(gate, last, &format!("{last}        {key}: {value}\n"));
+        assert_eq!(
+            fork_refusal(&tolerant),
+            Err(format!(
+                "the verifier step holds the key {}",
+                key.trim_matches('\'')
+            )),
+            "{key}"
         );
     }
 }
