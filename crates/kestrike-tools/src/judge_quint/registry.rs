@@ -7,13 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
+use super::run::SHARDS;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::quint_check::{Case, Command, Expected};
 use crate::text::Text;
-
-const SHARDS: u8 = 2;
 
 /// Whether [`declared_cases`] also holds the registry's `cases` map to the runner's cases.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -335,7 +334,7 @@ pub fn shard_cases<'a>(cases: &RunnerCases<'a>, index: u64) -> Result<Vec<&'a Ca
         .iter()
         .filter(|case| {
             let digest = Sha256::digest(case.fields().name.as_bytes());
-            u64::from(digest[digest.len() - 1] % SHARDS) == index
+            u64::from(digest[digest.len() - 1]) % SHARDS.len() as u64 == index
         })
         .collect();
     selected.sort_by(|left, right| left.fields().name.cmp(&right.fields().name));

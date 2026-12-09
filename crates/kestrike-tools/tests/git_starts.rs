@@ -52,7 +52,7 @@ const MAKERS: [(&str, &str); 38] = [
     ("src/hardware_run/sweep.rs", "start"),
     ("src/peak_rss/run.rs", "start"),
     ("src/plants/child.rs", "logged"),
-    ("src/quint_check/bridge.rs", "made"),
+    ("src/quint_check/bridge.rs", "started"),
     ("src/quint_check/bridge.rs", "run"),
     ("src/red_green/legs.rs", "run_leg"),
     ("src/test_run/supervise.rs", "start_leader"),

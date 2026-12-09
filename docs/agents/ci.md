@@ -917,13 +917,12 @@ when the step's test selection or the nightly pin changes.
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
-  `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
+  the tool `judge-quint` state the cases and the credit rule. The lane starts
   the runner as `bash scripts/tool.sh quint-check`, which replaces its own
   process with `quint/check.py` and the same operands, so the lane's
   deadline signals the script as before, and the judge credits a run
   recorded under that command alone; the first start of the launcher builds
-  the tool inside that deadline. Its self-tests
-  run in the fast tier. Schedule and dispatch split every declared case
+  the tool inside that deadline. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. In each job the lane step gives the runner a 360-minute
   deadline inside the step's own 450-minute limit, and the job's limit is 475
@@ -937,7 +936,7 @@ when the step's test selection or the nightly pin changes.
   socket of the same number, and a runner that finds the number claimed
   draws another port.
   Outside GitHub the two shards and their join run under a host run, whose
-  name `python3 scripts/judge-quint.py host-run` mints and `QUINT_HOST_RUN`
+  name `bash scripts/tool.sh judge-quint host-run` mints and `QUINT_HOST_RUN`
   holds in the place of GitHub's run and attempt:
   `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
   and `bash scripts/rust-lane.sh quint join`, as
@@ -3105,7 +3104,8 @@ require:
   `crates/kestrike-tools/src/bounded_start.rs` and
   `crates/kestrike-tools/src/tools/bounded_start.rs`), the Quint runner and a file at or under the TLC or Quint runner libraries,
   `crates/kestrike-tools/src/tla_check/` and
-  `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
+  `crates/kestrike-tools/src/quint_check/`, or the Quint judge's library
+  `crates/kestrike-tools/src/judge_quint/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
   name of the fn it marks. The selection check runs at a tip that holds
   `scripts/test-inventory.json`. It is the pushing checkout's image on the tip's
@@ -3117,7 +3117,14 @@ require:
   `bash scripts/tool.sh select-tests check` on a Linux host. `check` runs the
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
-  `cargo test -p kestrike-tools --lib -- selector::`;
+  `cargo test -p kestrike-tools --lib -- selector::`. The admission's row is
+  the image the hook runs, with the tip's worktree as the checkout, as the links
+  row below is, and it starts each judge's tool from that image, so the row
+  builds nothing in the worktree. On a host
+  that is not Linux the hook prints a line for the admission's row and does
+  not run it, since the admission runs on Linux alone, so a writer
+  there runs `bash scripts/tool.sh verify-receipts admit` on a Linux host
+  before the push;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
@@ -4400,7 +4407,7 @@ pull request that cites a mutation report, follow
   a file that a repository above it tracks, holds a Git work tree (a `.git`
   entry at any depth) or holds a directory under a record's name; a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
-  the directory's physical path for its judge, `scripts/judge-quint.py`.
+  the directory's physical path for its judge, the tool `judge-quint`.
   `rust-lane.sh quint join` keeps the value the fold left and ends at an
   `EVIDENCE` that is a symbolic link.
 - A new record of `verification/obligations.json` carries a control or a

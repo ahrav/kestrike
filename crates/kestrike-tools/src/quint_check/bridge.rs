@@ -11,26 +11,29 @@ use crate::process::{Environment, Interrupt, captured_within, exec_last, exit_co
 /// The script, as a path below the checkout's top.
 const SCRIPT: &str = "quint/check.py";
 
-/// The program `python3 -c` runs with the script's path as `sys.argv[1]`. It writes one JSON object:
-/// `cases`, each case's fields in the order of `dataclasses.fields(Case)`, then `inputs`, the script's
-/// `inputs(case, source)`, and `module`, the projection module of a join case other than its
-/// typecheck and null otherwise; or `refused`, the text of the `ValueError` that `cases()`, `inputs`
-/// or `projection` raised. `@dataclass` reads the module from `sys.modules` to resolve the
-/// annotations of `Case`, so the program registers `check` in `sys.modules` before executing
-/// `check`.
+/// The program `python3 -c` runs with the script's path as `sys.argv[1]` and the word `texts` or
+/// `fields` as `sys.argv[2]`. It writes one JSON object: `cases`, each case's fields in the order of
+/// `dataclasses.fields(Case)`, then `inputs` and `module`; or `refused`, the text of the `ValueError`
+/// that `cases()`, `inputs` or `projection` raised. Under `texts`, `inputs` is the script's
+/// `inputs(case, source)` and `module` is the projection module of a join case other than its
+/// typecheck and null otherwise. Under `fields` the program calls `cases()` alone: `inputs` is an
+/// empty object and `module` is null, so a model text that `inputs` or `projection` refuses leaves
+/// the listing whole. `@dataclass` reads the module from `sys.modules` to resolve the annotations of
+/// `Case`, so the program registers `check` in `sys.modules` before executing `check`.
 const CASES: &str = "\
 import dataclasses, importlib.util, json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
+texts = sys.argv[2] == 'texts'
 spec = importlib.util.spec_from_file_location('check', path)
 check = sys.modules['check'] = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 source = path.resolve().parent
 names = [field.name for field in dataclasses.fields(check.Case)]
 def listed(case):
-    projected = case.family == 'join' and case.command != 'typecheck'
+    projected = texts and case.family == 'join' and case.command != 'typecheck'
     module = check.join_checks.projection(case)[1]['module'] if projected else None
     fields = {name: getattr(case, name) for name in names}
-    return {**fields, 'inputs': check.inputs(case, source), 'module': module}
+    return {**fields, 'inputs': check.inputs(case, source) if texts else {}, 'module': module}
 try:
     made = [listed(case) for case in check.cases()]
 except ValueError as error:
@@ -39,7 +42,7 @@ else:
     json.dump({'cases': made}, sys.stdout)
 ";
 
-/// The timeout `captured_within` enforces on the child of [`made`].
+/// The timeout `captured_within` enforces on the child of [`made`] and of [`made_fields`].
 const LISTING: Duration = Duration::from_secs(120);
 
 /// What the script's `cases()` gave.
@@ -52,8 +55,8 @@ pub enum Made {
     Refused(String),
 }
 
-/// `made` starts `python3 -I -B -c` with [`CASES`] and `<top>/quint/check.py`, once, and copies the
-/// child's standard error to this process's standard error.
+/// `made` starts `python3 -I -B -c` with [`CASES`], `<top>/quint/check.py` and the word `texts`,
+/// once, and copies the child's standard error to this process's standard error.
 ///
 /// # Errors
 ///
@@ -61,10 +64,25 @@ pub enum Made {
 /// exceeds [`LISTING`] or exits unsuccessfully, or if its output is not a JSON object whose one member
 /// is `cases` with an array or `refused` with a text.
 pub fn made(top: &Path) -> Result<Made, String> {
+    started(top, "texts")
+}
+
+/// `made_fields` starts the child of [`made`] with the word `fields`: each case holds its fields, an
+/// empty `inputs` and a null `module`.
+///
+/// # Errors
+///
+/// `made_fields` returns the errors of [`made`].
+pub fn made_fields(top: &Path) -> Result<Made, String> {
+    started(top, "fields")
+}
+
+fn started(top: &Path, word: &str) -> Result<Made, String> {
     let mut command = Command::new("python3");
     command
         .args(["-I", "-B", "-c", CASES])
         .arg(top.join(SCRIPT))
+        .arg(word)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

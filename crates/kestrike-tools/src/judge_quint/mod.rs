@@ -1,59 +1,64 @@
-//! This module exports the Quint judge's run records on every target and, on Linux alone, its
-//! readers, installation checks, listing of the bound files, identity record, result checks and
-//! first checks of a case set.
-//!
-//! Its rules on the registry and on a run are functions over values their caller reads and passes in.
+//! The judge evaluates a Quint evidence directory.
 
-#[cfg(target_os = "linux")]
 mod cases;
-#[cfg(target_os = "linux")]
+mod command;
+mod derive;
 mod identity;
-#[cfg(target_os = "linux")]
 mod installation;
-#[cfg(target_os = "linux")]
 mod models;
-#[cfg(target_os = "linux")]
 mod readers;
 mod registry;
-#[cfg(target_os = "linux")]
 mod result;
+mod roster;
 mod run;
+mod shards;
+mod view;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod cases_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+mod derive_tests;
+#[cfg(test)]
 mod identity_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod installation_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod models_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod readers_tests;
 #[cfg(test)]
 mod registry_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod result_tests;
 #[cfg(test)]
+mod roster_tests;
+#[cfg(test)]
 mod run_tests;
+#[cfg(test)]
+mod shards_tests;
+#[cfg(test)]
+mod view_tests;
 
-#[cfg(target_os = "linux")]
-pub use cases::{Reads, RunPaths, run_checks};
-#[cfg(target_os = "linux")]
+pub use cases::{Outcomes, Reads, RunPaths, judge_cases, run_checks};
+pub use command::run;
+pub use derive::{Runner, derive, pins};
 pub use identity::{Paths, Shard, identity};
-#[cfg(target_os = "linux")]
 pub use installation::{check_identity, trees};
-#[cfg(target_os = "linux")]
-pub use models::{ENDINGS, Listing, MODELS, WRITER, model_digests, model_files};
-#[cfg(target_os = "linux")]
+pub use models::{
+    ENDINGS, JUDGE, Listing, MODELS, WRITER, bound_files, judge_files, model_digests, model_files,
+    with_judge,
+};
 pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};
 pub use registry::{
     Pinned, RunnerCases, blocked_cases, check_entries, counted, declared_cases, entry,
     mark_blocked, outcome, runner_cases, shard_cases,
 };
-#[cfg(target_os = "linux")]
 pub use result::{Checked, Credited, RunnerView, check_result, common_checks};
+pub use roster::roster;
 pub use run::{
     CI_RUN, HOST_CLOCK_SLACK_MINUTES, HOST_RUN, HostRun, Run, RunKind, SHARD_DEADLINE_MINUTES,
     SHARD_INPUTS, SHARDS, check_start, host_run_name, minted, named_run, producer_path, run_record,
     shard_name, shard_run,
 };
+pub use shards::{judge, judge_shards, shard_manifest, shard_pins};
+pub use view::ServedView;

@@ -63,7 +63,6 @@ jobs:
           bash scripts/tool.sh classify-atomics --help
           python3 scripts/test-judge-rc11.py
           bash scripts/tool.sh weaken-orderings check
-          python3 scripts/test-judge-quint.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
@@ -1132,16 +1131,16 @@ jobs:
             }}-${{ github.run_attempt }}
           path: ${{ steps.prepare.outputs.path }}/shards
           merge-multiple: false
-      - name: Judge all Quint shards
-        run: python3 scripts/judge-quint.py judge --evidence "$EVIDENCE"
-      - name: Summary
-        if: always() && steps.checkout.outcome == 'success'
-        run: bash scripts/rust-lane.sh summary quint
       - name: Pinned toolchain
         if: always() && steps.checkout.outcome == 'success'
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
+      - name: Judge all Quint shards
+        run: bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE"
+      - name: Summary
+        if: always() && steps.checkout.outcome == 'success'
+        run: bash scripts/rust-lane.sh summary quint
       - name: Obligation receipt and credit
         if: always() && steps.checkout.outcome == 'success'
         run: >-

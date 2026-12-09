@@ -11,7 +11,7 @@ use std::time::Duration;
 use sha1::Sha1;
 
 use super::models::digests_by;
-use super::{Listing, MODELS, WRITER, model_digests, model_files};
+use super::{Listing, MODELS, WRITER, judge_files, model_digests, model_files};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error;
 use crate::git::{caller_environ, git_spawned};
@@ -652,28 +652,6 @@ fn the_listing_keeps_each_failed_read_and_digests_returns_the_first() {
 }
 
 #[test]
-fn the_writer_paths_are_the_ones_the_script_hands_the_listing() {
-    let script = match fs::read_to_string(checkout().join("scripts/judge-quint.py")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/judge-quint.py: {error}"),
-    };
-    let lines: Vec<&str> = script
-        .lines()
-        .filter(|line| line.starts_with("WRITER = tuple(ROOT / name for name in ("))
-        .collect();
-    assert_eq!(lines.len(), 1);
-    let names: Vec<&str> = lines[0].split('"').skip(1).step_by(2).collect();
-    assert_eq!(names, WRITER);
-    assert_eq!(
-        script
-            .matches("*(str(root) for root in WRITER)], capture_output=True")
-            .count(),
-        1
-    );
-}
-
-#[test]
 fn the_recorded_blobs_of_the_script_and_its_loaded_judges_are_the_blobs_in_the_tree() {
     let blobs = object(get(object(get(&DOCUMENT, "recorded")), "blobs"));
     let named: Vec<&str> = blobs
@@ -790,6 +768,32 @@ fn each_distinct_path_is_read_once_in_the_order_of_its_first_place() {
             ("z".to_owned(), Ok("first read of z".to_owned())),
         ]
     );
+}
+
+/// `holds` answers for a name whose read gave a digest and for one whose read failed, and for no
+/// other name; the listing of the checkout holds each source of the judge, so the receipt takes
+/// each from the listing's one read and its own loop over those sources reads none of them.
+#[test]
+fn the_listing_holds_each_name_it_read_and_each_source_of_the_judge_on_the_checkout() {
+    let files = [PathBuf::from("a"), PathBuf::from("missing")];
+    let listing = digests_by(&files, &mut |path| match path.to_str() {
+        Some("missing") => Err(Error::Os(std::io::Error::from_raw_os_error(libc::ENOENT))),
+        _ => Ok("read".to_owned()),
+    });
+    let held: Vec<bool> = ["a", "missing", "z", "a/b", ""]
+        .iter()
+        .map(|name| listing.holds(&Text::from(*name)))
+        .collect();
+    assert_eq!(held, [true, true, false, false, false]);
+    let top = checkout();
+    let files = model_files(&top, &caller_environ()).expect("the checkout lists");
+    let listing = digests_by(&files, &mut |_| Ok(String::new()));
+    let sources = judge_files();
+    assert!(sources.len() > 1);
+    for path in sources {
+        let name = Text::from_os(path.as_os_str());
+        assert!(listing.holds(&name), "{name}");
+    }
 }
 
 /// A failed reservation carries a kind and no system error code; `digests` gives it back with
