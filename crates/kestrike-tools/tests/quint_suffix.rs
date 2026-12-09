@@ -6,9 +6,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus};
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::host_stop::{read_bytes, read_json};
 use kestrike_tools::json::{self, Object, Value};
@@ -18,6 +18,7 @@ use kestrike_tools::red_green::tree::blob_id;
 use kestrike_tools::temp_dir::make_temp_dir;
 use regex::Regex;
 
+use crate::process_support::{Pinned, Stat, records};
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
@@ -74,7 +75,7 @@ const LABELS: &[&str] = &[
 ];
 const EXECUTIONS: usize = ROSTER_LEN + LABELS.len() - 1;
 static PASS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^(PASS suffix-\S+) \([0-9]+\.[0-9]{1,2}s\)$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?m)^(PASS (suffix-\S+)) \(([0-9]+\.[0-9]{1,2})s\)$").unwrap());
 static UTC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?\+00:00$")
         .unwrap()
@@ -132,13 +133,15 @@ fn check_provenance(document: &Object, root: &Path) -> Result<(), String> {
     }
     for (path, digest) in object(field(object(&header), "blobs")).iter() {
         let path = path.to_str().unwrap();
-        let bytes = match fs::read(root.join(path)) {
-            Ok(bytes) => bytes,
+        let entry = root.join(path);
+        match fs::symlink_metadata(&entry) {
+            Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::NotFound && path.ends_with(".py") => {
                 continue;
             }
             Err(error) => return Err(format!("{path}: {error}")),
-        };
+        }
+        let bytes = regular(&entry)?;
         if blob_id::<sha1::Sha1>(&bytes) != text(digest) {
             return Err(format!("{path}: suffix source blob differs"));
         }
@@ -182,12 +185,17 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
         return Err("short-reach compatibility row needs one result".into());
     };
     let result = object(result);
-    if field(result, "case") != field(object(probe), "name")
-        || number(field(short_reach, "status")) != 0
-        || field(record, "complete") != &Value::Bool(true)
-        || field(record, "failure") != &Value::Null
-    {
-        return Err("the frozen runner did not accept the short-reach case".into());
+    if field(result, "case") != field(object(probe), "name") {
+        return Err("short-reach result names a different case".into());
+    }
+    if number(field(short_reach, "status")) != 0 {
+        return Err("short-reach recording has a nonzero exit".into());
+    }
+    if field(record, "complete") != &Value::Bool(true) {
+        return Err("short-reach recording is incomplete".into());
+    }
+    if field(record, "failure") != &Value::Null {
+        return Err("short-reach recording reports a failure".into());
     }
     if number(field(result, "trace")) != 2 {
         return Err("short-reach result does not record a two-state trace".into());
@@ -213,6 +221,44 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
     }
     Ok(rows)
 }
+fn check_pass_seconds(stdout: &str, record: &Value) -> Result<(), String> {
+    let Some(Value::Array(results)) = object(record).get("results") else {
+        return Err("results.json is missing its results array".into());
+    };
+    let mut passes = stdout.lines().filter(|line| line.starts_with("PASS "));
+    for result in results {
+        let result = object(result);
+        let case = text(field(result, "case"));
+        let pass = passes
+            .next()
+            .and_then(|line| PASS.captures(line))
+            .ok_or_else(|| format!("{case}: missing or invalid PASS line"))?;
+        if &pass[2] != case {
+            return Err(format!("{case}: PASS line names {}", &pass[2]));
+        }
+        let seconds = pass[3].parse::<f64>().map_err(|error| error.to_string())?;
+        if !matches!(result.get("seconds"), Some(Value::Float(recorded)) if *recorded == seconds) {
+            return Err(format!("{case}: PASS duration differs from results.json"));
+        }
+    }
+    if passes.next().is_some() {
+        return Err("PASS line has no result".into());
+    }
+    Ok(())
+}
+
+fn normalize_stdout(stdout: &str, out: &Path, record: &Value) -> Result<String, String> {
+    let banner = format!("Evidence: {}\n", out.display());
+    let rest = stdout
+        .strip_prefix(&banner)
+        .ok_or_else(|| format!("wrong evidence banner: {stdout:?}"))?;
+    check_pass_seconds(rest, record)?;
+    Ok(format!(
+        "Evidence: {{out}}\n{}",
+        PASS.replace_all(rest, "${1} ({seconds}s)")
+    ))
+}
+
 // Normalize clock and loopback allocation only after checking their shape and use.
 fn normalize_record(value: Value, out: &Path) -> Result<Value, String> {
     let Value::Object(mut record) = value else {
@@ -515,17 +561,10 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
     )?;
     check_git_args(&argv_words(&probes.join("git-argv"))?, &top.join("quint"))?;
     let stdout = String::from_utf8(child.stdout).map_err(|e| e.to_string())?;
-    let banner = format!("Evidence: {}\n", out.display());
-    let rest = stdout
-        .strip_prefix(&banner)
-        .ok_or_else(|| format!("wrong evidence banner: {stdout:?}"))?;
-    let stdout = format!(
-        "Evidence: {{out}}\n{}",
-        PASS.replace_all(rest, "${1} ({seconds}s)")
-    );
     let stderr = String::from_utf8(child.stderr).map_err(|e| e.to_string())?;
     let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE)
         .map_err(|e| e.to_string())?;
+    let stdout = normalize_stdout(&stdout, &out, &record)?;
     let started = check_starts(document, row, &record, &probes, &out)?;
     Ok(Observation {
         status: child.status.code(),
@@ -618,6 +657,34 @@ fn native_suffix_matches_each_frozen_python_run() {
     assert_eq!(
         replay(document, |row| observe(document, row).map(Some)),
         Ok(EXECUTIONS)
+    );
+}
+
+#[test]
+fn refuses_well_formed_but_unequal_pass_and_result_durations() {
+    let record =
+        json::parse_unique(r#"{"results":[{"case":"suffix-safety","seconds":1.23}]}"#).unwrap();
+    assert_eq!(
+        check_pass_seconds("PASS suffix-safety (1.23s)\n", &record),
+        Ok(())
+    );
+    assert_eq!(
+        check_pass_seconds("PASS suffix-safety (1.24s)\n", &record),
+        Err("suffix-safety: PASS duration differs from results.json".into())
+    );
+}
+
+#[test]
+fn refuses_a_raw_pass_line_that_already_contains_the_duration_placeholder() {
+    let record =
+        json::parse_unique(r#"{"results":[{"case":"suffix-typecheck","seconds":0.01}]}"#).unwrap();
+    assert_eq!(
+        normalize_stdout(
+            "Evidence: out\nPASS suffix-typecheck ({seconds}s)\n",
+            Path::new("out"),
+            &record,
+        ),
+        Err("suffix-typecheck: missing or invalid PASS line".into())
     );
 }
 
@@ -737,6 +804,87 @@ fn refuses_the_roster_probe_as_a_short_reach_compatibility_probe() {
 }
 
 #[test]
+fn refuses_each_changed_short_reach_verdict_field() {
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let original = object(&parsed);
+    checked_rows(original).unwrap();
+    let controls = [
+        (
+            "record",
+            "results",
+            Value::Array(Vec::new()),
+            "short-reach compatibility row needs one result",
+        ),
+        (
+            "result",
+            "case",
+            Value::String("suffix-safety".into()),
+            "short-reach result names a different case",
+        ),
+        (
+            "row",
+            "status",
+            Value::Integer(1u64.into()),
+            "short-reach recording has a nonzero exit",
+        ),
+        (
+            "record",
+            "complete",
+            Value::Bool(false),
+            "short-reach recording is incomplete",
+        ),
+        (
+            "record",
+            "failure",
+            json::parse_unique(r#"{"case":"suffix-run-tombLost-reached","reason":"refused"}"#)
+                .unwrap(),
+            "short-reach recording reports a failure",
+        ),
+        (
+            "result",
+            "trace",
+            Value::Integer(3u64.into()),
+            "short-reach result does not record a two-state trace",
+        ),
+    ];
+    for (scope, key, replacement, reason) in controls {
+        let mut changed = original.clone();
+        let Some(Value::Array(rows)) = changed.get_mut("rows") else {
+            panic!("recording rows");
+        };
+        let Value::Object(row) = &mut rows[1] else {
+            panic!("short-reach row");
+        };
+        let target = if scope == "row" {
+            row
+        } else {
+            let Some(Value::Object(record)) = row.get_mut("record") else {
+                panic!("short-reach record");
+            };
+            if scope == "result" {
+                let Some(Value::Array(results)) = record.get_mut("results") else {
+                    panic!("short-reach results");
+                };
+                let Value::Object(result) = &mut results[0] else {
+                    panic!("short-reach result");
+                };
+                result
+            } else {
+                record
+            }
+        };
+        target.insert(key, replacement);
+        assert_eq!(
+            replay(&changed, |_| panic!(
+                "a changed verdict must not launch the CLI"
+            )),
+            Err(reason.into()),
+            "{scope}.{key}"
+        );
+    }
+}
+
+#[test]
 fn refuses_a_changed_model_even_after_the_sweep_removes_the_scripts() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let scratch = Scratch(
@@ -751,6 +899,25 @@ fn refuses_a_changed_model_even_after_the_sweep_removes_the_scripts() {
     assert_eq!(
         check_provenance(object(&parsed), &scratch.0),
         Err("quint/suffix.qnt: suffix source blob differs".into())
+    );
+}
+
+#[test]
+fn refuses_a_dangling_python_source_link_instead_of_treating_it_as_absent() {
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let scratch = Scratch(
+        make_temp_dir(
+            "suffix-source-link-",
+            &scratch_root().canonicalize().unwrap(),
+        )
+        .unwrap(),
+    );
+    fs::create_dir(scratch.0.join("quint")).unwrap();
+    let entry = scratch.0.join("quint/check.py");
+    std::os::unix::fs::symlink("absent.py", &entry).unwrap();
+    assert_eq!(
+        check_provenance(object(&parsed), &scratch.0),
+        Err(regular(&entry).unwrap_err())
     );
 }
 
@@ -859,17 +1026,87 @@ esac
         ["typecheck", "suffix.qnt"]
     );
 }
-#[test]
-fn a_signal_to_the_cli_stops_the_running_native_suffix_case() {
+
+struct SuffixSignalRun<'a> {
+    cli: Child,
+    base: &'a Path,
+    members: [Option<Pinned>; 2],
+}
+
+impl SuffixSignalRun<'_> {
+    fn pin_members(&mut self) -> io::Result<[Stat; 2]> {
+        let found = records(&self.base.join("started"))?;
+        let [leader, worker] = found.as_slice() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected a Quint leader and worker record",
+            ));
+        };
+        let mut failed = None;
+        for (slot, stat) in self.members.iter_mut().zip([leader, worker]) {
+            if slot.is_none() {
+                match Pinned::carrying(stat.pid, "REPLAY_HOME", self.base.as_os_str()) {
+                    Ok(member) => *slot = Some(member),
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                    }
+                }
+            }
+        }
+        failed.map_or(Ok([*leader, *worker]), Err)
+    }
+
+    fn terminate_cli(&mut self) -> io::Result<bool> {
+        if self.cli.try_wait()?.is_some() {
+            return Ok(false);
+        }
+        let pid = libc::pid_t::try_from(self.cli.id()).expect("a process id fits pid_t");
+        // SAFETY: This guard is the only waiter and holds the unreaped direct child.
+        if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+            Ok(true)
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    fn wait_cli(&mut self, within: Duration) -> io::Result<Option<ExitStatus>> {
+        let deadline = Instant::now() + within;
+        loop {
+            let status = self.cli.try_wait()?;
+            if status.is_some() || Instant::now() >= deadline {
+                return Ok(status);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for SuffixSignalRun<'_> {
+    fn drop(&mut self) {
+        let _ = self.pin_members();
+        if let Some(worker) = &self.members[1] {
+            let _ = worker.signal(libc::SIGKILL);
+        }
+        let _ = self.terminate_cli();
+        if !matches!(self.wait_cli(Duration::from_secs(12)), Ok(Some(_))) {
+            let _ = self.cli.kill();
+            let _ = self.wait_cli(Duration::from_secs(3));
+        }
+        let _ = self.pin_members();
+        // Stop the worker first so the stand-in can reap it before leaving.
+        for member in self.members.iter().rev().flatten() {
+            let _ = member.signal(libc::SIGKILL);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while matches!(member.signal(0), Ok(true)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+fn start_suffix_signal_run(base: &Path) -> (SuffixSignalRun<'_>, [Stat; 2]) {
+    use std::os::fd::AsRawFd;
     use std::process::Stdio;
-    use std::time::Instant;
-
-    use crate::process_support::{Pinned, records};
-
-    let scratch =
-        Scratch(make_temp_dir("suffix-signal-", &scratch_root().canonicalize().unwrap()).unwrap());
-    let base = &scratch.0;
-    let out = base.join("out");
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
     for name in ["git", "java"] {
@@ -885,10 +1122,15 @@ fn a_signal_to_the_cli_stops_the_running_native_suffix_case() {
 set -euC
 if [ "$1" = --version ]; then printf '0.33.0\n'; exit 0; fi
 [ "${PWD##*/}" = suffix-safety ]
-read -r stat < /proc/$$/stat
-printf '%s\n' "$stat" > "$REPLAY_HOME/starting"
+exec 3<&0
+(IFS= read -r release || :) <&3 &
+worker=$!
+trap 'wait "$worker"; exit 143' TERM
+IFS= read -r leader_stat < /proc/$$/stat
+IFS= read -r worker_stat < /proc/"$worker"/stat
+printf '%s\n' "$leader_stat" "$worker_stat" > "$REPLAY_HOME/starting"
 /bin/mv "$REPLAY_HOME/starting" "$REPLAY_HOME/started"
-exec /bin/sleep 20
+wait "$worker"
 "#,
     );
     crate::restart::waitable().unwrap();
@@ -898,56 +1140,69 @@ exec /bin/sleep 20
         .args(["quint-check", "--quint"])
         .arg(base.join("quint"))
         .args(["--workers", "2", "--output"])
-        .arg(&out)
+        .arg(base.join("out"))
         .args(["--case", "suffix-safety"])
         .env_clear()
         .env("PATH", base)
         .env("LC_ALL", "C.UTF-8")
         .env("REPLAY_HOME", base)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = child.spawn().unwrap();
-    let marker = base.join("started");
+    let mut run = SuffixSignalRun {
+        cli: child.spawn().unwrap(),
+        base,
+        members: [None, None],
+    };
     let ready = Instant::now() + Duration::from_secs(8);
-    while !marker.is_file() {
+    let [leader, worker] = loop {
+        match run.pin_members() {
+            Ok(stats) => break stats,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => panic!("the Quint process marker reads: {error}"),
+        }
         assert_eq!(
-            child.try_wait().unwrap(),
+            run.cli.try_wait().unwrap(),
             None,
             "runner ended before suffix-safety started"
         );
-        if Instant::now() >= ready {
-            let _ = child.kill();
-            child.wait().unwrap();
-            panic!("suffix-safety did not start");
-        }
+        assert!(Instant::now() < ready, "suffix-safety did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(leader.group, leader.pid, "Quint leads its process group");
+    assert_ne!(worker.pid, leader.pid);
+    assert_eq!(worker.parent, leader.pid);
+    assert_eq!(worker.group, leader.group);
+    // The guard's CLI handle retains the write end through the reap checks.
+    let writer = run.cli.stdin.as_ref().unwrap().as_raw_fd();
+    let pipe = fs::read_link(format!("/proc/self/fd/{writer}")).unwrap();
+    let reader = format!("/proc/{}/fd/0", worker.pid);
+    while fs::read_link(&reader).unwrap() != pipe {
+        assert!(Instant::now() < ready, "the worker reads the test's pipe");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let started = records(&marker).expect("the Quint process marker reads");
-    let [started] = started.as_slice() else {
-        panic!("expected one Quint process record, got {started:?}");
-    };
-    assert_eq!(started.group, started.pid, "Quint leads its process group");
-    let quint = Pinned::carrying(started.pid, "REPLAY_HOME", base.as_os_str())
-        .expect("the test's Quint process is pinned");
-    assert!(quint.wrote(started).unwrap(), "the named Quint is running");
+    for (member, stat) in run.members.iter().zip([leader, worker]) {
+        let member = member.as_ref().expect("the Quint process is pinned");
+        assert!(
+            member.wrote(&stat).unwrap(),
+            "the named Quint process is running: {stat:?}"
+        );
+    }
+    (run, [leader, worker])
+}
 
-    let pid = libc::pid_t::try_from(child.id()).unwrap();
-    // SAFETY: This test is the only waiter and holds the unreaped direct child.
-    let signalled = unsafe { libc::kill(pid, libc::SIGTERM) };
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            child.wait().unwrap();
-            panic!("runner did not exit after SIGTERM");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!(signalled, 0);
+#[test]
+fn a_signal_to_the_cli_stops_and_reaps_the_native_suffix_group() {
+    let scratch =
+        Scratch(make_temp_dir("suffix-signal-", &scratch_root().canonicalize().unwrap()).unwrap());
+    let base = &scratch.0;
+    let out = base.join("out");
+    let (mut run, stats) = start_suffix_signal_run(base);
+    assert!(run.terminate_cli().unwrap(), "runner takes SIGTERM");
+    let status = run
+        .wait_cli(Duration::from_secs(15))
+        .unwrap()
+        .expect("runner exits after SIGTERM");
     assert_eq!(status.code(), Some(143));
     require_absent(&base.join("python-started"), "native case started Python").unwrap();
     let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE).unwrap();
@@ -962,16 +1217,43 @@ exec /bin/sleep 20
     );
 
     let deadline = Instant::now() + Duration::from_secs(3);
-    while !quint.reaped() {
-        assert!(
-            Instant::now() < deadline,
-            "Quint process {} in group {} remained after the runner exited",
-            started.pid,
-            started.group
-        );
-        std::thread::sleep(Duration::from_millis(10));
+    for (member, stat) in run.members.iter().flatten().zip(stats) {
+        while !member.reaped() {
+            assert!(
+                Instant::now() < deadline,
+                "Quint process {} in group {} remained after the runner exited",
+                stat.pid,
+                stat.group
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
-    quint.released();
+}
+
+#[test]
+fn an_unwind_before_signalling_reaps_the_cli_and_both_quint_processes() {
+    let scratch =
+        Scratch(make_temp_dir("suffix-unwind-", &scratch_root().canonicalize().unwrap()).unwrap());
+    let base = &scratch.0;
+    let (run, stats) = start_suffix_signal_run(base);
+    let cli = Pinned::child(&run.cli);
+    let members =
+        stats.map(|stat| Pinned::carrying(stat.pid, "REPLAY_HOME", base.as_os_str()).unwrap());
+    let stopped = std::panic::catch_unwind(move || {
+        let _running = run;
+        panic!("unwind before sending SIGTERM");
+    });
+    assert!(stopped.is_err());
+    assert!(cli.reaped(), "CLI {} remained after unwind", cli.pid);
+    for member in members {
+        assert!(
+            member.reaped(),
+            "Quint {} remained after unwind",
+            member.pid
+        );
+        member.released();
+    }
+    cli.released();
 }
 
 #[test]
