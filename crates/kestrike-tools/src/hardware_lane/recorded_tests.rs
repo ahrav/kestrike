@@ -1,31 +1,63 @@
-//! Recorded cases check a document's head against the repository's objects and check the library's
+//! Recorded cases check a document's head against the pins of its recording and check the library's
 //! error suffix when the lane script raises an exception.
 //!
 //! A document's first member, `recorded`, names the script's source commit, the interpreter's release,
 //! the machine, the command that records the document, the blob ID of each file the recorder loads and
-//! the recorder's program text. [`provenance`] reads each of those files from the commit with
-//! `git --no-replace-objects cat-file blob` in the crate's checkout. The check rejects the document if
-//! the repository lacks the commit or a recorded blob ID differs from the file's blob ID at that commit.
+//! the recorder's program text. [`provenance`] compares the commit with [`COMMIT`], the release with
+//! [`INTERPRETER`] and each blob ID with the file's pin. A pin is the ID that
+//! `git rev-parse <commit>:<path>` prints for the file at [`COMMIT`].
 
-use std::ffi::OsString;
-use std::path::Path;
-
-use sha1::Sha1;
-
-use crate::git::{caller_environ, output};
 use crate::json::{self, Object, Value};
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 
-/// The files the recorder loads, in the order the head's `blobs` names them.
-const LOADED: [&str; 3] = [
-    "scripts/hardware-lane.py",
-    "scripts/reproduce-test.py",
-    "scripts/select-tests.py",
-];
+/// The commit of `main` at which the documents of the hardware lane, the hardware host and the
+/// hardware run were recorded.
+pub(crate) const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 
 /// The interpreter release of every recorded document.
-const RELEASE: &str = "3.9.25";
+pub(crate) const INTERPRETER: &str = "3.9.25";
+
+/// The three script files every recorder loads, each with its blob ID at [`COMMIT`].
+pub(crate) const SCRIPTS: [(&str, &str); 3] = [
+    (
+        "scripts/hardware-lane.py",
+        "1e353d5d2597a7036225570dbe0c15c9662eb969",
+    ),
+    (
+        "scripts/reproduce-test.py",
+        "628a70ce01803ebde8059e9edd6e02b53981e88a",
+    ),
+    (
+        "scripts/select-tests.py",
+        "84629a5c5fe63e1706d18a49f043febe83d628e3",
+    ),
+];
+
+/// The hardware manifest, with its blob ID at [`COMMIT`].
+pub(crate) const MANIFEST: (&str, &str) = (
+    "scripts/hardware-profiles.json",
+    "939154371143db0b9a543d999f5b7e5fae65ef62",
+);
+
+/// The SHA-256 of the manifest's bytes at [`COMMIT`].
+pub(crate) const MANIFEST_SHA256: &str =
+    "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12";
+
+/// The data files the judge's recorder lays beside the scripts, each with its blob ID at [`COMMIT`].
+const DATA: [(&str, &str); 3] = [
+    (
+        "scripts/test-inventory.json",
+        "f0c35d3f366f69e6a1480c6a960c8b08156a788c",
+    ),
+    (
+        "scripts/test-registry.json",
+        "7d959ff4a26270740422203ac080da32390c9bea",
+    ),
+    (
+        "verification/obligations.json",
+        "d3a8e515e78233e091e9b588bbc4998a564d92c4",
+    ),
+];
 
 fn member<'v>(head: &'v Object, key: &str) -> Result<&'v str, String> {
     match head.get(key) {
@@ -36,13 +68,12 @@ fn member<'v>(head: &'v Object, key: &str) -> Result<&'v str, String> {
     }
 }
 
-/// `provenance` checks the `recorded` header of `document` against the repository. `recorded` must be
-/// the first member; its `commit` must contain exactly forty lowercase hexadecimal digits; its
-/// `interpreter` must equal [`RELEASE`]; its `machine` must contain a nonempty UTF-8 string; its
-/// `command` must run the head's `recorder` on `file` of this directory; the recorder's text must name
-/// each path of [`LOADED`] and of `read`, the data files the recorder lays beside the script; and
-/// `blobs` must hold exactly those paths in that order, each with the blob ID of the bytes Git reads
-/// for it at the commit.
+/// `provenance` checks the `recorded` header of `document` against the pins. `recorded` must be the
+/// first member; its `commit` must equal [`COMMIT`]; its `interpreter` must equal [`INTERPRETER`]; its
+/// `machine` must contain a nonempty UTF-8 string; its `command` must run the head's `recorder` on
+/// `file` of this directory; the recorder's text must name each path of [`SCRIPTS`] and of `read`, the
+/// data files the recorder lays beside the script; and `blobs` must hold exactly those paths in that
+/// order, each with the blob ID that [`SCRIPTS`] or [`DATA`] pins for it.
 pub(super) fn provenance(document: &Object, file: &str, read: &[&str]) -> Result<(), String> {
     let first = document.iter().next().map(|(key, _)| key.to_string());
     if first.as_deref() != Some("recorded") {
@@ -52,13 +83,14 @@ pub(super) fn provenance(document: &Object, file: &str, read: &[&str]) -> Result
         return Err("`recorded` is an object".to_owned());
     };
     let commit = member(head, "commit")?;
-    let hexadecimal = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-    if commit.len() != 40 || !commit.bytes().all(hexadecimal) {
-        return Err(format!("the commit {commit} is no object id"));
+    if commit != COMMIT {
+        return Err(format!("the commit is {COMMIT}, not {commit}"));
     }
     let interpreter = member(head, "interpreter")?;
-    if interpreter != RELEASE {
-        return Err(format!("the interpreter is {RELEASE}, not {interpreter}"));
+    if interpreter != INTERPRETER {
+        return Err(format!(
+            "the interpreter is {INTERPRETER}, not {interpreter}"
+        ));
     }
     if member(head, "machine")?.is_empty() {
         return Err("the head names no machine".to_owned());
@@ -72,7 +104,8 @@ pub(super) fn provenance(document: &Object, file: &str, read: &[&str]) -> Result
         return Err(format!("the command is `{command}`"));
     }
     let recorder = member(head, "recorder")?;
-    let paths: Vec<&str> = LOADED.iter().chain(read).copied().collect();
+    let loaded = SCRIPTS.iter().map(|(path, _)| *path);
+    let paths: Vec<&str> = loaded.chain(read.iter().copied()).collect();
     if let Some(path) = paths.iter().find(|path| !recorder.contains(*path)) {
         return Err(format!("the recorder's text names no {path}"));
     }
@@ -83,25 +116,15 @@ pub(super) fn provenance(document: &Object, file: &str, read: &[&str]) -> Result
     if named != paths {
         return Err(format!("the blobs are of {paths:?}, not of {named:?}"));
     }
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for path in paths {
-        let args = [
-            OsString::from("--no-replace-objects"),
-            OsString::from("-C"),
-            top.clone().into_os_string(),
-            OsString::from("cat-file"),
-            OsString::from("blob"),
-            OsString::from(format!("{commit}:{path}")),
-        ];
-        let read = output(&caller_environ(), &args).map_err(|error| error.to_string())?;
-        if !read.status.success() {
-            let said = String::from_utf8_lossy(&read.stderr);
-            return Err(format!("git reads no {path} at {commit}: {said}"));
-        }
-        let (found, recorded) = (blob_id::<Sha1>(&read.stdout), member(blobs, path)?);
-        if found != recorded {
+        let mut pins = SCRIPTS.iter().chain(&DATA);
+        let Some((_, pinned)) = pins.find(|(known, _)| *known == path) else {
+            return Err(format!("no blob is pinned for {path}"));
+        };
+        let recorded = member(blobs, path)?;
+        if recorded != *pinned {
             return Err(format!(
-                "{path} at {commit} is the blob {found}, not {recorded}"
+                "{path} at {COMMIT} is the blob {pinned}, not {recorded}"
             ));
         }
     }
@@ -280,11 +303,31 @@ fn a_head_passes_only_with_its_own_commit_blobs_command_and_recorder() {
     );
     let refused = altered(|head| {
         head.insert("commit", word(&zeros));
-    })
-    .expect_err("a commit the repository lacks is refused");
-    assert!(
-        refused.starts_with("git reads no scripts/hardware-lane.py at "),
-        "{refused}"
+    });
+    assert_eq!(refused, Err(format!("the commit is {COMMIT}, not {zeros}")));
+    // The commit's first parent holds the same three blobs.
+    let parent = "779398c7b6cd7a22cb1c55de0d5a919ff8acaae4";
+    let refused = altered(|head| {
+        head.insert("commit", word(parent));
+    });
+    assert_eq!(
+        refused,
+        Err(format!("the commit is {COMMIT}, not {parent}"))
+    );
+    let unpinned = ["scripts/rust-lane.sh"];
+    let mut document = defects();
+    let Some(Value::Object(head)) = document.get_mut("recorded") else {
+        panic!("the recorded file holds its head");
+    };
+    let recorder = format!("{} {}", member(head, "recorder").unwrap(), unpinned[0]);
+    head.insert("recorder", word(&recorder));
+    let Some(Value::Object(blobs)) = head.get_mut("blobs") else {
+        panic!("the head holds its blobs");
+    };
+    blobs.insert(unpinned[0], word(&zeros));
+    assert_eq!(
+        provenance(&document, "defects_recorded.json", &unpinned),
+        Err("no blob is pinned for scripts/rust-lane.sh".to_owned())
     );
     let refused = altered(|head| {
         head.insert("interpreter", word("3.9.24"));

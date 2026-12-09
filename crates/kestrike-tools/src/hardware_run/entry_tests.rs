@@ -7,10 +7,10 @@
 //! rows the rule decides in the same change, names each with the reason, lowers the pin of the
 //! rows' family, and leaves the earlier rows to the history.
 
-use super::super::case::tests::{
-    Family, MANIFEST, SCRIPTS, admitted, each_alteration_is_refused, mark, stored,
-};
+use super::super::case::tests::{Family, admitted, each_alteration_is_refused, mark};
 use super::*;
+use crate::hardware_lane::recorded::MANIFEST_SHA256;
+use crate::hardware_run::recorded::{MANIFEST, SCRIPTS};
 use crate::paths::tests::Scratch;
 use crate::restart::{rerun, started_again};
 use crate::{environ, json};
@@ -670,7 +670,7 @@ fn prepared_inputs_use_the_recorded_pairs_and_digest() {
         };
         assert_eq!(
             section.get("manifest_sha256"),
-            Some(&digest(&stored(MANIFEST.0)))
+            Some(&parsed(&format!("{MANIFEST_SHA256:?}")))
         );
         section.insert(
             "manifest_sha256",
