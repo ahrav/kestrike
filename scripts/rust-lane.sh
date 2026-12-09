@@ -1997,6 +1997,7 @@ quint_judge() {
 quint() {
   local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS= refusal= held summary start made
   local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
@@ -2045,6 +2046,12 @@ quint() {
         refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
       fi
     fi
+    if [ -z "$refusal" ]; then
+      for name in "${records[@]}"; do
+        [ ! -d "$resolved/$name" ] || [ -L "$resolved/$name" ] \
+          || refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE/$name is a directory"
+      done
+    fi
   fi
   if [ -n "$refusal" ]; then
     echo "::error::$refusal" >&2
@@ -2056,7 +2063,8 @@ quint() {
     [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
     exit 1
   fi
-  rm -rf "$resolved/quint" "$resolved"/{results.json,quint.exit,quint.argv,report.json,receipt.json,exit.txt,failure.txt}
+  rm -f "${records[@]/#/$resolved/}"
+  rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.

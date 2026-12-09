@@ -27,12 +27,13 @@ const DECLARATION: &str = concat!(
 );
 
 /// The lane removes these files of an earlier run before its tools step.
-const EARLIER: [&str; 7] = [
+const EARLIER: [&str; 8] = [
     "results.json",
     "quint.exit",
     "quint.argv",
     "report.json",
     "receipt.json",
+    "credit.json",
     "exit.txt",
     "failure.txt",
 ];
@@ -295,7 +296,7 @@ fn earlier(evidence: &Path) {
 
 fn cleared(evidence: &Path, shown: &str) {
     assert!(absent(&evidence.join("quint")), "{shown}");
-    for name in &EARLIER[..6] {
+    for name in &EARLIER[..7] {
         assert!(absent(&evidence.join(name)), "{shown}: {name}");
     }
 }
@@ -306,7 +307,7 @@ fn kept(evidence: &Path, shown: &str) {
         "earlier\n",
         "{shown}"
     );
-    for name in &EARLIER[..6] {
+    for name in &EARLIER[..7] {
         assert_eq!(read(&evidence.join(name)), "earlier\n", "{shown}: {name}");
     }
 }
@@ -599,6 +600,27 @@ fn a_run_names_the_shards_ahead_of_a_work_tree_beneath_them() {
 }
 
 #[test]
+fn a_run_ends_at_a_record_name_that_is_a_directory() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let evidence = lane.path("evidence");
+    written(&evidence.join("results.json/kept"), "kept\n");
+    let before = entries(&evidence);
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and {}/results.json is a directory\n",
+            evidence.display()
+        )
+    );
+    assert_eq!(read(&evidence.join("results.json/kept")), "kept\n");
+    assert_eq!(entries(&evidence), before);
+}
+
+#[test]
 fn a_run_ends_at_an_evidence_directory_that_holds_shards() {
     let rows = [
         (
@@ -699,7 +721,7 @@ fn a_directory_the_lane_cannot_remove_keeps_no_record_beside_it() {
     assert_eq!(step.code, Some(1), "{}", shown(&step));
     assert_eq!(calls(&lane), "");
     assert_eq!(read(&held.join("results.json")), "earlier\n");
-    for name in &EARLIER[..6] {
+    for name in &EARLIER[..7] {
         assert!(absent(&evidence.join(name)), "{name}");
     }
     let failure = lane.read("evidence/failure.txt");
