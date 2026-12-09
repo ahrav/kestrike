@@ -839,14 +839,11 @@ fn an_ending_anchor_drops_the_refusals_before_it_and_reads_nothing_behind_it() {
     }
 }
 
-/// `copied` returns a `Tree` containing the Rust source file `docs/pipe.rs` and invalid UTF-8 in
-/// `docs/bad.txt`. `copied` applies `change` to a copy of the `CBegin` row and appends the copy to
-/// the registry. A check that reads an anchor on the Rust file asks the probe once more, and one
-/// that reads an anchor on `docs/bad.txt` ends there.
 fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
     let tree = Tree::new(label);
-    fs::write(tree.path("docs/pipe.rs"), "one\n").expect("the file is written");
-    fs::write(tree.path("docs/bad.txt"), b"\xff").expect("the file is written");
+    let mut file =
+        fs::File::create_new(tree.path("docs/bad.rs")).expect("the Rust file is created");
+    file.write_all(b"\xff").expect("invalid UTF-8 is written");
     tree.change_row("CBegin", |rows, at| {
         let mut row = rows[at].clone();
         change(object(&mut row));
@@ -856,10 +853,7 @@ fn copied(label: &str, change: impl FnOnce(&mut Object)) -> Tree {
 }
 
 fn unread() -> Value {
-    Value::Array(vec![
-        anchor_of("docs/pipe.rs", "one", None),
-        anchor_of("docs/bad.txt", "one", None),
-    ])
+    Value::Array(vec![anchor_of("docs/bad.rs", "one", None)])
 }
 
 fn absent(row: &mut Object) {
@@ -869,8 +863,8 @@ fn absent(row: &mut Object) {
 /// A row with both an anchor and an abstraction, a row of an unknown name and a second row of one
 /// name each take their row rule's line and the line of their absent quote. A row of a kind the
 /// model does not enroll and a row for an unenrolled model take their one line, and their anchors
-/// stay unread; in the control the same anchors on a row of an unknown name read the Rust file and
-/// end the check at the text file.
+/// stay unread. The control reads the first Rust anchor of an unknown action and reports its
+/// invalid UTF-8.
 #[test]
 fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_none() {
     let tree = Tree::new("row-rules");
@@ -920,27 +914,29 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         row.insert("kind", string("no-such-kind"));
         row.insert("anchors", unread());
     });
-    holds(
+    reads(
         &tree,
         &[&format!(
             "{MODEL} no-such-kind CBegin: {MODEL} does not enroll no-such-kind rows"
         )],
+        0,
     );
     let tree = copied("row-unenrolled", |row| {
-        row.insert("model", string("tla/NotEnrolled.tla"));
+        row.insert("model", string("tla/NotEnrolled.fixture"));
         row.insert("anchors", unread());
     });
-    holds(
+    reads(
         &tree,
-        &["tla/NotEnrolled.tla action CBegin: the row's model is not enrolled"],
+        &["tla/NotEnrolled.fixture action CBegin: the row's model is not enrolled"],
+        0,
     );
     let control = copied("row-read", |row| {
         row.insert("name", string("Bogus"));
         row.insert("anchors", unread());
     });
     let line = format!(
-        "{MODEL} action Bogus anchor 1: docs/bad.txt cannot be read: invalid utf-8 sequence of 1 \
-         bytes from index 0"
+        "{MODEL} action Bogus anchor 0: docs/bad.rs cannot be read: {} is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0",
+        control.path("docs/bad.rs").display()
     );
     assert_eq!(control.probed(), (ended(&line), MODEL_PROBES + 1));
 }

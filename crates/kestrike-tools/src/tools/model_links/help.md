@@ -70,10 +70,12 @@ a looping link; a registry that cannot
 be read or does not match this shape; a registry that does not enroll `tla/Lifecycle.tla` for action
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
 comment that never closes; and a model the runner refuses to parse or a case with an unknown outcome.
+A parse refusal names the model. An unknown outcome names the model and case.
 Model and anchor paths must resolve inside the tree root, and a path whose resolution stops
 at a looping link counts as outside it. The tool reads
 the registry, a trusted input, at its fixed path under the root through any link. The tool's compiled
-runner parses the models and supplies the cases, and the tool's compiled readers of Rust source,
+runner parses the models and supplies the cases. The check reads outcomes only for cases whose
+`target` names the model being checked. Its compiled readers of Rust source,
 `code_text` and `masked_literals` of `crates/kestrike-tools/src/rust_text.rs`, give the two texts of
 each cited Rust file. `--root` selects the registry, the models and the cited files. Coverage agrees
 with the parser and completing cases compiled into the binary, and the rules a cited Rust file is

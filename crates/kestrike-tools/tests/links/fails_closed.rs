@@ -125,7 +125,7 @@ fn fails_closed() {
     tree_row("no-header", |tree| {
         fs::write(tree.path(MODEL), "Next == A\n").expect("the model is written");
         ended(
-            "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
+            "'tla/Lifecycle.tla': the TLC runner refuses the model: module line 'Next == A' precedes the module header",
         )
     });
     tree_row("no-next", |tree| {
@@ -153,6 +153,27 @@ fn fails_closed() {
         ))
     });
     super::support::passing_control("closed-control");
+}
+
+#[test]
+fn invalid_rust_bytes_report_the_cited_and_resolved_spellings_on_one_line() {
+    let tree = Tree::new("decode-paths");
+    let cited = "docs/cited\nline\r.rs";
+    let resolved = tree.path("docs/resolved\rline\n.rs");
+    let mut target = fs::File::create_new(&resolved).expect("the new Rust file opens");
+    std::io::Write::write_all(&mut target, b"\xff").expect("invalid UTF-8 is written");
+    drop(target);
+    std::os::unix::fs::symlink(&resolved, tree.path(cited)).expect("the anchor's link is made");
+    let label = add_anchor(&tree, cited, "fn x(", None);
+    let resolved = resolved
+        .to_str()
+        .unwrap()
+        .replace('\r', "\\r")
+        .replace('\n', "\\n");
+    let expected = format!(
+        "{label}: 'docs/cited\\nline\\r.rs' cannot be read: '{resolved}' is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"
+    );
+    assert_eq!(tree.check(), ended(&expected));
 }
 
 fn tree_row(label: &str, plant: impl FnOnce(&mut Tree) -> Outcome) {

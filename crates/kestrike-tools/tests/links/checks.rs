@@ -186,7 +186,7 @@ fn row_for_an_unknown_action() {
 #[test]
 fn row_of_a_model_that_is_not_enrolled() {
     for model in [
-        "tla/NotEnrolled.tla",
+        "tla/NotEnrolled.fixture",
         "tla//Lifecycle.tla",
         "./tla/Lifecycle.tla",
     ] {
@@ -308,24 +308,40 @@ fn a_case_with_no_exit_status_ends_the_check_at_the_cases_line() {
     assert_eq!(
         tree.check(),
         ended(
-            "the TLC runner cannot list its cases: no exit status opens the outcome 'unrecognized outcome'"
+            "'tla/Lifecycle.tla': TLC runner case 'made-0': no exit status opens the outcome 'unrecognized outcome'"
         )
     );
 }
 
 #[test]
-fn coverage_of_a_violation_case_is_outside_the_union() {
-    for completes in [false, true] {
-        let mut tree = Tree::new("violation-coverage");
-        let mut case = tree.runner_cases[0].clone();
-        case.coverage = vec!["Ghost".into()];
-        if !completes {
-            case.expected = kestrike_tools::tla_check::violation("Planted");
-        }
+fn only_completed_safety_and_liveness_cases_contribute_coverage() {
+    for (liveness, expected, completes) in [
+        (false, "Error: Invariant Planted is violated.", false),
+        (true, "Error: Temporal property Live was violated.", false),
+        (false, "Model checking completed.", true),
+        (true, "Model checking completed.", true),
+    ] {
+        let mut tree = Tree::new("completion-coverage");
+        tree.cases("runner-omits", "Lifecycle.tla");
+        let mut case = tree
+            .runner_cases
+            .iter()
+            .find(|case| case.target == "Lifecycle.tla")
+            .unwrap()
+            .clone();
+        case.name = "made-sole-coverage".into();
+        case.coverage = vec!["CNicReturn".into()];
+        case.expected = expected.into();
+        case.liveness = liveness;
         tree.runner_cases.push(case);
-        let extra =
-            ["tla/Lifecycle.tla: coverage name Ghost in the TLC runner is no action of Next"];
-        assert_eq!(tree.check(), lines(if completes { &extra } else { &[] }));
+        let missing = [
+            "tla/Lifecycle.tla: action CNicReturn of Next is in no completing case's coverage in the TLC runner",
+        ];
+        assert_eq!(
+            tree.check(),
+            lines(if completes { &[] } else { &missing }),
+            "{liveness}: {expected}"
+        );
     }
 }
 
@@ -339,6 +355,7 @@ fn only_a_completing_unmodified_case_covers_an_action() {
         .find(|case| case.target == "Lifecycle.tla")
         .unwrap()
         .clone();
+    case.name = "made-mutated-coverage".into();
     case.coverage = vec!["CNicReturn".into()];
     let at = tree.runner_cases.len();
     tree.runner_cases.push(case);
@@ -355,7 +372,7 @@ fn only_a_completing_unmodified_case_covers_an_action() {
     assert_eq!(
         tree.check(),
         ended(
-            "the TLC runner cannot list its cases: no exit status opens the outcome 'unknown mutation outcome'"
+            "'tla/Lifecycle.tla': TLC runner case 'made-mutated-coverage': no exit status opens the outcome 'unknown mutation outcome'"
         )
     );
 }
@@ -365,7 +382,7 @@ fn coverage_filters_by_target_before_reading_status_in_case_order() {
     let foreign = |label| {
         let mut tree = Tree::new(label);
         let mut case = tree.runner_cases[0].clone();
-        case.target = "Unenrolled.tla".into();
+        case.target = "Unenrolled.fixture".into();
         case.expected = "unknown foreign status".into();
         tree.runner_cases.insert(0, case);
         tree
@@ -374,16 +391,18 @@ fn coverage_filters_by_target_before_reading_status_in_case_order() {
     let matching = |label| {
         let mut tree = foreign(label);
         let mut case = tree.runner_cases[1].clone();
-        case.expected = "first unknown status".into();
+        case.name = "z-invalid".into();
+        case.expected = "z unknown status".into();
         let mut later = case.clone();
-        later.expected = "later unknown status".into();
+        later.name = "a-invalid".into();
+        later.expected = "a unknown status".into();
         tree.runner_cases.splice(1..1, [case, later]);
         tree
     };
     assert_eq!(
         matching("status-order").check(),
         ended(
-            "the TLC runner cannot list its cases: no exit status opens the outcome 'first unknown status'"
+            "'tla/Lifecycle.tla': TLC runner case 'z-invalid': no exit status opens the outcome 'z unknown status'"
         )
     );
     let mut probes = 0;
@@ -408,7 +427,7 @@ fn a_definition_refusal_can_be_preempted_and_missing_next_skips_two_probes() {
             Outcome::Stopped
         } else {
             ended(
-                "the TLC runner refuses the model: module line 'Next == A' precedes the module header",
+                "'tla/Lifecycle.tla': the TLC runner refuses the model: module line 'Next == A' precedes the module header",
             )
         };
         assert_eq!(outcome, expected);

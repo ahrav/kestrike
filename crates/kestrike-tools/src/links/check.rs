@@ -85,7 +85,7 @@ fn judge(
             Err(reason) => return Err(End::Line(text!(path, " cannot be read: ", reason))),
         };
         live(stop)?;
-        let Some((body, defined)) = actions(&model_text)? else {
+        let Some((body, defined)) = actions(path, &model_text)? else {
             refusals.push(text!(path, ": the model defines no Next"));
             continue;
         };
@@ -107,7 +107,7 @@ fn judge(
             ));
         }
         live(stop)?;
-        let covered = coverage(&name, cases)?;
+        let covered = coverage(path, &name, cases)?;
         for action in defined.difference(&covered) {
             refusals.push(text!(
                 path,
@@ -207,10 +207,11 @@ fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);
 
-fn actions(module: &str) -> Result<Option<NextBody>, End> {
+fn actions(path: &Text, module: &str) -> Result<Option<NextBody>, End> {
     let parsed = definitions(module).map_err(|error| {
         End::Line(text!(
-            "the TLC runner refuses the model: ",
+            path.repr(),
+            ": the TLC runner refuses the model: ",
             error.to_string()
         ))
     })?;
@@ -247,12 +248,15 @@ fn named(body: &[u32], defined: &BTreeSet<Text>) -> (BTreeSet<Text>, Vec<Text>) 
     (named, unnamed)
 }
 
-fn coverage(name: &Text, cases: &[Case]) -> Result<BTreeSet<Text>, End> {
+fn coverage(path: &Text, name: &Text, cases: &[Case]) -> Result<BTreeSet<Text>, End> {
     let mut covered = BTreeSet::new();
     for case in cases.iter().filter(|case| *name == case.target.as_str()) {
         let completes = completes(case).map_err(|error| {
             End::Line(text!(
-                "the TLC runner cannot list its cases: ",
+                path.repr(),
+                ": TLC runner case ",
+                Text::from(case.name.as_str()).repr(),
+                ": ",
                 error.to_string()
             ))
         })?;

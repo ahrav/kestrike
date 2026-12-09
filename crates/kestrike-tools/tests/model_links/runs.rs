@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::Value;
 
 use super::{BINARY, PASS, REFUSED, check, command, os, refusing, run, text};
-use crate::links::support::{REGISTRY, Tree, object, string};
+use crate::links::support::{REGISTRY, Tree, object};
 use crate::pre_push_checks::file_size::started;
 
 type Args = fn(&OsStr) -> Vec<OsString>;
@@ -416,17 +416,10 @@ fn unregistered(tree: &Tree) {
 #[test]
 fn a_line_that_cannot_be_written_exits_120() {
     let check = |root: &OsStr| vec![os("check"), os("--root"), root.to_owned()];
-    let unenrolled: Prepared = |tree| {
-        tree.change_row("Done", |rows, at| {
-            let mut row = rows[at].clone();
-            object(&mut row).insert("model", string("tla/NotEnrolled.tla"));
-            rows.push(row);
-        });
-    };
     let runs: [(&str, Stream, Prepared, Args, u8); 7] = [
         ("tool-unwritten-pass", Stream::Out, kept, check, 0),
         ("tool-unwritten-ended", Stream::Err, unregistered, check, 2),
-        ("tool-unwritten-refused", Stream::Err, unenrolled, check, 2),
+        ("tool-unwritten-refused", Stream::Err, refusing, check, 2),
         ("tool-unwritten-missing", Stream::Err, kept, |_| vec![], 2),
         (
             "tool-unwritten-unknown",

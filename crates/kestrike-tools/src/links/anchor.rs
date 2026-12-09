@@ -215,7 +215,11 @@ fn source<'a>(
             unread(
                 label,
                 cited,
-                &text!(refusal.path(), " is not UTF-8: ", words),
+                &text!(
+                    line_path(&Text::from_os(refusal.path().as_os_str())),
+                    " is not UTF-8: ",
+                    words
+                ),
             )
         })?;
         let code = rust_text::code_text(&text, resolved).map_err(|open| {
@@ -261,7 +265,21 @@ fn bytes_of(
 /// `unread` is the line that ends the check at a cited file whose bytes or text the check cannot
 /// take.
 fn unread(label: &Text, cited: &Text, reason: &(impl crate::text::Piece + ?Sized)) -> End {
-    End::Line(text!(label, ": ", cited, " cannot be read: ", reason))
+    End::Line(text!(
+        label,
+        ": ",
+        line_path(cited),
+        " cannot be read: ",
+        reason
+    ))
+}
+
+fn line_path(path: &Text) -> Text {
+    if path.code_points().any(|point| matches!(point, 10 | 13)) {
+        Text::from(path.repr())
+    } else {
+        path.clone()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
