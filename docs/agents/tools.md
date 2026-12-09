@@ -402,6 +402,9 @@ input texts `inputs` and a join case's projection module `module`: a family of
 the run table from the Rust library, every other case from one start of the script's `cases()` by `made` of
 `crates/kestrike-tools/src/quint_check/bridge.rs`; a case the script refuses ends it with the script's
 sentence and exit 2.
+The receipt verifier's `admit` starts that command once, through `bounded-start` under 300 seconds and 512 MiB, at
+the first Quint control or Quint model pointer it judges, and reads each control's outcome and each model's
+properties from the listing (`Runner` of `crates/kestrike-tools/src/verify_receipts/quint_cases.rs`).
 The cases of `crates/kestrike-tools/tests/quint_check.rs` run the tool and the host's `python3` on the
 committed `quint/check.py` side by side under `sh` stand-ins for Quint and Java, and those of
 `crates/kestrike-tools/tests/quint_cases.rs` hold the listing of `quint-check cases` equal to the script's

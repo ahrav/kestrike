@@ -30,6 +30,7 @@ pub(super) fn records_of(catalog: &Value) -> Result<&[Value], Fault> {
 
 /// `unlisted` is the count of items iteration over a `records` object or text yields: the
 /// object's keys or the text's code points. It is 0 for every other catalog.
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn unlisted(catalog: &Value) -> usize {
     match catalog {
         Value::Object(catalog) => match catalog.get("records") {

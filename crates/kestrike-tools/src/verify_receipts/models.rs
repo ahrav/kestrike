@@ -1,8 +1,7 @@
-//! [`model_gap`] reads a row's model file once through [`bounded_text`] and asks the runner of the
-//! model's directory which properties a passing case checks on the committed text. The runners are
-//! [`tla_check`] for `tla/` and [`crate::quint_check`] for `quint/`. A Quint model whose family
-//! the Quint registry lists and does not register, and `joins.qnt`, end the judgment with a
-//! `Crash` [`Fault`].
+//! [`Models::gap`] reads a row's model file once through [`bounded_text`] and asks the runner of
+//! the model's directory which properties a passing case checks on the committed text. The
+//! runners are [`tla_check`] for `tla/` and the Quint runner's cases of a [`Runner`] for `quint/`.
+//! A passing case of the family `join` checks its projection's module of `joins.qnt`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -13,11 +12,11 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::fault::Fault;
+use super::quint_cases::{Passing, Runner};
 use super::rows::{repo_file, repo_relative};
 use super::source::{SOURCE_BYTES, bounded_text};
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::{Text, Value};
-use crate::quint_check::{Case, Command, DISPATCH, Expected, Refusal, forms};
 use crate::text::{is_space, strip_str, text};
 use crate::{ownership, python, tla_check};
 
@@ -226,57 +225,63 @@ fn quint_reached(scope: &str, extra: &str, name: &str) -> HashSet<String> {
     found
 }
 
-fn unmutated(case: &Case, source: &Path, file: &Path) -> Result<bool, Fault> {
-    if !case.fields().mutations.is_empty() {
-        return Ok(false);
-    }
-    let copies = DISPATCH
-        .inputs(case, source)
-        .map_err(|refusal| listing("quint", file, refusal))?;
-    for (name, text) in copies {
-        let path = source.join(&name);
-        if ownership::is_file(&path)? && text != bounded_text(&path, source, SOURCE_BYTES)?.0 {
+/// `unmutated` holds where each input of `case` that names a file of `source` equals that file's
+/// committed text.
+fn unmutated(case: &Passing, source: &Path) -> Result<bool, Fault> {
+    for (name, text) in &case.inputs {
+        let path = source.join(name);
+        if ownership::is_file(&path)? && *text != bounded_text(&path, source, SOURCE_BYTES)?.0 {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-fn quint_properties(file: &Path, text: &str) -> Result<HashSet<String>, Fault> {
-    let failed = |refusal: Refusal| listing("quint", file, refusal);
+/// `module_text` returns the text of `module` in `joins`, from its `module` line through the
+/// first closing brace that opens a line.
+fn module_text<'a>(joins: &'a str, module: &str) -> Option<&'a str> {
+    let pattern = compiled(&format!(
+        r"(?ms)^module {} \{{\n.*?^\}}\n",
+        regex::escape(module)
+    ));
+    pattern.find(joins).map(|found| found.as_str())
+}
+
+fn quint_properties(file: &Path, text: &str, quint: &Runner) -> Result<HashSet<String>, Fault> {
     let source = file.parent().unwrap_or(Path::new("/"));
     let stem = file.file_stem().and_then(OsStr::to_str).unwrap_or_default();
-    if stem == "joins" {
-        let unread = "the projection modules of the join family are not read";
-        return Err(listing("quint", file, unread));
-    }
-    match forms::typecheck(stem).and_then(|probe| DISPATCH.family_checks(&probe).map(|_| ())) {
-        Err(refusal) if refusal.to_string().ends_with(" is not registered") => {
-            return Err(failed(refusal));
-        }
-        _ => {}
-    }
+    let joins = file.file_name() == Some(OsStr::new("joins.qnt"));
     let code = quint_code(text);
-    let defined: HashSet<&str> = QUINT_DEFINITION
-        .captures_iter(&code)
-        .filter_map(|found| found.get(1))
-        .map(|name| name.as_str())
-        .collect();
     let mut found = HashSet::new();
-    for case in DISPATCH.cases(source).map_err(failed)? {
-        let fields = case.fields();
-        if !matches!(fields.command, Command::Tlc | Command::Simulate)
-            || fields.expected != Expected::Ok
-            || fields.family != stem
-            || !unmutated(&case, source, file)?
-        {
-            continue;
-        }
-        let invariant = fields.invariant.as_deref().filter(|name| !name.is_empty());
-        let Some(name) = invariant.or(fields.temporal.as_deref()) else {
+    for case in quint.cases()? {
+        let Some(passing) = &case.passing else {
             continue;
         };
-        let reached = quint_reached(&code, &quint_code(&fields.extra), name);
+        let joined = joins && case.family == "join";
+        if !(case.family == stem || joined) || !unmutated(passing, source)? {
+            continue;
+        }
+        let scope = if case.family == "join" {
+            let module = passing.module.as_deref().unwrap_or_default();
+            module_text(&code, module).ok_or_else(|| {
+                listing(
+                    "quint",
+                    file,
+                    format!("joins.qnt declares no module {module}"),
+                )
+            })?
+        } else {
+            code.as_str()
+        };
+        let Some(name) = case.property.as_deref() else {
+            continue;
+        };
+        let defined: HashSet<&str> = QUINT_DEFINITION
+            .captures_iter(scope)
+            .filter_map(|found| found.get(1))
+            .map(|name| name.as_str())
+            .collect();
+        let reached = quint_reached(scope, &quint_code(&passing.extra), name);
         found.extend(
             reached
                 .into_iter()
@@ -286,7 +291,11 @@ fn quint_properties(file: &Path, text: &str) -> Result<HashSet<String>, Fault> {
     Ok(found)
 }
 
-fn model_properties(top: &Path, model: &Text) -> Result<Option<HashSet<String>>, Fault> {
+fn model_properties(
+    top: &Path,
+    model: &Text,
+    quint: &Runner,
+) -> Result<Option<HashSet<String>>, Fault> {
     let written = Value::String(model.clone());
     let (true, Some(spelled)) = (repo_relative(&written), model.to_os()) else {
         return Ok(None);
@@ -319,62 +328,57 @@ fn model_properties(top: &Path, model: &Text) -> Result<Option<HashSet<String>>,
     let properties = if root == "tla" {
         tla_properties(&file, &text)?
     } else {
-        quint_properties(&file, &text)?
+        quint_properties(&file, &text, quint)?
     };
     Ok(Some(properties))
 }
 
-/// `model_gap` returns a diagnostic when `name` does not qualify as a property of `model`, or
-/// `None` for a property. A `model` that is no text, or that names no `.tla` file directly in
-/// `tla/` and no `.qnt` file directly in `quint/` under `top`, gives the sentence with `NO_FILE`.
-/// An `Unreadable` [`Fault`] of the model's read or of a case's base gives the sentence `model
-/// <repr> cannot be read: <reason>`.
-///
-/// A property of a TLA model is a name the model defines that a completing case with no mutation
-/// checks as an invariant or a property, where the model is the case's target or root module; a
-/// case that checks `Safety` also checks the conjuncts of the model's `Safety`; a name that a
-/// `CONSTANT` statement of the case's configuration rebinds with `<-` falls outside the property
-/// set. A property of a Quint model is a definition the model holds that a passing `tlc` or
-/// `simulate` case of the model's family reaches from its invariant or temporal property through
-/// conjunctions, where the case applies no mutation and each input copy equals the committed file
-/// of its name.
-///
-/// # Errors
-///
-/// `model_gap` returns a `Crash` [`Fault`] `<tla|quint>/check.py cannot list the properties of
-/// <file>: <error>` for an error of the runner, and each other [`Fault`] of [`bounded_text`] and
-/// [`ownership::is_file`] outside the class `Unreadable`.
-pub fn model_gap(top: &Path, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
-    Models::new(top).gap(model, name)
-}
-
-/// `Models` answers [`model_gap`] for one checkout and keeps each model's property set once it
+/// `Models` answers [`Models::gap`] for one checkout and keeps each model's property set once it
 /// reads it, since the committed models stay unchanged for one judgment.
-pub struct Models<'a> {
+pub(super) struct Models<'a> {
     top: &'a Path,
+    quint: &'a Runner,
     read: HashMap<Text, Option<HashSet<String>>>,
 }
 
 impl<'a> Models<'a> {
-    pub fn new(top: &'a Path) -> Self {
+    pub(super) fn new(top: &'a Path, quint: &'a Runner) -> Self {
         Self {
             top,
+            quint,
             read: HashMap::new(),
         }
     }
 
-    /// `gap` gives [`model_gap`]'s answer for `model` and `name`.
+    /// `gap` returns a diagnostic when `name` does not qualify as a property of `model`, or
+    /// `None` for a property. A `model` that is no text, or that names no `.tla` file directly
+    /// in `tla/` and no `.qnt` file directly in `quint/` under the checkout, gives the sentence
+    /// with `NO_FILE`. An `Unreadable` [`Fault`] of the model's read or of a case's base gives
+    /// the sentence `model <repr> cannot be read: <reason>`.
+    ///
+    /// A property of a TLA model is a name the model defines that a completing case with no
+    /// mutation checks as an invariant or a property, where the model is the case's target or
+    /// root module; a case that checks `Safety` also checks the conjuncts of the model's
+    /// `Safety`; a name that a `CONSTANT` statement of the case's configuration rebinds with
+    /// `<-` falls outside the property set. A property of a Quint model is a definition that a
+    /// passing `tlc` or `simulate` case reaches from its invariant or temporal property through
+    /// conjunctions, where the case applies no mutation and each input copy equals the
+    /// committed file of its name. A case of the model's family reads the whole model, and a
+    /// case of the family `join` reads its projection's module of `joins.qnt`.
     ///
     /// # Errors
     ///
-    /// `gap` returns the faults [`model_gap`] returns.
-    pub fn gap(&mut self, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
+    /// `gap` returns a `Crash` [`Fault`] `<tla|quint>/check.py cannot list the properties of
+    /// <file>: <error>` for an error of the TLA runner and for a join case whose module
+    /// `joins.qnt` does not declare, the fault of [`Runner::cases`], and each other [`Fault`]
+    /// of [`bounded_text`] and [`ownership::is_file`] outside the class `Unreadable`.
+    pub(super) fn gap(&mut self, model: &Value, name: &Text) -> Result<Option<Text>, Fault> {
         let quoted = python::repr_3_9(model);
         let Value::String(path) = model else {
             return Ok(Some(text!("model ", quoted, NO_FILE)));
         };
         if !self.read.contains_key(path) {
-            match model_properties(self.top, path) {
+            match model_properties(self.top, path, self.quint) {
                 Err(fault) if fault.class() == "Unreadable" => {
                     return Ok(Some(text!(
                         "model ",

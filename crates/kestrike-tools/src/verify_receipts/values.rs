@@ -77,6 +77,7 @@ pub(super) fn items<'a>(value: &'a Value, what: &str) -> Result<&'a [Value], Fau
 /// # Errors
 ///
 /// `holds` returns a `TypeError` fault for a container that is a number, a boolean or `null`.
+#[cfg(target_os = "linux")]
 pub(super) fn holds(container: &Value, text: &Text) -> Result<bool, Fault> {
     match container {
         Value::String(held) => Ok(held.contains(text)),

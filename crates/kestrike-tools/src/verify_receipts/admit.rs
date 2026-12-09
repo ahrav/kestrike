@@ -16,6 +16,7 @@ use super::fault::Fault;
 use super::histories::history_names;
 use super::intake::{Lookups, intake_judgment};
 use super::models::Models;
+use super::quint_cases::Runner;
 use super::ratchet::ratchet_judgment;
 use super::records::records_of;
 use super::register::strict_json;
@@ -24,6 +25,7 @@ use super::report::{Output, Refusal};
 use super::rows::Target;
 use super::shapes::check_shape;
 use super::shared::{Crash, read_json, spelled};
+use super::starts::Starts;
 use super::values::{member, members};
 use super::world_tests::rule_texts;
 use crate::classes::{SPACE, compiled};
@@ -52,6 +54,8 @@ static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
 /// target, the fuzz lanes, and those with one.
 pub(super) struct Checkout<'a> {
     pub top: &'a Path,
+    /// The Quint runner's cases, started from the image this process runs.
+    pub quint: Runner,
     pub catalog: Value,
     pub inventory: Value,
     pub fuzz: Vec<Text>,
@@ -110,6 +114,7 @@ impl<'a> Checkout<'a> {
         })?;
         Ok(Self {
             top,
+            quint: Runner::new(Starts::own(top)),
             catalog,
             inventory,
             fuzz,
@@ -118,7 +123,13 @@ impl<'a> Checkout<'a> {
     }
 
     pub(super) fn catalog(&self) -> Catalog<'_> {
-        Catalog::new(self.top, &self.inventory, &self.fuzz, &self.qualified)
+        Catalog::new(
+            self.top,
+            &self.quint,
+            &self.inventory,
+            &self.fuzz,
+            &self.qualified,
+        )
     }
 
     /// `admission` returns the catalog's refusals against the workflow's jobs, then the census's,
@@ -318,7 +329,7 @@ fn judged(
         rules: None,
         histories: None,
         regressions: Regressions::new(top),
-        models: Models::new(top),
+        models: Models::new(top, &checkout.quint),
     };
     let catalog = &checkout.catalog;
     let (intake, opened) = intake_judgment(
