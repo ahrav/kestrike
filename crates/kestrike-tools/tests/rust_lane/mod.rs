@@ -258,6 +258,7 @@ impl Lane {
             .env("GIT_CONFIG_GLOBAL", self.path("git-config"))
             .env_remove("WEAKEN_BUILD_RECORD")
             .env_remove("BASH_ENV")
+            .env_remove("CDPATH")
             .env_remove("SHELLOPTS")
             .env_remove("BASHOPTS")
             .env_remove("BASH_XTRACEFD")

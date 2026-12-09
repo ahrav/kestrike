@@ -33,6 +33,29 @@ pub(super) struct Fixture {
     pub root: PathBuf,
 }
 
+#[test]
+fn the_native_launcher_uses_its_fixture_when_cdpath_names_another_scripts_directory() {
+    let fx = Fixture::new();
+    made(&fx.lane.path("shadow/scripts"));
+    let mut command = fx.lane.command("bash");
+    command
+        .args([
+            "scripts/tool.sh",
+            "qualified-envelope",
+            "minutes",
+            "asan",
+            "build-failover",
+        ])
+        .current_dir(&fx.root)
+        .env("CDPATH", fx.lane.path("shadow"));
+    let ran = fx.lane.run(command);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str()),
+        (Some(0), "21\n"),
+        "{ran:?}"
+    );
+}
+
 impl Fixture {
     pub fn new() -> Self {
         let lane = Lane::new();
