@@ -704,6 +704,10 @@ creation, episode, identity, parked, report, saturation, watermark and window, w
 recorded again with the recorder that the body of [pull request 2187](https://github.com/ahrav/kestrike/pull/2187)
 gives, which records the input texts of `creation-replay` as `null`; a change of the witness lines of `quint/report.qnt`
 refreshes the names recording too.
+For a family of `RUN_TABLE` the family's cases read no byte of `quint/<family>_check.py`: they compare the
+recorded blob with the frozen blob of `crates/kestrike-tools/src/quint_check/sweep_recorded.json`, and an edit of
+the module fails `the_recording_binds_every_frozen_script` of
+`crates/kestrike-tools/src/quint_check/sweep_tests.rs`, which holds each module in the tree to that blob.
 
 The fill and put writers take their shared recipes from their family declarations in
 `crates/kestrike-tools/src/quint_check/fill.rs` and `crates/kestrike-tools/src/quint_check/put.rs`.
