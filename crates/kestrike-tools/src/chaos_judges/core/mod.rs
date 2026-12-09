@@ -26,7 +26,7 @@ pub use forms::{
     parse_within, row_digest, rule_digest, same, stamp, warn, without_wall_clock,
 };
 pub use invariant::{Invariant, Validity};
-pub use judge::{Family, Section, Unhashed, judge, judge_hashed, rows_of};
+pub use judge::{Family, Section, Unhashed, judge, judge_hashed, judge_within, rows_of};
 pub use listing::{Declared, Kinds, declaration, kinds};
 pub use read::{ReadError, read_regular};
 pub use receipt::{Judged, Refused, Start, receipt_directory, receipt_for};
