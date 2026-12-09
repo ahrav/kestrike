@@ -140,11 +140,6 @@ fn the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one() {
         );
         assert!(absent(&directory), "{words:?}: the lane removes its build");
     }
-    let reader = read(&top().join("crates/kestrike/src/bind/fixture.rs"));
-    assert!(
-        reader.contains(r#"std::env::var_os("KESTRIKE_REPLAY_TOOLS")"#),
-        "the replay tests read the variable the lane sets"
-    );
 }
 
 #[test]

@@ -694,6 +694,74 @@ fn a_scratch_directory_is_its_run_s_own_and_is_removed_on_drop() {
 }
 
 #[test]
+fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    const CASE: &str = "failover::detect_route_replay_tests::a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top";
+    const STAND_IN: &[u8] =
+        b"#!/bin/sh\n{ pwd -P; printf '%s\\n' \"$@\"; } > \"$KESTRIKE_REPLAY_HANDOFF\"\n";
+    if is_child(CASE) {
+        let arguments = ["--family", "detect"];
+        drop(ReplayScratch::tool(
+            "handoff",
+            "detect_route_fixtures",
+            &arguments,
+        ));
+        return;
+    }
+    let made = crate::scratch::own_dir(&std::env::temp_dir(), "replay-handoff", 0o700);
+    let place = std::path::absolute(&made).unwrap();
+    let stand_in = place.join("stand-in");
+    let record = place.join("record");
+    {
+        let _quiet = crate::bind::fixture::spawn_quiet();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&stand_in)
+            .unwrap();
+        file.write_all(STAND_IN).unwrap();
+    }
+    let env = [
+        ("KESTRIKE_REPLAY_TOOLS", stand_in.to_str().unwrap()),
+        ("KESTRIKE_REPLAY_HANDOFF", record.to_str().unwrap()),
+    ];
+    let child = ExactChild::spawn(CASE, &env).expect("the child starts");
+    let outcome = child.finish(Instant::now() + Duration::from_secs(30));
+    let recorded = std::fs::read_to_string(&record);
+    let _ = std::fs::remove_dir_all(&place);
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+    let recorded = recorded.unwrap();
+    let words: Vec<&str> = recorded.lines().collect();
+    let [
+        directory,
+        top,
+        "detect_route_fixtures",
+        "--family",
+        "detect",
+        "--quint",
+        "quint",
+        "--output",
+        output,
+    ] = words[..]
+    else {
+        panic!("the stand-in's record: {words:?}");
+    };
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = std::fs::canonicalize(checkout).unwrap();
+    assert_eq!(std::path::Path::new(directory), checkout);
+    assert_eq!(std::path::Path::new(top), checkout);
+    let output = std::path::Path::new(output);
+    assert!(output.is_absolute(), "{}", output.display());
+    let name = output.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("handoff-replay-"), "{name}");
+}
+
+#[test]
 fn a_tool_starts_from_the_checkout_s_top_with_an_absolute_output() {
     let scratch = std::mem::ManuallyDrop::new(ReplayScratch("relative/detect-replay".into()));
     let command = scratch.start("detect_route_fixtures", &["--family", "detect"]);
