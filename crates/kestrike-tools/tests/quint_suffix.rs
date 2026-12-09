@@ -20,7 +20,7 @@ use regex::Regex;
 
 use crate::process_support::{Pinned, Stat, records};
 use crate::restart::{bounded, executable};
-use crate::scratch_support::scratch_root;
+use crate::scratch_support::{executable_on, scratch_root};
 
 const DOCUMENT: &str = include_str!("../src/quint_check/suffix_run_recorded.json");
 const PROVENANCE: &str = r#"{
@@ -38,6 +38,7 @@ const ROSTER_LEN: usize = 98;
 const MAX_FILE: u64 = 1 << 20;
 const SHORT_REACH_PROBE: &str = "3d5af1fefb770ca0f200258f4b47a053f237363bc7401c3df4078a35c8891be0";
 const REFUSAL_PROBES: &str = "584b7766a823b389e6c080ebe1d4c74c31e9c801d114003f1d33ef0af2f11e7e";
+const QUINT_STAND_IN: &str = "f4629d9cc53fe8334d243437e0f8a5464b7d5903d9350d9726cd20d97d404362";
 const LABELS: &[&str] = &[
     "roster",
     "inherited-short-reach",
@@ -131,12 +132,23 @@ fn check_provenance(document: &Object, root: &Path) -> Result<(), String> {
     if document.get("recorded") != Some(&header) {
         return Err("wrong suffix recording provenance".into());
     }
-    for (path, digest) in object(field(object(&header), "blobs")).iter() {
+    check_source_blobs(object(field(object(&header), "blobs")), root)
+}
+
+fn check_source_blobs(blobs: &Object, root: &Path) -> Result<(), String> {
+    let retired = match fs::symlink_metadata(root.join("quint/check.py")) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => return Err(format!("quint/check.py: {error}")),
+    };
+    for (path, digest) in blobs.iter() {
         let path = path.to_str().unwrap();
         let entry = root.join(path);
         match fs::symlink_metadata(&entry) {
             Ok(_) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && path.ends_with(".py") => {
+            Err(error)
+                if retired && error.kind() == io::ErrorKind::NotFound && path.ends_with(".py") =>
+            {
                 continue;
             }
             Err(error) => return Err(format!("{path}: {error}")),
@@ -151,6 +163,9 @@ fn check_provenance(document: &Object, root: &Path) -> Result<(), String> {
 
 fn checked_rows(document: &Object) -> Result<&[Value], String> {
     check_provenance(document, &top())?;
+    if hexdigest(text(field(document, "quint")).as_bytes()) != QUINT_STAND_IN {
+        return Err("suffix Quint stand-in differs from the recording".into());
+    }
     let rows = array(field(document, "rows"));
     let labels: Vec<_> = rows
         .iter()
@@ -419,9 +434,10 @@ fn check_git_args(words: &[String], source: &Path) -> Result<(), String> {
 
 fn check_case_args(actual: &[String], expected: &[Value], directory: &Path) -> Result<(), String> {
     let port = |word: &str| {
-        word.strip_prefix("127.0.0.1:")
-            .and_then(|s| s.parse::<u16>().ok())
-            .is_some_and(|n| n != 0)
+        word.strip_prefix("127.0.0.1:").is_some_and(|value| {
+            matches!(value.as_bytes(), [b'1'..=b'9', rest @ ..] if rest.iter().all(u8::is_ascii_digit))
+                && value.parse::<u16>().is_ok()
+        })
     };
     if actual.len() != expected.len()
         || !actual
@@ -728,6 +744,21 @@ fn error_word_row(document: &Object) -> &Object {
         .unwrap()
 }
 
+fn replay_one_observation(
+    document: &Object,
+    label: &str,
+    actual: Observation,
+) -> Result<usize, String> {
+    let mut actual = Some(actual);
+    replay(document, |row| {
+        if text(field(row, "label")) == label {
+            Ok(actual.take())
+        } else {
+            Ok(None)
+        }
+    })
+}
+
 #[test]
 fn rejects_a_missing_observed_output() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
@@ -737,7 +768,7 @@ fn rejects_a_missing_observed_output() {
     assert_eq!(compare_named(row, &actual), Ok(1));
     assert!(actual.files.remove("suffix-typecheck/quint.log").is_some());
     assert_eq!(
-        compare_named(row, &actual),
+        replay_one_observation(document, "typecheck-error-word", actual),
         Err("typecheck-error-word: output suffix-typecheck/quint.log missing".into())
     );
 }
@@ -746,16 +777,38 @@ fn rejects_a_missing_observed_output() {
 fn replay_rejects_a_removed_expected_refusal() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
-    let mut changed = error_word_row(document).clone();
-    let actual = observe(document, &changed).unwrap();
-    assert_eq!(compare_named(&changed, &actual), Ok(1));
-    let Some(Value::Object(record)) = changed.get_mut("record") else {
-        panic!("recording verdict")
+    let row = error_word_row(document);
+    let actual = observe(document, row).unwrap();
+    assert_eq!(compare_named(row, &actual), Ok(1));
+    let mut changed = document.clone();
+    let Some(Value::Array(rows)) = changed.get_mut("rows") else {
+        panic!("recording rows");
+    };
+    let Value::Object(row) = rows
+        .iter_mut()
+        .find(|value| text(field(object(value), "label")) == "typecheck-error-word")
+        .unwrap()
+    else {
+        panic!("refusal row");
+    };
+    let Some(Value::Object(record)) = row.get_mut("record") else {
+        panic!("recording verdict");
     };
     record.insert("failure", Value::Null);
     assert_eq!(
-        compare_named(&changed, &actual),
+        replay_one_observation(&changed, "typecheck-error-word", actual),
         Err("typecheck-error-word: refusal identity differs".into())
+    );
+}
+
+#[test]
+fn refuses_a_quint_stand_in_with_a_replacement_exit_before_starting_the_cli() {
+    let parsed = json::parse_unique(DOCUMENT).unwrap();
+    let mut changed = object(&parsed).clone();
+    changed.insert("quint", Value::String("#!/bin/sh\nexit 73\n".into()));
+    assert_eq!(
+        replay(&changed, |_| panic!("changed Quint stand-in must not run")),
+        Err("suffix Quint stand-in differs from the recording".into())
     );
 }
 
@@ -903,6 +956,33 @@ fn refuses_a_changed_model_even_after_the_sweep_removes_the_scripts() {
 }
 
 #[test]
+fn refuses_a_missing_suffix_source_while_the_python_runner_stands() {
+    let header = json::parse_unique(PROVENANCE).unwrap();
+    let mut blobs = object(field(object(&header), "blobs")).clone();
+    let scratch = Scratch(
+        make_temp_dir(
+            "suffix-source-missing-",
+            &scratch_root().canonicalize().unwrap(),
+        )
+        .unwrap(),
+    );
+    fs::create_dir(scratch.0.join("quint")).unwrap();
+    let runner = "# frozen runner\n";
+    new_file(&scratch.0.join("quint/check.py"), runner);
+    blobs.insert(
+        "quint/check.py",
+        Value::String(blob_id::<sha1::Sha1>(runner.as_bytes()).into()),
+    );
+    assert_eq!(
+        check_source_blobs(&blobs, &scratch.0),
+        Err(format!(
+            "quint/suffix_check.py: {}",
+            io::Error::from_raw_os_error(libc::ENOENT)
+        ))
+    );
+}
+
+#[test]
 fn refuses_a_dangling_python_source_link_instead_of_treating_it_as_absent() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let scratch = Scratch(
@@ -954,12 +1034,8 @@ fn run_table_names_are_sorted_unique_and_registered() {
         );
     }
 }
-#[test]
-fn a_mixed_selection_records_legacy_then_native_suffix_in_one_run() {
-    let scratch =
-        Scratch(make_temp_dir("suffix-mixed-", &scratch_root().canonicalize().unwrap()).unwrap());
-    let base = &scratch.0;
-    let out = base.join("out");
+fn mixed_suffix_command(base: &Path, legacy: &str) -> Command {
+    let root = top();
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
     for name in ["git", "java"] {
@@ -968,39 +1044,67 @@ fn a_mixed_selection_records_legacy_then_native_suffix_in_one_run() {
     executable(
         &base.join("quint"),
         r#"#!/bin/sh
-set -eu
+set -euC
 if [ "$1" = --version ]; then printf '0.33.0\n'; exit 0; fi
-printf '%s\0' "$@" > "$REPLAY_HOME/native-argv"
+case ${PWD##*/} in
+  coverage-typecheck) [ "$#" -eq 2 ]; [ "$1" = typecheck ]; [ "$2" = coverage.qnt ] ;;
+  suffix-typecheck) printf '%s\0' "$@" > "$REPLAY_HOME/native-argv" ;;
+  *) exit 73 ;;
+esac
+printf '%s\n' "${PWD##*/}" >> "$REPLAY_HOME/quint-starts"
 "#,
     );
     executable(
         &base.join("python3"),
         r#"#!/bin/sh
-set -eu
-case $# in
-  5) printf 'roster\n' >> "$REPLAY_HOME/python-starts"
-     printf '%s\n' '{"cases":[["coverage-typecheck","coverage",null],["suffix-typecheck","suffix",null]]}' ;;
-  10) printf 'run:%s\n' "$9" >> "$REPLAY_HOME/python-starts"
-      [ "$9" = coverage-typecheck ] || exit 73
-      printf '%s\n' '{"passed":{"case":"coverage-typecheck","expected":"ok","returncode":0,"seconds":0.0,"port":null,"command":["typecheck","coverage.qnt"],"constants":{},"inputs":{"coverage.qnt":"stand-in"}}}' > "${10}" ;;
-  *) exit 73 ;;
+set -euC
+[ "$1" = -I ] && [ "$2" = -B ] && [ "$3" = -c ] && [ "$5" = "$REPLAY_SOURCE" ] || exit 73
+reply='{"passed":{"case":"coverage-typecheck","expected":"ok","returncode":0,"seconds":0.0,"port":null,"command":["typecheck","coverage.qnt"],"constants":{"BOUND":"9","TENURES":"2","FENCED_FIRST":"true"},"inputs":{"coverage.qnt":"9f9ffe410c9708a0d8512a088e9942718cfd6334be256fbbbc21bc0366bcda3e","case.qnt":"87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017"}}}'
+case ${6-} in
+  "$REPLAY_HOME/out")
+      [ "$#" -eq 10 ]
+      printf 'run:%s\n' "$9" >> "$REPLAY_HOME/python-starts"
+      if [ "$REPLAY_LEGACY" = reply-only ]; then
+          [ "$9" = coverage-typecheck ]
+          printf '%s\n' "$reply" > "${10}"
+          exit 0
+      fi ;;
+  *)  printf 'roster\n' >> "$REPLAY_HOME/python-starts"
+      case $REPLAY_LEGACY in
+        missing-roster) printf '%s\n' "$reply"; exit 0 ;;
+        empty-roster) printf '%s\n' '{"cases":[]}'; exit 0 ;;
+      esac ;;
 esac
+exec "$REPLAY_PYTHON" "$@"
 "#,
     );
+    let path = std::env::var_os("PATH").expect("the test's PATH is set");
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"));
     command
-        .arg(top())
+        .arg(&root)
         .args(["quint-check", "--quint"])
         .arg(base.join("quint"))
         .args(["--workers", "2", "--output"])
-        .arg(&out)
+        .arg(base.join("out"))
         .args(["--case", "suffix-typecheck", "--case", "coverage-typecheck"])
         .current_dir(base)
         .env_clear()
         .env("PATH", base)
         .env("LC_ALL", "C.UTF-8")
-        .env("REPLAY_HOME", base);
-    let child = bounded(command, Duration::from_secs(45));
+        .env("REPLAY_HOME", base)
+        .env("REPLAY_SOURCE", root.join("quint/check.py"))
+        .env("REPLAY_PYTHON", executable_on("python3", &path))
+        .env("REPLAY_LEGACY", legacy);
+    command
+}
+
+#[test]
+fn a_mixed_selection_records_legacy_then_native_suffix_in_one_run() {
+    let scratch =
+        Scratch(make_temp_dir("suffix-mixed-", &scratch_root().canonicalize().unwrap()).unwrap());
+    let base = &scratch.0;
+    let out = base.join("out");
+    let child = bounded(mixed_suffix_command(base, "real"), Duration::from_secs(45));
     assert_eq!(
         child.status.code(),
         Some(0),
@@ -1022,9 +1126,101 @@ esac
         b"roster\nrun:coverage-typecheck\n"
     );
     assert_eq!(
+        regular(&base.join("quint-starts")).unwrap(),
+        b"coverage-typecheck\nsuffix-typecheck\n"
+    );
+    assert_eq!(
         argv_words(&base.join("native-argv")).unwrap(),
         ["typecheck", "suffix.qnt"]
     );
+    let legacy = out.join("coverage-typecheck");
+    assert_eq!(
+        regular(&legacy.join("coverage.qnt")).unwrap(),
+        regular(&top().join("quint/coverage.qnt")).unwrap()
+    );
+    assert_eq!(
+        regular(&legacy.join("tlc.json")).unwrap(),
+        b"{\"workers\": 2}\n"
+    );
+    assert!(regular(&legacy.join("quint.log")).unwrap().is_empty());
+}
+
+#[test]
+fn a_mixed_selection_refuses_a_missing_or_empty_legacy_roster() {
+    for (mode, reason) in [
+        ("missing-roster", "the script's cases are no listing"),
+        (
+            "empty-roster",
+            "the script's roster lacks the legacy family session",
+        ),
+    ] {
+        let scratch = Scratch(
+            make_temp_dir(
+                "suffix-roster-refusal-",
+                &scratch_root().canonicalize().unwrap(),
+            )
+            .unwrap(),
+        );
+        let base = &scratch.0;
+        let child = bounded(mixed_suffix_command(base, mode), Duration::from_secs(45));
+        assert_eq!(
+            String::from_utf8(child.stderr).unwrap(),
+            format!("quint-check: error: {reason}\n")
+        );
+        assert_eq!(child.status.code(), Some(2));
+        assert!(child.stdout.is_empty());
+        assert_eq!(regular(&base.join("python-starts")).unwrap(), b"roster\n");
+        require_absent(&base.join("out"), "the CLI created an output directory").unwrap();
+        require_absent(&base.join("quint-starts"), "Quint ran after roster refusal").unwrap();
+    }
+}
+
+#[test]
+fn a_mixed_selection_refuses_a_legacy_pass_without_retained_files() {
+    let scratch = Scratch(
+        make_temp_dir(
+            "suffix-reply-refusal-",
+            &scratch_root().canonicalize().unwrap(),
+        )
+        .unwrap(),
+    );
+    let base = &scratch.0;
+    let child = bounded(
+        mixed_suffix_command(base, "reply-only"),
+        Duration::from_secs(45),
+    );
+    let reason = "coverage-typecheck: bridge: coverage-typecheck/tlc.json: No such file or directory (os error 2)";
+    assert_eq!(
+        String::from_utf8(child.stderr).unwrap(),
+        format!("quint-check: {reason}\n")
+    );
+    assert_eq!(child.status.code(), Some(1));
+    assert_eq!(
+        regular(&base.join("python-starts")).unwrap(),
+        b"roster\nrun:coverage-typecheck\n"
+    );
+    require_absent(
+        &base.join("quint-starts"),
+        "Quint ran despite the reply-only control",
+    )
+    .unwrap();
+    require_absent(
+        &base.join("out/coverage-typecheck"),
+        "the reply-only control wrote case files",
+    )
+    .unwrap();
+    let record = read_json(
+        &base.join("out/results.json"),
+        &"results.json".into(),
+        MAX_FILE,
+    )
+    .unwrap();
+    let record = object(&record);
+    assert_eq!(field(record, "complete"), &Value::Bool(false));
+    assert!(array(field(record, "results")).is_empty());
+    let failure = object(field(record, "failure"));
+    assert_eq!(text(field(failure, "case")), "coverage-typecheck");
+    assert_eq!(text(field(failure, "reason")), reason);
 }
 
 struct SuffixSignalRun<'a> {
@@ -1286,6 +1482,33 @@ fn bounds_artifact_reads_and_rejects_underflow_before_normalization() {
             .contains("results.json")
     );
 }
+#[test]
+fn refuses_noncanonical_launched_loopback_ports() {
+    let expected = json::parse_unique(r#"["--server-endpoint","127.0.0.1:{port}"]"#).unwrap();
+    let out = Path::new("suffix-safety");
+    for (endpoint, valid) in [
+        ("127.0.0.1:1", true),
+        ("127.0.0.1:65535", true),
+        ("127.0.0.1:+43117", false),
+        ("127.0.0.1:043117", false),
+        ("127.0.0.1:0", false),
+        ("127.0.0.1:65536", false),
+    ] {
+        let actual = ["--server-endpoint", endpoint].map(str::to_owned);
+        let result = check_case_args(&actual, array(&expected), out);
+        if valid {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert_eq!(
+                result,
+                Err(format!(
+                    "launched argv differs for suffix-safety: {actual:?}"
+                ))
+            );
+        }
+    }
+}
+
 #[test]
 fn rejects_a_wrong_launched_step_and_a_bridge_marker() {
     let expected = json::parse_unique(r#"["verify","case.qnt","--step","recipe"]"#).unwrap();
