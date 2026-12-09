@@ -75,9 +75,19 @@ pub(super) fn fn_spans(source: &str, code: &str, name: &str) -> Vec<Range<usize>
 
 pub(super) fn direct_items<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
     let code = rust_text::code(source);
-    let mut modules = inline_spans(&code).into_iter().peekable();
+    let modules = inline_spans(&code);
+    coded_items(source, &code, &modules, name)
+}
+
+pub(super) fn coded_items<'a>(
+    source: &'a str,
+    code: &str,
+    modules: &[Range<usize>],
+    name: &str,
+) -> Vec<&'a str> {
+    let mut modules = modules.iter().peekable();
     let mut module_end = 0;
-    fn_spans(source, &code, name)
+    fn_spans(source, code, name)
         .into_iter()
         .filter(|r| {
             while let Some(m) = modules.next_if(|m| m.start < r.start) {
