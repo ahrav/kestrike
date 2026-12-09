@@ -10,7 +10,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST};
+use super::chaos_checks::{CONTROLS, JUDGES, JUDGES_RUN};
 use super::push::{Fixture, STUB, directory, executable, finished, spawn_with_input, which};
 
 const PATHSPEC_MODES: [&str; 4] = [
@@ -841,7 +841,7 @@ fn a_git_that_cannot_start_exits_1_before_any_check() {
 #[test]
 fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
     let fx = Fixture::new();
-    let held = fx.commit(&[(JUDGES_TEST, STUB)]);
+    let held = fx.commit(&[(JUDGES, STUB)]);
     let head = fx.commit(&[REGISTRY, (CONTROLS, "edited\n")]);
     for code in [0, 1] {
         fx.clear();
@@ -860,7 +860,7 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
             "{}",
             run.stderr
         );
-        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
+        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RUN]);
         assert_eq!(fx.worktrees(), 1);
         assert!(fx.left().is_empty(), "{:?}", fx.left());
     }

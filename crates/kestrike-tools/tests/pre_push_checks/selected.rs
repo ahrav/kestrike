@@ -3,7 +3,6 @@
 
 use std::fs;
 
-use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST};
 #[cfg(target_os = "linux")]
 use super::push::STUB;
 use super::push::{
@@ -37,28 +36,21 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     let host = std::env::var_os("PATH").unwrap_or_default();
     let path = format!("{}:{}", later.display(), host.to_string_lossy());
     let fx = Fixture::with(&[("PATH", &path)]);
-    let held = fx.commit(&[(JUDGES_TEST, super::push::STUB)]);
-    let head = fx.commit(&[
-        ("scripts/test-registry.json", r#"{"rows": []}"#),
-        (CONTROLS, "edited\n"),
-    ]);
-    let run = fx.push(&[(&head, &held)]);
+    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [SELECTION[0], JUDGES_RAN]);
+    assert_eq!(fx.ran(), SELECTION);
     assert!(!fx.logged(".unguarded").exists() && !ran.exists());
     fx.clear();
     fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
-    let run = fx.push(&[(&head, &held)]);
+    let run = fx.push(&[(&head, &fx.base)]);
     let guarded = fs::read_to_string(fx.logged(".unguarded")).expect("the guard's record reads");
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(
-        guarded,
-        "scripts/verify-receipts.py admit\n-I chaos/tests/test_judges.py\n"
-    );
+    assert_eq!(guarded, "scripts/verify-receipts.py admit\n");
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert!(!ran.exists(), "the guard stands ahead of the later python3");
     fs::remove_file(fx.temp.join("guard/python3")).expect("the guard is removed");
-    let run = fx.push(&[(&head, &held)]);
+    let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(ran.exists(), "the search reaches the later python3");
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(fx)));
@@ -66,10 +58,7 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     let message = dropped.expect_err("the drop refuses the guard's record");
     assert_eq!(
         message.downcast_ref::<String>().map(String::as_str),
-        Some(
-            "python3 started with no stand-in first on PATH: scripts/verify-receipts.py admit\n\
-             -I chaos/tests/test_judges.py\n"
-        )
+        Some("python3 started with no stand-in first on PATH: scripts/verify-receipts.py admit\n")
     );
 }
 
@@ -409,8 +398,8 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 
 /// Each input of the links check runs it, and a model or file the registry names nowhere runs no check. A
 /// change under the links module or the tool's root runs the check and the links cases, a change to
-/// `crates/kestrike-tools/src/classes.rs` runs the links check alone, and a change under the tool's cases
-/// runs the links cases alone.
+/// `crates/kestrike-tools/src/acceptance/mod.rs` runs the links check alone, and a change under the
+/// tool's cases runs the links cases alone.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_links_input_runs_its_checks() {
@@ -433,7 +422,7 @@ fn each_links_input_runs_its_checks() {
             strings(&[LINKS_RUN]),
             true,
         ),
-        ("crates/kestrike-tools/src/classes.rs", vec![], true),
+        ("crates/kestrike-tools/src/acceptance/mod.rs", vec![], true),
         (LINKS_CASES, strings(&[LINKS_RUN]), false),
     ];
     for (path, expected, links) in cases {

@@ -738,6 +738,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
         }
+        Check::Judges => {
+            Some("the chaos judges' cases run on Linux alone, so this host runs none of them")
+        }
         Check::Reconcile => {
             Some("the Verus reconciliation runs on Linux alone, so this host does not run it")
         }

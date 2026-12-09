@@ -624,6 +624,7 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
                     | Check::Suite
                     | Check::TlaCheck
                     | Check::Replay
+                    | Check::Judges
                     | Check::Reconcile
                     | Check::Links
                     | Check::LinksSelfTest
@@ -632,6 +633,11 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             row.check
         );
     }
+    let line = unrunnable(Check::Judges, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the chaos judges' cases run on Linux alone, so this host runs none of them"
+    );
     let line = unrunnable(Check::Admit, false).expect("the row is skipped off Linux");
     assert_eq!(
         line,
@@ -3303,7 +3309,10 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 | Check::Suite
                 | Check::LinksSelfTest
                 | Check::TlaCheck
+                | Check::Judges
+                | Check::Contract
         );
+        let anywhere = row.check == Check::Contract;
         for admission_builds in [false, true] {
             let admit = admission_builds && row.check == Check::Admit;
             assert_eq!(
@@ -3312,8 +3321,9 @@ fn a_tip_stands_under_the_checkout_only_for_a_cargo_row_that_runs_on_this_host()
                 "{:?}",
                 row.check
             );
-            assert!(
-                !placed(row.check, false, admission_builds),
+            assert_eq!(
+                placed(row.check, false, admission_builds),
+                anywhere,
                 "{:?}",
                 row.check
             );

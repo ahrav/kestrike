@@ -32,23 +32,27 @@ fn argv(check: Check) -> Vec<&'static str> {
 fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];
     let both = vec![Check::Contract, Check::Judges];
+    let judges = "crates/kestrike-tools/src/chaos_judges/core/forms.rs";
+    let judged = vec![Check::Links, Check::Contract, Check::Judges];
     for (path, expected) in [
-        ("chaos/READINESS.md", &contract),
-        ("chaos/harness/run_scenario.py", &both),
-        ("chaos/judges/core/common.py", &both),
-        ("chaos/tests/test_judges.py", &both),
-        ("chaos/tests/runs/fixture/run.json", &both),
-        ("chaos/tools/validate_contract.py", &both),
+        ("chaos/READINESS.md", &both),
+        (judges, &judged),
+        ("crates/kestrike-tools/src/chaos_judges", &judged),
+        ("crates/kestrike-tools/src/chaos_harness/run.rs", &judged),
+        ("crates/kestrike-tools/src/chaos_contract/run.rs", &judged),
+        (
+            "crates/kestrike-tools/src/chaos_contracts/run.rs",
+            &vec![Check::Links],
+        ),
+        ("chaos/tests/runs/fixture/run.json", &contract),
         ("chaos/receipts/run/row.json", &both),
         ("chaos/ledger.json", &both),
         ("chaos/project.yaml", &both),
         ("chaos/approval-policy.md", &both),
-        ("chaos/judges", &both),
-        ("chaos/harness", &both),
         ("chaos", &contract),
         ("chaos/ledger.json.old", &contract),
         ("chaos/project.yaml.example", &contract),
-        ("chaos/approval-policy.md.bak", &contract),
+        ("chaos/READINESS.md.bak", &contract),
         ("chaos/survey.md", &contract),
         ("chaos/runs/run/run.json", &contract),
         ("crates/plain.rs", &vec![]),
@@ -68,9 +72,9 @@ fn each_contract_input_selects_its_checks() {
     assert_eq!(
         argv(Check::Contract),
         [
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             "chaos/ledger.json",
             "--root",
             ".",
@@ -532,6 +536,8 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
                         | Check::Suite
                         | Check::LinksSelfTest
                         | Check::TlaCheck
+                        | Check::Judges
+                        | Check::Contract
                 ))
     );
     let own = [
@@ -569,11 +575,28 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
             "{path}"
         );
     }
+    let hashed = |path: &str| {
+        ["chaos_harness", "chaos_judges"].into_iter().any(|judge| {
+            kestrike_tools::judges::files(judge)
+                .expect("a chaos judge of the build")
+                .iter()
+                .any(|file| kestrike_tools::judges::below_top(file) == path)
+        })
+    };
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
-            &[Check::Links, Check::HostStop]
+            if hashed(path) {
+                &[Check::Links, Check::Contract, Check::HostStop]
+            } else {
+                &[Check::Links, Check::HostStop]
+            }
         } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
-            &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck]
+            &[
+                Check::LinksSelfTest,
+                Check::Judges,
+                Check::HostStop,
+                Check::TlaCheck,
+            ]
         } else if path.starts_with("crates/kestrike-tools/tests/process_support/") {
             &[Check::LinksSelfTest, Check::HostStop]
         } else {

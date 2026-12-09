@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::chaos_checks::{CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RAN, JUDGES_TEST};
+use super::chaos_checks::{HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
@@ -358,11 +358,10 @@ fn an_admit_tip_builds_only_when_its_verifier_takes_the_target() {
 #[test]
 fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout() {
     let fx = Fixture::new();
-    let held = fx.commit(&[(HOST_STOP_CASES, ""), (JUDGES_TEST, STUB)]);
+    let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[
         (INPUT, "{}\n"),
         ("scripts/test-registry.json", r#"{"rows": []}"#),
-        (CONTROLS, "edited\n"),
         ("scripts/verify-receipts.py", &format!("# env\n{STUB}")),
     ]);
     fx.wrap_git_around(&format!(
@@ -370,10 +369,7 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     ));
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        fx.ran(),
-        ["verify-receipts.py admit", JUDGES_RAN, HOST_STOP_RUN]
-    );
+    assert_eq!(fx.ran(), ["verify-receipts.py admit", HOST_STOP_RUN]);
     assert_eq!(
         fx.lines(".lock"),
         ["yes"],

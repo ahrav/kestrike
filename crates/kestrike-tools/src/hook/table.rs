@@ -2,11 +2,13 @@
 //! [`checks_for`] names rows of [`ORDER`] and no command's words, so a check that changes its command
 //! changes its row and the path lists that name its script.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use crate::classes::{WORD, compiled};
+use crate::judges;
 
 use super::Members;
 
@@ -54,7 +56,7 @@ pub const LAUNCHER: [&str; 2] = ["bash", "scripts/tool.sh"];
 pub const IMAGE: &str = "KESTRIKE_TOOLS_IMAGE";
 
 const CONTRACT: &str = "chaos/ledger.json";
-const JUDGES: &str = "chaos/tests/test_judges.py";
+const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
@@ -123,9 +125,9 @@ pub const ORDER: [Row; 12] = [
     Row {
         check: Check::Contract,
         argv: &[
-            "python3",
-            "-I",
-            "chaos/tools/validate_contract.py",
+            "bash",
+            "scripts/tool.sh",
+            "chaos-validate-contract",
             CONTRACT,
             "--root",
             ".",
@@ -137,7 +139,7 @@ pub const ORDER: [Row; 12] = [
             "chaos/READINESS.md",
         ],
         held: Some(CONTRACT),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -149,9 +151,18 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Judges,
-        argv: &["python3", "-I", JUDGES],
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_",
+        ],
         held: Some(JUDGES),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -339,15 +350,24 @@ const RESTART: [&str; 3] = [
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 5] = [
-    "chaos/harness/",
-    "chaos/judges/",
-    "chaos/tests/",
-    "chaos/tools/",
+const JUDGES_DIRS: [&str; 9] = [
     "chaos/receipts/",
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+    "crates/kestrike-tools/src/chaos_replay/",
+    "crates/kestrike-tools/src/chaos_replay_tests.rs",
+    RESTART[0],
+    RESTART_CASES,
+    RESTART_CORE,
 ];
 
-const JUDGES_FILES: [&str; 3] = [CONTRACT, "chaos/project.yaml", "chaos/approval-policy.md"];
+const JUDGES_FILES: [&str; 4] = [
+    CONTRACT,
+    "chaos/project.yaml",
+    "chaos/approval-policy.md",
+    "chaos/READINESS.md",
+];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
 pub(super) const JUDGES_SOURCES: [&str; 4] = [
@@ -529,6 +549,32 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
         .any(|path| path.as_ref() == "chaos" || path.as_ref().starts_with("chaos/"))
 }
 
+/// The libraries of the chaos validator, harness and judges, which `frozen_paths` of
+/// `chaos/project.yaml` lists beside its files under `chaos/`.
+const CHAOS_LIBRARIES: [&str; 3] = [
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+];
+
+pub(super) fn contract_change<S: AsRef<str>>(paths: &[S]) -> bool {
+    chaos_change(paths)
+        || paths.iter().any(|path| {
+            at_or_under(&CHAOS_LIBRARIES, path.as_ref()) || CHAOS_HASHED.contains(path.as_ref())
+        })
+}
+
+/// Each file that the digest of `chaos_harness` or `chaos_judges` hashes, as a path below the
+/// repository's top. A stored receipt names those digests, so a change to any of the files can
+/// change what its judge writes.
+static CHAOS_HASHED: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    ["chaos_harness", "chaos_judges"]
+        .into_iter()
+        .flat_map(|judge| judges::files(judge).expect("the build hashes each chaos judge"))
+        .map(|file| judges::below_top(file))
+        .collect()
+});
+
 /// Whether the tip holds the script of a check that a change to one of its inputs runs only where it is
 /// held. [`super::Plan`] reads each field from the tip, and a field may be
 /// `false` wherever none of its check's inputs changed, since the selection then asks nothing of it.
@@ -601,7 +647,7 @@ pub fn checks_for<S: AsRef<str>>(
     if any(&links_own) {
         checks.push(Check::LinksSelfTest);
     }
-    let chaos = chaos_change(paths);
+    let chaos = contract_change(paths);
     if chaos {
         checks.push(Check::Contract);
     }

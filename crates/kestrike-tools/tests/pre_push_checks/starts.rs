@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use kestrike_tools::git::{caller_environ, push_environ};
 
-use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST};
+use super::chaos_checks::{CONTROLS, JUDGES, JUDGES_RUN};
 use super::push::{BINARY, Fixture, Run, STUB, executable, finished, spawn_with_input, which};
 use crate::exec_support::raw;
 
@@ -103,7 +103,7 @@ fn push(fx: &Fixture, environ: &[(OsString, OsString)], head: &str, base: &str) 
 #[test]
 fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
     let fx = Fixture::new();
-    let held = fx.commit(&[(JUDGES_TEST, STUB)]);
+    let held = fx.commit(&[(JUDGES, STUB)]);
     let head = fx.commit(&[
         ("scripts/test-registry.json", r#"{"rows": []}"#),
         (CONTROLS, "edited\n"),
@@ -136,8 +136,8 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
         let (gits, checks): (Vec<&String>, Vec<&String>) =
             ran.iter().partition(|logged| **logged == line("git"));
         assert!(!gits.is_empty(), "{ran:?}");
-        assert_eq!(checks, [&line("python3"), &line("python3")], "{ran:?}");
-        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
+        assert_eq!(checks, [&line("python3")], "{ran:?}");
+        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RUN]);
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
     }
@@ -345,7 +345,7 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
     ];
     let own = "#!/bin/sh\nprintf 'own %s\\n' \"$0\" >> \"$STUB_LOG.which\"\n";
     let fx = Fixture::new();
-    let held = fx.commit(&[("crates/plain.rs", "held\n"), (JUDGES_TEST, STUB)]);
+    let held = fx.commit(&[("crates/plain.rs", "held\n"), (JUDGES, STUB)]);
     fx.commit(&[selected[0], selected[1], ("own/python3", own)]);
     fs::set_permissions(
         fx.repo.join("own/python3"),
@@ -365,18 +365,14 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
     ] {
         let run = push(&fx, &environ, &head, &held);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
-        assert_eq!(
-            which_log(&fx),
-            ["own own/python3", "own own/python3"],
-            "{}",
-            run.stderr
-        );
-        assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+        assert_eq!(which_log(&fx), ["own own/python3"], "{}", run.stderr);
+        assert_eq!(fx.ran(), [JUDGES_RUN]);
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
+        fx.clear();
         let run = push(&fx, &environ, &plain, &held);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(which_log(&fx), Vec::<String>::new());
-        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
+        assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RUN]);
         fx.clear();
     }
 }
@@ -505,14 +501,14 @@ fn the_push_environment_holds_the_first_of_each_name_and_no_pathspec_mode() {
 
 /// A check that holds the build lock starts behind a hook and every other check through the shared
 /// start. Wrappers named `cargo` and `python3` stand in the first `PATH` entry, which ends in a
-/// slash, and log the path each was started by: the locked Cargo check and the two unlocked
-/// Python checks each read the entry, one slash and the name.
+/// slash, and log the path each was started by: the two locked Cargo checks and the unlocked
+/// Python check each read the entry, one slash and the name.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     use super::chaos_checks::HOST_STOP_CASES;
     let fx = Fixture::new();
-    let held = fx.commit(&[(HOST_STOP_CASES, ""), (JUDGES_TEST, STUB)]);
+    let held = fx.commit(&[(HOST_STOP_CASES, ""), (JUDGES, STUB)]);
     let head = fx.commit(&[
         ("scripts/host-stop-fixtures/operator.json", "{}\n"),
         ("scripts/test-registry.json", r#"{"rows": []}"#),
@@ -532,7 +528,7 @@ fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     ran.sort();
     assert_eq!(
         ran,
-        [spelled("cargo"), spelled("python3"), spelled("python3")],
+        [spelled("cargo"), spelled("cargo"), spelled("python3")],
         "{}",
         run.stderr
     );

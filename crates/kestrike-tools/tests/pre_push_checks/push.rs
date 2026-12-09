@@ -5,8 +5,8 @@
 //! The stand-in is a POSIX `sh` program named `python3`. A script
 //! missing in the working directory exits 2, as the interpreter does. A script that holds a line
 //! `sys.exit(N)` exits `N` and logs nothing. Any other script appends `NAME ARGUMENT...` to the file
-//! `STUB_LOG` names, `NAME` being the script's file name, appends the same line to `STUB_LOG.isolated`
-//! when the first argument is `-I`, and exits with the value of `STUB_<NAME>`, the name upper-cased
+//! `STUB_LOG` names, `NAME` being the script's file name, and exits with the value of `STUB_<NAME>`,
+//! the name upper-cased
 //! without `.py` and with each `-` as `_`, or 0. A script that holds the line `# hang` first starts a
 //! child that writes its process id to `STUB_LOG.child` and sleeps, writes its own process id to
 //! `STUB_LOG.leader`, and waits for the child; one that holds `# linger` starts the same child, writing
@@ -119,8 +119,7 @@ const LOCK: &str = "# the checkout's lock\nversion = 4\n";
 /// no `python3` it can start. It appends its arguments to `STUB_LOG.unguarded` and exits 126.
 const GUARD: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG.unguarded\"\nexit 126\n";
 
-const PYTHON: &str = r#"isolated=no
-if [ "$1" = -I ]; then isolated=yes; shift; fi
+const PYTHON: &str = r#"if [ "$1" = -I ]; then shift; fi
 script=$1
 shift
 if [ ! -f "$script" ]; then
@@ -133,7 +132,6 @@ name=${script##*/}
 line=$name
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
-if [ "$isolated" = yes ]; then printf '%s\n' "$line" >> "$STUB_LOG.isolated"; fi
 if grep -qx '# argv' "$script"; then printf '%s\n' "$#" "$@" >> "$STUB_LOG.argv"; fi
 child() {
   sh -c 'printf "%s\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 600' sh "$1" > /dev/null 2>&1 < /dev/null &
@@ -179,6 +177,7 @@ line=cargo
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
 printf '%s\n' "${CARGO_TARGET_DIR-unset}" >> "$STUB_LOG.target"
+printf '%s\n' "${KESTRIKE_TOOLS_IMAGE-unset}" >> "$STUB_LOG.image"
 if [ ! -e Cargo.lock ]; then lock=absent
 elif cmp -s Cargo.lock "$STUB_TOP/Cargo.lock"; then lock=checkout
 else lock=own; fi
@@ -637,12 +636,11 @@ impl Fixture {
         self.env.retain(|(key, _)| key != name);
     }
 
-    /// `clear` removes the log, its `-I` record, the stand-ins' process id files, the target directories the
-    /// stand-in `cargo` logged and the `git` wrapper's log.
+    /// `clear` removes the log, the stand-ins' process ID files, the stand-in `cargo`'s
+    /// target-directory log, and the `git` wrapper's log.
     pub fn clear(&self) {
         for suffix in [
             "",
-            ".isolated",
             ".argv",
             ".child",
             ".leader",
@@ -653,6 +651,7 @@ impl Fixture {
             ".where",
             ".release",
             ".target",
+            ".image",
             ".build",
             ".args",
             ".cwd",
@@ -707,11 +706,6 @@ impl Fixture {
     #[cfg(target_os = "linux")]
     pub fn cargo_dirs(&self) -> Vec<String> {
         self.lines(".cwd")
-    }
-
-    /// `isolated` lists the lines of the runs whose first argument was `-I`.
-    pub fn isolated(&self) -> Vec<String> {
-        self.lines(".isolated")
     }
 
     pub fn lines(&self, suffix: &str) -> Vec<String> {

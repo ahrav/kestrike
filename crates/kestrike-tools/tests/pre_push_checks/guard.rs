@@ -7,7 +7,7 @@ use kestrike_tools::hook::{Record, account_numbers};
 use kestrike_tools::text::Text;
 
 use super::lines::{fixture, line, planned};
-use super::repository::{Repository, STUB, ZERO, child, id};
+use super::repository::{Repository, ZERO, child, id};
 use super::sent::tracks_an_unrelated_root;
 
 const REFUSED: &str = "holds what may be an AWS account number";
@@ -18,10 +18,8 @@ pub fn contract(repository: &Repository) -> String {
     repository.commit(&[
         ("chaos/ledger.json", "{}\n"),
         ("chaos/READINESS.md", "r\n"),
-        ("chaos/tools/validate_contract.py", STUB),
-        ("chaos/tests/test_judges.py", STUB),
-        ("chaos/harness/run_scenario.py", "h\n"),
-        ("chaos/judges/core/common.py", "j\n"),
+        ("scripts/tool.sh", super::chaos_checks::TOOL),
+        (super::chaos_checks::JUDGES, "j\n"),
         ("chaos/receipts/run/row.json", "{}\n"),
         ("chaos/runs/run/run.json", "{}\n"),
         ("chaos/project.yaml", "p\n"),

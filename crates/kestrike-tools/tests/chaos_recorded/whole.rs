@@ -1,0 +1,1379 @@
+//! `harness_stop_command_recorded.json` holds 24 whole runs of `chaos/harness/run_scenario.py`:
+//! each row starts the script on a tree with a stand-in for the campaign binary, and the stop rows
+//! send the script a signal once the file the row names exists. A case that replays the rows
+//! compares both streams, the exit status, the run record, the receipts and every other entry the
+//! run left.
+//!
+//! In three rows the stand-in ignores SIGTERM, so the run lasts until the harness sends SIGKILL
+//! 120 seconds behind the first stop signal. One row stops the run by one signal, one by two and
+//! one by three signals of different kinds. The replay sends each signal of the row's `then`
+//! `after` seconds behind the first. The run record names the last stop signal the harness
+//! handled. The row's `seconds` bound the `seconds` of the run record, the harness's own count
+//! from the run's start to the sweep's end: at least `least` and below `below`. In these rows the
+//! first signal follows the start within a fraction of a second, and `below` is at most the 120
+//! seconds plus the row's first `after`, so a grace counted from a later signal fails the row. The
+//! stand-in writes the ids of its two processes into the file the row names as `processes`, and
+//! neither runs in the stand-in's process group once the run has ended. The three rows hold the
+//! same script's results at the same commit under `python3 -I -B` in a delegated cgroup, and
+//! `recorded` in a row's `seconds` is the script's own count.
+//!
+//! `the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup` starts the built
+//! `chaos-run-scenario` through the launcher with a new group of a delegated cgroup as its root.
+//! `systemd-run --user --scope -p Delegate=yes` gives the delegated cgroup. On a host whose
+//! service manager gives no delegated cgroup this case fails with the reason the scope did not
+//! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason.
+//! `the_harness_gives_each_recorded_whole_run_in_a_process_of_its_own` runs
+//! `chaos_harness::run::run_under` in a process of its own, a second start of this test
+//! executable, with `Root::open_directory` on a scratch directory that holds an empty
+//! `cgroup.procs`.
+//!
+//! A row fails if its run ends while the replay still has a signal to send. A row whose run
+//! differs in a stream, the exit status or an entry fails. Each case that replays must run 24 rows
+//! and send ten signals. A case runs the three rows that last to the SIGKILL at once, each on a
+//! thread of its own, beside the other rows.
+//!
+//! Expected records use the tool's identity in place of the script's. The ledger names the judge
+//! tools, so each row digest is the digest of the row with the tool's name. The run record and
+//! each receipt name `chaos-run-scenario` with the digest of `chaos_harness`, each receipt names
+//! its judge tool with the digest of `chaos_judges`, and `interpreter` names the tool with the
+//! package's version. A recorded `<time>` takes a time between the case's start and its end,
+//! `<seconds>` a count of seconds, and `<sha256:path>` the digest of the file at `path` after the
+//! run.
+
+use std::collections::BTreeMap;
+use std::ffi::{CString, OsString};
+use std::fs::{self, File};
+use std::io::Read as _;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use kestrike_tools::chaos_contract::tools::judge_tools;
+use kestrike_tools::chaos_harness::judging::tree_sources;
+use kestrike_tools::chaos_harness::run::run_under;
+use kestrike_tools::chaos_harness::{Judge, Root, Start, on_cgroup2};
+use kestrike_tools::chaos_judges::core::forms::{row_digest, stamp};
+use kestrike_tools::environ::Environ;
+use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::judges::digest;
+use kestrike_tools::python::hexdigest;
+use kestrike_tools::tools::chaos_run_scenario::NAME;
+
+use super::command::{ENVIRONMENT, TOOLS, judges_named, launcher, named};
+use super::judges::now;
+use super::support::{
+    Document, Outcome, Part, Snapshot, Tree, array, document, items_of, object, snapshot, string,
+    text_of, with_exit, with_text,
+};
+use crate::chaos_receipt_replay::defaulted;
+use crate::pre_push_checks::push::{fresh, signal};
+use crate::process_support::{Stat, marker};
+use crate::restart::{
+    Start as Token, own_proc, started_again, waitable, without_token_under, without_token_with,
+};
+use crate::scratch_support::{executable_on, scratch_root};
+
+const FILE: &str = "harness_stop_command_recorded.json";
+
+/// The variable that names the token's directory to the process that runs one row.
+const ROLE: &str = "KESTRIKE_CHAOS_RECORDED_WHOLE_RUN";
+
+/// The case a second start of this test executable runs for one row.
+const CASE: &str =
+    "chaos_recorded::whole::the_harness_gives_each_recorded_whole_run_in_a_process_of_its_own";
+
+/// A case treats a run still going 120 seconds past the row's bound as hung.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// How long a case waits for the stand-in's processes to leave its process group behind a run.
+const GONE: Duration = Duration::from_secs(10);
+
+/// The harness's stop wait in seconds, `constants.stop_wait_s` of each recorded run record.
+const GRACE: f64 = 120.0;
+
+/// The most bytes of a written file a recorded text takes a digest of: the harness's own bound on
+/// a command's output, `constants.output_bytes` of each recorded run record.
+const DIGESTED: u64 = 1 << 28;
+
+/// SIGXFSZ, which a process that calls `run_under` ignores.
+const FILE_SIZE: &str = "25";
+
+/// The directories one row's run names beside its tree.
+struct Places {
+    cgroup: PathBuf,
+    runtime: PathBuf,
+}
+
+impl Places {
+    fn fill(&self, tree: &Tree, text: &str) -> String {
+        let shown = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
+        tree.fill(text)
+            .replace("<cgroup>", &shown(&self.cgroup))
+            .replace("<runtime>", &shown(&self.runtime))
+    }
+}
+
+/// `beside` gives the row's scratch directory, which holds the tree.
+fn beside(tree: &Tree) -> &Path {
+    tree.root
+        .parent()
+        .expect("a tree stands in its scratch directory")
+}
+
+fn arguments(tree: &Tree, row: &Object, places: &Places) -> Vec<OsString> {
+    let words = items_of(row, "args").iter();
+    words
+        .map(|word| OsString::from(places.fill(tree, string(word).expect("an argument is text"))))
+        .collect()
+}
+
+/// `environment` gives the recorder's variables and the row's, as the harness's whole environment.
+fn environment(tree: &Tree, row: &Object, places: &Places) -> Environ {
+    let own = row.get("env").and_then(object);
+    let mut environ: Environ = ENVIRONMENT
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect();
+    for (name, value) in own.into_iter().flat_map(Object::iter) {
+        let value = places.fill(tree, string(value).expect("a variable's value is text"));
+        let name = name.to_os().expect("a variable's name");
+        assert!(environ.iter().all(|(held, _)| *held != name));
+        environ.push((name, OsString::from(value)));
+    }
+    environ
+}
+
+/// `digests` gives the digest of each row of the ledger at `path` under the row's id.
+pub(super) fn digests(path: &Path) -> BTreeMap<String, String> {
+    let text = fs::read_to_string(path).expect("the tree's ledger reads");
+    let Ok(Value::Object(ledger)) = json::parse(&text) else {
+        panic!("the tree's ledger is a JSON object");
+    };
+    let mut found = BTreeMap::new();
+    for section in ["invariants", "scenarios"] {
+        let rows = ledger.get(section).and_then(array).unwrap_or_default();
+        for row in rows.iter().filter_map(object) {
+            found.insert(text_of(row, "id").to_owned(), row_digest(row));
+        }
+    }
+    found
+}
+
+fn library(name: &str) -> &'static str {
+    digest(name).expect("the build hashes the library")
+}
+
+/// What one row's run owes, from the row's recorded texts.
+struct Owed<'a> {
+    tree: &'a Tree,
+    places: &'a Places,
+    /// Each row digest of the ledger that names the judge scripts, with the digest of the same row
+    /// in the ledger that names the judge tools.
+    rows: &'a [(String, String)],
+    since: &'a str,
+    /// The row's bounds on the run record's `seconds`.
+    seconds: Option<(f64, f64)>,
+}
+
+/// `value_at` returns `Some(middle)` for the first line of `gave` matching `lead + middle + end`,
+/// or `None` if no line matches.
+fn value_at<'a>(gave: &'a str, lead: &str, end: &str) -> Option<&'a str> {
+    gave.lines()
+        .find_map(|line| line.strip_prefix(lead)?.strip_suffix(end))
+}
+
+/// `regular` opens `path` once and returns an error if its final component is a symbolic link.
+/// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
+/// regular files of at most [`DIGESTED`] bytes and returns an error for a longer file and for
+/// every other file type.
+fn regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("the entry is no regular file"));
+    }
+    let mut data = Vec::new();
+    file.take(DIGESTED + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > DIGESTED {
+        return Err(std::io::Error::other("the file holds more than 2^28 bytes"));
+    }
+    Ok(data)
+}
+
+impl Owed<'_> {
+    /// `digested` writes the digest of the file at `path` below the tree for each
+    /// `<sha256:path>` of `text`.
+    fn digested(&self, text: &str) -> Result<String, String> {
+        const LEAD: &str = "<sha256:";
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find(LEAD) {
+            let (before, behind) = rest.split_at(at);
+            let end = behind.find('>').ok_or("a digest's place has no end")?;
+            let path = &behind[LEAD.len()..end];
+            if !Tree::plain(path) {
+                return Err(format!("{path} names no entry below the tree"));
+            }
+            let data = regular(&self.tree.below(path))
+                .map_err(|error| format!("{path} has no digest: {error}"))?;
+            out.push_str(before);
+            out.push_str(&hexdigest(&data));
+            rest = &behind[end + 1..];
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+
+    /// `file` gives the text a written file owes for its `recorded` text, with the times and the
+    /// count of seconds of `gave`.
+    fn file(&self, recorded: &str, gave: &[u8]) -> Result<String, String> {
+        let mut text = self.digested(recorded)?;
+        for (script, tool) in self.rows {
+            text = text.replace(script, tool);
+        }
+        let gave = String::from_utf8_lossy(gave);
+        let version = env!("CARGO_PKG_VERSION");
+        let now = now();
+        let mut owed = String::with_capacity(text.len());
+        let mut judge = None;
+        let mut inside: Option<usize> = None;
+        for line in text.split_inclusive('\n') {
+            let member = line.trim_start_matches(' ');
+            let indent = &line[..line.len() - member.len()];
+            if let Some(depth) = inside {
+                if indent.len() == depth && member.starts_with('}') {
+                    inside = None;
+                    owed.push_str(line);
+                }
+                continue;
+            }
+            let script = TOOLS.iter().find(|(script, _)| {
+                script.starts_with("chaos/judges/") && member == format!("\"{script}\",\n")
+            });
+            if member == "\"harness\": {\n" {
+                let digest = library("chaos_harness");
+                owed.push_str(&format!("{line}{indent}  \"{NAME}\": \"{digest}\"\n"));
+                inside = Some(indent.len());
+            } else if member == "\"judge\": {\n" {
+                let tool = judge.ok_or("a receipt names its judge ahead of the judge's digest")?;
+                let digest = library("chaos_judges");
+                owed.push_str(&format!("{line}{indent}  \"{tool}\": \"{digest}\"\n"));
+                inside = Some(indent.len());
+            } else if let Some((_, tool)) = script {
+                judge = Some(*tool);
+                owed.push_str(&format!("{indent}\"{tool}\",\n"));
+            } else if member.starts_with("\"interpreter\": ") {
+                let tool = judge.unwrap_or(NAME);
+                owed.push_str(&format!("{indent}\"interpreter\": \"{tool} {version}\",\n"));
+            } else if let Some((lead, end)) = line.split_once("<time>") {
+                let time = value_at(&gave, lead, end.trim_end_matches('\n'))
+                    .ok_or_else(|| format!("no line gives the time of {lead}"))?;
+                let formed = stamp(&Value::String(time.into()));
+                if !formed || time < self.since || time > now.as_str() {
+                    return Err(format!("{lead}{time} lies outside the replay's time"));
+                }
+                owed.push_str(&format!("{lead}{time}{end}"));
+            } else if let Some((lead, end)) = line.split_once("<seconds>") {
+                let seconds = value_at(&gave, lead, end.trim_end_matches('\n'))
+                    .ok_or_else(|| format!("no line gives the seconds of {lead}"))?;
+                let counted = seconds.parse::<f64>().ok();
+                let Some(count) = counted.filter(|count| count.is_finite() && *count >= 0.0) else {
+                    return Err(format!("{lead}{seconds} is no count of seconds"));
+                };
+                if let Some((least, below)) = self.seconds
+                    && !(least <= count && count < below)
+                {
+                    return Err(format!(
+                        "{lead}{seconds} lies outside the row's {least} to {below} seconds"
+                    ));
+                }
+                owed.push_str(&format!("{lead}{seconds}{end}"));
+            } else {
+                owed.push_str(line);
+            }
+        }
+        Ok(owed)
+    }
+
+    /// `part` gives the text one part of `row` owes: a stream under the tool's name, a file by
+    /// [`Owed::file`].
+    fn part(
+        &self,
+        row: &Object,
+        part: Part<'_>,
+        recorded: &str,
+        gave: &[u8],
+    ) -> Result<String, String> {
+        let recorded = self.places.fill(self.tree, recorded);
+        match part {
+            Part::Stdout | Part::Stderr => Ok(named(row, &recorded)),
+            Part::File(_) => self.file(&recorded, gave),
+        }
+    }
+}
+
+/// A delegated cgroup of the user's service manager, held by a process that waits on its standard
+/// input. The drop closes that input and waits for the holder.
+struct Scope {
+    holder: Child,
+    path: PathBuf,
+    scratch: PathBuf,
+}
+
+impl Scope {
+    /// `open` starts the holder under `systemd-run --user --scope -p Delegate=yes`, reads the
+    /// holder's cgroup from the line it prints, and makes and removes one group there.
+    ///
+    /// # Errors
+    ///
+    /// `open` returns the reason the host gives no delegated cgroup: the start fails, the holder
+    /// ends or prints no cgroup within 30 seconds, the cgroup's directory is on no cgroup v2 file
+    /// system, or the group cannot be made.
+    fn open() -> Result<Self, String> {
+        waitable()?;
+        let search = std::env::var_os("PATH").ok_or("the test process has no search path")?;
+        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+        let scratch = fresh(&parent, "chaos-recorded-scope-");
+        let printed = scratch.join("cgroup");
+        let said = scratch.join("stderr");
+        let mut command = Command::new("systemd-run");
+        command
+            .args(["--user", "--scope", "--quiet", "-p", "Delegate=yes", "--"])
+            .arg(executable_on("sh", &search))
+            .args(["-c", "cat /proc/self/cgroup && exec cat"])
+            .stdin(Stdio::piped())
+            .stdout(File::create(&printed).expect("the holder's output file is made"))
+            .stderr(File::create(&said).expect("the holder's error file is made"));
+        let holder = command.spawn().map_err(|error| {
+            let _ = fs::remove_dir_all(&scratch);
+            format!("systemd-run does not start: {error}")
+        })?;
+        let mut scope = Self {
+            holder,
+            path: PathBuf::new(),
+            scratch,
+        };
+        let begun = Instant::now();
+        let line = loop {
+            let text = fs::read_to_string(&printed).unwrap_or_default();
+            if let Some(line) = text.lines().find_map(|line| line.strip_prefix("0::")) {
+                break line.to_owned();
+            }
+            let ended = scope.holder.try_wait().map_err(|error| error.to_string())?;
+            let words = || {
+                let mut text = Vec::new();
+                if let Ok(file) = File::open(&said) {
+                    let _ = file.take(4096).read_to_end(&mut text);
+                }
+                String::from_utf8_lossy(&text).trim().to_owned()
+            };
+            if let Some(status) = ended {
+                return Err(format!("systemd-run gave no scope: {status}: {}", words()));
+            }
+            if begun.elapsed() > Duration::from_secs(30) {
+                let words = words();
+                return Err(format!(
+                    "systemd-run printed no cgroup in 30 seconds: {words}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        scope.path = Path::new("/sys/fs/cgroup").join(line.trim_start_matches('/'));
+        let mounted = File::open(&scope.path).is_ok_and(|directory| on_cgroup2(&directory));
+        if !mounted {
+            return Err(format!(
+                "{} is no cgroup v2 directory",
+                scope.path.display()
+            ));
+        }
+        let probe = scope.path.join("probe");
+        fs::create_dir(&probe)
+            .and_then(|()| fs::remove_dir(&probe))
+            .map_err(|error| format!("{}: {error}", probe.display()))?;
+        Ok(scope)
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        drop(self.holder.stdin.take());
+        let begun = Instant::now();
+        while !matches!(self.holder.try_wait(), Ok(Some(_))) {
+            if begun.elapsed() > Duration::from_secs(10) {
+                let _ = self.holder.kill();
+                let _ = self.holder.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = fs::remove_dir_all(&self.scratch);
+    }
+}
+
+/// How a case starts the harness on a row.
+enum Arm<'a> {
+    /// The built tool through the launcher, with a new group of the scope as the cgroup root.
+    Tool(&'a Scope),
+    /// `run_under` in a second start of this test executable, with a directory as the root.
+    Process,
+}
+
+/// The signals that stop a run. A started harness takes each at its default action, whatever the
+/// test process holds for it.
+const STOPS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+/// `program` inherits ignored signal dispositions for the signals in `numbers`, and the default
+/// disposition, unblocked, for each other signal of [`STOPS`]: the child takes the defaults ahead
+/// of the shell that sets the ignored ones.
+fn ignoring(numbers: &[String], program: &Path) -> Command {
+    let mut command = if numbers.is_empty() {
+        Command::new(program)
+    } else {
+        let search = std::env::var_os("PATH").expect("the test process has a search path");
+        let mut command = Command::new(executable_on("sh", &search));
+        let script = format!("trap '' {} && exec \"$@\"", numbers.join(" "));
+        command.args(["-c", &script, "sh"]).arg(program);
+        command
+    };
+    defaulted(&mut command, &STOPS);
+    command
+}
+
+/// `ignored` gives the numbers of the signals the row's caller ignores.
+fn ignored(row: &Object) -> Vec<String> {
+    let numbers = items(row, "ignored");
+    let number = |value: &Value| match value {
+        Value::Integer(number) => number.to_string(),
+        other => panic!("an ignored signal is a number: {other:?}"),
+    };
+    numbers.iter().map(number).collect()
+}
+
+enum Due {
+    /// Once the file exists.
+    Stands(PathBuf),
+    /// Once the time has passed since the row's first signal was sent.
+    Passed(Duration),
+}
+
+/// What a row asks of its replay: each signal's number, the later ones with their time behind the
+/// first send, and the time the case lets the run take.
+struct Plan {
+    stops: Vec<(i32, Option<Duration>)>,
+    limit: Duration,
+}
+
+/// `plan` reads the row's signals, bounds and `processes` ahead of its run.
+///
+/// # Errors
+///
+/// `plan` rejects a signal outside [`STOPS`] or a nonempty `then` with no `signal`. Each `after`
+/// must be a positive `u64` count of seconds, strictly greater than every preceding `after`.
+/// `plan` returns the errors of [`bounds`] and [`marker_name`]. A row that bounds its `seconds`
+/// must name a signal and its `processes`. `plan` rejects a bounded row when
+/// `below > GRACE + first_after`, where `first_after` is the first `then` entry's `after` in
+/// seconds: a grace counted from a later signal gives at least that count.
+fn plan(row: &Object) -> Result<Plan, String> {
+    let number = |signal: &Value| {
+        let number = match object(signal).and_then(|signal| signal.get("number")) {
+            Some(Value::Integer(number)) => number.to_string().parse::<i32>().ok(),
+            _ => None,
+        };
+        let stop = number.filter(|number| STOPS.contains(number));
+        stop.ok_or_else(|| format!("{signal:?} names no stop signal"))
+    };
+    let later = items(row, "then");
+    let mut stops = Vec::new();
+    match row.get("signal") {
+        Some(first) => stops.push((number(first)?, None)),
+        None if later.is_empty() => {}
+        None => return Err(String::from("a later signal follows no first one")),
+    }
+    let mut last = 0;
+    for signal in later {
+        let after = match object(signal).and_then(|signal| signal.get("after")) {
+            Some(Value::Integer(seconds)) => seconds.to_string().parse::<u64>().ok(),
+            _ => None,
+        };
+        let after = after.filter(|after| *after > last);
+        let after = after.ok_or_else(|| format!("{signal:?} follows {last} seconds"))?;
+        last = after;
+        stops.push((number(signal)?, Some(Duration::from_secs(after))));
+    }
+    let marker = marker_name(row)?;
+    let Some((_, below)) = bounds(row)? else {
+        let limit = LIMIT;
+        return Ok(Plan { stops, limit });
+    };
+    if stops.is_empty() || marker.is_none() {
+        return Err(String::from(
+            "a row that bounds its seconds names a signal and its processes",
+        ));
+    }
+    let soonest = stops.get(1).and_then(|(_, after)| *after);
+    if soonest.is_some_and(|after| below > GRACE + after.as_secs_f64()) {
+        return Err(format!(
+            "{below} seconds admit a grace counted from a later signal"
+        ));
+    }
+    let past = Duration::try_from_secs_f64(below).ok();
+    let limit = past.and_then(|past| LIMIT.checked_add(past));
+    let limit = limit.ok_or_else(|| format!("{below} seconds are no time"))?;
+    Ok(Plan { stops, limit })
+}
+
+/// `marker_name` gives the name of the file the row's `processes` names in its runtime directory.
+///
+/// # Errors
+///
+/// When present, `processes` must be a string of the form `<runtime>/<name>`, where `name` is a
+/// single path component accepted by `Tree::plain`.
+fn marker_name(row: &Object) -> Result<Option<&str>, String> {
+    let Some(named) = row.get("processes") else {
+        return Ok(None);
+    };
+    let name = string(named).and_then(|path| path.strip_prefix("<runtime>/"));
+    let name = name.filter(|name| !name.contains('/') && Tree::plain(name));
+    let name = name.ok_or_else(|| format!("{named:?} names no file of the runtime directory"))?;
+    Ok(Some(name))
+}
+
+/// `dues` gives the signals of `plan` in the order the replay sends them: the first once the file
+/// `when` of the row's `signal` stands below the tree, each later one at its time behind the first.
+fn dues(tree: &Tree, row: &Object, plan: &Plan) -> Vec<(i32, Due)> {
+    let due = |after: &Option<Duration>| match after {
+        Some(after) => Due::Passed(*after),
+        None => {
+            let first = row.get("signal").and_then(object);
+            let first = first.expect("a row's signal is an object");
+            Due::Stands(tree.below(text_of(first, "when")))
+        }
+    };
+    let stops = plan.stops.iter();
+    stops.map(|(number, after)| (*number, due(after))).collect()
+}
+
+fn items<'a>(row: &'a Object, key: &str) -> &'a [Value] {
+    match row.get(key) {
+        None => &[],
+        Some(Value::Array(items)) => items,
+        Some(other) => panic!("a row's {key} is a list: {other:?}"),
+    }
+}
+
+fn signals(row: &Object) -> usize {
+    usize::from(row.get("signal").is_some()) + items(row, "then").len()
+}
+
+/// `bounds` gives the least count of `row`'s `seconds`, inclusive, and the count the run record's
+/// `seconds` stay below.
+///
+/// # Errors
+///
+/// `bounds` requires a present `seconds` object to contain numeric `least`, `below` and `recorded`
+/// fields. It rejects bounds that exclude the script's own count, `recorded`.
+fn bounds(row: &Object) -> Result<Option<(f64, f64)>, String> {
+    let held = match row.get("seconds") {
+        None => return Ok(None),
+        Some(Value::Object(held)) => held,
+        Some(other) => return Err(format!("a row's seconds are an object: {other:?}")),
+    };
+    let count = |key: &str| match held.get(key) {
+        Some(Value::Integer(count)) => count.to_string().parse::<f64>().ok(),
+        Some(Value::Float(count)) => Some(*count),
+        _ => None,
+    };
+    let (Some(least), Some(below), Some(recorded)) =
+        (count("least"), count("below"), count("recorded"))
+    else {
+        return Err(format!("a row's seconds hold three numbers: {held:?}"));
+    };
+    if !(least <= recorded && recorded < below) {
+        return Err(format!(
+            "the script's {recorded} seconds lie outside {least} to {below}"
+        ));
+    }
+    Ok(Some((least, below)))
+}
+
+/// `started` spawns `command` once [`waitable`] holds, so an exited child stays unreaped through
+/// each scheduled send and the kill at the limit until [`waited`], its one waiter, reaps it. The
+/// case must leave the action of SIGCHLD as `started` found it until `waited` returns.
+fn started(command: &mut Command, what: &str) -> Child {
+    waitable().unwrap_or_else(|reason| panic!("{what} is not started: {reason}"));
+    let child = command.spawn();
+    child.unwrap_or_else(|error| panic!("{what} is not started: {error}"))
+}
+
+/// `waited` waits for the run and sends each signal of `stops` to the started process once it is
+/// due, a later signal at its time behind the first send. It returns the run's status and the
+/// count of signals it sent.
+///
+/// # Panics
+///
+/// `waited` kills the started process and panics where the run passes `limit`.
+fn waited(
+    mut child: Child,
+    id: &str,
+    stops: &[(i32, Due)],
+    limit: Duration,
+) -> (std::process::ExitStatus, usize) {
+    let begun = Instant::now();
+    let mut first: Option<Instant> = None;
+    let mut sent = 0;
+    loop {
+        if let Some(status) = child.try_wait().expect("the run is waited for") {
+            return (status, sent);
+        }
+        let due = stops.get(sent).filter(|(_, due)| match due {
+            Due::Stands(file) => file.exists(),
+            Due::Passed(after) => first.is_some_and(|first| first.elapsed() >= *after),
+        });
+        if let Some((number, _)) = due {
+            // `started` found that an exited child stays unreaped, and this loop is the child's
+            // one waiter, so the id names the child `try_wait` just found running.
+            signal(child.id(), *number);
+            first.get_or_insert_with(Instant::now);
+            sent += 1;
+        }
+        if begun.elapsed() > limit {
+            let killed = child.kill();
+            let ended = child.wait();
+            panic!("{id}: the run passed {limit:?}: {killed:?}, {ended:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+struct Ran {
+    outcome: Outcome,
+    sent: usize,
+    faults: Vec<String>,
+}
+
+fn stream(folder: &Path, name: &str) -> (PathBuf, File) {
+    let path = folder.join(name);
+    let file = File::create_new(&path).expect("a stream's file is made");
+    (path, file)
+}
+
+struct Sends {
+    stops: Vec<(i32, Due)>,
+    limit: Duration,
+}
+
+/// `tool` starts `bash scripts/tool.sh chaos-run-scenario <arguments>` from the tree's top in a
+/// process group of its own, with the stand-ins first on `PATH`. It sends the signals of `sends`.
+fn tool(tree: &Tree, row: &Object, places: &Places, stand_ins: &Path, sends: &Sends) -> Ran {
+    let search = std::env::var_os("PATH").expect("the test process has a search path");
+    let kept = beside(tree);
+    let ((out, stdout), (err, stderr)) = (stream(kept, "stdout"), stream(kept, "stderr"));
+    let mut environ = environment(tree, row, places);
+    let path = environ.iter_mut().find(|(name, _)| name == "PATH");
+    let (_, path) = path.expect("the recorder names a search path");
+    let mut first = OsString::from(stand_ins);
+    first.push(":");
+    first.push(&*path);
+    *path = first;
+    let mut command = ignoring(&ignored(row), &executable_on("bash", &search));
+    command
+        .arg("scripts/tool.sh")
+        .arg(NAME)
+        .args(arguments(tree, row, places))
+        .current_dir(&tree.root)
+        .env_clear()
+        .envs(environ)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .process_group(0);
+    let child = started(&mut command, "the launcher");
+    let (status, sent) = waited(child, text_of(row, "id"), &sends.stops, sends.limit);
+    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    let faults = match code {
+        Some(_) => Vec::new(),
+        None => vec![format!("start: the tool ended by {status}")],
+    };
+    Ran {
+        outcome: Outcome {
+            stdout: fs::read(out).expect("standard output reads"),
+            stderr: fs::read(err).expect("standard error reads"),
+            exit: code.unwrap_or(u8::MAX),
+        },
+        sent,
+        faults,
+    }
+}
+
+fn terminated(words: &[OsString]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for word in words {
+        bytes.extend_from_slice(word.as_bytes());
+        bytes.push(0);
+    }
+    bytes
+}
+
+fn words(place: &Path, name: &str) -> Vec<OsString> {
+    let bytes = fs::read(place.join(name)).expect("the row's words read");
+    let mut words: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
+    assert_eq!(words.pop(), Some(&[][..]), "each word ends with a NUL");
+    let word = |word: &[u8]| OsString::from_vec(word.to_vec());
+    words.into_iter().map(word).collect()
+}
+
+/// `process` starts this test executable again on [`CASE`] from the tree's top with SIGXFSZ
+/// ignored. It writes the top, the arguments and the variables into the token's directory, where
+/// the started process writes both streams and the exit code of `run_under`. It sends the signals
+/// of `sends` to the started process.
+fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
+    let kept = beside(tree);
+    let ((out, stdout), (err, stderr)) = (stream(kept, "stdout"), stream(kept, "stderr"));
+    let mut numbers = vec![FILE_SIZE.to_owned()];
+    numbers.extend(ignored(row));
+    let own = std::env::current_exe().expect("the test executable");
+    let mut command = ignoring(&numbers, &own);
+    command
+        .args(["--exact", CASE, "--test-threads=1"])
+        .current_dir(&tree.root)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr);
+    let token = Token::of(&mut command, ROLE);
+    let place = token.place();
+    let pairs = environment(tree, row, places)
+        .into_iter()
+        .map(|(name, value)| {
+            let mut pair = name;
+            pair.push("=");
+            pair.push(value);
+            pair
+        });
+    let files = [
+        ("top", vec![tree.root.clone().into_os_string()]),
+        ("args", arguments(tree, row, places)),
+        ("environ", pairs.collect()),
+    ];
+    for (name, words) in files {
+        fs::write(place.join(name), terminated(&words)).expect("the row's words are written");
+    }
+    let child = started(&mut command, "the row's process");
+    let (status, sent) = waited(child, text_of(row, "id"), &sends.stops, sends.limit);
+    let said = fs::read_to_string(out).unwrap_or_default();
+    let mut faults = Vec::new();
+    if !status.success() || !said.contains("test result: ok. 1 passed") || !token.taken() {
+        let more = fs::read_to_string(err).unwrap_or_default();
+        faults.push(format!(
+            "start: the row's process ended by {status}: {said}{more}"
+        ));
+    }
+    let exit = fs::read_to_string(place.join("exit")).unwrap_or_default();
+    let exit = exit.parse::<u8>().unwrap_or_else(|_| {
+        faults.push(format!("start: the row's process left the exit {exit:?}"));
+        u8::MAX
+    });
+    let mut stream = |name: &str| {
+        fs::read(place.join(name)).unwrap_or_else(|error| {
+            faults.push(format!("start: the row's process left no {name}: {error}"));
+            Vec::new()
+        })
+    };
+    let (stdout, stderr) = (stream("stdout"), stream("stderr"));
+    Ran {
+        outcome: Outcome {
+            stdout,
+            stderr,
+            exit,
+        },
+        sent,
+        faults,
+    }
+}
+
+/// `one` is the started process's part of [`process`]: it calls `run_under` with the judge table
+/// and the digests of the built tools, the built binary as the program that starts a judge,
+/// `Root::open_directory` as the opener of the cgroup root, and `tree_sources` as the reader of the
+/// judges' sources.
+fn one(place: &Path) {
+    let top = PathBuf::from(words(place, "top").remove(0));
+    let table: Vec<Judge<'_>> = judge_tools()
+        .map(|tool| Judge {
+            tool,
+            digest: library("chaos_judges"),
+        })
+        .collect();
+    let program = [
+        OsString::from(env!("CARGO_BIN_EXE_kestrike-tools")),
+        top.clone().into_os_string(),
+    ];
+    let start = Start {
+        top: &top,
+        tool: NAME,
+        digest: library("chaos_harness"),
+        judges: &table,
+        program: &program,
+    };
+    let pair = |pair: OsString| {
+        let bytes = pair.into_vec();
+        let at = bytes.iter().position(|byte| *byte == b'=');
+        let at = at.expect("a variable holds its name and its value");
+        let value = OsString::from_vec(bytes[at + 1..].to_vec());
+        (OsString::from_vec(bytes[..at].to_vec()), value)
+    };
+    let environ: Environ = words(place, "environ").into_iter().map(pair).collect();
+    let (_, mut out) = stream(place, "stdout");
+    let (_, mut err) = stream(place, "stderr");
+    let args = words(place, "args");
+    let exit = run_under(
+        &start,
+        &args,
+        &environ,
+        Root::open_directory,
+        tree_sources,
+        &mut out,
+        &mut err,
+    );
+    fs::write(place.join("exit"), exit.to_string()).expect("the exit code is written");
+}
+
+/// For `Arm::Tool`, `left` reports the failure to remove the group, which a child group or a
+/// process causes. For `Arm::Process`, `left` reports all entry names and the bytes in
+/// `cgroup.procs` when `cgroup.procs` contains bytes or another entry exists.
+fn left(arm: &Arm<'_>, cgroup: &Path) -> Option<String> {
+    match arm {
+        Arm::Tool(_) => {
+            let removed = fs::remove_dir(cgroup);
+            removed.err().map(|error| format!("cgroup: {error}"))
+        }
+        Arm::Process => {
+            let entries = fs::read_dir(cgroup).expect("the directory root lists");
+            let name = |entry: std::io::Result<fs::DirEntry>| {
+                let entry = entry.expect("the directory root lists");
+                entry.file_name().to_string_lossy().into_owned()
+            };
+            let names: Vec<String> = entries.map(name).collect();
+            let listed = fs::read(cgroup.join("cgroup.procs")).expect("the root's list reads");
+            let clean = names == ["cgroup.procs"] && listed.is_empty();
+            (!clean).then(|| format!("cgroup: the root holds {names:?} and lists {listed:?}"))
+        }
+    }
+}
+
+/// `running` reads the two process ids the row's stand-in wrote into its `processes` file in
+/// `runtime`, the stand-in's own and its child's, and reports each that still runs in the process
+/// group the stand-in leads once [`GONE`] has passed. `running` treats the state `Z` as ended. It
+/// reports a marker that [`marker`] refuses or that names other than two ids, and a process record
+/// that does not read.
+fn running(row: &Object, runtime: &Path) -> Option<String> {
+    let name = match marker_name(row) {
+        Ok(name) => name?,
+        Err(why) => return Some(format!("processes: {why}")),
+    };
+    let listed = match marker(&runtime.join(name)) {
+        Ok(listed) => String::from_utf8_lossy(&listed).into_owned(),
+        Err(error) => return Some(format!("processes: the stand-in named none: {error}")),
+    };
+    let ids = listed.split_ascii_whitespace();
+    let digits = |id: &&str| id.bytes().all(|byte| byte.is_ascii_digit());
+    let ids: Vec<libc::pid_t> = ids
+        .filter(digits)
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    let [leader, child] = ids[..] else {
+        return Some(format!("processes: the stand-in named {listed:?}"));
+    };
+    if listed.split_ascii_whitespace().count() != 2 || leader <= 0 || child <= 0 || leader == child
+    {
+        return Some(format!("processes: the stand-in named {listed:?}"));
+    }
+    own_proc();
+    let begun = Instant::now();
+    loop {
+        let mut left = Vec::new();
+        for id in [leader, child] {
+            match Stat::read(id) {
+                Ok(Some(stat)) if stat.state != b'Z' && stat.group == leader => left.push(id),
+                Ok(_) => {}
+                Err(error) => return Some(format!("processes: {error}")),
+            }
+        }
+        if left.is_empty() {
+            return None;
+        }
+        if begun.elapsed() > GONE {
+            return Some(format!(
+                "processes: {left:?} of the stand-in's group still run"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+struct Run {
+    tree: Tree,
+    places: Places,
+    /// Each row digest of the ledger that names the judge scripts, with the digest of the same row
+    /// in the ledger that names the judge tools.
+    rows: Vec<(String, String)>,
+    before: Snapshot,
+    ran: Ran,
+    /// What [`left`] and [`running`] report behind the run.
+    left: Vec<String>,
+}
+
+impl Run {
+    /// `start` reads the row's [`plan`], builds the row's tree with the judge tools named in its
+    /// ledger and the judges' sources at their paths, and starts the harness by `arm`.
+    ///
+    /// # Panics
+    ///
+    /// `start` panics with the refusal of [`plan`] or of [`waitable`] ahead of the tree.
+    fn start(document: &Document, row: &Object, arm: &Arm<'_>) -> Self {
+        let id = text_of(row, "id");
+        let plan = plan(row).unwrap_or_else(|why| panic!("{id}: {why}"));
+        waitable().unwrap_or_else(|reason| panic!("{id}: the run is not started: {reason}"));
+        let tree = Tree::build(document, row);
+        let ledger = tree.root.join("chaos/ledger.json");
+        let scripts = digests(&ledger);
+        let stand_ins = match arm {
+            Arm::Tool(_) => Some(launcher(&tree)),
+            Arm::Process => None,
+        };
+        judges_named(&tree);
+        tree.sources("chaos_judges");
+        let tools = digests(&ledger);
+        let rows = scripts
+            .into_iter()
+            .filter_map(|(id, script)| Some((script, tools.get(&id)?.clone())))
+            .collect();
+        let kept = beside(&tree);
+        let cgroup = match arm {
+            Arm::Tool(scope) => scope
+                .path
+                .join(kept.file_name().expect("a scratch directory has a name")),
+            Arm::Process => kept.join("cgroup"),
+        };
+        fs::create_dir(&cgroup).expect("the cgroup root is made");
+        if matches!(arm, Arm::Process) {
+            File::create_new(cgroup.join("cgroup.procs")).expect("the root's list is made");
+        }
+        let places = Places {
+            cgroup,
+            runtime: kept.join("runtime"),
+        };
+        fs::create_dir(&places.runtime).expect("the runtime directory is made");
+        let held = File::open(&places.runtime).expect("the runtime directory opens");
+        let sends = Sends {
+            stops: dues(&tree, row, &plan),
+            limit: plan.limit,
+        };
+        let before = snapshot(&tree.root);
+        let ran = match &stand_ins {
+            Some(stand_ins) => tool(&tree, row, &places, stand_ins, &sends),
+            None => process(&tree, row, &places, &sends),
+        };
+        let mut left: Vec<String> = left(arm, &places.cgroup).into_iter().collect();
+        let through = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        left.extend(running(row, &through));
+        Self {
+            tree,
+            places,
+            rows,
+            before,
+            ran,
+            left,
+        }
+    }
+
+    /// `differences` lists each difference of the run from `row`. It reports a count of signals
+    /// the replay sent that differs from the count `row` names, and what the run left in its
+    /// cgroup root and of the stand-in's processes. It panics with the refusal of [`bounds`].
+    fn differences(&self, row: &Object, since: &str) -> Vec<String> {
+        let seconds = bounds(row).unwrap_or_else(|why| panic!("{why}"));
+        let owed = Owed {
+            tree: &self.tree,
+            places: &self.places,
+            rows: &self.rows,
+            since,
+            seconds,
+        };
+        let adapt = |row: &Object, part: Part<'_>, recorded: String, gave: &[u8]| {
+            owed.part(row, part, &recorded, gave)
+        };
+        let mut found = self.ran.faults.clone();
+        let outcome = &self.ran.outcome;
+        found.extend(outcome.differs(&self.tree, &self.before, row, &adapt));
+        let (sent, named) = (self.ran.sent, signals(row));
+        if sent != named {
+            found.push(format!(
+                "signal: the run took {sent} of the row's {named} signals"
+            ));
+        }
+        found.extend(self.left.iter().cloned());
+        found
+    }
+}
+
+fn differences(
+    document: &Document,
+    row: &Object,
+    arm: &Arm<'_>,
+    since: &str,
+) -> (Vec<String>, usize) {
+    let run = Run::start(document, row, arm);
+    (run.differences(row, since), run.ran.sent)
+}
+
+/// `replayed` runs each row by `arm`: each row that names bounds for its `seconds` on a thread of
+/// its own, and the other rows serially alongside them.
+///
+/// # Panics
+///
+/// `replayed` reports all differing rows in one panic. It also panics if the row count differs
+/// from the file's count, the signal count differs from ten, or the rows that bound their
+/// `seconds` are not three.
+fn replayed(arm: &Arm<'_>) {
+    let (document, rows) = document(FILE);
+    let since = now();
+    let one = |row: &Object| {
+        assert_eq!(text_of(row, "tool"), "chaos/harness/run_scenario.py");
+        let (found, sent) = differences(&document, row, arm, &since);
+        (text_of(row, "id").to_owned(), found, sent)
+    };
+    let (slow, quick): (Vec<&Object>, Vec<&Object>) = document
+        .rows()
+        .partition(|row| row.get("seconds").is_some());
+    assert_eq!(slow.len(), 3, "three rows last to the SIGKILL");
+    let outcomes = std::thread::scope(|threads| {
+        let started: Vec<_> = slow.iter().map(|row| threads.spawn(|| one(row))).collect();
+        let mut outcomes: Vec<_> = quick.iter().map(|row| one(row)).collect();
+        for thread in started {
+            let outcome = thread.join();
+            outcomes.push(outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        outcomes
+    });
+    let (mut ran, mut sent) = (0, 0);
+    let mut faults = Vec::new();
+    for (id, found, signalled) in outcomes {
+        ran += 1;
+        sent += signalled;
+        if !found.is_empty() {
+            faults.push(format!("{id}: {}", found.join("; ")));
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "{} rows differ\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+    assert_eq!((ran, sent), (rows, 10));
+}
+
+#[test]
+fn the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup() {
+    let scope = Scope::open()
+        .unwrap_or_else(|why| panic!("the host gives no delegated cgroup, so no row ran: {why}"));
+    replayed(&Arm::Tool(&scope));
+}
+
+const DELEGATED: &str = "chaos_recorded::whole::\
+                         the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup";
+
+#[test]
+fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
+    let search = std::env::var_os("PATH").expect("the test process has a search path");
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let folder = fresh(&parent, "chaos-recorded-no-scope-");
+    std::os::unix::fs::symlink(executable_on("sh", &search), folder.join("sh"))
+        .expect("the link to the shell is made");
+    let path = folder.to_str().expect("a scratch path is UTF-8");
+    let ran = without_token_with(DELEGATED, &[], &[("PATH", path)]);
+    fs::remove_dir_all(&folder).expect("the scratch directory is removed");
+    let said = &ran.shown;
+    assert_eq!(ran.output.status.code(), Some(101), "{said}");
+    let reason = "the host gives no delegated cgroup, so no row ran: systemd-run does not start: ";
+    assert!(said.contains(reason), "{said}");
+    assert!(
+        said.contains("test result: FAILED. 0 passed; 1 failed"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_replay_under_an_ignored_sigchld_is_refused_ahead_of_its_first_row() {
+    let ran = without_token_under(CASE, &[], &["--ignore-signal=CHLD"]);
+    let said = &ran.shown;
+    assert_eq!(ran.output.status.code(), Some(101), "{said}");
+    let reason = "the run is not started: SIGCHLD is ignored, so the kernel reaps the child";
+    assert!(said.contains(reason), "{said}");
+    assert!(!said.contains("rows differ"), "{said}");
+}
+
+#[test]
+fn the_harness_gives_each_recorded_whole_run_in_a_process_of_its_own() {
+    if let Some(place) = started_again(ROLE) {
+        return one(&place);
+    }
+    replayed(&Arm::Process);
+}
+
+/// `rewritten` gives `row` with the text of the entry `path` in its list `list` changed by
+/// `change`: a recorded file of `written`, or an input of `edits`.
+fn rewritten(row: &Object, list: &str, path: &str, change: impl Fn(&str) -> String) -> Object {
+    let mut row = row.clone();
+    let Some(Value::Array(written)) = row.get_mut(list) else {
+        panic!("a row holds its {list}");
+    };
+    let mut changed = 0;
+    for entry in written {
+        let Value::Object(entry) = entry else {
+            panic!("an entry of {list} is an object");
+        };
+        if text_of(entry, "path") == path {
+            let text = change(text_of(entry, "text"));
+            assert_ne!(text, text_of(entry, "text"), "{path}");
+            entry.insert("text", Value::String(text.as_str().into()));
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 1, "{path}");
+    row
+}
+
+#[test]
+fn a_skipped_and_an_altered_stop_outcome_make_the_whole_replay_fail() {
+    let (document, _) = document(FILE);
+    let since = now();
+    let row = |id: &str| {
+        let row = document.rows().find(|row| text_of(row, "id") == id);
+        row.unwrap_or_else(|| panic!("{FILE} holds the row {id}"))
+    };
+    let found = |row: &Object| differences(&document, row, &Arm::Process, &since).0;
+    let starts = |found: &[String], lead: &str| found.iter().any(|one| one.starts_with(lead));
+    let record = "chaos/runs/upload-live/run.json";
+
+    let ignores = row("a-stop-signal-its-caller-ignores");
+    let mut heeded = ignores.clone();
+    heeded
+        .remove("ignored")
+        .expect("the row names an ignored signal");
+    let stopped = found(&heeded);
+    for lead in ["stdout: ", "stderr: ", "exit: ", record] {
+        assert!(starts(&stopped, lead), "{lead}: {stopped:?}");
+    }
+    let mut never = ignores.clone();
+    let Some(Value::Object(signal)) = never.get_mut("signal") else {
+        panic!("the row names its signal");
+    };
+    signal.insert("when", Value::String("roots/upload-live.absent".into()));
+    assert_eq!(
+        found(&never),
+        ["signal: the run took 0 of the row's 1 signals"]
+    );
+
+    let stop = row("a-stop-by-sigterm");
+    let silent = with_exit(&with_text(stop, "stderr", ""), 0);
+    let differences = found(&silent);
+    assert!(starts(&differences, "stderr: "), "{differences:?}");
+    assert!(starts(&differences, "exit: "), "{differences:?}");
+    let unsignalled = rewritten(stop, "written", record, |text| {
+        text.replace("\"signal\": 15,", "\"signal\": null,")
+    });
+    let differences = found(&unsignalled);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert!(starts(&differences, record), "{differences:?}");
+    let complete = rewritten(stop, "written", record, |text| {
+        text.replace("\"complete\": false,", "\"complete\": true,")
+    });
+    assert!(starts(&found(&complete), record));
+    let receipt = "chaos/receipts/upload-live/ks-upload-no-fault.json";
+    let held = rewritten(stop, "written", receipt, |text| {
+        text.replace("\"outcome\": \"incomplete\"", "\"outcome\": \"held\"")
+    });
+    let differences = found(&held);
+    assert_eq!(differences.len(), 1, "{differences:?}");
+    assert!(starts(&differences, receipt), "{differences:?}");
+
+    let mut later = stop.clone();
+    let then = json::parse(r#"[{"number":1,"after":3600}]"#).expect("a later signal is JSON");
+    later.insert("then", then);
+    later.insert("processes", Value::String("<runtime>/sweep".into()));
+    let differences = found(&later);
+    assert_eq!(differences.len(), 2, "{differences:?}");
+    assert_eq!(
+        differences[0],
+        "signal: the run took 1 of the row's 2 signals"
+    );
+    assert!(differences[1].starts_with("processes: the stand-in named none: "));
+}
+
+const THREE: &str = "a-campaign-that-ignores-sigterm-stopped-by-sighup-sigterm-then-sigint";
+
+#[test]
+fn a_row_whose_signals_offsets_bounds_or_marker_the_replay_cannot_hold_is_refused_ahead_of_a_run() {
+    let (document, _) = document(FILE);
+    let row = document.rows().find(|row| text_of(row, "id") == THREE);
+    let row = row.unwrap_or_else(|| panic!("{FILE} holds the row {THREE}"));
+    let read = plan(row).map(|plan| (plan.stops.len(), plan.limit));
+    assert_eq!(read, Ok((3, LIMIT + Duration::from_secs(140))));
+    let refusal = |row: &Object| plan(row).err().unwrap_or_default();
+    let with = |key: &str, value: &str| {
+        let mut row = row.clone();
+        row.insert(key, json::parse(value).expect("a member is JSON"));
+        refusal(&row)
+    };
+    let without = |key: &str| {
+        let mut row = row.clone();
+        row.remove(key).expect("the row holds the member");
+        refusal(&row)
+    };
+    let refused = [
+        (
+            with(
+                "then",
+                r#"[{"number":0,"after":20},{"number":2,"after":40}]"#,
+            ),
+            "names no stop signal",
+        ),
+        (
+            with(
+                "signal",
+                r#"{"number":9,"when":"roots/upload-live.started"}"#,
+            ),
+            "names no stop signal",
+        ),
+        (
+            with(
+                "then",
+                r#"[{"number":15,"after":40},{"number":2,"after":20}]"#,
+            ),
+            "follows 40 seconds",
+        ),
+        (
+            with("then", r#"[{"number":15,"after":0}]"#),
+            "follows 0 seconds",
+        ),
+        (without("signal"), "a later signal follows no first one"),
+        (
+            with("seconds", r#"{"least":120,"below":141,"recorded":120.5}"#),
+            "admit a grace counted from a later signal",
+        ),
+        (
+            with("seconds", r#"{"least":121,"below":140,"recorded":120.5}"#),
+            "lie outside 121 to 140",
+        ),
+        (
+            with("seconds", r#"{"least":120,"below":140}"#),
+            "hold three numbers",
+        ),
+        (
+            with("processes", r#""/proc/self/environ""#),
+            "names no file of the runtime directory",
+        ),
+        (
+            with("processes", r#""<runtime>/../sweep""#),
+            "names no file of the runtime directory",
+        ),
+        (without("processes"), "names a signal and its processes"),
+    ];
+    for (refusal, words) in refused {
+        assert!(refusal.contains(words), "{words}: {refusal:?}");
+    }
+}
+
+#[test]
+fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let folder = fresh(&parent, "chaos-recorded-marker-");
+    let row = json::parse(r#"{"processes":"<runtime>/sweep"}"#).expect("a row is JSON");
+    let row = object(&row).expect("a row is an object");
+    let marker = folder.join("sweep");
+    let found = || running(row, &folder).unwrap_or_default();
+    let absent = found();
+    let named = CString::new(marker.as_os_str().as_bytes()).expect("a path holds no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    let begun = Instant::now();
+    let queue = found();
+    let took = begun.elapsed();
+    fs::remove_file(&marker).expect("the FIFO is removed");
+    let mut others = Vec::new();
+    for text in [
+        "",
+        "12\n",
+        "12 x\n",
+        "12 13 14\n",
+        "12 12\n",
+        "0 12\n",
+        "+12 13\n",
+    ] {
+        fs::write(&marker, text).expect("the marker is written");
+        others.push(found());
+    }
+    fs::remove_dir_all(&folder).expect("the scratch directory is removed");
+    let none = "processes: the stand-in named none: ";
+    assert!(absent.starts_with(none), "{absent}");
+    assert!(queue.starts_with(none) && took < GONE, "{queue}: {took:?}");
+    for other in others {
+        assert!(
+            other.starts_with("processes: the stand-in named \""),
+            "{other}"
+        );
+    }
+}
+
+#[test]
+fn an_altered_signal_grace_or_survivor_makes_the_replay_of_a_campaign_that_ignores_sigterm_fail() {
+    let (document, _) = document(FILE);
+    let since = now();
+    let row = document.rows().find(|row| text_of(row, "id") == THREE);
+    let row = row.unwrap_or_else(|| panic!("{FILE} holds the row {THREE}"));
+    let starts = |found: &[String], lead: &str| found.iter().any(|one| one.starts_with(lead));
+    let record = "chaos/runs/upload-live/run.json";
+
+    let survivor = rewritten(row, "edits", "campaign", |text| {
+        let text = text.replace("sleep 300 &", "sleep 100 &");
+        text.replace("wait; exit 0", "exit 0")
+    });
+    let (left, _) = differences(&document, &survivor, &Arm::Process, &since);
+    assert!(starts(&left, "processes: ["), "{left:?}");
+
+    let run = Run::start(&document, row, &Arm::Process);
+    let found = |row: &Object| run.differences(row, &since);
+    assert_eq!(found(row), [""; 0]);
+    let only = |found: &[String], lead: &str| {
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with(lead), "{found:?}");
+    };
+    let first = rewritten(row, "written", record, |text| {
+        text.replace("\"signal\": 2,", "\"signal\": 1,")
+    });
+    only(&found(&first), record);
+    let named = with_text(row, "stderr", "run_scenario: stopped by signal 1\n");
+    only(&found(&named), "stderr: ");
+    let heeded = rewritten(row, "written", record, |text| {
+        text.replace("\"sweep_exit\": -9,", "\"sweep_exit\": -15,")
+    });
+    only(&found(&heeded), record);
+    for (least, below) in [(100, 120), (140, 160)] {
+        let bounds = format!(r#"{{"least":{least},"below":{below},"recorded":{least}}}"#);
+        let mut bounded = row.clone();
+        bounded.insert("seconds", json::parse(&bounds).expect("bounds are JSON"));
+        only(&found(&bounded), record);
+    }
+    let mut fewer = row.clone();
+    let then = json::parse(r#"[{"number":15,"after":20}]"#).expect("a later signal is JSON");
+    fewer.insert("then", then);
+    assert_eq!(
+        found(&fewer),
+        ["signal: the run took 3 of the row's 2 signals"]
+    );
+}

@@ -121,7 +121,9 @@ checkout, a merge or a rebase, so a clone that held an untracked lock reads the 
 that changes a manifest writes the lock's change with one resolving command without the flag, run by its
 author, and commits it with the manifest. Where a branch brings manifests from another tree, or meets another
 open change in the lock, its author starts from `main`'s `Cargo.lock`, applies the manifest changes and runs
-one resolving command without the flag.
+one resolving command without the flag. The lock and the manifests are files of the chaos judges'
+digests and of `frozen_paths`, as [What a port keeps](#what-a-port-keeps) states, so a change to one
+changes both chaos digests and, after the freeze, waits for the owner.
 
 The build reads Cargo configuration from the checkout, from each directory above it and from `CARGO_HOME`,
 as a script was read from the checkout, so a checkout that another user can write, or one below a
@@ -197,7 +199,10 @@ A port adds files. The package's `build.rs` lists `crates/kestrike-tools/src/too
 and each unit test file is declared by its owner, so no tool, case or
 unit test file has a registration line. A port still adds one sorted `pub mod` line to
 `crates/kestrike-tools/src/lib.rs` for a new library module and a line under `[dependencies]` of
-`crates/kestrike-tools/Cargo.toml` for a dependency it needs. A port that brings rules from a file that
+`crates/kestrike-tools/Cargo.toml` for a dependency it needs. Both files, the workspace's `Cargo.toml`
+and `Cargo.lock` are hashed by the two chaos judges and listed under `frozen_paths`, so such an edit
+changes both chaos digests and, after the freeze, waits for the owner:
+[What a port keeps](#what-a-port-keeps) states the set and what a change to it does. A port that brings rules from a file that
 stays in the tree, a Python file, a lane script or the launcher, a file its script loads included, adds a
 row to [Rules held twice](#rules-held-twice).
 
@@ -484,8 +489,9 @@ the tree, and a port's own script is listed until the change that deletes it.
 
 | Rust module | File that stays: Python, lane script, launcher or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
+| `crates/kestrike-tools/build.rs` | `scripts/tool.sh` | The files above the package that the launcher's build reads, which both chaos judges hash: `CHAOS_INPUTS` in the build script lists `.cargo/config.toml`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, the root `Cargo.lock`, the root `Cargo.toml` and `scripts/tool.sh`, and `CHAOS_ABSENT` lists `.cargo/config`, which Cargo reads in place of `.cargo/config.toml`. `INPUTS` of `crates/kestrike-tools/tests/judge_digests.rs` and `frozen_paths` of `chaos/project.yaml` name the same files, the last with the directory `.cargo/`. The cases of `judge_digests` hold the three lists to one another and the workflow to one `STABLE` line with a pin; no case reads the launcher for the files its build reads. |
 | `crates/kestrike-tools/src/acceptance/lane.rs` | `scripts/verify-receipts.py` | The command the lane adapter starts and what it reads of that command's output: the words `credit --job <job> --evidence <evidence> --revision <revision> --receipt <receipt> --read-only`, followed by `--module <module>` for a module that is not empty, behind the verifier's path, started by the adapter's interpreter in the checkout's top with the caller's variables less `GITHUB_STEP_SUMMARY`; the report on the first line of standard output, decoded with replacement, read as the verifier's report where it is an object that holds `obligations`, whatever else it holds, and otherwise refused as `verify-receipts credited nothing (exit <status>): <crash>; <last line of standard error>`, where `<crash>` is an object's `crash` member (`None` where it holds none), the line itself where it is no object, or `no report` for an empty line; ahead of both, a first line nested deeper than `json::MAX_DEPTH` levels is the fault `the report of verify-receipts credit nests deeper than <limit> levels`, which names the depth alone. With `crates/kestrike-tools/src/acceptance/verdict.rs`, whose `lane_verdict` reads the report's shape: `blocked` as an object from a record id to that record's withheld values; `obligations` as the records the credit judged; and `refusals`, each an object with `code`, `reason` and `record`: a refusal applies to a record where its `record` is absent, is `null` or equals the record's id, and the verifier also writes other values there, such as the label of a lane that no record names or the name of a census surface. `missing` is the acceptance judge's own entry for a lane it refused, which `lane_verdict` reads ahead of the report's members; the verifier writes none. |
-| `crates/kestrike-tools/src/chaos_replay/` | `chaos/harness/run_scenario.py` | The judge's wait and argument vector and what its exit and receipt mean: `JUDGE_WAIT` in the Rust module and `JUDGE_WAIT_S` in the Python file, 600 seconds; the outcome of each exit, `expected` in the Rust module and `OUTCOMES` in the Python file (0 `held`, 1 `broken`, 2 `invalid`, 3 `incomplete`); a judge's argument vector, `python3 -I -B <judge file> <row> --evidence <evidence> --receipt <receipt>`, which the Python file starts with its own interpreter; and the rule text a broken receipt's detail holds, the row's `control.expect` as a substring of `key.detail` where that detail is a string; the Python file refuses a detail of another kind, and the Rust module also finds the rule as an exact member of a list detail or a key of an object detail. |
+| `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
 | `crates/kestrike-tools/src/classify_atomics/command.rs` | `scripts/verify-receipts.py` | The protocol between `tool_document` of the Python file and the entry of `check`: the Python file starts `bash scripts/tool.sh bounded-start --seconds 60 --bytes 1048576 -- classify-atomics check --catalog FILE --inventory FILE` with standard input on a pipe whose write end it holds until the start returns, and reads standard output as one JSON object with the lists `refusals` and `reported`, taken at exit 0 and at exit 1 exactly where `refusals` holds an entry; at exit 2 it reads the `error` member of the object the entry writes for an input it cannot read, and on every other end the last line of standard error, which the entry writes for a usage fault (exit 2), an end of the judgment (exit 1) and a failed write (exit 120). The cases of `scripts/test-verify-receipts.py` that run `census_judgment` unpatched hold the documents of exits 0 and 1; no case there holds the Python file's reading of another end. The Python file stages the catalog's census members alone and the inventory whole; the entry reads JSON integers of at most 4,300 digits and nesting to 1,000 levels (`crates/kestrike-tools/src/json.rs`), so an inventory past either that the Python file's interpreter read ends the check with exit 2 and reaches the Python file as a crash, as does a committed census past either. |
 | `crates/kestrike-tools/src/classify_atomics/judge.rs` | `scripts/verify-receipts.py` | The jobs whose witness text a census check reads from no source: `UNREAD_JOBS` in the Rust module, `tlc`, `quint`, `tag-compare-x86-64` and `tag-compare-aarch64`, where `control_text` of the Python file answers `tlc` and `quint` from a runner case's declared outcome and the two tag-compare jobs from a site's `flags`. The Rust module refuses a witness of those jobs under `irrelevant-witness` with `<test> is a witness of the job <job>, whose text this check does not read`. |
 | `crates/kestrike-tools/src/control_text/cfg.rs` | `scripts/verify-receipts.py` | The reading of a `cfg` predicate and its truth: `name_of`, `word_of`, `cfg_value`, `cfg_formula` and `cfg_truth` under the same names in both, with `CFG_DEPTH`, `CFG_KEYWORDS` and `NEVER_RAW`; the patterns `NAME_CHARACTER`, `CFG_TOKEN` and `CFG_ESCAPE` are `is_name_character`, `tokens` and `escape` in the Rust module, and the refusals `Unparsed` and the `ValueError` of the depth are `Refusal::Unparsed` and `Refusal::Depth`, each with the same sentence. `control_text::cfg_tests` holds the Python file's texts of those names to the digests of `cfg_recorded.json`. Stated differences: a text that holds a lone surrogate has no form the Rust module takes; a refused value holds no sentence; `name_of` gives the NFC form of Unicode 18.0, where Python 3.9 gives that of Unicode 13.0, and the two agree on a text of the characters Unicode 13.0 assigns; `held` answers with a `bool`, where the Python file takes any value and returns the answer of an option as `held` gives it. |
@@ -517,7 +523,6 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/hit_gate/constants.rs`, `crates/kestrike-tools/src/hit_gate/read.rs` and `crates/kestrike-tools/src/hit_gate/refusal.rs` | `scripts/hit-gate.py` | What the scripts that load the Python file read first, under the same names in both: `read_file` and `read_open`, and the constant `READ_LIMIT`. Under other names: the exception `Refusal` is `Refusal` with its kind `Kind::Refused`; the path written as `{path!r}` in `read_file`'s refusals is the `Form` its caller passes, `Form::Text` for a string and `Form::Path` for a path object. The Python file's `read_open` ignores a failed close of the descriptor, where the Rust module returns a fault. The Rust module's `read_file` passes `O_NOCTTY` to its open beside `O_NONBLOCK`, where the Python file's passes `O_NONBLOCK` without it (line 23), so the Rust module's open of a terminal device leaves the process's controlling terminal as it was. A refusal of `read_file` for a failed open ends in the system's text alone, where the Python file writes the whole `OSError`, `[Errno N] <text>: '<path>'` (line 25), and for a path that holds a NUL byte in the standard library's text, where the Python file writes the `ValueError`'s; a path that holds a code point Unicode 13.0 leaves unassigned is written as it is in a refusal, where the Python file under Python 3.9.25 writes its escape. |
 | `crates/kestrike-tools/src/hit_gate/tree.rs` | `scripts/hit-gate.py` | The walk of an evidence tree, under the same names in both: `plain_tree` with `TREE_ENTRIES` and `TREE_DEPTH`, with its eight sentences and the order in which it gives them: the root's status read without following a link, a stack of directories whose last is listed first, a listing that takes at most one entry past the budget left and ends before an entry is examined, the count ahead of the entry's status, each status read by path without following a link, the depth before a directory is pushed, then the kind and the size against `READ_LIMIT`. An entry is named by its path below the root, joined by `/` and written by `repr`. Under other names: the Rust module's private `walk` takes the two bounds and the listing that `plain_tree` passes. The Rust module writes the system's text of the error behind the colon of the three sentences that end in one, where the Python file writes the whole `OSError`, `[Errno N] <text>: '<path>'` (lines 77, 85 and 94 of the Python file); it returns a fault of its own sentence, `<what> names a path that holds a NUL byte`, for a root that holds a NUL byte, where the Python file raises `ValueError` (line 74); and it writes a code point that Unicode 13.0 leaves unassigned as it is in an entry's name, where the Python file under Python 3.9.25, whose tables are of Unicode 13.0, writes its escape (lines 94, 97, 100 and 102). Entry names decode alike where the Python file's file system encoding is UTF-8 with `surrogateescape`; the code point difference above applies after decoding. |
 | `crates/kestrike-tools/src/hit_gate/write.rs` | `scripts/hit-gate.py` | The write of a receipt behind `--output`: `write_receipt` in both, for a path given as a text, which is the one form held; each sentence opens with `--output` and the path's `repr`, and the argument and the folded parent that the second refusal prints decode alike in both where the Python file's file system encoding is UTF-8 with `surrogateescape`, the difference of unassigned code points below applying after the decoding. In the Python file's order: the refusal of a path with a `..` component, ahead of every read and create (line 114); the refusal of a parent that is a symbolic link, a dangling one included, by `lstat` of the folded parent, where an absent parent, a parent below a file, a loop and a NUL byte are no link (line 116); the refusal of an entry at the folded path that `lstat` finds and that is no regular file, where an absent entry passes (lines 117 to 121); then a sibling in the folded parent named `.`, the last component, `.` and eight letters of `a` to `z`, `0` to `9` and `_`, created exclusively at mode 0600 for reading and writing without following a link and drawn again while the name is taken (line 122); mode 0666 less the umask on the open sibling (lines 124 to 126); the text written, synced and closed ahead of the rename over the folded path (lines 127 to 131); and the sibling's removal attempted on any failure after its create (lines 132 to 134). Each step of both acts on the path by name, and the Rust module's caller trusts the path's directory, each directory above it and, for a relative path, the working directory. The Rust module's private `staged` holds the steps from the sibling's create on and takes the check of the soft file size limit, the sync and the rename as parameters; a text over that limit fails the write before its first byte with `EFBIG` and the sibling removed, the Python file's own outcome (its write fails with `File too large`). Stated differences: the umask is read from `/proc/thread-self/status` and left as it is, where the Python file sets it to 0 and back, and a failed read is a fault (lines 124 and 125); a failed query of the soft file size limit is a fault of the write, a query the Python file does not make (line 127); the letters come from the kernel's random bytes, and a failed read of those bytes is a fault of the sibling's create, at most 10,000 names are drawn where Python 3.9.25 draws up to `tempfile.TMP_MAX`, and the sibling's path is not made absolute (line 122); at an interrupt the Python file removes the sibling and the Rust module leaves it (line 132); a failed removal joins the sentence, where the Python file raises the removal's error in place of the first (line 133); each failure that is no refusal is a `Refusal` of kind `Kind::Fault` with the Rust module's sentence `--output <repr> is not written: <step>: <error text>`, the system's text where the failed call returns an error code and the error's own text otherwise (the standard library's for a NUL byte, `it names no umask` for a thread status with no readable `Umask:` line, `no free name was found` for no free sibling name), where the Python file raises the interpreter's exception with `[Errno N]` and the sibling's drawn name, or `ValueError` for a NUL byte at line 118; after a failed write, the Python file's close of its stream writes the pending bytes again and can raise that later error in place of the first, where the Rust module writes once and reports the first write error when the close succeeds (lines 127 to 130); the text is written as its UTF-8 bytes, where the Python file encodes it in the locale's encoding (line 127); a failed mask read or mode closes the sibling's descriptor, which the Python file leaves open (lines 124 to 126); and a path that holds a code point Unicode 13.0 leaves unassigned writes it as it is in a sentence, where the Python file under Python 3.9.25 writes its escape. |
-| `crates/kestrike-tools/src/hook/guard.rs` | `chaos/tests/test_ordering.py` | The rule of a possible AWS account number, twelve ASCII digits with no ASCII letter or digit beside them, or three groups of four joined by `-` with no ASCII letter, digit or `-` beside them: the byte tests of `account_number` in the Rust module and the regular expression of the local `account_number` of the case `test_no_string_of_a_receipt_holds_what_the_hook_reads_as_an_account_number` in the Python file; and the walk over each key, string and integer a record decodes to, with a Boolean, a float and null skipped: `record_values` in the Rust module and `decoded_values` in the Python file. |
 | `crates/kestrike-tools/src/hook/reads.rs` and `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs` | `scripts/verify-receipts.py` | The option's spelling, `--base`, which `worktree.rs` passes to `admit` and the Python file's parser declares, and the eight bytes of that spelling between double quotes, `"--base"`, whose presence in the pushed tip's Python file `reads.rs` reads to decide whether the tool names a base. An edit of the Python file that renames the option or writes it with other quotes ends the base in the tool, so the editor of one file reads the other. `admit_names_the_tips_merge_base_with_origin_main_at_a_tip_whose_script_takes_a_base` in `crates/kestrike-tools/tests/pre_push_checks/admit_base.rs` holds the tool's side for the option it passes and the merge base it names, and `admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_takes_one` in the same file holds the quotes and the read at the pushed tip; both run on a stand-in script, and `the_checkouts_admission_script_holds_the_quoted_option_the_tool_reads` in the same file holds the checkout's own Python file to the eight bytes. |
 | `crates/kestrike-tools/src/hook/table.rs` | `scripts/select-tests.py` | The files the selection judge loads, a change to which runs the suite tool's cases: `INVENTORY`, `REGISTRY` and `CATALOG` in the Python file, and the three paths of `SUITE_READS` of the Rust module, `scripts/test-inventory.json`, `scripts/test-registry.json` and `verification/obligations.json`, which the case `the_suite_inputs_are_the_selector_s_three_files` of `crates/kestrike-tools/src/hook_tests.rs` holds to the selector library's `INVENTORY`, `REGISTRY` and `CATALOG`. No case reads the Python file's three assignments: the case `the_cut_selector_library_is_its_pinned_blob` of `crates/kestrike-tools/tests/test_run/attempts.rs` fails where the Python file changes, and an editor then compares the pair by hand. |
 | `crates/kestrike-tools/src/install_digest.rs` | `scripts/judge-verus.py` | The digest of an install tree, `install_digest` in both (lines 145 to 161 of the Python file): the manifest's line for each entry under the root that is no directory, `link <target> <path>` for a link of any kind and `x <sha256> <path>` or `- <sha256> <path>` for another entry by the bits of 0o111, `<path>` relative to the root and each line ended by a line feed; the lines' order, the paths compared component by component, each component by code point with a byte outside UTF-8 read as its surrogate; the count of the entries that are no link; nothing behind a link below the root while the tree, its root's resolution and the working directory stay unchanged for the whole call (`O_NOFOLLOW` guards the last component of each open, and the walk stops at an entry its `lstat` named a link), the root followed where it is a link and the empty root read as `.`, a directory that may not be listed and an empty one adding no line, and a root that is no directory giving the digest of the empty text and the count 0. Both keep the manifest's bytes, in which a space or a line feed of a name or a link target falls on a field or line boundary, so two trees can share a digest; a link target can spell another tree's manifest lines. Names and link targets agree where the Python file's file-system encoding is UTF-8 with `surrogateescape`, as the recording's head names it; under another encoding the Python file writes other manifest bytes for a name outside ASCII and can digest a name the Rust module refuses. The Rust module lists through `walk` of `crates/kestrike-tools/src/genmc/sources.rs`, opens each file with `O_NOFOLLOW`, so a link at the entry itself is not followed, opens it again without `O_NONBLOCK` where a write lease makes the first open fail with `EWOULDBLOCK` and `lstat` still names a regular file, and then waits until the holder releases or downgrades the lease or the kernel breaks it, which `fs.lease-break-time` bounds where it is positive (at 0 or below the kernel sets no deadline, and the wait lasts until the holder acts), as the Python file's open waits (the first open already makes the kernel notify the lease holder, and a FIFO renamed over the entry between that `lstat` and the second open makes the open wait for a writer), takes its mode and bytes from the open that succeeds, closes that descriptor and ends the entry with a failed close's error, as the Python file's read does, and hashes on at most eight threads, the Python file's count. `each_recorded_tree_digests_as_the_script_digests_it` of `crates/kestrike-tools/src/install_digest_tests.rs` holds the pair on the rows of `crates/kestrike-tools/src/install_digest_recorded.json`, `two_trees_whose_manifest_lines_read_alike_share_a_digest` holds the shared digest, and `the_document_names_the_blobs_of_the_scripts_it_was_recorded_from` fails once the blob of `scripts/judge-rc11.py` differs from the one the document names; the Python file is cut behind the recording, so the case compares it with no blob, and an editor of its `install_digest` reads the Rust module. Stated differences: the words of an operating-system error, where the error's errno and entry agree; a name or a link target outside UTF-8 is `DigestError::NameNotUtf8`, where the Python file raises `UnicodeEncodeError` behind the hashing; a FIFO, a socket or a device is refused with `ENXIO` before any open, where the Python file fails with `EACCES` at the open of each such entry the caller may not read and, for one it may open, waits for a FIFO's writer, fails at a socket's open with `ENXIO` and hashes the bytes a device gives; the Rust module looks up no link's target, where the Python file's listing does, so a link whose target holds a component too long to look up gives its line, where the Python file raises `OSError` with errno 36, and a link into a directory that may not be searched leaves every sibling's line, where the Python file stops listing that link's directory; where more than one lookup of an entry fails, the Rust module names the first in sorted order and the Python file the first in its listing's order, and a link target that cannot be read is refused ahead of the hashing, where the Python file reads the targets behind it; a root spelled with a trailing `/.` over a directory that may not be searched is looked up as spelled and refused there with `EACCES`, where the Python file's `Path` drops the `/.` and refuses the first entry's lookup where the directory lists one, and gives the digest of the empty text with the count 0 where it lists none; a listing below the root that fails otherwise than by a refused permission is `DigestError::Walk`, which keeps the errno and names the root it walked, where the Python file names the directory; and directories nested more than 900 deep (`WALK_DEPTH`) are `DigestError::Walk`, which names the root it walked. |
@@ -722,16 +727,91 @@ A tool asks a path's status through the standard library, whose call is `statx` 
 A Rust judge's `judge_sha256` is the SHA-256 that the build script computed over the judge's own
 production source files, the files of `src/<judge>/`, and compiled into the binary, so it is equal on every
 host for one commit's files and changes only when one of those files, or the set the build script
-hashes, does; it covers neither another
+hashes, does; for a judge other than the two chaos judges it covers neither another
 judge's module, the shared modules at the crate's root, a tool's root, the dependencies Cargo resolved,
-the toolchain nor the built image. The judges are `acceptance`, `hardware_lane`, `hit_gate`,
+the toolchain nor the built image. The judges are `acceptance`, `chaos_harness`, `chaos_judges`, `hardware_lane`, `hit_gate`,
 `judge_quint`, `kani`, `measurement_frame`, `readiness`, `recovery_packages`, `scan_barriers`, `scan_tag_compare`, `selector`,
 `sizing_worksheet` and `tla_check`;
 the build script hashes `test_run`, the source of the tool `reproduce-test`, the same way, and a readiness
 receipt names that digest under `reproduce-test` among its owning judges;
 `judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
-prints it again, followed by two spaces and `-`. A file of a judge's directory that test code alone reads carries one of four left-out
+prints it again, followed by two spaces and `-`. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`.
+
+The digests of the two chaos judges, `chaos_harness` and `chaos_judges`, cover the files of the
+package that a chaos tool's verdict runs through and selected build inputs of the tool's
+image, so each of the two names the same set. The set has three parts. The first is the
+production files of `src/chaos_contract/`, `src/chaos_harness/`, `src/chaos_judges/` and
+`src/chaos_replay/`, taken by the name rule and the two lists below. The second is the files of the
+build script's list `CHAOS_FILES`: the package's manifest `Cargo.toml`, which holds the version a
+receipt names, the dependencies and their features; `build.rs`; the crate's root `src/lib.rs`, which
+declares each module and the file it stands in; `src/judges.rs`, `src/main.rs`, `src/tools/mod.rs`, the ten
+tool roots `src/tools/chaos_*.rs`, and each module file that those files and the four directories reach
+through a path led by `crate`, `super` or `self` or named by a `use`, taken transitively, with the
+`mod.rs` of each module above a reached one. At this writing the reached modules are `args`, `classes`,
+`decimal`, `environ`, `fixtures` (five of its files), `gameday` (twenty of its files), `git`, `hook`,
+`host_stop` (ten of its files), `host_stop_controller::fault`, `json`, `links` (two of its files), `ownership`, `paths`,
+`plants::files`, `process`, `python`, `python_errors`, `red_green::tree`, `rust_text`,
+`stream`, `temp_dir` and `text`. The third is the five build inputs of the build script's list
+`CHAOS_INPUTS`, which stand above the package's directory, so a digest line names each from that
+directory:
+
+- `../../.cargo/config.toml`, Cargo's configuration file, which sets the compiler's flags;
+- `../../.github/workflows/agent-checks.yml`, the workflow whose `STABLE` line is the toolchain pin
+  that `scripts/tool.sh` reads and builds with;
+- `../../Cargo.lock`, which names each resolved package's version and, for a package from the
+  registry, its archive's checksum, those of `sha2` and `libc` among them;
+- `../../Cargo.toml`, the workspace's manifest, which holds the profile settings;
+- `../../scripts/tool.sh`, the launcher, which sets the build's command line and environment.
+
+`judges::inputs` gives the five, and `judges::below_top` gives a hashed path below the repository's
+top, where `frozen_paths` names it. Cargo reads `.cargo/config` in place of `.cargo/config.toml`
+where both stand, so the build script's list `CHAOS_ABSENT` names that path: the build and
+`judges::tree_digest` stop at an entry of any kind there, the validator's digest of a freeze commit
+is `null` where the commit holds one, and `frozen_paths` names the directory
+`.cargo/`, so a freeze check reports a file added to it. `judges::absent` gives the path. The case
+`cargo test -p kestrike-tools --test tools -- judge_digests::the_chaos_judges_hash_what_the_chaos_tools_reach`
+derives the package's module files from the sources, adds the package's manifest, the build script,
+the crate's root, the tools' table and its own list of the five build inputs, and compares the whole
+with each chaos digest's paths: it names each path that `CHAOS_FILES` lacks or holds beyond the
+derived files and each build input that its list and `CHAOS_INPUTS` do not share. No case finds a file
+that the launcher or Cargo starts to read; such a file joins both lists by hand. The case
+`judge_digests::the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges` holds `frozen_paths` of
+`chaos/project.yaml` to the same set, beside the contract's own two files. The case
+`judge_digests::the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_digest`,
+run with `--exact` and `--nocapture`, prints the inventory: each file of the set and the contract's
+two files by its path below the repository's top with its SHA-256, as `sha256sum` prints it there, and
+then the two digests. `judges::tree_digest` computes a judge's digest
+from the files of a tree it is given, by the build script's rule, so a reader of a receipt compares
+the digest it names with the tree it judges.
+
+A digest holds each file as the build script read it. Cargo reads the lock file, the two manifests
+and its configuration ahead of the build script, and the launcher reads the pin ahead of Cargo, so a
+file changed between two of those reads gives a digest of other bytes than the build used; the
+judge's check of its tree against the compiled digest at its start and its end reports a tree that
+differs at either moment.
+
+Other inputs of a chaos tool's image stay outside the set, and the digest attests none of them. The
+digest binds the toolchain's pinned name, and the launcher builds only with a toolchain
+installed under that name; the installed files of that toolchain, under `RUSTUP_HOME`, stay outside.
+The lock file binds each registry package's version and its archive's checksum; the unpacked sources
+Cargo compiles, under `CARGO_HOME`, stay outside. Cargo also reads a configuration file of
+`CARGO_HOME` and of each directory above the checkout, and the build's environment beyond the
+variables the launcher clears or sets; both stay outside. The linker and the C runtime that the
+toolchain takes from the host stay outside. The package's sources that no chaos tool reaches are
+compiled into the same image and stay outside, as the tool roots of the other tools do. The built
+image stays outside: a digest names the sources and inputs a
+build read, and two builds of one set can differ. A build the launcher did not start, such as a test
+executable or a `cargo run`, compiles in the same digest under whatever profile, flags and toolchain
+built it.
+
+The files of the set that a port's routine steps edit are `crates/kestrike-tools/src/lib.rs`,
+`crates/kestrike-tools/Cargo.toml`, the workspace's `Cargo.toml` and `Cargo.lock`. A change to any
+file of the set changes both chaos digests, so each receipt that names a chaos tool's digest reads
+stale until its run is judged again, and after the freeze the change is an edit under `frozen_paths`,
+which waits for the owner as `chaos/approval-policy.md` says.
+
+A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
 `recorded`) or stands on the build script's list `TEST_ONLY`, which `judges::TEST_ONLY` gives; a production file with such a name, or
 with an ending other than `.rs` and `.json`, stands on `PRODUCTION`; and the case
@@ -742,12 +822,44 @@ test build made before the link. The build also stops with the path on a link or
 another entry of a judge's directory that is neither a regular file nor a directory, on an entry of either
 list that names no regular file of a judge's directory, on an
 entry of `TEST_ONLY` that the name rule leaves out or of `PRODUCTION` that it hashes, on a judge with no
-hashed file, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
+hashed file, on a file of `CHAOS_FILES` or `CHAOS_INPUTS` that is absent, a link or another entry, or
+stands under a link, on an entry at a path of `CHAOS_ABSENT`, on a package that stands elsewhere than `crates/kestrike-tools` below the
+repository's top, and on a hashed path that is no UTF-8 or holds a backslash or a line feed, which `sha256sum`
 escapes, a carriage return, which splits the line a reader compares, or trailing whitespace, which Cargo
 trims from a watched path, so the watch line would name another file: the message quotes the path and
 asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
+
+The chaos tools are held to the frozen scripts on Linux, the one target the campaign's hosts and the
+replay under `crates/kestrike-tools/tests/chaos_recorded/` run on (`#![cfg(target_os = "linux")]`);
+a verdict, a receipt or a claim that enters the contract comes from a run on Linux. The harness and
+the fence probe (`chaos-run-scenario`, `chaos-reach-probe`) run on Linux alone: on another target
+each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
+(`chaos-run-scenario: the harness runs on Linux alone`,
+`chaos-reach-probe: the probe runs on Linux alone`), and their cases, the recorded whole runs
+included, are compiled for Linux alone. A host of `cargo test -p kestrike-tools --test tools` needs a
+user service manager that gives `systemd-run --user --scope -p Delegate=yes`, since
+`chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+fails, with `systemd-run`'s reason, where no delegated scope opens. The read of which standard streams stood closed at the start
+(`closed_at_start`) is the Linux read, so no other target is covered for it.
+`chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
+error and exits 1 on another target.
+
+Two rules of the tools hold on Linux alone and are stated here as the tools' coverage. A judge lists
+its evidence directory through the held descriptor on Linux, macOS, iOS and FreeBSD, the targets on
+which `clear_errno` of `crates/kestrike-tools/src/chaos_judges/core/read.rs` can tell a failed
+`readdir` from the end of a directory; on any other target `Evidence::open` refuses every directory
+with `the evidence directory is unreadable: OSError`, where the script lists it. The tools binary
+records which of the descriptors 0, 1 and 2 the process started without during `.init_array`
+processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`);
+on another target each standard descriptor reads as open, and a tool writes to the null device the
+Rust runtime opened where the script's interpreter holds `None`. `chaos-validate-contract` starts on
+every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
+where on Linux it takes the codec of the locale's codeset
+(`chaos_contract::locale::of_environment`). A judge's results under an address space limit rest on
+the host's locale archive, which the C library maps for the interpreter and for the judge tool
+alike; `crates/kestrike-tools/tests/chaos_recorded/limits.rs` states which rows rest on it.
 
 ## The Kani judge
 

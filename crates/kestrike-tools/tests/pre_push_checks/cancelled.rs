@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 
-use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST, contract};
+use super::chaos_checks::{CONTRACT_CHECK, contract};
 use super::push::{
     Fixture, LIMIT, STUB, alive, executable, finished, group_ended, process_id, signal,
     signal_tool, spawn_with_input, top, waited, which,
@@ -268,10 +268,12 @@ fn two_signals_in_a_row_remove_the_worktree_once() {
 #[test]
 fn a_leader_that_ended_before_the_signal_gets_none() {
     let fx = Fixture::new();
-    let held = fx.commit(&[(JUDGES_TEST, &format!("# hang\n{STUB}"))]);
+    let held = contract(&fx);
     let head = fx.commit(&[
         ("scripts/test-registry.json", r#"{"rows": []}"#),
-        (CONTROLS, "edited\n"),
+        ("chaos/survey.md", "s\n"),
+        ("chaos/hang.py", &format!("# hang\n{STUB}")),
+        ("scripts/tool.sh", "exec python3 chaos/hang.py\n"),
         ("scripts/verify-receipts.py", &format!("# linger\n{STUB}")),
     ]);
     let tool = fx.start(&Fixture::input(&[(&head, &held)]));
@@ -293,8 +295,21 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
         sampled
     };
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    let announced = format!("pre-push: {}: python3 -I {JUDGES_TEST}\n", &head[..12]);
-    assert!(run.stderr.ends_with(&announced), "{}", run.stderr);
+    let announced = format!(
+        "pre-push: {}: bash scripts/tool.sh {CONTRACT_CHECK}\n",
+        &head[..12]
+    );
+    let behind = run
+        .stderr
+        .find(&announced)
+        .map(|at| &run.stderr[at + announced.len()..]);
+    assert!(
+        behind.is_some_and(|lines| lines
+            .lines()
+            .all(|line| line.contains("stands above the tip's worktree"))),
+        "{}",
+        run.stderr
+    );
     assert_eq!(
         run.stderr.matches(announced.as_str()).count(),
         1,
@@ -306,7 +321,7 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
         survived,
         "the child of the reaped leader received no signal"
     );
-    assert_eq!(fx.ran(), ["verify-receipts.py admit", JUDGES_RAN]);
+    assert_eq!(fx.ran(), ["verify-receipts.py admit", "hang.py"]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
