@@ -194,15 +194,15 @@ fn sleeping(seconds: &str) -> Started {
 }
 
 #[test]
-fn ended_waits_for_a_command_whose_signals_fail_and_returns_the_first_error() {
+fn ended_waits_behind_failing_signals_and_returns_a_signal_error() {
+    let began = Instant::now();
     let mut command = sleeping("0.5");
     let id = command.child.id();
     command.descriptor = File::open("/dev/null").expect("a descriptor").into();
-    let began = Instant::now();
     let refused = ended(&command, Reach::Group).expect_err("no signal went");
     assert_eq!(refused.raw_os_error(), Some(libc::EBADF), "{refused}");
     assert!(
-        began.elapsed() >= Duration::from_millis(400),
+        began.elapsed() >= Duration::from_millis(500),
         "the wait lasted to the command's own end"
     );
     assert_eq!(
@@ -222,6 +222,33 @@ fn a_signal_behind_the_commands_reap_is_sent_to_no_process() {
         let sent = signalled(&command, libc::SIGKILL, reach);
         assert_eq!(sent.ok(), Some(false), "{reach:?}");
     }
+}
+
+/// A reaped command's descriptor beside the id of a live session leader stands for an id the
+/// kernel gave to another process: the signal 0 finds no process to reach in either form.
+#[test]
+fn a_reaped_commands_descriptor_reaches_no_process_that_holds_its_id() {
+    let reaped = sleeping("30");
+    ended(&reaped, Reach::Group).expect("the command is killed and reaped");
+    let mut live = sleeping("30");
+    let own = std::mem::replace(&mut live.descriptor, reaped.descriptor);
+    let sent = [Reach::Child, Reach::Group].map(|reach| signalled(&live, 0, reach).ok());
+    live.descriptor = own;
+    let both = [Reach::Child, Reach::Group].map(|reach| signalled(&live, 0, reach).ok());
+    ended(&live, Reach::Group).expect("the live command is killed and reaped");
+    assert_eq!(sent, [Some(false), Some(false)]);
+    assert_eq!(both, [Some(true), Some(true)]);
+}
+
+#[test]
+fn a_kept_status_reads_as_exit_0_and_a_stop_as_its_negated_signal() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let command = sleeping("30");
+    let statuses = [7 << 8, libc::SIGKILL, (libc::SIGSTOP << 8) | 0x7f].map(ExitStatus::from_raw);
+    assert_eq!(statuses.map(|status| command.exit(status)), [7, -9, -19]);
+    command.kept.set(true);
+    assert_eq!(statuses.map(|status| command.exit(status)), [0, 0, -19]);
+    ended(&command, Reach::Group).expect("the command is killed and reaped");
 }
 
 /// Under an ignored SIGCHLD the frozen script's `Stopper.run` reads exit 0 for a command its

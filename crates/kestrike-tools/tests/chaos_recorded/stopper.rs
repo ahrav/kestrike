@@ -19,6 +19,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -29,7 +30,7 @@ use kestrike_tools::json::{Object, Value};
 use kestrike_tools::process::Interrupt;
 
 use super::support::{
-    Outcome, PLACE, Tree, document, items_of, replayed, string, text_of, unruled,
+    Outcome, PLACE, Tree, document, items_of, object, replayed, string, text_of, unruled,
 };
 use crate::restart::{Start as Token, started_again};
 
@@ -171,12 +172,26 @@ fn one(place: &Path) {
     fs::write(place.join("exit"), outcome.exit.to_string()).expect("the exit is written");
 }
 
+/// `ran` makes the row's calls and adds a line to standard error for each capture file whose
+/// permission bits differ from the `mode` its `written` entry records.
 fn ran(tree: &Tree, row: &Object) -> Outcome {
-    if row.get("sigchld").is_some() || row.get("cpu").is_some() {
+    let mut outcome = if row.get("sigchld").is_some() || row.get("cpu").is_some() {
         process(&tree.root, row)
     } else {
         called(&tree.root, row)
+    };
+    for entry in items_of(row, "written").iter().filter_map(object) {
+        let (path, owed) = (text_of(entry, "path"), text_of(entry, "mode"));
+        let gave = fs::symlink_metadata(tree.below(path)).map_or_else(
+            |error| error.to_string(),
+            |held| format!("{:o}", held.mode() & 0o7777),
+        );
+        if gave != owed {
+            let line = format!("{path}: owed the mode {owed}, gave {gave}\n");
+            outcome.stderr.extend_from_slice(line.as_bytes());
+        }
     }
+    outcome
 }
 
 #[test]

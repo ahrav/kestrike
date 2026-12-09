@@ -12,6 +12,7 @@
 //! When the process ignores SIGCHLD, the kernel reaps
 //! each command at its end; the stopper then reads the command's exit as 0, as the script does.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
@@ -144,8 +145,9 @@ fn sent_through(descriptor: &OwnedFd, signal: libc::c_int) -> io::Result<()> {
 pub(super) struct Started {
     child: Child,
     descriptor: OwnedFd,
-    /// SIGCHLD's action released each child at its end when the command started.
-    released: bool,
+    /// The command ended while this module held SIGCHLD at its default action in the place of
+    /// a releasing action, so the kernel keeps its status for a wait.
+    kept: Cell<bool>,
 }
 
 impl Started {
@@ -153,16 +155,33 @@ impl Started {
         &mut self.child
     }
 
-    /// `exit` gives the exit the script reads for the `status` a wait reported. A command that
-    /// started under a releasing SIGCHLD action reads as exit 0 when `status.stopped_signal()`
-    /// is `None`, the script's result for a child the kernel reaped: [`started`] held such a
-    /// command for the length of its start, so a command that ended in that time left a status
-    /// of its own. Every other status gives its exit code or the negated number of its signal.
+    /// `exit` gives the exit the script reads for the `status` a wait reported. It returns 0
+    /// when `kept` is set and `status.stopped_signal()` is `None`, the script's result for a
+    /// child the kernel reaped under a releasing SIGCHLD action: [`started`] and the group
+    /// signal of [`signalled`] each hold SIGCHLD at its default action for a time, and a command
+    /// that ended in that time left a status the script's wait would not find. Every other
+    /// status gives its exit code or the negated number of its signal, so a command a tracer
+    /// holds past such a time gives its own status, as it does to the script. A traced command
+    /// that ends inside such a time reads as 0.
     pub(super) fn exit(&self, status: ExitStatus) -> i32 {
-        if self.released && status.stopped_signal().is_none() {
+        if self.kept.get() && status.stopped_signal().is_none() {
             return 0;
         }
         python::returncode(status)
+    }
+
+    /// `noted` sets `kept` where the kernel holds the command ended and unreaped. [`started`]
+    /// calls `noted` after restoring a releasing SIGCHLD action. [`signalled`] calls `noted`
+    /// after attempting that restoration, even if restoration fails.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`Started::state`].
+    fn noted(&self) -> io::Result<()> {
+        if matches!(self.state()?, Held::Ended(_)) {
+            self.kept.set(true);
+        }
+        Ok(())
     }
 
     /// `state` asks the kernel for the command through its descriptor and leaves it unreaped.
@@ -181,6 +200,15 @@ impl Started {
             }
         }
     }
+}
+
+fn undone(mut started: Started, session: bool, error: io::Error) -> io::Error {
+    if session {
+        let _the_setup_error_is_returned = signalled(&started, libc::SIGKILL, Reach::Group);
+    }
+    let _the_setup_error_is_returned = sent_through(&started.descriptor, libc::SIGKILL);
+    let _waited_for_either_way = started.child.wait();
+    error
 }
 
 /// `started` starts `command` through the standard library with the variables of `environ` alone,
@@ -209,10 +237,14 @@ impl Started {
 ///
 /// `started` returns the error of the mask's read or of SIGCHLD's read or change with no child
 /// started, and the standard library's error of a start that fails, a failed call of the hook
-/// included. If `process::pidfd` fails or the parent fails to restore the SIGCHLD action after
-/// a successful `spawn`, `started` attempts to send SIGKILL and waits for the child even if the
-/// send fails. `started` returns the `process::pidfd` error if the open failed; otherwise it
-/// returns the SIGCHLD restoration error.
+/// included. If `process::pidfd` fails, or after a successful `spawn` the parent fails to restore
+/// the SIGCHLD action or to check the child's state, `started` attempts SIGKILL on the group of a
+/// session leader and on the child, and waits for the child even if a send fails. `started`
+/// returns the first of those three errors.
+///
+/// `process::pidfd` calls `pidfd_open` (Linux 5.3). A signal for the child calls
+/// `pidfd_send_signal` (Linux 5.1), and the state check calls `waitid` with `P_PIDFD`
+/// (Linux 5.4).
 pub(super) fn started(
     mut command: Command,
     environ: &Environ,
@@ -273,10 +305,15 @@ pub(super) fn started(
             Ok(descriptor) => Ok(Started {
                 child,
                 descriptor,
-                released,
+                kept: Cell::new(false),
             }),
             Err(unopened) => {
-                // The kernel holds the child unreaped, so its id names it for this signal.
+                // The kernel holds the child unreaped, so its id names it and the group it
+                // leads for these signals.
+                if let (true, Ok(id)) = (session, id_of(&child)) {
+                    // SAFETY: `killpg` takes two integers and reads no memory of the caller.
+                    let _the_open_is_the_error = unsafe { libc::killpg(id, libc::SIGKILL) };
+                }
                 let _the_open_is_the_error = child.kill();
                 let _waited_for_either_way = child.wait();
                 Err(unopened)
@@ -286,14 +323,14 @@ pub(super) fn started(
     if !released {
         return opened;
     }
-    match (opened, set(&reaping)) {
-        (opened, Ok(())) => opened,
-        (Err(unstarted), Err(_)) => Err(unstarted),
-        (Ok(mut started), Err(unset)) => {
-            let _the_unset_action_is_the_error = sent_through(&started.descriptor, libc::SIGKILL);
-            let _waited_for_either_way = started.child.wait();
-            Err(unset)
-        }
+    let started = match (opened, set(&reaping)) {
+        (Ok(started), Ok(())) => started,
+        (Err(unstarted), _) => return Err(unstarted),
+        (Ok(started), Err(unset)) => return Err(undone(started, session, unset)),
+    };
+    match started.noted() {
+        Ok(()) => Ok(started),
+        Err(unread) => Err(undone(started, session, unread)),
     }
 }
 
@@ -347,7 +384,8 @@ pub(super) fn signalled(started: &Started, signal: libc::c_int, reach: Reach) ->
         },
     });
     let restored = if released { set(&found) } else { Ok(()) };
-    sent.and_then(|sent| restored.map(|()| sent))
+    let noted = if released { started.noted() } else { Ok(()) };
+    sent.and_then(|sent| restored.and(noted).map(|()| sent))
 }
 
 /// With [`Reach::Child`], `ended` targets the command with SIGKILL. With [`Reach::Group`], it
