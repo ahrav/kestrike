@@ -8,14 +8,13 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, lane
-   cancellation tests, and pinned stable rustfmt over every tracked Rust file,
+1. Comment policy, script contract tests, the `lane-script` job's install of
+   the pinned stable, and pinned stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
    The lane script's cases of the tools crate, under
    `crates/kestrike-tools/tests/rust_lane/` and the entries `rust_lane_*`
-   beside it, run in the workspace suite of step 3, and the cases still in
-   `scripts/test-rust-lane.py` are step 1's lane cancellation tests.
+   beside it, run in the workspace suite of step 3.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the build
@@ -214,7 +213,9 @@ Pull requests and pushes to `main` run, in dependency order:
    60 seconds of the unheld case's step and the 30 seconds of the probe
    of the suite's hold among them, sum to 204.5 minutes, and the
    workflow's step for the lane, 212 minutes, holds them with 7.5
-   minutes of margin, above the five minutes the lane's self-test asks.
+   minutes of margin, above the five minutes the case
+   `rust_lane_text::the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract`
+   asks.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -294,7 +295,7 @@ Pull requests and pushes to `main` run, in dependency order:
 
 A gate that lands branches on `main` from outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
-the script commands of the `comment-policy` and `lane-script` jobs. The
+the script commands of the `comment-policy` job. The `lane-script`,
 `rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
 `rc11` and `rust-gate` jobs then stand outside that verdict. The table names,
 for each judgment those jobs make beyond the suite's pass, the cover it has
@@ -599,7 +600,8 @@ when the step's test selection or the nightly pin changes.
   shard a volume record names, at weight 1, the profile held 48 harnesses,
   and the three new ones sorted into the first batch. No budget kept four
   batches there: from 42 to 50 one batch held three proofs of weight 14,
-  which `scripts/test-judge-kani.py` refuses, and at 40 and 41 the fourth
+  which `each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses`
+  of `crates/kestrike-tools/src/kani/declaration_tests.rs` refuses, and at 40 and 41 the fourth
   of five batches held the ownership round-trip proof beside the
   inverted-role control. The budget of 39 cut five batches
   of 17, 4, 2, 13 and 12, with two proofs of weight 14 in a batch at most
@@ -652,7 +654,7 @@ when the step's test selection or the nightly pin changes.
   it runs alone in a `scheduled` batch; the `pr` budget is larger, and a `pr`
   batch can hold several such harnesses beside weight-1 ones. Measure both
   from the CBMC command Kani prints for the harness under the lane's own
-  CBMC arguments, which `python3 scripts/judge-kani.py arguments` prints:
+  CBMC arguments, which `bash scripts/tool.sh judge-kani arguments` prints:
   `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
   with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
   line names the command, which holds those arguments and ends with
@@ -666,13 +668,13 @@ when the step's test selection or the nightly pin changes.
   writes `kani.argv`, `kani.txt` and `kani.exit`; a profile of several
   writes `kani-N.argv`, `kani-N.txt` and `kani-N.exit` for batch N. The
   lane writes `kani-run.json` as the batches run, and
-  `scripts/judge-kani.py` credits the profile only when every batch credits
+  the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
   argument omitted and once under it, each with `--export-json`, records
-  both commands and has `scripts/judge-kani.py compare` compare the two
+  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
   runs. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
@@ -704,7 +706,7 @@ when the step's test selection or the nightly pin changes.
   memory. The argument reaches every harness and disables no check. Where it
   lets symbolic execution decide a loop exit, CBMC states no unwinding
   assertion for that loop, so a harness's check total can fall: the
-  ownership round-trip proof reports one check fewer. `scripts/judge-kani.py`
+  ownership round-trip proof reports one check fewer. The tool `judge-kani`
   refuses a run with another list. The list holds for the Kani release and
   the size under which every harness of the `compared` list met that
   comparison, 0.68.0 with CBMC 6.11.0 at size 128. On 2026-11-24 that was
@@ -770,11 +772,11 @@ when the step's test selection or the nightly pin changes.
   is the default one.
   The launcher's own failures exit 127. `identity`, `judge`, `derive` and
   `declared-sources` are served on Linux alone.
-  `scripts/judge-kani.py` starts `config`, and `scripts/verify-receipts.py`
-  starts `cases`, `derive` and `declared-sources`, each through the tool
+  `scripts/verify-receipts.py` starts `cases`, `derive` and
+  `declared-sources`, each through the tool
   `bounded-start` with each value attached to its option by `=`. That tool
   passes on one line of standard error of at most 4,096 bytes, so a refusal
-  whose line holds a line feed or runs longer reaches either caller as
+  whose line holds a line feed or runs longer reaches the caller as
   `bounded-start`'s exit 125 with its own line, and so does a usage fault.
 - The ASan lane (`scripts/rust-lane.sh asan`) is advisory: the gate waits for
   it and accepts failure or cancellation, so a registration without the
@@ -820,7 +822,7 @@ when the step's test selection or the nightly pin changes.
   and every dependency in the same target directory, so the figure serves
   the step in this lane and no build of the target from an empty
   directory. The six deadlines sum to 270 minutes. The workflow's step
-  holds five minutes beyond them, 275, and the lane's self-test holds it.
+  holds five minutes beyond them, 275.
   The job holds the toolchain step and ten minutes of margin beyond that,
   295, and the case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
@@ -848,7 +850,6 @@ when the step's test selection or the nightly pin changes.
   other records do: a
   lineage names one build's archives, and the build script and the lanes
   refuse an install that measures other archives, the stub installs of
-  `scripts/test-rust-lane.py` and of
   `crates/kestrike-tools/tests/rust_lane_native.rs` among them. `install.sh build` ends by writing
   its build's lineage into the checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again
@@ -1369,9 +1370,7 @@ binder's `crates/kestrike/src/bind/mappings.rs`, and
 `hardware_lane::manifest::tests::every_declared_case_keeps_stdout_for_the_libtest_witness`
 scans the module of each case the manifest declares for `print!` and
 `println!`, which keeps standard output for the libtest pass line; the script's
-own copy of the keys has no case. The FIS cases of
-`scripts/test-rust-lane.py` still call the script's `read_manifest` and
-`platform_refusal` through `bash scripts/rust-lane.sh fis`.
+own copy of the keys has no case.
 
 The FIS controller's `episode` exits 0 for HELD, 1 for DISPROVEN or
 INCONCLUSIVE, 2 for INVALID or rejected input, 4 when the case left custody
@@ -3094,7 +3093,8 @@ require:
 - `bash scripts/tool.sh select-tests check` and
   `python3 scripts/verify-receipts.py admit` for a change to the test inventory
   or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
-  (`scripts/judge-*.py`), the obligation catalog and
+  (`scripts/judge-*.py`, and the Kani judge's library under
+  `crates/kestrike-tools/src/kani/`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
   `verification/intake/`, the atomic census, the census tool's sources (at or
   under `crates/kestrike-tools/src/classify_atomics/` and

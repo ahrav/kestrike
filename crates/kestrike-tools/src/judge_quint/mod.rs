@@ -45,9 +45,6 @@ fn live_script_blob<'a>(path: &str, recorded: &'a str) -> &'a str {
         ("scripts/judge-verus.py", "d6910c58708ad5207449b7c8a6c921ebf93de044") => {
             "fe24006a325fbc63e66a88626563169565052afa"
         }
-        ("scripts/judge-kani.py", "646590eec03f521ef7f496dc1bf937ece955fc7b") => {
-            "d631cf1784d346de08e6330f8ca0c60efe5da474"
-        }
         _ => recorded,
     }
 }
