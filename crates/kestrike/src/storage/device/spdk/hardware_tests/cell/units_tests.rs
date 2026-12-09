@@ -44,12 +44,12 @@ impl Units for Fake {
         assert_eq!(prefix, "made-run-1-4-");
         self.listings += 1;
         if let Some((dir, records)) = self.published.take() {
-            let mut kinds = Vec::new();
+            let mut done = Vec::new();
             for (kind, line) in records {
                 publish(&dir, kind, 1, &line);
-                kinds.push(kind);
+                done.push(kind);
             }
-            self.recorded.borrow_mut().extend(kinds);
+            self.recorded.borrow_mut().extend(done);
             self.live.clear();
         }
         let live = |unit: &String| Live {
