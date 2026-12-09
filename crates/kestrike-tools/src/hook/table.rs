@@ -267,7 +267,7 @@ pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`CENSUS_DIRS`], [`CENSUS_READS`],
 /// [`QUINT_CHECK_PREFIX`] and [`JUDGE_QUINT_PREFIX`].
-const SELECTION_INPUTS: [&str; 12] = [
+const SELECTION_INPUTS: [&str; 11] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
@@ -278,7 +278,6 @@ const SELECTION_INPUTS: [&str; 12] = [
     "scripts/test-verify-receipts.py",
     "scripts/run-receipt-selftests.py",
     "verification/atomics/census.json",
-    "quint/check.py",
     "verification/verus/inventory.json",
 ];
 
@@ -491,6 +490,9 @@ pub(super) fn selection_input(path: &str) -> bool {
         || path.starts_with(INTAKE_PREFIX)
         || path.starts_with(SELECTOR_PREFIX)
         || at_or_under(&[QUINT_CHECK_PREFIX, JUDGE_QUINT_PREFIX], path)
+        || path
+            .strip_prefix("quint/")
+            .is_some_and(|name| name.ends_with(".qnt") && !name.contains('/'))
 }
 
 /// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the

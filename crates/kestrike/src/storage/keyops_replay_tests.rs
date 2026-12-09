@@ -1000,21 +1000,13 @@ fn an_altered_keyops_trace_fails_the_history_oracle_by_its_rule() {
 #[test]
 #[ignore = "generated keyops traces; the quint lane runs it with Quint on PATH"]
 fn generated_keyops_traces_replay() {
-    let out = crate::scratch::own_dir(&std::env::temp_dir(), "keyops-replay", 0o700);
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = crate::bind::fixture::status_quiet(
-        std::process::Command::new("python3")
-            .arg(root.join("quint/keyops_check.py"))
-            .args(["--quint", "quint"])
-            .arg("--output")
-            .arg(&out),
-    )
-    .unwrap();
-    assert!(status.success(), "trace generation completed");
+    use crate::bind::fixture::ReplayScratch;
+
+    let traces = ReplayScratch::tool("keyops", "keyops_fixtures", &[]);
     let states = |text: &str| serde_json::from_str::<Value>(text).unwrap()["states"].take();
     let mut actions = 0;
     for (name, committed) in FIXTURES {
-        let generated = std::fs::read_to_string(out.join(format!("{name}.itf.json"))).unwrap();
+        let generated = traces.trace(name);
         assert_eq!(
             states(&generated),
             states(committed),
@@ -1022,7 +1014,6 @@ fn generated_keyops_traces_replay() {
         );
         actions += replay(&generated).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&out);
     println!(
         "core replay: traces={} actions={actions} agreement=all",
         FIXTURES.len()

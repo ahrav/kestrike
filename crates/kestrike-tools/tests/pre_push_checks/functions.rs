@@ -411,7 +411,7 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "tla/check.py",
         "tla/check.py.orig",
         "tla/Lifecycle.cfg.orig",
-        "quint/check.py",
+        "quint/session.qnt",
         "verification/quint/expected.json",
         "verification/tlc",
         "scripts/rust-lane.sh",
@@ -971,11 +971,11 @@ fn the_ignore_spans_reuse_a_search_that_still_holds() {
 /// admission beside the links check, as the runner script selects the first two; a file whose name only
 /// starts like that directory selects the links check alone.
 #[test]
-fn the_quint_runner_s_library_and_script_select_the_admission() {
+fn the_quint_runner_s_library_and_models_select_the_admission() {
     let admission = [Check::SelectTests, Check::Admit, Check::Links];
     for path in [
         "crates/kestrike-tools/src/quint_check",
-        "crates/kestrike-tools/src/quint_check/bridge.rs",
+        "crates/kestrike-tools/src/quint_check/command.rs",
         "crates/kestrike-tools/src/quint_check/names_recorded.json",
     ] {
         assert_eq!(selected(path, Held::default()), admission, "{path}");
@@ -985,7 +985,7 @@ fn the_quint_runner_s_library_and_script_select_the_admission() {
         [Check::Links]
     );
     assert_eq!(
-        selected("quint/check.py", Held::default()),
+        selected("quint/session.qnt", Held::default()),
         [Check::SelectTests, Check::Admit]
     );
 }
