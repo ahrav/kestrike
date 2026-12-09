@@ -1,4 +1,4 @@
-//! [`run`] starts one `quint run` and waits for it under a time limit.
+//! [`run`] starts one `quint run` and waits for it, under a time limit where the caller gives one.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -61,12 +61,14 @@ impl fmt::Display for Failure {
 }
 
 /// The caller is the child's only waiter until it is reaped. The caller keeps SIGCHLD at its default
-/// disposition or a handler and keeps `SA_NOCLDWAIT` clear.
+/// disposition or a handler and keeps `SA_NOCLDWAIT` clear. With no `limit`, the wait ends only at
+/// the child's exit.
 ///
 /// The Linux launcher skips a final `PATH` entry of at least `PATH_MAX` bytes.
 /// It uses a program name containing `/` as the executable path.
 /// The Linux launcher snapshots the process environment.
 /// The launcher calls `stdout_factory` during command configuration.
+/// With `limit` as `None`, `run` waits until the child exits.
 ///
 /// An ignored SIGCHLD is a Linux startup error.
 /// On Linux, `run` also fails at startup if the SIGCHLD disposition has `SA_NOCLDWAIT` set.
@@ -79,9 +81,16 @@ pub fn run(
     args: &[OsString],
     directory: &Path,
     stdout_factory: impl Fn() -> Stdio,
-    limit: Duration,
+    limit: impl Into<Option<Duration>>,
 ) -> Result<(), Failure> {
-    start(program, args, directory, stdout_factory, Some(limit), false)
+    start(
+        program,
+        args,
+        directory,
+        stdout_factory,
+        limit.into(),
+        false,
+    )
 }
 
 /// `program` is the executable path already resolved by the pool.

@@ -32,9 +32,9 @@
 //!
 //! The committed traces replay under plain `cargo test`. Each records its
 //! recipe and the digest of `quint/binder.qnt` under `#meta.binder`, written
-//! by `python3 quint/binder_check.py --quint quint --output DIR`; the `quint`
-//! lane regenerates them, requires the committed files to equal them and
-//! replays them.
+//! by `bash scripts/tool.sh binder_fixtures --quint quint --output DIR`; the
+//! `quint` lane regenerates them, requires the committed files to equal them
+//! and replays them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -51,7 +51,7 @@ use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at, status_quiet,
+    host_at, status_quiet, tools,
 };
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
@@ -980,10 +980,11 @@ fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
 #[ignore = "generated binder traces; the quint lane runs it with Quint on PATH"]
 fn generated_traces_replay() {
     let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o700);
+    let out = std::path::absolute(&out).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = status_quiet(
-        std::process::Command::new("python3")
-            .arg(root.join("quint/binder_check.py"))
+        tools("binder_fixtures")
+            .current_dir(&root)
             .args(["--quint", "quint"])
             .arg("--output")
             .arg(&out),

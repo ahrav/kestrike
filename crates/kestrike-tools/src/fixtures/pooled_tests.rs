@@ -251,7 +251,7 @@ fn model(family: &'static str) -> Model {
         name: family,
         about: "recorded fixture pool",
         style: Style::Format,
-        limit: Duration::from_secs(300),
+        limit: Some(Duration::from_secs(300)),
     }
 }
 fn replay(document: &Object) -> Result<(), String> {
