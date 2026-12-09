@@ -27,9 +27,11 @@ const NAME: &str = "judges_limit_command_recorded.json";
 const TEMPLATE: &str =
     "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.address-space-32000";
 
+type Planting = (&'static str, u32, u64);
+
 /// Each entry pairs a case file with an optional planting: the document under the stored run's
 /// directory, the integer and the count, at the front of that document's object under `filler`.
-const CASES: [(&str, Option<(&str, u32, u64)>); 23] = [
+const CASES: [(&str, Option<Planting>); 23] = [
     (
         "judge-1/case-c3-decision-memoryerror-receipt.json",
         Some(("findings.json", 7, 60_000_000)),
@@ -189,7 +191,7 @@ fn masked(text: &str) -> String {
 }
 
 /// `row` gives the template row with the case's id, `LC_ALL`, limit, planting and result.
-fn row(template: &Object, file: &str, planting: Option<(&str, u32, u64)>) -> Object {
+fn row(template: &Object, file: &str, planting: Option<Planting>) -> Object {
     let text = fs::read_to_string(directory().join(file)).expect("the case reads");
     let Ok(Value::Object(case)) = json::parse_unique(&text) else {
         panic!("{file} is a JSON object");
