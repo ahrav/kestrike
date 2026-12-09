@@ -982,11 +982,17 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         row.insert("name", string("Bogus"));
         row.insert("anchors", unread());
     });
-    let line = format!(
-        "{MODEL} action Bogus anchor 0: docs/bad.rs cannot be read: {} is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0",
-        line_spelling(&control.path("docs/bad.rs"))
+    let line = Text::join(
+        "",
+        [
+            &Text::from(format!(
+                "{MODEL} action Bogus anchor 0: docs/bad.rs cannot be read: "
+            )),
+            &line_spelling(&control.path("docs/bad.rs")),
+            &Text::from(" is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"),
+        ],
     );
-    assert_eq!(control.probed(), (ended(&line), MODEL_PROBES + 1));
+    assert_eq!(control.probed(), (Outcome::Ended(line), MODEL_PROBES + 1));
 }
 
 #[test]

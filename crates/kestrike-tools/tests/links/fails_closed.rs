@@ -160,7 +160,10 @@ fn fails_closed() {
 #[test]
 fn invalid_rust_bytes_report_the_cited_and_resolved_spellings_on_one_line() {
     for (split, escaped) in [('\n', "\\n"), ('\r', "\\r")] {
-        let tree = Tree::new("decode-paths");
+        let mut tree = Tree::new("decode-paths");
+        let moved = tree.scratch.0.join("root's native spelling");
+        fs::rename(&tree.root, &moved).unwrap();
+        tree.root = moved;
         let cited = format!("docs/cited{split}line.rs");
         let resolved = tree.path(&format!("docs/resolved{split}line.rs"));
         let mut target = fs::File::create_new(&resolved).expect("the new Rust file opens");
