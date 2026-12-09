@@ -47,6 +47,8 @@ pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
+#[cfg(target_os = "linux")]
+pub mod run;
 mod run_table;
 mod saturation;
 mod session;

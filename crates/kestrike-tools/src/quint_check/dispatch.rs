@@ -142,6 +142,11 @@ pub struct LoadedCases<'d> {
 }
 
 impl LoadedCases<'_> {
+    #[cfg(target_os = "linux")]
+    pub(super) fn dispatch(&self) -> &Dispatch {
+        self.dispatch
+    }
+
     pub fn cases(&self) -> &[Case] {
         &self.cases
     }

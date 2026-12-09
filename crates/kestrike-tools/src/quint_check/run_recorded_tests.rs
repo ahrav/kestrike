@@ -14,6 +14,9 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 
+#[path = "run_live_tests.rs"]
+mod live;
+
 const DOCUMENT: &str = include_str!("run_recorded.json");
 const ROWS: usize = 170;
 const BLOBS: usize = 403;

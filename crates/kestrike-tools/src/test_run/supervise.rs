@@ -241,6 +241,17 @@ pub(crate) fn start_leader(
 ) -> Result<io::Result<Child>, Stop> {
     let out = truncated(stdout)?;
     let err = truncated(stderr)?;
+    start_with_files(argv, out, err, cwd, environ)
+}
+
+/// The child ownership and SIGCHLD conditions of [`start_leader`] apply.
+pub(crate) fn start_with_files(
+    argv: &[OsString],
+    out: File,
+    err: File,
+    cwd: Option<&Path>,
+    environ: &Environ,
+) -> Result<io::Result<Child>, Stop> {
     let Some((program, args)) = argv.split_first() else {
         return Err(Stop::Fault(text!(
             "supervise: the command names no program"
