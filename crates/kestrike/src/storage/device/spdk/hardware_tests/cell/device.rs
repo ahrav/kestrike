@@ -53,12 +53,12 @@ pub(crate) fn viewed_by(path: &Path, read: Identified<'_>) -> std::io::Result<(u
     })
 }
 
-/// `identified` returns `(device number, inode number, mount ID)` for `file`. It returns `InvalidData` if `statx` omits `STATX_MNT_ID` from the result mask.
-fn identified(file: &std::fs::File) -> std::io::Result<(u64, u64, u64)> {
+/// `identified` returns `(device number, inode number, mount ID)` for `file`. It requests `STATX_MNT_ID` for `file`'s descriptor and returns `InvalidData` if `statx` omits `STATX_MNT_ID` from the result mask. Zero-initialization keeps `stx_mask` at zero if `statx` returns zero and leaves the record untouched.
+pub(crate) fn identified(file: &std::fs::File) -> std::io::Result<(u64, u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
     let meta = file.metadata()?;
-    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
     let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
     let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
     // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
@@ -66,7 +66,7 @@ fn identified(file: &std::fs::File) -> std::io::Result<(u64, u64, u64)> {
     if result != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // SAFETY: a zero result means the kernel filled the whole record.
+    // SAFETY: all-zero bytes are a valid `statx` record, so the zeroed record is initialized whether or not the call wrote to it.
     let found = unsafe { found.assume_init() };
     if found.stx_mask & mask == 0 {
         return Err(std::io::ErrorKind::InvalidData.into());

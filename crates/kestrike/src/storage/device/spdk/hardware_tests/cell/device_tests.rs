@@ -1791,6 +1791,98 @@ fn the_real_reader_reads_one_mount_id_inside_a_mount_and_another_across_mounts()
     assert_eq!(mounted.next_back(), Some(proc.2), "the mount id of /proc");
 }
 
+#[repr(C)]
+struct MarkedStatx {
+    aligned: [libc::statx; 0],
+    bytes: [u8; size_of::<libc::statx>()],
+}
+
+#[inline(never)]
+fn stained() {
+    std::hint::black_box([u64::MAX; 1024]);
+}
+
+/// For the calling thread's lifetime, the filter answers `statx` with `SECCOMP_RET_ERRNO` (errno 0) and allows every other system call.
+fn answer_statx_with_no_record() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf: 0,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            1,
+            libc::SYS_statx as u32,
+        ),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
+    ];
+    crate::seccomp::install(&filter, 0);
+}
+
+/// When `statx` returns 0 and leaves the record unchanged, `identified` and `viewed` return `InvalidData` even though `fdinfo` still reports the mount ID that `identified` read before filtering.
+#[test]
+fn a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::device_tests::",
+        "a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    crate::exact_child::run(
+        id,
+        std::time::Duration::from_secs(60),
+        a_filtered_statx_is_refused,
+    );
+}
+
+fn a_filtered_statx_is_refused() {
+    use super::device::{identified, viewed};
+    use std::io::ErrorKind;
+    use std::os::unix::io::AsRawFd;
+    type View = std::io::Result<(u64, u64, u64)>;
+    let scratch = Scratch::new();
+    let dir = std::fs::File::open(scratch.path()).unwrap();
+    let real = identified(&dir).unwrap();
+    assert_eq!(viewed(scratch.path()).unwrap(), real, "premise: one view");
+    let direct: fn(&std::fs::File) -> View = std::hint::black_box(identified);
+    let through: fn(&Path) -> View = std::hint::black_box(viewed);
+    let (answer, direct, through, table) = std::thread::scope(|scope| {
+        let filtered = scope.spawn(|| {
+            answer_statx_with_no_record();
+            let mut marked = MarkedStatx {
+                aligned: [],
+                bytes: [0xa5; size_of::<libc::statx>()],
+            };
+            let (fd, flags) = (dir.as_raw_fd(), libc::AT_EMPTY_PATH);
+            let record = (&raw mut marked).cast::<libc::statx>();
+            // SAFETY: the path is a NUL-terminated empty string, `dir` keeps its descriptor open across the call, and `marked` is writable storage with the size and alignment of one `statx` record.
+            let answer =
+                unsafe { libc::statx(fd, c"".as_ptr(), flags, libc::STATX_MNT_ID, record) };
+            let untouched = marked.bytes == [0xa5; size_of::<libc::statx>()];
+            stained();
+            let direct = direct(&dir).map_err(|error| error.kind());
+            stained();
+            let through = through(scratch.path()).map_err(|error| error.kind());
+            let table = std::fs::read_to_string(format!("/proc/thread-self/fdinfo/{fd}"));
+            ((answer, untouched), direct, through, table.unwrap())
+        });
+        filtered.join().expect("the filtered thread returns")
+    });
+    assert_eq!(
+        answer,
+        (0, true),
+        "premise: the filter answers `statx` with 0 and nothing is written"
+    );
+    let listed = format!("mnt_id:\t{}\n", real.2);
+    assert_eq!(table.matches(&listed).count(), 1, "premise: {table}");
+    assert_eq!(direct, Err(ErrorKind::InvalidData));
+    assert_eq!(through, Err(ErrorKind::InvalidData));
+}
+
 #[test]
 fn a_not_found_behind_a_successful_open_reads_invalid_data_and_an_absent_path_reads_not_found() {
     use super::device::viewed_by;
