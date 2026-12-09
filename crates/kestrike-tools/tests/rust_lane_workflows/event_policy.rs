@@ -16,7 +16,7 @@ const DISABLED_BARRIERS: &str = "    if: >-\n      false && (github.event_name !
                                  github.event.pull_request.head.repo.full_name == github.repository)";
 
 /// An empty results map makes the verifier report every expected result and refuse the run.
-fn expected_results(event: &str) -> Object {
+fn expected_results(event: &str) -> (Object, Object) {
     let action = if event == "pull_request" {
         "opened"
     } else {
@@ -38,14 +38,26 @@ fn expected_results(event: &str) -> Object {
     let Some(Value::Object(expected)) = report.remove("expected") else {
         panic!("{event}: the gate reports the expected job results");
     };
-    expected
+    let Some(Value::Object(pending)) = report.remove("pending") else {
+        panic!("{event}: the gate reports its pending jobs");
+    };
+    let skipped = Value::String("skipped".into());
+    for (name, _) in pending.iter() {
+        let name = name.to_str().expect("job name is UTF-8");
+        assert_eq!(
+            expected.get(name),
+            Some(&skipped),
+            "{event}: pending {name}"
+        );
+    }
+    (expected, pending)
 }
 
 #[test]
 fn the_event_matrix_selects_fast_jobs_always_and_heavy_jobs_on_schedule_and_dispatch() {
     let jobs = workflow_jobs(&read(WORKFLOW));
     for event in EVENTS {
-        let expected = expected_results(event);
+        let (expected, _) = expected_results(event);
         for (when, job, result, condition) in [
             ("pull_request", "workspace", "success", None),
             (
@@ -95,7 +107,7 @@ fn gate_uses_all_named_dependencies_and_preserves_quarantine_exclusion() {
         !dependencies.contains(&"quarantine"),
         "quarantine stays outside the gate"
     );
-    let expected = expected_results("schedule");
+    let (expected, _) = expected_results("schedule");
     assert_eq!(
         dependencies,
         sorted(
@@ -179,12 +191,12 @@ fn fast_dependencies_precede_heavy_lanes() {
             "{name} dependencies"
         );
     }
-    let scheduled = expected_results("schedule");
-    let push = expected_results("push");
+    let (scheduled, pending) = expected_results("schedule");
+    let (push, _) = expected_results("push");
     let skipped = Value::String("skipped".into());
-    for (name, state) in scheduled.iter() {
+    for (name, _) in scheduled.iter() {
         let name = name.to_str().expect("job name is UTF-8");
-        if state == &skipped {
+        if pending.get(name).is_some() {
             let body = jobs.get(name);
             if name == "barriers" {
                 assert_job_if(body, DISABLED_BARRIERS, name);
