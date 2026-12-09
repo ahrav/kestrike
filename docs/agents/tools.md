@@ -425,6 +425,15 @@ the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded ou
 refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
 checks the frozen writer blob ID and the row counts.
 
+Standbys and tenure share a pruner that refuses a second module-level declaration on an item's
+line. Local bindings stay in their enclosing declaration. The frozen standbys case records the
+reference result that dropped both declarations; the Rust case checks the refusal.
+
+Pooled fixture writers stop claiming traces when a worker reports a failure. They start
+publication after all traces pass and their state sequences are distinct. In existing-output mode
+publication replaces files by rename. In empty-output modes it uses a hard link, which refuses a
+name created during generation and preserves the file already at that name.
+
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
 to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves twelve words. `trees`,
