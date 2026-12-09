@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::json::{self, Object, Value};
+use super::python;
 
 /// The way a replay starts the verifier.
 pub(super) trait Seam {
@@ -37,7 +38,9 @@ pub(super) const SCRIPT: &str = "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64";
 pub(super) const PYTHON: &str = "3.9.25";
 /// The search path of every recorded run of the script.
 const SEARCH: &str = "/usr/bin:/bin";
-/// The identity of the one commit a row's `base` files make, so its id is the recorded one.
+/// The whole environment of each Git command that makes a row's `base` commit, beside the
+/// caller's `PATH`: the commit's identity and dates and two empty configuration files, so the
+/// commit's id is the recorded one.
 const AUTHOR: [(&str, &str); 8] = [
     ("GIT_AUTHOR_NAME", "replay"),
     ("GIT_AUTHOR_EMAIL", "replay@example.invalid"),
@@ -83,6 +86,9 @@ fn byte(value: &Value, what: &str) -> Result<u8, String> {
     .ok_or_else(|| format!("missing output: {what} holds a value that is no byte"))
 }
 
+/// The names a recorded text gives the two directories of a row's run.
+const PLACES: [&str; 2] = ["{top}", "{work}"];
+
 /// The two directories of one row's run. A recorded text names them `{top}` and `{work}`.
 struct Places {
     top: PathBuf,
@@ -90,16 +96,72 @@ struct Places {
 }
 
 impl Places {
+    /// `placed` is `text` with each place as its directory's path, the form an argument, a
+    /// variable and a plain message hold.
     fn placed(&self, text: &str) -> String {
         let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
-        text.replace("{top}", &path(&self.top))
-            .replace("{work}", &path(&self.work))
+        text.replace(PLACES[0], &path(&self.top))
+            .replace(PLACES[1], &path(&self.work))
+    }
+
+    /// `said` is the message `text` as a run in these directories words it. A pair of single
+    /// quotes that a place opens holds a path the script and the tool write by Python's `repr`,
+    /// so the pair and the text inside it become the `repr` of that text with its places. Every
+    /// other place becomes its path.
+    fn said(&self, text: &str) -> String {
+        let (mut said, mut rest) = (String::new(), text);
+        loop {
+            let quoted = PLACES
+                .iter()
+                .filter_map(|place| rest.find(&format!("'{place}")))
+                .min()
+                .and_then(|open| Some((open, open + 1 + rest[open + 1..].find('\'')?)));
+            let Some((open, close)) = quoted else {
+                return said + &self.placed(rest);
+            };
+            let inside = self.placed(&rest[open + 1..close]);
+            said += &self.placed(&rest[..open]);
+            said += &python::repr_3_9(&Value::String(inside.as_str().into()));
+            rest = &rest[close + 1..];
+        }
+    }
+
+    /// `printed` is the recorded stream or file `text` as a run in these directories leaves it.
+    /// In a text that is one JSON document each string that names a place is decoded, worded by
+    /// [`Places::said`] and encoded as [`json::line`] encodes a string, the escapes of the
+    /// report's writer. Every other text is worded by [`Places::said`] whole.
+    fn printed(&self, text: &str) -> String {
+        if json::parse(text).is_err() {
+            return self.said(text);
+        }
+        let (mut printed, mut rest) = (String::new(), text);
+        while let Some(open) = rest.find('"') {
+            let mut close = open + 1;
+            while rest.as_bytes()[close] != b'"' {
+                close += if rest.as_bytes()[close] == b'\\' {
+                    2
+                } else {
+                    1
+                };
+            }
+            let string = &rest[open..=close];
+            printed += &rest[..open];
+            match json::parse(string) {
+                Ok(Value::String(held)) if PLACES.iter().any(|place| string.contains(place)) => {
+                    let held = held.to_str().expect("a string that names a place is UTF-8");
+                    printed += &json::line(&Value::String(self.said(held).as_str().into()));
+                }
+                _ => printed += string,
+            }
+            rest = &rest[close + 1..];
+        }
+        printed + rest
     }
 
     fn bytes(&self, value: &Value, what: &str) -> Result<Vec<u8>, String> {
         match value {
             Value::Array(bytes) => bytes.iter().map(|value| byte(value, what)).collect(),
-            other => Ok(self.placed(text(other, what)?).into_bytes()),
+            other => Ok(self.printed(text(other, what)?).into_bytes()),
         }
     }
 }
@@ -117,20 +179,43 @@ enum Entry {
 /// The entries under one directory by their path below it. An empty directory's name ends in `/`.
 type Tree = BTreeMap<String, Entry>;
 
+/// `linked` returns `Ok(true)` where the last part of `path` is itself a symbolic link and
+/// `Ok(false)` where that part is missing or has another type. It hands on every other error of
+/// the status read.
+fn linked(path: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(status) => Ok(status.file_type().is_symlink()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// `plant` writes each member of `files` below `root`: a text or an array of bytes as a file, an
 /// object as the symbolic link to its `link`, a name that ends in `/` as a directory, and `null`
-/// as the removal of the entry. A name stays below `root`: it holds no `..` and no root.
+/// as the removal of the entry. `plant` requires a name of one part or more, each a plain name
+/// (`Component::Normal`). It rejects a member where a directory of its name below `root` is a
+/// symbolic link, before any write or removal for that member. A file, a link or a directory
+/// replaces a symbolic link at its own path, leaving the link's target unchanged.
 fn plant(root: &Path, files: &Object) -> Result<(), String> {
     for (name, value) in files.iter() {
         let name = name.to_str().ok_or("a planted name holds a surrogate")?;
-        let inside = Path::new(name)
-            .components()
+        let parts: Vec<_> = Path::new(name).components().collect();
+        let inside = parts
+            .iter()
             .all(|part| matches!(part, std::path::Component::Normal(_)));
-        if !inside {
-            return Err(format!("{name} names a place outside its directory"));
-        }
-        let path = root.join(name);
+        let Some((last, directories)) = parts.split_last().filter(|_| inside) else {
+            return Err(format!("{name:?} names no place below its directory"));
+        };
         let failed = |error: std::io::Error| format!("{name} cannot be planted: {error}");
+        let mut path = root.to_path_buf();
+        for directory in directories {
+            path.push(directory);
+            if linked(&path).map_err(failed)? {
+                let link = path.strip_prefix(root).unwrap_or(&path).display();
+                return Err(format!("{name} lies below the symbolic link {link}"));
+            }
+        }
+        path.push(last);
         if matches!(value, Value::Null) {
             match fs::symlink_metadata(&path) {
                 Ok(status) if status.is_dir() => fs::remove_dir_all(&path).map_err(failed)?,
@@ -139,6 +224,9 @@ fn plant(root: &Path, files: &Object) -> Result<(), String> {
                 Err(error) => return Err(failed(error)),
             }
             continue;
+        }
+        if linked(&path).map_err(failed)? {
+            fs::remove_file(&path).map_err(failed)?;
         }
         if name.ends_with('/') {
             fs::create_dir_all(&path).map_err(failed)?;
@@ -203,25 +291,27 @@ fn snapshot(root: &Path) -> Tree {
 }
 
 /// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
-/// branch `replay` and under the name `origin/main`.
+/// branch `replay` and under the name `origin/main`. The repository names its objects by SHA-1
+/// and starts from an empty template. Each Git command runs under [`AUTHOR`] and the caller's
+/// `PATH` alone, so the commit's id is a function of the files.
 fn committed(top: &Path) -> Result<(), String> {
+    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
     for words in [
-        &["init", "-q", "-b", "replay"][..],
+        &[
+            "init",
+            "-q",
+            "-b",
+            "replay",
+            "--object-format=sha1",
+            "--template=",
+        ][..],
         &["add", "-A"],
         &["commit", "-q", "-m", "the base"],
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
     ] {
         let mut git = Command::new("git");
-        git.arg("-C").arg(top).args(words).envs(AUTHOR);
-        for place in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-        ] {
-            git.env_remove(place);
-        }
+        git.arg("-C").arg(top).args(words);
+        git.env_clear().env("PATH", &search).envs(AUTHOR);
         let run = git
             .stdin(Stdio::null())
             .output()
@@ -782,4 +872,129 @@ pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
         header(document).insert("rows", Value::Array(Vec::new()));
     });
     assert_eq!(refused(empty), "no case: the document lists no row");
+}
+
+/// `planting` holds that [`plant`] keeps each write and each removal below its root. A replay of
+/// `recorded`, a document of `command`, whose checkout holds a symbolic link to a directory
+/// beside the root and a member below that link ends at that member. With the link planted, a
+/// file, a directory, a link and a removal named below it each fail. After each of these the
+/// directory beside the root holds its one file with that file's bytes. A file, a directory and
+/// a second link planted at a name a link holds each replace that link, and the first link's
+/// target keeps its bytes. A name of zero parts fails and the root stays.
+pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
+    let (scratch, _removed) = seam.scratch();
+    let (root, outside) = (scratch.join("root"), scratch.join("outside"));
+    for directory in [&root, &outside] {
+        fs::create_dir(directory).expect("the directory is made");
+    }
+    let kept = outside.join("kept");
+    fs::write(&kept, "kept").expect("the file beside the root is written");
+    let link = |target: &Path| {
+        let mut link = Object::new();
+        let target = target.to_str().expect("a scratch path is UTF-8");
+        link.insert("link", Value::String(target.into()));
+        Value::Object(link)
+    };
+    let planted = |name: &str, value: Value| {
+        let mut files = Object::new();
+        files.insert(name, value);
+        plant(&root, &files)
+    };
+    let untouched = || {
+        let held: Vec<_> = fs::read_dir(&outside)
+            .expect("the directory beside the root lists")
+            .map(|entry| entry.expect("the directory lists").file_name())
+            .collect();
+        assert_eq!(held, ["kept"]);
+        assert_eq!(fs::read(&kept).expect("the file reads"), b"kept");
+    };
+    let pair = tampered(recorded, |document| {
+        let Some(Value::Object(checkout)) = document.get_mut("checkout") else {
+            panic!("a recorded file holds its checkout");
+        };
+        checkout.insert("out", link(&outside));
+        checkout.insert("out/planted", Value::String("text".into()));
+    });
+    assert_eq!(
+        replayed(seam, command, &pair),
+        Err("out/planted lies below the symbolic link out".to_owned())
+    );
+    untouched();
+    assert_eq!(planted("out", link(&outside)), Ok(()));
+    for (name, value) in [
+        ("out/planted", Value::String("text".into())),
+        ("out/kept", Value::String("text".into())),
+        ("out/bytes", Value::Array(vec![Value::Integer(7u64.into())])),
+        ("out/made/", Value::String(String::new().into())),
+        ("out/made/planted", Value::String("text".into())),
+        ("out/linked", link(&root)),
+        ("out/kept", Value::Null),
+    ] {
+        assert_eq!(
+            planted(name, value),
+            Err(format!("{name} lies below the symbolic link out")),
+        );
+        untouched();
+    }
+    for (name, value) in [
+        ("file", Value::String("text".into())),
+        ("directory/", Value::String(String::new().into())),
+        ("link", link(&root)),
+    ] {
+        let held = name.trim_end_matches('/');
+        let path = root.join(held);
+        assert_eq!(planted(held, link(&kept)), Ok(()));
+        assert_eq!(fs::read_link(&path).expect("the link reads"), kept);
+        assert_eq!(planted(name, value), Ok(()), "{name}");
+        untouched();
+        let status = fs::symlink_metadata(&path).expect("the entry has a status");
+        match name {
+            "file" => assert_eq!(fs::read(&path).expect("the file reads"), b"text"),
+            "directory/" => assert!(status.is_dir(), "{name}"),
+            _ => assert_eq!(fs::read_link(&path).expect("the link reads"), root),
+        }
+        assert_eq!(status.file_type().is_symlink(), name == "link", "{name}");
+    }
+    assert_eq!(
+        planted("", Value::Null),
+        Err("\"\" names no place below its directory".to_owned())
+    );
+    assert!(root.is_dir());
+}
+
+/// A seam whose rows run in a directory of the given name, made in a scratch directory of the
+/// seam it wraps.
+struct Named<'a>(&'a dyn Seam, &'a str);
+
+impl Seam for Named<'_> {
+    fn scratch(&self) -> (PathBuf, Box<dyn Any>) {
+        let (made, removed) = self.0.scratch();
+        let named = made.join(self.1);
+        fs::create_dir(&named).expect("the named directory is made");
+        (named, removed)
+    }
+
+    fn run(
+        &self,
+        top: &Path,
+        args: &[OsString],
+        environ: &[(OsString, OsString)],
+    ) -> (u8, Vec<u8>, Vec<u8>) {
+        self.0.run(top, args, environ)
+    }
+}
+
+/// `escaping` holds that the `rows` rows of `recorded`, a document of `command`, replay in a
+/// directory whose name holds characters a JSON report escapes and a Python `repr` escapes or
+/// chooses its quotes by: a double quote alone, a single quote alone, and both quotes with a
+/// backslash, the delete character and letters past U+007F inside and past the basic plane.
+pub(super) fn escaping(seam: &dyn Seam, command: &str, recorded: &str, rows: usize) {
+    for name in [
+        "a \"double\" quote",
+        "a 'single' quote",
+        "both \" and ' \\ \u{7f} \u{e9} \u{1f600}",
+    ] {
+        let replay = replayed(&Named(seam, name), command, &document(recorded));
+        assert_eq!(replay, Ok(rows), "{name:?}");
+    }
 }
