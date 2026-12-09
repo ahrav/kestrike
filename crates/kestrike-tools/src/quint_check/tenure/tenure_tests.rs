@@ -29,14 +29,13 @@ const OWN_INIT: Option<&str> = Some("action caseInit");
 
 static FAMILY_BLOBS: LazyLock<()> = LazyLock::new(|| {
     let recorded = blobs(RECORDED).unwrap();
-    let paths: Vec<&str> = recorded.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(
-        paths,
-        ["quint/tenure_check.py", "quint/standbys_check.py", MODEL]
-    );
-    let tenure = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/tenure_check.py"));
-    let standbys = blob_id::<sha1::Sha1>(include_bytes!("../../../../../quint/standbys_check.py"));
-    assert_eq!((&recorded[0].1, &recorded[1].1), (&tenure, &standbys));
+    let [tenure, standbys, model] = recorded.as_slice() else {
+        panic!("expected two family blob pins and one model blob pin");
+    };
+    let [expected_tenure, expected_standbys] = super::head_tests::source_blobs();
+    assert_eq!(tenure, &expected_tenure);
+    assert_eq!(standbys, &expected_standbys);
+    assert_eq!(model.0, MODEL);
 });
 
 fn member(name: &str) -> Vec<Value> {
@@ -317,10 +316,12 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         let case = named(text(name));
         row_holds(case, &pairs(recorded), &source(), same).unwrap();
     }
-    let replay = DISPATCH.inputs(named("tenure-replay"), &source());
+    let replay = named("tenure-replay");
+    let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
+    assert_eq!(declared.traces().len(), 22);
     assert_eq!(
-        replay.unwrap_err().to_string(),
-        "tenure-replay: the tenure replay requires committed traces"
+        DISPATCH.inputs(replay, &source()).unwrap()[0].0,
+        "tenure.qnt"
     );
     let rows = refusals("command");
     assert_eq!(rows.len(), 12);
