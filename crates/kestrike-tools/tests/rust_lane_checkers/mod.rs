@@ -4,10 +4,11 @@
 //! under the `Lane`'s scratch directory, with stand-ins in that directory
 //! ahead of the host's `PATH`; the Kani deadline case runs the script's `seconds_of` alone under
 //! `bash -c`. The lane script starts `python3` for its judges and its inline programs: the host's,
-//! or in the TLC and lock cases a stand-in that answers the judge commands and starts the host's for
-//! the rest. The GenMC case list also starts the host's `python3` for the judge's list of cases. The
-//! `Lane` lives to the case's last assertion, so its drop runs behind every read and sends `SIGKILL`
-//! to each process its scans find carrying its marker.
+//! or in the TLC cases a stand-in that answers the judge commands and starts the host's for the
+//! rest. The rc11 lane starts its judge as the tool `judge-rc11`. The GenMC case list also starts
+//! the host's `python3` for the judge's list of cases. The `Lane` lives to the case's last
+//! assertion, so its drop runs behind every read and sends `SIGKILL` to each process its scans find
+//! carrying its marker.
 
 #![cfg(target_os = "linux")]
 

@@ -366,8 +366,9 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
 }
 
 /// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
-/// [`ADDED_STEPS`] and one per step that installs the pinned stable with `rustup`, and one `timeout-minutes`
-/// at least [`MARGIN_MINUTES`] above their sum.
+/// [`ADDED_STEPS`], one per step that installs the pinned stable with `rustup` and one per
+/// `bash scripts/tool.sh ` its body holds, and one `timeout-minutes` at least [`MARGIN_MINUTES`] above
+/// their sum.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
@@ -388,7 +389,8 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        assert_eq!(budgets.len(), 2 + added + installs, "lane {lane}: {body}");
+        let launched = installs + body.matches("bash scripts/tool.sh ").count();
+        assert_eq!(budgets.len(), 2 + added + launched, "lane {lane}: {body}");
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
@@ -921,8 +923,8 @@ fn the_runner_label_reader_refuses_a_selector_of_another_shape() {
     }
 }
 
-/// The job's `timeout-minutes` covers the toolchain step's `timeout` and `--kill-after` grace, leaving at
-/// least ten minutes for the lane tests.
+/// The lane tests run behind the toolchain install in one job, so the job's limit leaves them ten
+/// minutes where the install spends its whole `timeout` and `--kill-after` grace.
 #[test]
 fn the_lane_script_job_s_timeout_holds_the_toolchain_step_and_ten_minutes_for_the_lane_tests() {
     let jobs = both_workflow_jobs();

@@ -76,8 +76,7 @@ ignored. Model and anchor paths must resolve inside the tree root, and a path wh
 at a looping link counts as outside it. The tool reads
 the registry, a trusted input, at its fixed path under the root through any link; `tla/check.py` and
 `scripts/judge-verus.py` are trusted inputs, executed at their fixed
-paths under the root by one `python3 -I -B` child found on `PATH`, and the judge loads
-`scripts/judge-rc11.py` beside its own resolved file. The check's result depends on no network,
+paths under the root by one `python3 -I -B` child found on `PATH`. The check's result depends on no network,
 evidence directory or clock; the tool reads the monotonic clock to bound the grace after the child's
 input ends, and a wait for an answer or for the child's exit has no bound.
 

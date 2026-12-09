@@ -9,9 +9,9 @@
 //! handle asks nothing more and the child is reaped.
 //!
 //! The module trusts the root it is given: the child executes the root's `tla/check.py`, which runs
-//! first, and, only where that loaded, `scripts/judge-verus.py`, which loads `scripts/judge-rc11.py`
-//! beside itself. `-I` keeps the `PYTHON*` variables, the user's site directory and the working
-//! directory out of the child's imports, and `-B` keeps it from writing bytecode files. The module
+//! first, and, only where that loaded, `scripts/judge-verus.py`. `-I` keeps the `PYTHON*` variables, the
+//! user's site directory and the working directory out of the child's imports, and `-B` keeps it from
+//! writing bytecode files. The module
 //! prints nothing; what the two files print reaches the standard error the caller gives.
 
 mod anchor;

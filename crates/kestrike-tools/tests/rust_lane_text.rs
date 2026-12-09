@@ -1188,7 +1188,10 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
         .captures_iter(body)
         .map(|pair| (pair.get(1).unwrap().as_str(), pair.get(2).unwrap().as_str()))
         .collect();
-    assert_eq!(limits, [("60", "25"), ("30", "5"), ("60", "15")]);
+    assert_eq!(
+        limits,
+        [("60", "25"), ("30", "5"), ("30", "5"), ("60", "15")]
+    );
     for mark in [
         "timeout-minutes: 60",
         "if: >-\n      github.event_name != 'pull_request' ||\n      github.event.pull_request.head.repo.full_name == github.repository",

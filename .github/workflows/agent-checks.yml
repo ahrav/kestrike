@@ -66,7 +66,6 @@ jobs:
           python3 scripts/test-run-receipt-selftests.py
           bash scripts/tool.sh classify-atomics --help
           python3 scripts/run-receipt-selftests.py
-          python3 scripts/test-judge-rc11.py
           python3 scripts/test-judge-genmc.py
           bash scripts/tool.sh weaken-orderings check
           python3 scripts/test-judge-kani.py
@@ -762,6 +761,10 @@ jobs:
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
+      - name: Judge build
+        run: >-
+          exec timeout --kill-after=30s 5m
+          bash scripts/tool.sh judge-rc11 options > /dev/null
       - name: RC11 litmus oracle
         run: >-
           exec timeout --kill-after=60s 15m
