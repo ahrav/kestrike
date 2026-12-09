@@ -388,6 +388,28 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
 }
 
 #[test]
+fn a_run_ends_at_tracked_records_whose_directory_name_ends_in_a_line_feed() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let held = root.join("held\n");
+    earlier(&held);
+    git(&lane, &root, &["add", "held\n/quint.argv"]);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &held);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+    assert_eq!(
+        read(&held.join("failure.txt")),
+        format!(
+            "a Quint run removes the earlier records under EVIDENCE, and Git tracks \"held\\n/quint.argv\" under {}\n",
+            held.display()
+        )
+    );
+    kept(&held, "a name that ends in a line feed");
+}
+
+#[test]
 fn a_run_ends_at_an_evidence_directory_that_holds_shards() {
     let rows = [
         (

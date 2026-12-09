@@ -2009,7 +2009,8 @@ quint() {
   [ ! -L "$EVIDENCE" ] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
   [[ /$EVIDENCE/ != */../* ]] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
   [ ! "$EVIDENCE" -ef . ] || fail "a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
-  resolved=$(cd "$EVIDENCE" && pwd -P) || fail "EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+  resolved=$(cd "$EVIDENCE" && pwd -P && printf x) || fail "EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+  resolved=${resolved%$'\nx'}
   if [[ $resolved/ == "$(pwd -P)"/* ]]; then
     tracked=$(git ls-files -- "$resolved") || fail "git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
     [ -z "$tracked" ] || fail "a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
@@ -2018,7 +2019,7 @@ quint() {
     [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
     fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
   fi
-  rm -rf "$EVIDENCE/quint" "$EVIDENCE"/{results.json,quint.exit,quint.argv,report.json,receipt.json,exit.txt,failure.txt}
+  rm -rf "$resolved/quint" "$resolved"/{results.json,quint.exit,quint.argv,report.json,receipt.json,exit.txt,failure.txt}
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
