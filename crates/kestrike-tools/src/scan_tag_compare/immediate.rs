@@ -66,7 +66,7 @@ pub fn immediate(operand: &Text) -> Result<Option<i128>, End> {
 
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| compiled(r"[\p{Cn}\P{age:13.0}]"));
 
-fn quoted_operand(text: &Text) -> String {
+pub(super) fn quoted_operand(text: &Text) -> String {
     UNASSIGNED
         .replace_all(&text.repr(), |c: &regex::Captures<'_>| {
             let code = u32::from(c[0].chars().next().expect("one unassigned scalar"));

@@ -139,7 +139,7 @@ fn texts(names: &[&str]) -> Vec<Text> {
     names.iter().map(|name| Text::from(*name)).collect()
 }
 
-/// `check_manifest` makes the 35 checks of a hardware manifest in order and returns its platform rows.
+/// `check_manifest` makes the checks of a hardware manifest in order and returns its platform rows.
 /// `document` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
@@ -368,6 +368,22 @@ fn check_profile<'a>(
     need(evidence, || text!("profile ", name, " evidence"))?;
     need(profile.get("evidence").is_some() || !kills, || {
         text!("profile ", name, " kills a role without an evidence gate")
+    })?;
+    // The kill marker's name holds the episode alone, which the roles of a sweep share, so two kill
+    // roles of one profile would write one file.
+    let killers: Vec<&Text> = roles
+        .iter()
+        .filter(|(_, role)| contains(role, "kill").unwrap_or(false))
+        .map(|(role_name, _)| role_name)
+        .collect();
+    need(killers.len() <= 1, || {
+        text!(
+            "profile ",
+            name,
+            " kills the roles ",
+            list_repr(killers.iter().copied(), '[', ']'),
+            ", which would share the episode's one kill marker"
+        )
     })?;
     let mut clients: Vec<&Text> = Vec::new();
     for (role_name, role) in roles.iter() {

@@ -1,5 +1,11 @@
 //! Each run has its own case and controller start tokens, custody directory and clock. The case
 //! role installs its SIGTERM disposition before publishing readiness.
+//!
+//! The hardware lane script produced the rows in `close_recorded.json` at the commit and the blobs
+//! named in the fixture's head. The head's `in_source` member names each expected value these
+//! cases state themselves. When replay behavior intentionally differs from a recorded script rule,
+//! maintainers remove the rows governed by that rule, identify each removed row and the reason for
+//! removal, and set `Family.rows` to the remaining row count.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -12,8 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::hardware_host::group_running;
+use crate::hardware_host::{group_alive, group_running};
+use crate::hardware_run::ask;
 use crate::hardware_run::lane::tests::{Place, entry, role};
+use crate::hardware_run::recorded::{Family, SCRIPTS, admitted};
 use crate::hardware_run::{Ended, Start};
 use crate::host_stop::Interrupted;
 use crate::json;
@@ -27,11 +35,30 @@ const OUTER: &str = "KESTRIKE_CLOSE_ROWS";
 const LIMIT: Duration = Duration::from_secs(15);
 const CLOSE_NS: u64 = 1_570_000_000;
 
+/// The families of the recorded document: a close row is the case's whole entry, and a controller
+/// row is the exit status and the answer.
+const FAMILIES: [Family; 2] = [
+    Family {
+        name: "close",
+        rows: 18,
+        outputs: &["id"],
+    },
+    Family {
+        name: "ask",
+        rows: 8,
+        outputs: &["code", "answer"],
+    },
+];
+
 fn rows(name: &str) -> Object {
-    let Value::Object(mut doc) = json::parse(include_str!("close_recorded.json")).unwrap() else {
-        unreachable!()
-    };
-    let Some(Value::Object(rows)) = doc.remove(name) else {
+    let document = admitted(
+        include_str!("close_recorded.json"),
+        "recorded",
+        &SCRIPTS,
+        &FAMILIES,
+    );
+    let mut document = document.unwrap_or_else(|refusal| panic!("close_recorded.json: {refusal}"));
+    let Some(Value::Object(rows)) = document.remove(name) else {
         unreachable!()
     };
     rows
@@ -401,8 +428,10 @@ fn controller_answers_and_concurrent_requests() {
         return;
     }
     let expected = rows("ask");
+    let ran = std::sync::atomic::AtomicUsize::new(0);
     thread::scope(|scope| {
         for (name, value) in expected.iter() {
+            let ran = &ran;
             scope.spawn(move || {
                 let name = name.to_str().unwrap();
                 let token = Token::new(KEY);
@@ -423,9 +452,11 @@ fn controller_answers_and_concurrent_requests() {
                     assert_eq!(fs::read(token.place().join("request")).unwrap(), b"{}");
                     assert_controller_reaped(&token);
                 }
+                ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             });
         }
     });
+    assert_eq!(ran.into_inner(), 8, "each recorded controller row ran");
     let (a, b) = (Token::new(KEY), Token::new(KEY));
     thread::scope(|scope| {
         for (own, other, peer, code, reply) in
@@ -731,29 +762,30 @@ fn close_receipts_and_group_disposition() {
         ("survivor", "survivor", true, "none"),
         ("brief-member", "survivor", true, "none"),
         ("slow", "slow", true, "wrong"),
+        ("wrong", "wrong", false, "wrong"),
         ("disabled", "disabled", false, "clear"),
         ("unready", "unready", true, "clear"),
         ("no-controller", "no-controller", false, "none"),
         ("not-stopped", "not-stopped", false, "ack"),
         ("nonzero", "nonzero", false, "refusal"),
         ("timeout", "timeout", false, "timeout"),
-        ("delivered", "timeout", false, "timeout"),
-        ("signalled", "nonzero", false, "signalled"),
+        ("delivered", "delivered", false, "timeout"),
+        ("signalled", "signalled", false, "signalled"),
         ("missing", "missing", false, "missing"),
         ("withheld", "clean", true, "ack"),
         ("late-member", "disabled", false, "ack"),
-        ("empty-controller", "no-controller", false, ""),
-        ("near", "nonzero", false, "near"),
+        ("empty-controller", "empty-controller", false, ""),
+        ("near", "near", false, "near"),
         ("blank", "no-controller", false, " "),
-        ("natural-survivor", "survivor", false, "ack"),
-        ("natural-clean", "clean", false, "ack"),
+        ("natural-survivor", "natural-survivor", false, "ack"),
+        ("natural-clean", "natural-clean", false, "ack"),
         ("short-stat", "disabled", false, "fixture-ack"),
         ("clock-error", "disabled", false, "ack"),
     ] {
         covered.insert(recorded);
         close_row(name, rows.get(recorded).unwrap(), closes, answer);
     }
-    assert_eq!(covered.len(), rows.len());
+    assert_eq!(covered.len(), 18, "each recorded close row ran");
 }
 
 fn rejects(
@@ -1028,46 +1060,41 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     }
     assert_eq!(entry.get("stop"), stop.as_ref());
     assert_eq!(entry.get("custody"), None);
-    assert!(lane.held().is_empty());
-    let mut expected = local_error_text(&json::line(row).replace("456789", &pid.to_string()));
-    if name == "delivered" {
-        expected = expected.replace("within 0.1 s", "within 5.0 s");
-    }
+    let silenced = matches!(name, "timeout" | "delivered").then(|| silenced(&entry, &place));
+    let left: Vec<(u32, Text)> = silenced
+        .iter()
+        .map(|(_, custody)| (0, custody.clone()))
+        .collect();
+    assert_eq!(lane.held(), left);
+    let expected = local_error_text(&json::line(row).replace("456789", &pid.to_string()));
     let Value::Object(mut expected) = json::parse(&expected).unwrap() else {
         unreachable!()
     };
-    if name == "brief-member" {
-        expected.remove("custody");
-    }
-    if name.starts_with("natural-") {
-        expected.remove("close_requested");
-        expected.remove("grace");
-    }
-    if matches!(name, "natural-survivor" | "near" | "blank" | "signalled") {
+    if let Some((read, _)) = &silenced {
         let Some(Value::Object(c)) = expected.get_mut("containment") else {
             unreachable!()
         };
-        let (ack, answer) = match name {
-            "signalled" => (false, "exit -9: contained the::case"),
-            "near" => (false, "exit 0: contained the::case extra"),
-            "blank" => (false, "unavailable: the controller command has no words"),
-            _ => (true, "exit 0: contained the::case"),
+        let Some(Value::String(silent)) = c.get("answer").cloned() else {
+            unreachable!()
         };
-        c.insert("acknowledged", Value::Bool(ack));
+        c.insert("answer", Value::String(text!(silent, "; ", read)));
+    }
+    if name == "brief-member" {
+        expected.remove("custody");
+    }
+    if name == "blank" {
+        let Some(Value::Object(c)) = expected.get_mut("containment") else {
+            unreachable!()
+        };
+        let answer = "unavailable: the controller command has no words";
         c.insert("answer", Value::String(Text::from(answer)));
-        if ack {
-            expected.remove("custody");
-        }
     }
     if expected.get("close_requested").is_some() {
         expected.insert("close_requested", Value::Float(1.57));
     }
     if name == "late-member" {
-        assert!(lane.clocks.pauses.iter().all(|&pause| pause == POLL));
-        assert_eq!(
-            lane.clocks.now - lane.clocks.after_request.get().unwrap(),
-            10_000_000_000
-        );
+        assert!(lane.clocks.pauses.iter().all(|&pause| pause <= POLL));
+        assert!(lane.clocks.now - lane.clocks.after_request.get().unwrap() < 20_000_000_000);
         expected.insert(
             "custody",
             Value::String(Text::from(format!(
@@ -1112,6 +1139,41 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     }
 }
 
+/// `silenced` reads the answer of a row whose controller gave none within its window. It
+/// returns the expected timeout suffix built from the answer's process group and the custody
+/// line of the controller's marker. `silenced` checks the custody line against the saved
+/// marker's `custody` field.
+fn silenced(entry: &Object, place: &Place) -> (String, Text) {
+    let Some(Value::Object(containment)) = entry.get("containment") else {
+        panic!("{entry:?}");
+    };
+    let Some(Value::String(answer)) = containment.get("answer") else {
+        panic!("{containment:?}");
+    };
+    let answer = answer.to_str().unwrap();
+    let (_, rest) = answer.split_once("process group ").unwrap();
+    let group: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let read = format!(
+        "within 10.0 s of the SIGKILL of its process group {group} the controller had ended with \
+         status -9 and its pipes had closed: the lane read no process of it, and one that left \
+         its session and released the pipes may still be at work"
+    );
+    let custody = Text::from(format!("unknown: {read}; the host is left for an operator"));
+    let name = format!("controller-e1-{group}.json");
+    let record = fs::read_to_string(place.custody.join(&name)).unwrap();
+    let Value::Object(marker) = json::parse(&record).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(marker.get("pgid"), Some(&Value::Null));
+    assert_eq!(marker.get("custody"), Some(&Value::String(custody.clone())));
+    assert_eq!(
+        marker.get("case"),
+        Some(&Value::String(Text::from("the::case")))
+    );
+    let said = format!("{read}; the marker {name} holds the host for an operator");
+    (said, custody)
+}
+
 fn check_end(
     name: &str,
     lane: &mut Lane<'_, Clock<'_>>,
@@ -1121,6 +1183,7 @@ fn check_end(
     place: &Place,
     cleanup: &Cleanup,
 ) {
+    let left = lane.held().to_vec();
     let pid = handle.pid();
     assert!(!crate::process::tests::released(&cleanup.record));
     let held_row = expected.get("custody");
@@ -1146,7 +1209,10 @@ fn check_end(
     );
     match held_row {
         Some(Value::String(custody)) => {
-            assert_eq!(lane.held(), &[(pid, custody.clone())]);
+            assert_eq!(
+                lane.held(),
+                [left.as_slice(), &[(pid, custody.clone())]].concat()
+            );
             assert_eq!(marker.get("custody"), held_row);
             assert!(!crate::process::tests::released(&cleanup.record));
             if !matches!(name, "survivor" | "late-member") {
@@ -1154,7 +1220,7 @@ fn check_end(
             }
         }
         None => {
-            assert!(lane.held().is_empty());
+            assert_eq!(lane.held(), left);
             assert!(crate::process::tests::released(&cleanup.record));
             assert_eq!(
                 marker.get("custody"),

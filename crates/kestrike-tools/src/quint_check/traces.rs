@@ -1,8 +1,8 @@
-//! Committed replay traces bind to the declaration their family gives a replay case. Binding reads each
-//! distinct declared model once and digests those bytes, then reads each declared trace once and parses
-//! those bytes. Each read opens its file once, refuses a symbolic link at the final path component and
-//! returns at most `LIMIT` bytes. The caller supplies trace and source directories it trusts as part of
-//! the checkout.
+//! Committed replay traces bind to the declaration [`Dispatch::replay_traces`] gives a replay case.
+//! Binding reads each distinct declared model once and digests those bytes, then reads each declared
+//! trace once and parses those bytes. Each read opens its file once, refuses a symbolic link at the
+//! final path component and returns at most `LIMIT` bytes. The caller supplies trace and source
+//! directories it trusts as part of the checkout.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -28,7 +28,7 @@ mod tests;
 const ENDING: &str = ".itf.json";
 
 /// The largest trace or model [`read`] takes, in bytes.
-const LIMIT: u64 = 64 << 20;
+pub(crate) const LIMIT: u64 = 64 << 20;
 
 /// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,11 +136,12 @@ impl Declaration {
 /// The `Bound` function takes the case because one family's replays can name distinct directories.
 #[derive(Clone, Copy, Debug)]
 pub enum Traces {
-    /// [`Dispatch::replay_traces`] and [`Dispatch::replay_steps`] return `Ok(None)` for its replays. A
-    /// replay named [`DETECT_WITNESS_REPLAY`] is refused as a `Pending` family's replay is.
+    /// [`Dispatch::replay_traces`] and [`Dispatch::replay_steps`] return `Ok(None)` for its replays,
+    /// except a replay named [`DETECT_WITNESS_REPLAY`].
     None,
     /// [`Dispatch::replay_traces`], [`Dispatch::replay_steps`] and [`Dispatch::inputs`] refuse its
-    /// replays.
+    /// replays, except a replay named [`DETECT_WITNESS_REPLAY`] where the table registers `detect` as
+    /// `Bound`.
     Pending,
     /// The function gives a replay case its declaration, which [`Dispatch::inputs`] verifies before the
     /// family reads its input texts.
@@ -148,24 +149,36 @@ pub enum Traces {
 }
 
 impl Dispatch {
-    /// For non-replay cases, `replay_traces` returns `Ok(None)` before family lookup.
+    /// For non-replay cases, `replay_traces` returns `Ok(None)` before family lookup. A replay named
+    /// [`DETECT_WITNESS_REPLAY`] takes its declaration from the `Bound` function of the family
+    /// registered as `detect`, whatever family owns the case.
     ///
     /// # Errors
     ///
-    /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function, and refuses a
-    /// `Traces::Pending` family and a `Traces::None` family's replay named [`DETECT_WITNESS_REPLAY`].
+    /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function. A replay named
+    /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
+    /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
             return Ok(None);
         }
-        match self.family_checks(case)?.binds_traces {
-            Traces::Bound(declare) => declare(case).map(Some),
-            Traces::None if f.name != DETECT_WITNESS_REPLAY => Ok(None),
-            Traces::None | Traces::Pending => Err(Refusal(format!(
+        let family = self.family_checks(case)?;
+        let traces = if f.name == DETECT_WITNESS_REPLAY {
+            match self.registered("detect").map(|detect| detect.binds_traces) {
+                Some(bound @ Traces::Bound(_)) => bound,
+                _ => Traces::Pending,
+            }
+        } else {
+            family.binds_traces
+        };
+        match traces {
+            Traces::None => Ok(None),
+            Traces::Pending => Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
                 f.name, f.family
             ))),
+            Traces::Bound(declare) => declare(case).map(Some),
         }
     }
 
@@ -255,9 +268,9 @@ fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(),
     let bytes = read(&path)?;
     let malformed = |reason: &str| Refusal(format!("{name}: fixture is malformed: {reason}"));
     let text = std::str::from_utf8(&bytes).map_err(|e| malformed(&e.to_string()))?;
-    let data = match json::try_parse(text) {
+    let data = match json::try_parse_unique(text) {
         Ok(Ok(data)) => data,
-        Ok(Err(e)) if e.reason() == json::DEPTH_REASON => {
+        Ok(Err(json::UniqueError::Syntax(e))) if e.reason() == json::DEPTH_REASON => {
             return Err(Refusal(format!("{}: {e}", path.display())));
         }
         Ok(Err(e)) => return Err(malformed(&e.to_string())),
@@ -295,8 +308,13 @@ fn parts<'d>(data: &'d Value, key: &str) -> Result<(&'d Object, usize), &'static
         return Err("#meta holds no object under the key");
     };
     let states = data.get("states").ok_or("the trace holds no states")?;
-    let states = python::len(states).ok_or("the states have no length")?;
-    Ok((recorded, states))
+    let Value::Array(states) = states else {
+        return Err("states is no array");
+    };
+    if !states.iter().all(|state| matches!(state, Value::Object(_))) {
+        return Err("a state is no object");
+    }
+    Ok((recorded, states.len()))
 }
 
 /// `listed` lists `.` for an empty `directory`.
@@ -373,11 +391,7 @@ fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
             opened.push(path.to_path_buf());
         }
     });
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| unread(path, &e))?;
+    let file = open_for_read(path).map_err(|e| unread(path, &e))?;
     let outcome = whole(&file, path);
     closed(outcome, close(file), path)
 }
@@ -393,7 +407,14 @@ fn closed(
     }
 }
 
-fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
+pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Refusal> {
     let info = file.metadata().map_err(|e| unread(path, &e))?;
     if !info.is_file() {
         return Err(Refusal(format!("{} is no regular file", path.display())));

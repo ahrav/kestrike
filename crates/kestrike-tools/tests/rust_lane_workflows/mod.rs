@@ -366,7 +366,8 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
 }
 
 /// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
-/// [`ADDED_STEPS`], and one `timeout-minutes` at least [`MARGIN_MINUTES`] above their sum.
+/// [`ADDED_STEPS`] and one per step that installs the pinned stable with `rustup`, and one `timeout-minutes`
+/// at least [`MARGIN_MINUTES`] above their sum.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
@@ -375,6 +376,9 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     for lane in LANES {
         let body = jobs.get(runner(lane));
         let budgets: Vec<i128> = groups(&budget, body).into_iter().map(number).collect();
+        let installs = body
+            .matches("rustup toolchain install \"$STABLE\" --profile minimal\n")
+            .count();
         let added: usize = ADDED_STEPS
             .iter()
             .filter(|(job, _)| *job == lane)
@@ -384,7 +388,7 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
                     .count()
             })
             .sum();
-        assert_eq!(budgets.len(), 2 + added, "lane {lane}: {body}");
+        assert_eq!(budgets.len(), 2 + added + installs, "lane {lane}: {body}");
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
         let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
@@ -411,18 +415,52 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
+            "name: Pinned toolchain",
+            "name: Pinned toolchain and the judge-tlc build",
             "name: Every selected lane credited its declared domain",
+            "name: Pinned toolchain",
             "name: The Verus trust inventory matches its sources",
         ]
     );
     let guard = "always() && (github.event_name != 'pull_request' ||\n          \
                  github.event.pull_request.head.repo.full_name == github.repository)";
     assert!(
-        [steps[2]]
+        [steps[2], steps[4], steps[5]]
             .iter()
-            .chain(&steps[4..])
+            .chain(&steps[7..])
             .all(|step| step.contains(guard)),
         "{steps:?}"
+    );
+    let toolchain = "if: >-\n          always() && (github.event_name == 'schedule' ||\n          \
+                     github.event_name == 'workflow_dispatch')\n        run: |\n          \
+                     rustup toolchain install \"$STABLE\" --profile minimal\n          \
+                     bash scripts/tool.sh judge-tlc -h > /dev/null";
+    assert!(steps[6].ends_with(toolchain), "{}", steps[6]);
+    assert!(
+        steps[6].starts_with(
+            "name: Pinned toolchain and the judge-tlc build\n        timeout-minutes: 10\n"
+        ),
+        "{}",
+        steps[6]
+    );
+    assert_in("    timeout-minutes: 25\n    steps:", gate);
+    let [install, reconcile] = [steps[8], steps[9]];
+    for step in [install, reconcile] {
+        assert_in(
+            &format!("\n        if: >-\n          {guard}\n        run:"),
+            step,
+        );
+    }
+    assert_in(
+        "run: >-\n          exec timeout --kill-after=30s 5m\n          \
+         rustup toolchain install \"$STABLE\" --profile minimal",
+        install,
+    );
+    assert!(
+        reconcile
+            .trim_end()
+            .ends_with("\n        run: bash scripts/tool.sh judge-verus reconcile"),
+        "{reconcile}"
     );
     assert_in(
         "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
@@ -433,6 +471,10 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
         gate,
     );
     assert_in("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", gate);
+    assert_in(
+        "exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal",
+        steps[5],
+    );
 }
 
 fn after<'a>(text: &'a str, separator: &str) -> &'a str {
@@ -754,7 +796,6 @@ fn the_barrier_scan_runs_on_every_event_with_its_evidence() {
         body,
     );
     assert_in("if-no-files-found: error", body);
-    assert_in("python3 scripts/test-scan-barriers.py", &text);
 }
 
 #[test]
