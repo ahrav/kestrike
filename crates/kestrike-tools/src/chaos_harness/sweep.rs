@@ -28,8 +28,8 @@ use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
 use super::files::{
-    RunError, absent, at, create_new, hashed, open_regular, os_words, parsed_below, read_json,
-    read_json_below, sha256, text_of, unparsed, walked, write_new,
+    RunError, absent, at, create_new, decoded, hashed, open_regular, os_words, parsed_below,
+    read_json, read_json_below, sha256, text_of, unparsed, walked, write_new,
 };
 use super::listing::{Line, parse_listing};
 use super::settings::Settings;
@@ -193,7 +193,7 @@ pub fn stage(source: &Path, target: &Path, digest: &str) -> Result<(), Fault> {
     close(copy)?;
     if copied != digest {
         let rule = " changed between its first hash and its copy";
-        return Err(RunError::new(text!(source, rule)).into());
+        return Err(RunError::new(text!(decoded(source), rule)).into());
     }
     Ok(())
 }
@@ -241,7 +241,7 @@ pub fn copy_suspects(source: &Path, target: &Path) -> Result<(), Fault> {
             if u64::try_from(raw.len()).map_or(true, |length| length > LINE_BYTES) {
                 let bound = LINE_BYTES.to_string();
                 let rule = text!(" holds a line of more than ", bound, " bytes");
-                return Err(RunError::new(text!(source, rule)).into());
+                return Err(RunError::new(text!(decoded(source), rule)).into());
             }
             if let Some(line) = raw.strip_suffix(b"\n") {
                 copy.write_all(&copy_line(line)?)?;

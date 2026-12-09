@@ -29,7 +29,7 @@ use crate::python;
 use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
-use super::files::{at, quoted, replace_file, sha256, unflushed};
+use super::files::{at, decoded, quoted, replace_file, sha256, unflushed};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, Sources, result, tree_sources};
 use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
@@ -333,7 +333,7 @@ fn say(stream: &mut dyn Write, line: &Text) {
 }
 
 fn shown(path: &Path) -> Value {
-    Value::String(locale::decode(path.as_os_str()))
+    Value::String(decoded(path))
 }
 
 fn string(text: &str) -> Value {
@@ -699,10 +699,10 @@ fn harness(
     let (archive, campaign, roots) = (resolved(archive)?, resolved(campaign)?, resolved(roots)?);
     if !fs::metadata(archive.join("build")).is_ok_and(|status| status.is_file()) {
         let rule = " holds no build record: --archive names what campaign sim archive wrote";
-        return Err(Refused(text!(archive, rule)));
+        return Err(Refused(text!(decoded(&archive), rule)));
     }
     if !executable(&campaign) {
-        return Err(Refused(text!(campaign, " is no executable file")));
+        return Err(Refused(text!(decoded(&campaign), " is no executable file")));
     }
     if !fs::metadata(&roots).is_ok_and(|status| status.is_dir()) {
         return Err(Refused(Text::from("--roots names a directory")));
@@ -715,9 +715,9 @@ fn harness(
     if taken(&root)? || taken(&scratch)? {
         let head = text!(
             "the sweep root ",
-            root,
+            decoded(&root),
             " or the harness's directory ",
-            scratch
+            decoded(&scratch)
         );
         return Err(Refused(text!(head, " exists: a run sweeps a new root")));
     }

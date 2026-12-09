@@ -109,7 +109,13 @@ pub(super) fn os_words(error: &io::Error, named: Option<&str>) -> Text {
 }
 
 pub(super) fn quoted(path: &Path) -> String {
-    python::repr_3_9(&Value::String(locale::decode(path.as_os_str())))
+    python::repr_3_9(&Value::String(decoded(path)))
+}
+
+/// `decoded` gives `path` as the script holds it in a line or a record: its bytes decoded with
+/// the codec of the process's locale.
+pub(super) fn decoded(path: &Path) -> Text {
+    locale::decode(path.as_os_str())
 }
 
 pub(super) fn at<T>(result: io::Result<T>, path: &Path) -> Result<T, Fault> {
@@ -117,11 +123,11 @@ pub(super) fn at<T>(result: io::Result<T>, path: &Path) -> Result<T, Fault> {
 }
 
 fn unread(path: &Path, words: &Text) -> RunError {
-    RunError(text!("cannot read ", path, ": ", words))
+    RunError(text!("cannot read ", decoded(path), ": ", words))
 }
 
 pub(super) fn absent(path: &Path) -> RunError {
-    RunError(text!("cannot read ", path, ": it does not exist"))
+    RunError(text!("cannot read ", decoded(path), ": it does not exist"))
 }
 
 /// `open_at` opens `path` with `flags`, through `openat` on `directory` where one is given. An open
@@ -176,7 +182,7 @@ pub fn open_regular(directory: Option<BorrowedFd<'_>>, path: &Path) -> Result<Op
             let error = io::Error::from_raw_os_error(libc::EISDIR);
             Err(Fault::Named(error, file.as_raw_fd().to_string()))
         }
-        Ok(_) => Err(RunError(text!(path, " is no regular file")).into()),
+        Ok(_) => Err(RunError(text!(decoded(path), " is no regular file")).into()),
         Err(error) => Err(Fault::Os(error)),
     }
 }
@@ -295,7 +301,7 @@ pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, Fault> {
     closed.map_err(|error| unread(path, &os_words(&error, None)))?;
     if u64::try_from(data.len()).map_or(true, |length| length > bound) {
         let bound = bound.to_string();
-        return Err(RunError(text!(path, " holds more than ", bound, " bytes")).into());
+        return Err(RunError(text!(decoded(path), " holds more than ", bound, " bytes")).into());
     }
     Ok(data)
 }
@@ -319,7 +325,15 @@ pub(super) fn read_json_below(path: &Path, bound: u64, calls: usize) -> Result<V
         let error = unparsed(error)?;
         let (class, words) = raised(&data, &error, calls);
         let words: String = words.chars().take(200).collect();
-        Err(RunError(text!("cannot read ", path, ": ", class, ": ", words)).into())
+        Err(RunError(text!(
+            "cannot read ",
+            decoded(path),
+            ": ",
+            class,
+            ": ",
+            words
+        ))
+        .into())
     })
 }
 

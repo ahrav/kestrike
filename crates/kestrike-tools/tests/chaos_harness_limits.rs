@@ -298,7 +298,8 @@ fn the_answer_and_a_failed_flush_take_the_codec_of_the_locale() {
 
 /// Each row holds a locale and the UTF-8 bytes the frozen script wrote on standard error for the
 /// byte 0xE9 in an argument under `python3 -I -B` with `LC_ALL` set to the locale: a run id
-/// `r\xE9`, a scenario `\xE9`, and a defect `d\xE9`. Each
+/// `r\xE9`, a scenario `\xE9`, a defect `d\xE9`, and an archive `a\xE9` in the working
+/// directory, which the script names by its resolved path. Each
 /// start exited with 2 and wrote nothing on standard output.
 #[test]
 fn a_refusal_names_an_argument_as_the_codec_of_the_locale_decodes_it() {
@@ -319,8 +320,8 @@ fn a_refusal_names_an_argument_as_the_codec_of_the_locale_decodes_it() {
         let tree = Tree::new("echo tsw");
         let refused = |words: &[&std::ffi::OsStr], line: Vec<u8>| {
             let mut tool = tree.tool(&["/usr/bin/env"], &[harness]);
-            let ran = tool.args(words).env("LC_ALL", locale).output();
-            let ran = ran.expect("the harness");
+            let ran = tool.args(words).env("LC_ALL", locale).current_dir(&tree.0);
+            let ran = ran.output().expect("the harness");
             assert_eq!(
                 (ran.status.code(), ran.stdout, ran.stderr),
                 (Some(2), Vec::new(), line),
@@ -344,5 +345,18 @@ fn a_refusal_names_an_argument_as_the_codec_of_the_locale_decodes_it() {
             &[word(b"ks-a"), word(b"run-1"), dry, control[0], control[1]],
             line,
         );
+        let resolved = fs::canonicalize(&tree.0).expect("the tree resolves");
+        let record = b" holds no build record: --archive names what campaign sim archive wrote\n";
+        let head = [b"run_scenario: ", resolved.as_os_str().as_bytes(), b"/a"].concat();
+        let line = [&head[..], shown, &record[..]].concat();
+        let archive = [word(b"--archive"), word(b"a\xe9")];
+        let rest = [
+            word(b"--campaign"),
+            word(b"c"),
+            word(b"--roots"),
+            word(b"r"),
+        ];
+        let run = [word(b"ks-a"), word(b"run-1"), archive[0], archive[1]];
+        refused(&[&run[..], &rest[..]].concat(), line);
     }
 }

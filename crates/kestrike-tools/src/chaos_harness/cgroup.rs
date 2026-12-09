@@ -25,7 +25,7 @@ use crate::python;
 use crate::python_errors::unicode_decode_text;
 use crate::text::text;
 
-use super::files::{RunError, open_at, open_regular, os_words, quoted};
+use super::files::{RunError, decoded, open_at, open_regular, os_words, quoted};
 use super::sweep::Fault;
 
 /// The two child groups `campaign` makes under a delegated root.
@@ -353,7 +353,7 @@ impl Root {
         }
         let unopened = |path: &Path, error: &io::Error| {
             let cause = os_words(error, Some(&quoted(path)));
-            text!("cannot open the cgroup root ", path, ": ", cause)
+            text!("cannot open the cgroup root ", decoded(path), ": ", cause)
         };
         let path =
             realpath(Path::new(named)).map_err(|error| unopened(Path::new(named), &error))?;
@@ -361,7 +361,7 @@ impl Root {
         if !mounted(&handle)? {
             let rule = " is no directory of the cgroup v2 file system: --cgroup-root names a \
                         delegated cgroup";
-            return Err(text!(path, rule));
+            return Err(text!(decoded(&path), rule));
         }
         Self::admitted(handle, path)
     }
@@ -379,7 +379,7 @@ impl Root {
             handle: Rc::new(handle),
             path,
         };
-        let path = &root.path;
+        let path = &decoded(&root.path);
         let unread = |cause: Text| text!("cannot read the cgroup root ", path, ": ", cause);
         let procs = open_regular(Some(root.handle.as_fd()), Path::new("cgroup.procs"));
         if procs.map_err(|fault| unread(fault.words()))?.is_none() {
