@@ -365,3 +365,36 @@ fn the_frozen_listing_holds_each_row_and_each_native_join_projection() {
         assert_eq!(name, digest_name);
     }
 }
+
+#[test]
+fn the_field_listing_holds_the_listing_s_cases_and_asks_for_no_library_input() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let asked = std::cell::Cell::new(0usize);
+    let whole = gathered(&top, |_, _| {
+        asked.set(asked.get() + 1);
+        Ok(vec![("made.qnt".into(), "text".into())])
+    })
+    .expect("the listing");
+    let fields = listed_fields(&top).expect("the field listing");
+    assert_eq!(names(&fields), names(&whole));
+    let mut made = Object::new();
+    made.insert("made.qnt", Value::String("text".into()));
+    let mut library = 0;
+    for (field, listed) in fields.iter().zip(&whole) {
+        let (Value::Object(members), Value::Object(listed)) = (field, listed) else {
+            panic!("a listed case is an object");
+        };
+        if RUN_TABLE.contains(&text_of(members, "family")) {
+            library += 1;
+            assert_eq!(listed.get("inputs"), Some(&Value::Object(made.clone())));
+            assert_eq!(members.get("inputs"), Some(&Value::Object(Object::new())));
+            let mut filled = members.clone();
+            *filled.get_mut("inputs").expect("the member stands") = Value::Object(made.clone());
+            assert_eq!(&filled, listed);
+        } else {
+            assert_eq!(members, listed);
+        }
+    }
+    assert!(library > 0, "the run table lists a family");
+    assert_eq!(library, asked.get());
+}
