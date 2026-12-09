@@ -76,7 +76,7 @@ fn check_model(root: &Path) -> Result<(), String> {
     let recorded = SOURCES.model_blob;
     if actual != recorded {
         return Err(format!(
-            "{path} is blob {actual}, recorded {recorded}: record the loss corpus again"
+            "{path} is blob {actual}, recorded {recorded}: the loss recording is the frozen Python record, and the model differs from it"
         ));
     }
     Ok(())
@@ -93,7 +93,7 @@ fn loss_cli_refuses_a_changed_live_model_before_starting_a_case() {
     assert_eq!(
         replay(&top, DOCUMENT, |_, _| panic!("model drift started a case")),
         Err(format!(
-            "{} is blob {actual}, recorded {}: record the loss corpus again",
+            "{} is blob {actual}, recorded {}: the loss recording is the frozen Python record, and the model differs from it",
             SOURCES.model_path, SOURCES.model_blob
         ))
     );

@@ -154,7 +154,7 @@ fn replay_at(
     let actual = blob_id::<sha1::Sha1>(&model);
     if actual != MODEL.1 {
         return Err(format!(
-            "{} is blob {actual}, recorded {}: record the loss corpus again",
+            "{} is blob {actual}, recorded {}: the loss recording is the frozen Python record, and the model differs from it",
             MODEL.0, MODEL.1
         ));
     }
@@ -330,7 +330,7 @@ fn loss_replay_refuses_a_changed_live_model_before_starting_a_case() {
             "model drift started a case"
         )),
         Err(format!(
-            "{} is blob {actual}, recorded {}: record the loss corpus again",
+            "{} is blob {actual}, recorded {}: the loss recording is the frozen Python record, and the model differs from it",
             MODEL.0, MODEL.1
         ))
     );
