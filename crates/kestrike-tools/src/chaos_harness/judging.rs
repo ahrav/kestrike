@@ -26,7 +26,7 @@ use crate::text::text;
 
 use super::files::{at, create_new, parsed_below, read_bounded, sha256, text_of, write_new};
 use super::settings::{Judge, Judged};
-use super::stopper::{Reach, ended, reaped_elsewhere, signalled, started};
+use super::stopper::{Reach, Started, ended, reaped_elsewhere, signalled, started};
 use super::sweep::Fault;
 
 pub use crate::chaos_replay::JUDGE_WAIT;
@@ -201,7 +201,9 @@ pub fn result(scenario: &str, codes: &[Decided]) -> u8 {
 
 impl Judges<'_> {
     /// `started` runs one judge to its end and returns its exit, negative for a signal, and 0
-    /// where the wait finds no child, as under an ignored SIGCHLD. A wait that reports a stop
+    /// where the wait finds no child. For a judge started under a
+    /// SIGCHLD action that is ignored or carries `SA_NOCLDWAIT`, `Started::exit` returns 0. A
+    /// wait that reports a stop
     /// under a tracer gives the negated number of the stop's signal, the script's exit for it,
     /// once [`ended`] has killed the judge and waited for it.
     ///
@@ -237,19 +239,19 @@ impl Judges<'_> {
         let gone = |error: &io::Error| {
             reaped_elsewhere(error) || error.raw_os_error() == Some(libc::ESRCH)
         };
-        let reaped = |child: &mut std::process::Child| {
+        let reaped = |child: &mut Started| {
             let killed = signalled(child, libc::SIGKILL, Reach::Child).map(drop);
-            let waited = child.wait().map(drop);
+            let waited = child.child().wait().map(drop);
             [killed, waited]
                 .into_iter()
                 .find_map(|step| step.err().filter(|error| !gone(error)))
         };
-        match process::exited_within(&mut child, self.wait, None) {
+        match process::exited_within(child.child(), self.wait, None) {
             Ok(Some(status)) => {
                 if status.stopped_signal().is_some() {
                     ended(&child, Reach::Child).map_err(unrun)?;
                 }
-                Ok(python::returncode(status))
+                Ok(child.exit(status))
             }
             Ok(None) => {
                 if let Some(error) = reaped(&mut child) {

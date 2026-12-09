@@ -5,23 +5,27 @@
 //!
 //! The deadline bounds the campaign commands together: its clock starts at the first command. The
 //! deadline and the stop wait run on [`Instant`], the monotonic clock, which stands still while the
-//! host is suspended. The stopper signals a command only while the kernel holds it as an
-//! unreaped child, so the command's PID identifies the command and the group it leads.
+//! host is suspended. [`started`] opens a process descriptor on each command while the kernel holds
+//! the command as an unreaped child, and a signal for the command goes through that descriptor,
+//! so it reaches the command alone. A signal for the command's group goes by the command's id
+//! while the kernel holds the command unreaped.
 //! When the process ignores SIGCHLD, the kernel reaps
 //! each command at its end; the stopper then reads the command's exit as 0, as the script does.
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::environ::{self, Environ};
 use crate::json::{Integer, Text};
 use crate::process::{self, Held, Interrupt};
+use crate::python;
 use crate::text::text;
 
 use super::files::{RunError, at, create_new};
@@ -67,6 +71,118 @@ fn store_last(signal: i32) {
     LAST.store(signal, Ordering::SeqCst);
 }
 
+fn action() -> io::Result<libc::sigaction> {
+    // SAFETY: zero is a valid `sigaction`, which the query overwrites; a null new action makes
+    // `sigaction` only write SIGCHLD's action into `current`, which outlives the call.
+    unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(current)
+    }
+}
+
+/// `set` makes `action` the process's action for SIGCHLD. The call is async-signal-safe.
+fn set(action: &libc::sigaction) -> io::Result<()> {
+    // SAFETY: `action` is an initialized `sigaction` that outlives the call, and a null old
+    // action makes `sigaction` write nothing back.
+    match unsafe { libc::sigaction(libc::SIGCHLD, action, std::ptr::null_mut()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Under an `action` of SIGCHLD that `releases`, the kernel reaps each child at its end: the
+/// action ignores the signal or carries `SA_NOCLDWAIT`.
+fn releases(action: &libc::sigaction) -> bool {
+    action.sa_sigaction == libc::SIG_IGN || action.sa_flags & libc::SA_NOCLDWAIT != 0
+}
+
+/// `holding` gives the default action with an empty mask and no flags, under which the kernel
+/// holds each child that ends until a wait reaps it.
+fn holding() -> libc::sigaction {
+    // SAFETY: all-zero bytes are a valid `sigaction`.
+    let mut held: libc::sigaction = unsafe { std::mem::zeroed() };
+    held.sa_sigaction = libc::SIG_DFL;
+    held
+}
+
+/// `sent_through` sends `signal` with `pidfd_send_signal` to the process that `descriptor`, a
+/// process descriptor, names, whatever process its id names by then.
+///
+/// # Errors
+///
+/// The `pidfd_send_signal` error, including `ESRCH` after the process is reaped.
+fn sent_through(descriptor: &OwnedFd, signal: libc::c_int) -> io::Result<()> {
+    let zero = libc::c_long::from(0_i32);
+    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value
+    // and a zero word in the place of its `siginfo_t` pointer, which it reads as absent.
+    // `descriptor` stays open across the call. The arguments are six long words, of which the
+    // kernel's `pidfd_send_signal` reads the first four.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            libc::c_long::from(descriptor.as_raw_fd()),
+            libc::c_long::from(signal),
+            zero,
+            zero,
+            zero,
+            zero,
+        )
+    };
+    match sent {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// A command that [`started`] gave, with the process descriptor that `started` opened on it
+/// while the kernel held it as an unreaped child of this process. The descriptor names that
+/// command whatever process its id names later.
+#[derive(Debug)]
+pub(super) struct Started {
+    child: Child,
+    descriptor: OwnedFd,
+    /// SIGCHLD's action released each child at its end when the command started.
+    released: bool,
+}
+
+impl Started {
+    pub(super) fn child(&mut self) -> &mut Child {
+        &mut self.child
+    }
+
+    /// `exit` gives the exit the script reads for the `status` a wait reported. A command that
+    /// started under a releasing SIGCHLD action reads as exit 0 when `status.stopped_signal()`
+    /// is `None`, the script's result for a child the kernel reaped: [`started`] held such a
+    /// command for the length of its start, so a command that ended in that time left a status
+    /// of its own. Every other status gives its exit code or the negated number of its signal.
+    pub(super) fn exit(&self, status: ExitStatus) -> i32 {
+        if self.released && status.stopped_signal().is_none() {
+            return 0;
+        }
+        python::returncode(status)
+    }
+
+    /// `state` asks the kernel for the command through its descriptor and leaves it unreaped.
+    /// `state` returns [`Held::Gone`] when `waitid` reports `ECHILD`, including after this
+    /// process reaps the command.
+    ///
+    /// # Errors
+    ///
+    /// `waitid` fails with an error other than `ECHILD` or `EINTR`.
+    fn state(&self) -> io::Result<Held> {
+        let id = libc::id_t::try_from(self.descriptor.as_raw_fd()).map_err(io::Error::other)?;
+        loop {
+            match process::answered(libc::P_PIDFD, id, libc::WNOHANG) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                answer => return answer,
+            }
+        }
+    }
+}
+
 /// `started` starts `command` through the standard library with the variables of `environ` alone,
 /// the first of each name. The standard library searches the child's `PATH` for a program named
 /// without a `/`, sets SIGPIPE to its default action and passes the descriptors 0, 1 and 2 with
@@ -79,19 +195,29 @@ fn store_last(signal: i32) {
 /// arguments, the working directory and the standard streams of `command`.
 ///
 /// Where SIGCHLD is ignored or carries `SA_NOCLDWAIT`, `started` holds it at its default action
-/// for the length of the standard library's spawn and sets the caller's action again in the
-/// child's hook and in this process once the spawn has returned. The standard library waits for
-/// a child whose start failed, and that wait needs the child held. A child that ends before
-/// this process sets the caller's action again stays held, and its wait then reports its own
-/// status where the script reads exit 0.
+/// during `spawn` and `process::pidfd`, and restores the caller's action in the child's
+/// `pre_exec` hook and in the parent after `process::pidfd` returns. The standard
+/// library waits for a child whose start failed, and that wait needs the child held. A child
+/// that exits before the parent restores the caller's action remains waitable, and
+/// [`Started::exit`] gives exit 0 for the status its wait reports, the script's result.
+///
+/// After `spawn` succeeds, `started` passes `child.id()` to `process::pidfd` while the kernel
+/// holds the child unreaped, so the descriptor names the child. The caller is the child's one
+/// waiter.
 ///
 /// # Errors
 ///
 /// `started` returns the error of the mask's read or of SIGCHLD's read or change with no child
 /// started, and the standard library's error of a start that fails, a failed call of the hook
-/// included. Where SIGCHLD's action cannot be set again behind a start that succeeded,
-/// `started` kills the child, waits for it and returns that error.
-pub(super) fn started(mut command: Command, environ: &Environ, session: bool) -> io::Result<Child> {
+/// included. If `process::pidfd` fails or the parent fails to restore the SIGCHLD action after
+/// a successful `spawn`, `started` attempts to send SIGKILL and waits for the child even if the
+/// send fails. `started` returns the `process::pidfd` error if the open failed; otherwise it
+/// returns the SIGCHLD restoration error.
+pub(super) fn started(
+    mut command: Command,
+    environ: &Environ,
+    session: bool,
+) -> io::Result<Started> {
     command.env_clear();
     environ::give(&mut command, environ);
     // SAFETY: all-zero bytes are a valid `sigset_t`; with a null new set, `pthread_sigmask` only
@@ -103,25 +229,8 @@ pub(super) fn started(mut command: Command, environ: &Environ, session: bool) ->
             status => return Err(io::Error::from_raw_os_error(status)),
         }
     };
-    // SAFETY: zero is a valid `sigaction`, which the query overwrites; a null new action makes
-    // `sigaction` only write SIGCHLD's action into `reaping`, which outlives the call.
-    let reaping = unsafe {
-        let mut reaping: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut reaping) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        reaping
-    };
-    let released =
-        reaping.sa_sigaction == libc::SIG_IGN || reaping.sa_flags & libc::SA_NOCLDWAIT != 0;
-    let set = |action: &libc::sigaction| {
-        // SAFETY: `action` is an initialized `sigaction` that outlives the call, and a null old
-        // action makes `sigaction` write nothing back. The call is async-signal-safe.
-        match unsafe { libc::sigaction(libc::SIGCHLD, action, std::ptr::null_mut()) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
-    };
+    let reaping = action()?;
+    let released = releases(&reaping);
     // SAFETY: the hook runs in the forked child before `exec`. It calls `setsid`, `sigaction`,
     // `signal` and `sigprocmask`, each async-signal-safe by its contract, and reads `errno` on
     // a failure. Zero is a valid `sigaction`, which the query overwrites. The closure owns the
@@ -156,20 +265,33 @@ pub(super) fn started(mut command: Command, environ: &Environ, session: bool) ->
             Ok(())
         });
     }
-    if !released {
-        return command.spawn();
+    if released {
+        set(&holding())?;
     }
-    // SAFETY: all-zero bytes are a valid `sigaction`: the default action, an empty mask and no
-    // flags.
-    let mut held: libc::sigaction = unsafe { std::mem::zeroed() };
-    held.sa_sigaction = libc::SIG_DFL;
-    set(&held)?;
-    let spawned = command.spawn();
-    match (spawned, set(&reaping)) {
-        (spawned, Ok(())) => spawned,
+    let opened = command.spawn().and_then(|mut child| {
+        match process::pidfd(child.id()) {
+            Ok(descriptor) => Ok(Started {
+                child,
+                descriptor,
+                released,
+            }),
+            Err(unopened) => {
+                // The kernel holds the child unreaped, so its id names it for this signal.
+                let _the_open_is_the_error = child.kill();
+                let _waited_for_either_way = child.wait();
+                Err(unopened)
+            }
+        }
+    });
+    if !released {
+        return opened;
+    }
+    match (opened, set(&reaping)) {
+        (opened, Ok(())) => opened,
         (Err(unstarted), Err(_)) => Err(unstarted),
-        (Ok(mut child), Err(unset)) => {
-            let _the_unset_action_is_the_error = child.kill().and(child.wait().map(drop));
+        (Ok(mut started), Err(unset)) => {
+            let _the_unset_action_is_the_error = sent_through(&started.descriptor, libc::SIGKILL);
+            let _waited_for_either_way = started.child.wait();
             Err(unset)
         }
     }
@@ -182,81 +304,90 @@ pub(super) enum Reach {
     Group,
 }
 
-/// `signalled` sends `signal` to `child` or to the group it leads while the kernel holds `child`
-/// as an unreaped child of this process, and returns whether it sent the signal. It asks the
-/// kernel for the child first and leaves it unreaped. Behind a reap, and under an ignored
-/// SIGCHLD once the child has ended, the id can name another process, and `signalled` returns
-/// `Ok(false)` with zero signals sent.
+/// `signalled` sends `signal` to the command of `started` or to the group it leads, and returns
+/// whether it sent the signal.
 ///
-/// The question and the signal are two calls by the child's id. With SIGCHLD at its default
-/// action and this process as the child's one waiter, the child stays held between them. Under
-/// an ignored SIGCHLD, `SA_NOCLDWAIT` or a second waiter, the kernel can release the id between
-/// the two calls, and another child of this process that took the id reads as held.
+/// [`Reach::Child`] sends through the command's process descriptor, which names the command
+/// even after PID reuse. Once the kernel reaps the command, `pidfd_send_signal` reports `ESRCH`,
+/// and `signalled` returns `Ok(false)`.
+///
+/// [`Reach::Group`] checks the command's state through its process descriptor, leaves the
+/// command unreaped, and calls `killpg` with the command's PID as the group ID if the command is
+/// running or ended and unreaped. Where SIGCHLD's action [`releases`] a child at its end,
+/// `signalled` holds SIGCHLD at its default action from the state check through `killpg`, then
+/// restores the original action. A command that exits after the check remains unreaped, so its
+/// PID still identifies its group at the signal. A command the kernel has reaped gives
+/// `Ok(false)` with zero signals sent. The caller is the command's one waiter.
 ///
 /// # Errors
 ///
-/// `signalled` propagates errors from `id_of` and `process::held`. If `kill` or `killpg` fails,
-/// it returns the OS error, including `ESRCH`.
-pub(super) fn signalled(child: &Child, signal: libc::c_int, reach: Reach) -> io::Result<bool> {
-    let id = id_of(child)?;
-    if process::held(child.id())? == Held::Gone {
-        return Ok(false);
+/// `signalled` propagates `pidfd_send_signal` errors other than `ESRCH` and errors from reading
+/// or changing the SIGCHLD action, checking the command's state, or calling `killpg` (including
+/// `ESRCH`). A state-check or `killpg` error takes precedence over a SIGCHLD restoration error.
+pub(super) fn signalled(started: &Started, signal: libc::c_int, reach: Reach) -> io::Result<bool> {
+    if reach == Reach::Child {
+        return match sent_through(&started.descriptor, signal) {
+            Ok(()) => Ok(true),
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+            Err(error) => Err(error),
+        };
     }
-    // SAFETY: `kill` and `killpg` take two integers and read no memory of the caller.
-    let sent = unsafe {
-        match reach {
-            Reach::Child => libc::kill(id, signal),
-            Reach::Group => libc::killpg(id, signal),
-        }
-    };
-    match sent {
-        0 => Ok(true),
-        _ => Err(io::Error::last_os_error()),
+    let id = id_of(&started.child)?;
+    let found = action()?;
+    let released = releases(&found);
+    if released {
+        set(&holding())?;
     }
+    let sent = started.state().and_then(|state| match state {
+        Held::Gone => Ok(false),
+        // SAFETY: `killpg` takes two integers and reads no memory of the caller.
+        Held::Running | Held::Ended(_) => match unsafe { libc::killpg(id, signal) } {
+            0 => Ok(true),
+            _ => Err(io::Error::last_os_error()),
+        },
+    });
+    let restored = if released { set(&found) } else { Ok(()) };
+    sent.and_then(|sent| restored.map(|()| sent))
 }
 
-/// With [`Reach::Child`], `ended` targets `child` with SIGKILL. With [`Reach::Group`], it targets
-/// the group and retries against `child` only if the group attempt returns an error. It then
-/// waits for `child` by its id until the kernel reports its exit or the signal that ended it. A
-/// status that reports a stop under a tracer makes `ended` wait again. Each signal goes through
-/// [`signalled`], which targets the process or group only while the kernel still holds `child`.
-///
-/// After a group error, `ended` waits if the child attempt returns `Ok(_)` or `ESRCH`. If
-/// `waitpid` reports termination or `ECHILD`, `ended` returns the group attempt's result.
+/// With [`Reach::Child`], `ended` targets the command with SIGKILL. With [`Reach::Group`], it
+/// targets the group and retries against the command only if the group attempt returns an
+/// error. It then waits for the command by its id until the kernel reports its exit or the
+/// signal that ended it, whatever the signals returned. A status that reports a stop under a
+/// tracer makes `ended` wait again. Each signal goes through [`signalled`].
 ///
 /// # Errors
 ///
-/// If the child signal attempt returns an error other than `ESRCH`, `ended` returns that error
-/// before waiting. Waiting for an unsignalled child can block indefinitely. `ended` retries
-/// interrupted waits and returns any other `waitpid` error than `ECHILD`.
-pub(super) fn ended(child: &Child, reach: Reach) -> io::Result<()> {
-    let id = id_of(child)?;
+/// Behind the wait, `ended` returns the first error of the group attempt, the command attempt
+/// and the wait. Waiting for an unsignalled command can block indefinitely. `ended` retries
+/// interrupted waits and counts `ECHILD` from `waitpid` as a reaped command.
+pub(super) fn ended(started: &Started, reach: Reach) -> io::Result<()> {
+    let id = id_of(&started.child)?;
     let group = match reach {
-        Reach::Group => signalled(child, libc::SIGKILL, Reach::Group).map(drop),
+        Reach::Group => signalled(started, libc::SIGKILL, Reach::Group).map(drop),
         Reach::Child => Ok(()),
     };
-    if reach == Reach::Child || group.is_err() {
-        match signalled(child, libc::SIGKILL, Reach::Child) {
-            Ok(_) => {}
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    loop {
+    let own = if reach == Reach::Child || group.is_err() {
+        signalled(started, libc::SIGKILL, Reach::Child).map(drop)
+    } else {
+        Ok(())
+    };
+    let waited = loop {
         let mut status = 0;
         // SAFETY: `status` is writable storage for one integer and outlives the call.
         let reaped = unsafe { libc::waitpid(id, &mut status, 0) };
         if reaped == id && (libc::WIFEXITED(status) || libc::WIFSIGNALED(status)) {
-            return group;
+            break Ok(());
         }
         let error = io::Error::last_os_error();
         if reaped < 0 && reaped_elsewhere(&error) {
-            return group;
+            break Ok(());
         }
         if reaped < 0 && error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
+            break Err(error);
         }
-    }
+    };
+    group.and(own).and(waited)
 }
 
 /// `Stopper` stops the campaign commands of one run at the run's deadline and at a stop signal
@@ -394,7 +525,7 @@ impl<'a> Stopper<'a> {
     /// While `kill_at` is `None`, `terminate` tries to schedule SIGKILL for `stop_wait` from now.
     /// Clock overflow leaves `kill_at` unset. Each call attempts SIGTERM through [`signalled`] and
     /// treats `ESRCH` as success.
-    fn terminate(&mut self, child: &Child) -> io::Result<()> {
+    fn terminate(&mut self, child: &Started) -> io::Result<()> {
         if self.kill_at.is_none() {
             self.kill_at = Instant::now().checked_add(self.stop_wait);
         }
@@ -406,7 +537,7 @@ impl<'a> Stopper<'a> {
 
     /// `kill` attempts SIGKILL on the group `child` leads and then on `child`, each through
     /// [`signalled`], and returns the first error of the two that is not `ESRCH`.
-    fn kill(child: &Child) -> io::Result<()> {
+    fn kill(child: &Started) -> io::Result<()> {
         let group = signalled(child, libc::SIGKILL, Reach::Group);
         let own = signalled(child, libc::SIGKILL, Reach::Child);
         for attempt in [group, own] {
@@ -421,17 +552,21 @@ impl<'a> Stopper<'a> {
     /// `run` runs one campaign command to its end in a session of its own, with standard input on
     /// the null device and its output in the new files `out` and `err`, and returns its exit,
     /// negative for a signal. `argv` holds the program and its arguments, and `<word>` in an error
-    /// is `argv[1]` when present and empty otherwise. `run` returns `None` if it observes a stop
-    /// before spawning the command.
+    /// is `argv[1]`. `run` returns `None` if it observes a stop before spawning the command.
     ///
     /// The caller must be the sole waiter of the command. When a wait finds no child, as under
-    /// an ignored SIGCHLD or a SIGCHLD action with `SA_NOCLDWAIT`, `run` returns the exit 0.
+    /// an ignored SIGCHLD or a SIGCHLD action with `SA_NOCLDWAIT`, `run` returns 0.
+    /// For a command started under such an action, [`Started::exit`] returns 0 when
+    /// `status.stopped_signal()` is `None`; otherwise it returns `python::returncode(status)`.
     ///
     /// # Errors
     ///
     /// `run` returns `cannot start <word>: <error>` for a capture file it cannot create and a
-    /// start that fails, the error naming the file or the program. An empty
-    /// `argv` is a system fault, and a deadline too large for a float is the fault `OverflowError`.
+    /// start that fails, the error naming the file or the program. With an `argv` of one word,
+    /// either failure produces `IndexError` because the script reads `argv[1]` to format the
+    /// error. With empty `argv`, `run` returns `IndexError` if capture file creation fails
+    /// or if the second stop check permits spawning and the script's start reads `argv[0]`.
+    /// A deadline too large for a float is the fault `OverflowError`.
     /// When `followed` returns an error, `run` attempts SIGKILL on the group and on `child`, waits
     /// for `child` regardless of either result, and returns the `followed` error as a
     /// system fault, or the wait's error where the wait fails other than with `ECHILD`.
@@ -447,13 +582,15 @@ impl<'a> Stopper<'a> {
         if self.stopped() {
             return Ok(None);
         }
-        let word = argv
-            .get(1)
-            .map_or_else(Text::new, |word| Text::from_os(word));
-        let unstarted =
-            |fault: Fault| RunError::new(text!("cannot start ", word, ": ", fault.words()));
-        let Some((program, arguments)) = argv.split_first() else {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+        let word = argv.get(1).map(|word| Text::from_os(word));
+        let unstarted = |fault: Fault| match &word {
+            Some(word) => Fault::Run(RunError::new(text!(
+                "cannot start ",
+                word,
+                ": ",
+                fault.words()
+            ))),
+            None => out_of_range(),
         };
         if self.deadline.is_none() {
             let shown = self.deadline_s.to_string();
@@ -474,6 +611,9 @@ impl<'a> Stopper<'a> {
         if self.stopped() {
             return Ok(None);
         }
+        let Some((program, arguments)) = argv.split_first() else {
+            return Err(out_of_range());
+        };
         let mut command = Command::new(program);
         command.args(arguments).current_dir(cwd);
         command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
@@ -483,7 +623,7 @@ impl<'a> Stopper<'a> {
             Ok(exit) => exit,
             Err(error) => {
                 let _waited_for_either_way = Self::kill(&child);
-                return Err(Fault::Os(match child.wait() {
+                return Err(Fault::Os(match child.child().wait() {
                     Ok(_) => error,
                     Err(gone) if reaped_elsewhere(&gone) => error,
                     Err(unwaited) => unwaited,
@@ -510,18 +650,18 @@ impl<'a> Stopper<'a> {
     ///
     /// `followed` returns the error of the mask's change, of a wait other than `ECHILD`, of a
     /// SIGTERM other than `ESRCH`, of a pause and of [`ended`] behind a stop under a tracer.
-    fn followed(&mut self, child: &mut Child) -> io::Result<i32> {
+    fn followed(&mut self, child: &mut Started) -> io::Result<i32> {
         let blocked = Blocked::new()?;
         let mut seen = self.interrupt.deliveries();
         let mut owed = usize::from(seen > 0);
         let mut pause = process::FIRST_PAUSE;
         loop {
-            match child.try_wait() {
+            match child.child().try_wait() {
                 Ok(Some(status)) => {
                     if status.stopped_signal().is_some() {
                         ended(child, Reach::Group)?;
                     }
-                    return Ok(crate::python::returncode(status));
+                    return Ok(child.exit(status));
                 }
                 Ok(None) => {}
                 Err(error) if reaped_elsewhere(&error) => return Ok(0),
@@ -550,6 +690,11 @@ impl<'a> Stopper<'a> {
 /// `create_log` creates the file of mode 0600 that takes one output stream of a command.
 fn create_log(path: &Path) -> io::Result<File> {
     create_new(path, 0o600)
+}
+
+/// `out_of_range` represents the script's `IndexError` for an out-of-range `argv` index.
+fn out_of_range() -> Fault {
+    Fault::Shape("IndexError", Text::from("list index out of range"))
 }
 
 #[cfg(test)]

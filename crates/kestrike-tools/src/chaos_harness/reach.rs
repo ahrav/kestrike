@@ -25,7 +25,7 @@
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::unix::process::ExitStatusExt as _;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -35,11 +35,11 @@ use crate::environ::{self, Environ};
 use crate::host_stop_controller::os_error_class;
 use crate::json::Text;
 use crate::process;
-use crate::python::{self, is_word};
+use crate::python::is_word;
 use crate::text::{is_space, strip_str};
 
 use super::files::unflushed;
-use super::stopper::{Reach, ended, reaped_elsewhere, started};
+use super::stopper::{Reach, Started, ended, reaped_elsewhere, started};
 
 /// All commands of one probe share this time, counted from the call of [`probe`]. The probe's
 /// caller ends the probe after 120 seconds.
@@ -266,7 +266,9 @@ impl Probe {
     }
 
     /// `run` returns the command's exit, negative for a signal and 0 for a wait that fails with
-    /// `ECHILD`, with its standard output and standard error. A wait that reports a stop under a
+    /// `ECHILD`, with its standard output and standard error. For a command started under a
+    /// SIGCHLD action that is ignored or carries `SA_NOCLDWAIT`, `Started::exit` returns 0. A
+    /// wait that reports a stop under a
     /// tracer gives the negated number of the stop's signal, the script's exit for it, once the
     /// probe has killed the command's group and waited for the command.
     ///
@@ -294,11 +296,19 @@ impl Probe {
             .map_err(|error| format!("cannot run {program}: {}", class(&error)))?;
         let (sender, receiver) = mpsc::channel();
         let streams: [Option<Box<dyn Read + Send>>; 2] = [
-            child.stdout.take().map(|stream| Box::new(stream) as _),
-            child.stderr.take().map(|stream| Box::new(stream) as _),
+            child
+                .child()
+                .stdout
+                .take()
+                .map(|stream| Box::new(stream) as _),
+            child
+                .child()
+                .stderr
+                .take()
+                .map(|stream| Box::new(stream) as _),
         ];
         let late = || format!("{program} ran past the probe's {seconds} s");
-        let cut = |child: &Child, cause: String| match ended(child, Reach::Group) {
+        let cut = |child: &Started, cause: String| match ended(child, Reach::Group) {
             Ok(()) => cause,
             Err(error) => stopped(&error),
         };
@@ -324,12 +334,12 @@ impl Probe {
             };
             return Err(cut(&child, cause));
         }
-        let code = match process::exited_by(&mut child, Some(cutoff)) {
+        let code = match process::exited_by(child.child(), Some(cutoff)) {
             Ok(Some(status)) => {
                 if status.stopped_signal().is_some() {
                     ended(&child, Reach::Group).map_err(|error| stopped(&error))?;
                 }
-                python::returncode(status)
+                child.exit(status)
             }
             Ok(None) => return Err(cut(&child, late())),
             Err(error) if reaped_elsewhere(&error) => 0,

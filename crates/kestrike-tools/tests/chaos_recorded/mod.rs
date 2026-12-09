@@ -33,6 +33,7 @@ mod limits;
 mod locale_host;
 mod named;
 mod provenance;
+mod stopper;
 mod support;
 mod terminal;
 mod whole;

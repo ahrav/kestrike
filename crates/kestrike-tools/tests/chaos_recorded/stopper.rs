@@ -1,0 +1,192 @@
+//! `harness_stopper_recorded.json` holds calls of `Stopper.run` of `chaos/harness/run_scenario.py`
+//! made directly by the recorder, including calls with an empty or a one-word argument vector and
+//! calls under an ignored SIGCHLD. The recorder loaded the frozen script under `python3 -I -B`
+//! with the row's tree as the working directory and called `Stopper(deadline_s).run` for each
+//! name of the row's `names` in turn, with the capture files `<name>.out` and `<name>.err` in the
+//! row's tree.
+//!
+//! A row's standard output holds `returned <exit>` for each call that returned, `late <bool>`
+//! where the row holds `pause_ms`, and `deadline_fired <bool>`. An exception ends the calls:
+//! standard error holds its class and its words, and the exit is 1.
+//!
+//! The replay calls `chaos_harness::Stopper::run` with the same vector, variables and files and
+//! formats results, faults and deadline checks as the recorder does. A row that names `sigchld`
+//! or `cpu` runs in a second start of this test executable: `sigchld` starts it with SIGCHLD
+//! ignored, and `cpu` confines the starter and its child to one processor.
+//!
+//! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
+//! retires the affected rows and records the reason for each retirement.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use kestrike_tools::chaos_harness::Stopper;
+use kestrike_tools::environ::Environ;
+use kestrike_tools::json::{Object, Value};
+use kestrike_tools::process::Interrupt;
+
+use super::support::{
+    Outcome, PLACE, Tree, document, items_of, replayed, string, text_of, unruled,
+};
+use crate::restart::{Start as Token, started_again};
+
+const FILE: &str = "harness_stopper_recorded.json";
+
+/// The variable that names the token's directory to the process that runs one row.
+const ROLE: &str = "KESTRIKE_CHAOS_RECORDED_STOPPER_ROW";
+
+/// The case a second start of this test executable runs for one row.
+const CASE: &str = "chaos_recorded::stopper::the_stopper_gives_each_recorded_call";
+
+/// The variables the recorder gave each command.
+const ENVIRONMENT: [(&str, &str); 2] = [("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin")];
+
+fn count(row: &Object, key: &str) -> Option<u64> {
+    match row.get(key)? {
+        Value::Integer(count) => Some(count.to_string().parse().expect("a count fits u64")),
+        other => panic!("{key} is an integer: {other:?}"),
+    }
+}
+
+fn truth(held: bool) -> &'static str {
+    if held { "True" } else { "False" }
+}
+
+/// `called` makes the row's calls of `Stopper::run` from this process with the capture files
+/// under `root`, and gives the recorder's lines for what they returned.
+fn called(root: &Path, row: &Object) -> Outcome {
+    let place = root.to_str().expect("the scratch path is UTF-8");
+    let argv: Vec<OsString> = items_of(row, "args")
+        .iter()
+        .map(|word| OsString::from(string(word).expect("a word is text").replace(PLACE, place)))
+        .collect();
+    let environ: Environ = ENVIRONMENT
+        .iter()
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+        .collect();
+    let Some(Value::Integer(deadline)) = row.get("deadline_s") else {
+        panic!("a row names its deadline");
+    };
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::new(&interrupt, deadline);
+    let (mut stdout, mut stderr, mut exit) = (String::new(), String::new(), 0);
+    for name in items_of(row, "names") {
+        let name = string(name).expect("a name is text");
+        let (out, err) = (
+            root.join(format!("{name}.out")),
+            root.join(format!("{name}.err")),
+        );
+        match stopper.run(&argv, &environ, root, &out, &err) {
+            Ok(Some(code)) => stdout.push_str(&format!("returned {code}\n")),
+            Ok(None) => stdout.push_str("returned None\n"),
+            Err(fault) => {
+                stderr.push_str(&format!("{}\n", fault.shown()));
+                exit = 1;
+                break;
+            }
+        }
+    }
+    if let Some(pause) = count(row, "pause_ms") {
+        std::thread::sleep(Duration::from_millis(pause));
+        stdout.push_str(&format!("late {}\n", truth(stopper.late())));
+    }
+    stdout.push_str(&format!(
+        "deadline_fired {}\n",
+        truth(stopper.deadline_fired())
+    ));
+    Outcome {
+        stdout: stdout.into_bytes(),
+        stderr: stderr.into_bytes(),
+        exit,
+    }
+}
+
+/// `process` starts this test executable again on [`CASE`] through `env`, with SIGCHLD ignored
+/// where the row's `sigchld` is `ignored` and at its default action where the row holds none.
+/// The started process makes the row's calls and writes both streams and the exit into the
+/// token's directory.
+fn process(root: &Path, row: &Object) -> Outcome {
+    let own = std::env::current_exe().expect("the test executable");
+    let action = match row.get("sigchld").map(string) {
+        Some(Some("ignored")) => "--ignore-signal=CHLD",
+        None => "--default-signal=CHLD",
+        Some(other) => panic!("{other:?} is no action of SIGCHLD a row names"),
+    };
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .arg(action)
+        .arg(own)
+        .args(["--exact", CASE, "--test-threads=1"])
+        .stdin(Stdio::null());
+    let token = Token::of(&mut command, ROLE);
+    let place = token.place();
+    fs::write(place.join("top"), root.as_os_str().as_encoded_bytes()).expect("the top is written");
+    fs::write(place.join("row"), text_of(row, "id")).expect("the row's id is written");
+    let ran = command.output().expect("the row's process starts");
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && said.contains("test result: ok. 1 passed") && token.taken(),
+        "the row's process ended by {}: {said}{}",
+        ran.status,
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let left = |name: &str| fs::read(place.join(name)).expect("the row's process left its result");
+    let exit = String::from_utf8(left("exit")).expect("the exit is text");
+    Outcome {
+        stdout: left("stdout"),
+        stderr: left("stderr"),
+        exit: exit.parse().expect("the exit is a number"),
+    }
+}
+
+/// In the started process, `one` binds the calling thread to the first processor of its affinity
+/// set when the row holds `cpu`, makes the row's calls and writes their result into `place`.
+fn one(place: &Path) {
+    let top = PathBuf::from(fs::read_to_string(place.join("top")).expect("the top reads"));
+    let id = fs::read_to_string(place.join("row")).expect("the row's id reads");
+    let (document, _) = document(FILE);
+    let row = document.rows().find(|row| text_of(row, "id") == id);
+    let row = row.expect("the row stands in the document");
+    if row.get("cpu").is_some() {
+        // SAFETY: all-zero bytes are a valid `cpu_set_t`, which `sched_getaffinity` overwrites
+        // with this thread's set; `one` is a set of that size, and both outlive their calls.
+        // `CPU_ISSET` and `CPU_SET` take an index below `CPU_SETSIZE`.
+        unsafe {
+            let size = std::mem::size_of::<libc::cpu_set_t>();
+            let mut all: libc::cpu_set_t = std::mem::zeroed();
+            assert_eq!(libc::sched_getaffinity(0, size, &mut all), 0);
+            let limit = usize::try_from(libc::CPU_SETSIZE).expect("a set's size");
+            let first = (0..limit).find(|cpu| libc::CPU_ISSET(*cpu, &all));
+            let mut one: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(first.expect("the thread runs on a processor"), &mut one);
+            assert_eq!(libc::sched_setaffinity(0, size, &one), 0);
+        }
+    }
+    let outcome = called(&top, row);
+    fs::write(place.join("stdout"), outcome.stdout).expect("standard output is written");
+    fs::write(place.join("stderr"), outcome.stderr).expect("standard error is written");
+    fs::write(place.join("exit"), outcome.exit.to_string()).expect("the exit is written");
+}
+
+fn ran(tree: &Tree, row: &Object) -> Outcome {
+    if row.get("sigchld").is_some() || row.get("cpu").is_some() {
+        process(&tree.root, row)
+    } else {
+        called(&tree.root, row)
+    }
+}
+
+#[test]
+fn the_stopper_gives_each_recorded_call() {
+    if let Some(place) = started_again(ROLE) {
+        return one(&place);
+    }
+    let (document, rows) = document(FILE);
+    for row in document.rows() {
+        assert_eq!(text_of(row, "tool"), "chaos/harness/run_scenario.py");
+    }
+    assert_eq!(replayed(&document, &ran, &unruled), rows);
+}
