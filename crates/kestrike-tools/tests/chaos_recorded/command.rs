@@ -35,7 +35,9 @@
 //!
 //! A row of `chaos/harness/run_scenario.py` starts on a ledger whose `judge` members name the judge
 //! tools where the recorded ledger names the judge scripts: the harness tool starts a judge by its
-//! tool name. `harness_stop_command_recorded.json` records whole runs that require a delegated
+//! tool name. The tree of a judge's row and of a harness row holds the judges' sources the build
+//! hashed, at their paths below the checkout's top, where a judge the binary starts reads them.
+//! `harness_stop_command_recorded.json` records whole runs that require a delegated
 //! cgroup from the user's service manager; the replay starts tools for rows in the four files
 //! listed in `FILES`.
 
@@ -523,8 +525,12 @@ fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<S
 fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
     let tree = Tree::build(document, row);
     let stand_ins = shape(row).is_none().then(|| launcher(&tree));
-    if text_of(row, "tool") == HARNESS {
+    let script = text_of(row, "tool");
+    if script == HARNESS {
         judges_named(&tree);
+    }
+    if script == HARNESS || script.starts_with("chaos/judges/") {
+        tree.sources();
     }
     let before = snapshot(&tree.root);
     let ran = match (shape(row), &stand_ins) {

@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kestrike_tools::chaos_judges::core::receipt::stamp_at;
-use kestrike_tools::chaos_judges::core::{Family, Start, judge};
+use kestrike_tools::chaos_judges::core::{Family, Start, judge_hashed};
 use kestrike_tools::chaos_judges::{core, ordering, reach};
 use kestrike_tools::json::Object;
 use kestrike_tools::judges::digest;
@@ -61,7 +61,19 @@ fn judged(tree: &Tree, row: &Object) -> Outcome {
         .collect();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let mut family = family_of(row);
-    let exit = judge(&start, &args, family.as_mut(), &mut stdout, &mut stderr);
+    let compiled = || {
+        Ok(digest("chaos_judges")
+            .expect("the judges' directory has a digest")
+            .to_owned())
+    };
+    let exit = judge_hashed(
+        &start,
+        &args,
+        family.as_mut(),
+        &mut stdout,
+        &mut stderr,
+        &compiled,
+    );
     Outcome {
         stdout,
         stderr,

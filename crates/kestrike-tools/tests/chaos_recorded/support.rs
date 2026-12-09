@@ -11,12 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::judges;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::red_green::tree::blob_id;
 use sha1::Sha1;
@@ -567,6 +569,23 @@ impl Tree {
         match &self.commit {
             Some(commit) => text.replace("<commit>", commit),
             None => text,
+        }
+    }
+
+    /// `sources` copies each file of `judges::files("chaos_judges")` from the checkout to the same
+    /// path below the tree, under `judges::PACKAGE`, and makes the directories above each copy. A
+    /// judge the built binary starts on the tree then hashes the sources the binary was built
+    /// from.
+    pub fn sources(&self) {
+        let files = judges::files("chaos_judges").expect("the build hashes the judges' directory");
+        for file in files {
+            let below = Path::new(judges::PACKAGE).join(file);
+            let data = fs::read(top().join(&below)).expect("a judge's source reads");
+            let target = self.root.join(&below);
+            let folder = target.parent().expect("a source stands in a directory");
+            fs::create_dir_all(folder).expect("the directories above a source are made");
+            let mut copy = fs::File::create_new(&target).expect("a source's copy is new");
+            copy.write_all(&data).expect("a source's copy is written");
         }
     }
 

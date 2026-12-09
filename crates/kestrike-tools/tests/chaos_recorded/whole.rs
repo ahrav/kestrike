@@ -607,9 +607,9 @@ fn left(arm: &Arm<'_>, cgroup: &Path) -> Option<String> {
     }
 }
 
-/// `differences` builds the row's tree with the judge tools named in its ledger, starts the
-/// harness by `arm` and lists each difference from the row. It also returns whether the row's
-/// signal was sent.
+/// `differences` builds the row's tree with the judge tools named in its ledger and the judges'
+/// sources at their paths, starts the harness by `arm` and lists each difference from the row. It
+/// also returns whether the row's signal was sent.
 fn differences(
     document: &Document,
     row: &Object,
@@ -624,6 +624,7 @@ fn differences(
         Arm::Process => None,
     };
     judges_named(&tree);
+    tree.sources();
     let tools = digests(&ledger);
     let rows = scripts
         .into_iter()
