@@ -442,6 +442,27 @@ fn the_digest_pass_ends_at_the_first_failed_read_and_leaves_a_refused_name_out()
     assert_eq!(digests.get("c.json"), Some(&third));
 }
 
+/// The script's `_read` marks a name refused for an `OSError` alone, so its digest pass reads a
+/// file again whose first read raised `MemoryError`.
+#[test]
+fn a_read_whose_reservation_is_refused_is_read_again_by_the_digest_pass() {
+    use super::super::ReadError;
+    let run = Run::new("r-one");
+    run.write("wide.json", b"{}");
+    let mut evidence = run.opened(&object("{}"));
+    let reason = Text::from("absent");
+    let (first, passed) = crate::heap::limited(1 << 16, || {
+        let first = evidence.json("wide.json", INVALID, &reason).map(drop);
+        (first, evidence.digests().map(drop))
+    });
+    let fault = (INVALID, "judge fault: MemoryError: ".to_owned());
+    assert_eq!(first.map_err(|verdict| told(&verdict)), Err(fault));
+    assert!(matches!(passed, Err(ReadError::Memory)), "{passed:?}");
+    let digests = evidence.digests().expect("the name was not refused");
+    let read = Value::String(Text::from(hexdigest(b"{}")));
+    assert_eq!(digests.get("wide.json"), Some(&read));
+}
+
 #[test]
 fn judged_as_puts_the_read_record_back_and_drops_the_given_status() {
     let run = Run::new("r-one");

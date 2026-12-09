@@ -295,7 +295,9 @@ fn open_at(
 
 /// `read_regular` opens `path` once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, tests the kind on the
 /// open descriptor and reads at most `bound + 1` bytes, so the returned data holds at most `bound`
-/// bytes regardless of the reported file size.
+/// bytes regardless of the reported file size. Before the first read, `read_regular` requests
+/// capacity for `bound.saturating_add(1)` bytes, as the script's `file.read(bound + 1)` does, and
+/// after the last read it requests a capacity reduction to the bytes read.
 ///
 /// With `directory` and a nonempty relative `path`, the open is an `openat` on the descriptor. A
 /// relative `path` can leave the directory through `..` or an intermediate
@@ -306,7 +308,8 @@ fn open_at(
 /// [`ReadError::Directory`] for an opened directory, [`ReadError::Irregular`] for another opened entry
 /// that is no regular file, [`ReadError::Large`] for more
 /// bytes than `bound`, [`ReadError::System`] for a failed open, [`ReadError::Opened`] for a failed
-/// status call or read, and [`ReadError::Memory`] for a failed reservation for the bytes read. With
+/// status call or read, and [`ReadError::Memory`] if `bound.saturating_add(1)` exceeds `usize::MAX`
+/// or the capacity reservation fails. With
 /// `directory`, an empty `path` yields `ENOENT`. A failed close of the opened descriptor is a
 /// [`ReadError::Opened`] that takes the place of the status call's, the kind's or the read's error.
 pub fn read_regular(
@@ -330,7 +333,11 @@ pub fn read_regular(
             return Err(ReadError::Irregular(named()));
         }
         let mut data = Vec::new();
-        let mut bounded = (&file).take(bound.saturating_add(1));
+        let most = bound.saturating_add(1);
+        let reserved = usize::try_from(most).map_err(|_| ReadError::Memory)?;
+        data.try_reserve_exact(reserved)
+            .map_err(|_| ReadError::Memory)?;
+        let mut bounded = (&file).take(most);
         let mut block = [0u8; 1 << 16];
         loop {
             let got = match bounded.read(&mut block) {
@@ -339,9 +346,9 @@ pub fn read_regular(
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(ReadError::Opened(error)),
             };
-            data.try_reserve(got).map_err(|_| ReadError::Memory)?;
             data.extend_from_slice(&block[..got]);
         }
+        data.shrink_to_fit();
         Ok(data)
     })();
     close(file).map_err(ReadError::Opened)?;

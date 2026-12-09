@@ -8,6 +8,7 @@ use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd};
 use std::path::Path;
 
 use crate::stream::{catch_file_size_signal, emit};
+use crate::tools::chaos_validate_contract::closed_at_start;
 
 use super::core::judge::judge_on;
 use super::core::{Family, INVALID, Start};
@@ -27,9 +28,24 @@ fn columns_on(descriptor: BorrowedFd<'_>) -> Option<u16> {
     (answered == 0).then_some(size.ws_col)
 }
 
+/// A standard stream the process started without, which the script's interpreter holds as `None`:
+/// each write fails with `EBADF`.
+struct Closed;
+
+impl io::Write for Closed {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `run` judges the row `args` name with `family`, under the receipt command word `tool`, and returns
 /// the judgement's exit. Where SIGXFSZ cannot be caught, `run` writes one line on standard error and
-/// returns 2, or 120 where that line fails.
+/// returns 2, or 120 where that line fails. Where the process started without descriptor 2, the
+/// judgement writes its lines for standard error to [`Closed`].
 pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         let line = format!("{tool}: SIGXFSZ cannot be caught: {error}\n");
@@ -37,12 +53,17 @@ pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -
     }
     let start = Start { top, tool };
     let terminal = columns_on(io::stdout().as_fd());
+    let (mut closed, mut stderr) = (Closed, io::stderr().lock());
+    let err: &mut dyn io::Write = match closed_at_start(2) {
+        true => &mut closed,
+        false => &mut stderr,
+    };
     judge_on(
         &start,
         args,
         family,
         &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
+        err,
         terminal,
     )
 }

@@ -247,7 +247,8 @@ impl Evidence {
         self.file_descriptor
     }
 
-    /// Only a `read_regular` error marks `name` as refused. The first successful read fixes its digest.
+    /// A `read_regular` error other than [`ReadError::Memory`] marks `name` as refused. The first
+    /// successful read fixes its digest.
     pub(super) fn read(&mut self, name: &Text) -> Result<Vec<u8>, Unread> {
         let listed = |_: &_| self.regular.binary_search(name).is_ok();
         let path = name.to_os().filter(listed);
@@ -265,7 +266,9 @@ impl Evidence {
                 Ok(data)
             }
             Err(error) => {
-                self.refused.insert(name.clone());
+                if !matches!(error, ReadError::Memory) {
+                    self.refused.insert(name.clone());
+                }
                 Err(Unread::Refused(error))
             }
         }
