@@ -27,21 +27,27 @@ block device.
   assertions and overflow checks stay on. The library and simulation tests
   then run several times faster, and a change of the values rebuilds the
   affected artifacts. Put the values on those commands only and do not export
-  them for the shell: the hardware lane, `scripts/reproduce-test.py`,
-  `scripts/scan-barriers.py` and `campaign sim archive` read or record the
+  them for the shell: the hardware lane, the tool `reproduce-test`,
+  the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
   debugging needs full symbols.
-- Before pushing changes to the test inventory, test registry, test-selection
-  scripts, obligation catalog, its list of control-less records
+- Before pushing changes to the test inventory, test registry, test selector
+  (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
   receipt validation scripts, run
-  `python3 scripts/test-select-tests.py` and
+  `bash scripts/tool.sh select-tests check` and
   `python3 scripts/verify-receipts.py admit`. Both must pass; Cargo checks do
-  not exercise these Python contracts. While editing qualified inventory rows,
-  get quick fixture-coverage feedback with
-  `python3 scripts/test-select-tests.py SelectTests.test_every_qualified_test_row_has_exactly_one_witness_fixture`;
-  this does not replace the full script before pushing. `admit` compares no
+  not exercise these contracts. `check` runs the selector's rules and none of
+  its library's cases, which compare the inventory with the sources: after a
+  change to the inventory or under `crates/kestrike-tools/src/selector/`, also
+  run
+  `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
+  While editing qualified inventory rows,
+  get quick sample-line feedback with
+  `bash scripts/tool.sh select-tests samples`, which refuses a row with no
+  lines in `crates/kestrike-tools/src/selector/samples.json`;
+  this does not replace the full check before pushing. `admit` compares no
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
@@ -50,12 +56,14 @@ block device.
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing changes to `verification/verus/inventory.json` or any source
-  file it names, run `python3 scripts/judge-verus.py reconcile`. Resolve stale
+  file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks).
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
+  not Linux the hook prints the row's line and runs no reconcile, so run the
+  command on a Linux host before the push.
 - Before pushing a change under `chaos/`, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   It must print nothing. Then run `bash scripts/tool.sh chaos-receipt-replay`,

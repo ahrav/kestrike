@@ -32,7 +32,7 @@ include!(concat!(env!("OUT_DIR"), "/judges.rs"));
 pub const PACKAGE: &str = "crates/kestrike-tools";
 
 /// The judges' names, in ascending order of their bytes.
-pub const NAMES: [&str; 10] = {
+pub const NAMES: [&str; JUDGES.len()] = {
     let mut names = [""; JUDGES.len()];
     let mut at = 0;
     while at < names.len() {

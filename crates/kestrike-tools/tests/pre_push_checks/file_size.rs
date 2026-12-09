@@ -526,9 +526,8 @@ fn alone(
 fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
     let fx = Fixture::new();
     super::push::executable(&fx.bin.join("python3"), SIGNALS);
-    let head = fx.commit(&[("scripts/test-inventory.json", r#"{"rows": []}"#)]);
-    let checks = ["scripts/test-select-tests.py", "scripts/verify-receipts.py"]
-        .map(|script| (script.to_owned(), false, false, false));
+    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let checks = [("scripts/verify-receipts.py".to_owned(), false, false, false)];
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let mut command = fx.tool();
         started(&mut command, disposition, None);

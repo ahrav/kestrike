@@ -108,8 +108,9 @@ pub(crate) fn record_controls<'o>(
 /// workspace record also cites. The `net_unit` witness also lists the cited
 /// tests that target holds, since the selector requires a record's tests of
 /// `kestrike` unless another target lists them, so those are left out
-/// here. The `failover_unit` witness lists cited tests alone, which
-/// `scripts/test-select-tests.py` holds it to, so it adds none.
+/// here. The `failover_unit` witness lists cited tests alone:
+/// `select-tests check` requires every test in that witness to have a
+/// workspace citation, so it adds none.
 pub(crate) fn anchors<'i>(inventory: &'i Value, obligations: &Value) -> BTreeSet<&'i str> {
     let cited = workspace_tests(obligations);
     let required = &inventory["ordinary"]["kestrike"]["required"];
