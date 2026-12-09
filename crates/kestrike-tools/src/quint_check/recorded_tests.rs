@@ -995,15 +995,15 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     for (name, document, rows) in documents {
         assert!(RUN_TABLE.contains(&name), "{name}");
         let module = format!("quint/{name}_check.py");
-        assert_eq!(
-            compare(document, name, &dir.0).unwrap().rows,
-            rows,
-            "{name}"
-        );
+        let model = quint.join(format!("{name}.qnt"));
+        let model_path = format!("quint/{name}.qnt");
         let frozen = super::sweep_tests::frozen_blob(&module);
         let pairs = blobs(document).unwrap();
-        let (_, recorded) = pairs.iter().find(|(path, _)| *path == module).unwrap();
-        assert_eq!(recorded, frozen, "{name}");
+        let recorded = |wanted: &str| &pairs.iter().find(|(path, _)| path == wanted).unwrap().1;
+        assert_eq!(recorded(&module), frozen, "{name}");
+        let same = blob_id::<sha1::Sha1>(&fs::read(&model).unwrap()) == *recorded(&model_path);
+        let passed = compare(document, name, &dir.0).unwrap();
+        assert_eq!((passed.rows, passed.same), (rows, same), "{name}");
         let other = flipped(document, &format!("\"{module}\": \""));
         let pairs = blobs(&other).unwrap();
         let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
@@ -1012,7 +1012,6 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
-        let model = quint.join(format!("{name}.qnt"));
         let mut edited = fs::OpenOptions::new().append(true).open(&model).unwrap();
         edited.write_all(b"\n").unwrap();
         drop(edited);

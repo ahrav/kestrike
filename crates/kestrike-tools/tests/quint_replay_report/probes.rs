@@ -338,8 +338,8 @@ fn texts(case: &Object, key: &str, width: usize) -> Result<usize, String> {
 /// `declared` refuses a case of another command than `typecheck` and `tlc` or another outcome than
 /// `ok` and `violation`, a case that declares a member the reports leave out (a temporal property,
 /// a step, a depth, a lower bound of the trace, a deadline or a lasso), a trace length outside 2 to
-/// 65,535, and a family with no typecheck, no reach case, or another first search than
-/// `<name>-safety`.
+/// 65,535, and a family with no typecheck, no reach case, or another first case of the form
+/// [`Form::Safety`] than `<name>-safety`.
 pub(super) fn declared(name: &str, document: &str) -> Result<(Value, Declared), String> {
     let document = json::parse_unique(document).map_err(|error| error.to_string())?;
     let mut cases = Vec::new();
@@ -407,7 +407,9 @@ pub(super) fn declared(name: &str, document: &str) -> Result<(Value, Declared), 
         .first(Form::Safety)
         .map(|shape| shape.name.as_str());
     if safety != Some(format!("{name}-safety").as_str()) {
-        return Err(format!("{name}: the first search is not {name}-safety"));
+        return Err(format!(
+            "{name}: the first case of the form Safety is not {name}-safety"
+        ));
     }
     Ok((document, declared))
 }

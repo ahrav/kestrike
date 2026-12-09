@@ -277,6 +277,18 @@ fn a_row_whose_report_status_or_selector_is_not_its_probe_s_is_refused() {
                 });
             });
             assert_eq!(refusal(family, &copied), probe(&to));
+            let whole = changed(&document, |_, rows| {
+                let at = labelled(rows, &to);
+                let Value::Object(mut donor) = rows[labelled(rows, &from)].clone() else {
+                    panic!("a row is an object");
+                };
+                for key in ["label", "rule"] {
+                    let kept = object(&rows[at]).unwrap().get(key).unwrap().clone();
+                    donor.insert(key, kept);
+                }
+                rows[at] = Value::Object(donor);
+            });
+            assert_eq!(refusal(family, &whole), probe(&to));
         }
         for (suffix, selector) in [
             ("killed", "term"),
@@ -373,7 +385,7 @@ fn a_declaration_of_another_command_outcome_member_or_trace_length_is_refused() 
         (
             r#""name": "saturation-safety""#,
             r#""name": "saturation-search""#,
-            format!("{name}: the first search is not {name}-safety"),
+            format!("{name}: the first case of the form Safety is not {name}-safety"),
         ),
     ] {
         let altered = family.declared.replacen(from, to, 1);
@@ -581,10 +593,24 @@ fn an_altered_exit_stream_file_marker_port_seconds_or_date_of_a_run_fails_its_co
             .starts_with("watermark-safety: the seconds Float(4096.5) are not those of the line "),
         "{seconds}"
     );
-    assert_eq!(
-        refused(&rewritten(&run, r#""date": "[^"]+""#, r#""date": "today""#)),
-        "the date \"today\" is no time in UTC"
-    );
+    for date in [
+        "today",
+        "2026-02-31T25:00:00+00:00",
+        "2026-12-08T23:31:02.123456+01:00",
+    ] {
+        let altered = rewritten(&run, r#""date": "[^"]+""#, &format!(r#""date": "{date}""#));
+        assert_eq!(
+            refused(&altered),
+            format!("the date {date:?} is no time in UTC")
+        );
+    }
+    for date in [
+        "2024-02-29T23:59:59+00:00",
+        "2026-12-08T23:31:02.123456+00:00",
+    ] {
+        let altered = rewritten(&run, r#""date": "[^"]+""#, &format!(r#""date": "{date}""#));
+        assert_eq!(state.compared(safety, &altered), Ok(()), "{date}");
+    }
     let mut logged = run.clone();
     let log = logged.files.get_mut("watermark-safety/quint.log").unwrap();
     let text = String::from_utf8(log.take().unwrap()).unwrap();

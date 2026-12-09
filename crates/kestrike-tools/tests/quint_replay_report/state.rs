@@ -33,8 +33,9 @@ static PASS_SECONDS: LazyLock<Regex> =
 static REVISION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""revision": "([0-9a-f]{40})""#).unwrap());
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{6})?\+00:00$")
-        .unwrap()
+    let pattern =
+        r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{6})?\+00:00$";
+    Regex::new(pattern).unwrap()
 });
 static ENDPOINT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^arg=--server-endpoint\narg=(.*)$").unwrap());
@@ -88,6 +89,26 @@ fn regular(path: &Path) -> Result<Vec<u8>, String> {
     file.read_to_end(&mut bytes)
         .map_err(|error| format!("is not read: {error}"))?;
     Ok(bytes)
+}
+
+/// `utc` passes a time of the form `YYYY-MM-DDTHH:MM:SS+00:00`, with six digits of a second's
+/// fraction or none, whose day stands in its month of the proleptic Gregorian calendar and whose
+/// hour, minute and second are below 24, 60 and 60.
+fn utc(date: &str) -> bool {
+    let Some(parts) = DATE.captures(date) else {
+        return false;
+    };
+    let part = |at: usize| parts[at].parse::<u32>().unwrap_or(u32::MAX);
+    let (year, month, day) = (part(1), part(2), part(3));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    };
+    year >= 1 && (1..=days).contains(&day) && part(4) < 24 && part(5) < 60 && part(6) < 60
 }
 
 impl State {
@@ -305,7 +326,7 @@ impl State {
         let record = json::parse_unique(record).map_err(|error| error.to_string())?;
         let record = object(&record)?;
         let date = text(record, "date")?;
-        if !DATE.is_match(date) {
+        if !utc(date) {
             return Err(format!("the date {date:?} is no time in UTC"));
         }
         let results = array(record, "results")?;
