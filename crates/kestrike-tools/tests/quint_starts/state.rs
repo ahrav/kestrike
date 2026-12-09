@@ -40,12 +40,15 @@ static ENDPOINT: LazyLock<Regex> =
 static PASS_SECONDS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(PASS [^\n]+ \()[0-9]+\.[0-9]+(s\))$").unwrap());
 static PASSED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^PASS ([^\n]+) \(([0-9]+\.[0-9]+)s\)$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?m)^PASS ([^\n]+) \(([0-9]+\.[0-9]{1,2})s\)$").unwrap());
+static SECONDS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?m)^      "seconds": ([^,\n]*),$"#).unwrap());
 static REVISION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""revision": "([0-9a-f]{40})""#).unwrap());
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{6})?\+00:00$")
-        .unwrap()
+    let day = "([0-9]{4})-([0-9]{2})-([0-9]{2})";
+    let time = r"([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{6})?";
+    Regex::new(&format!(r"^{day}T{time}\+00:00$")).unwrap()
 });
 static ERROR_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\berror\b").unwrap());
 static RECORD: LazyLock<[(Regex, &str); 3]> = LazyLock::new(|| {
@@ -243,8 +246,8 @@ impl State {
 
 impl State {
     /// `start` runs `bash scripts/tool.sh quint-check` on the row's cases in the tree, under the
-    /// recorder's environment with `TOOL_UNDER_TEST` set to the test binary, over the row's reports
-    /// and a new output directory.
+    /// recorder's environment with `TOOL_UNDER_TEST` set to the `kestrike-tools` binary of this
+    /// build, over the row's reports and a new output directory.
     pub(super) fn start(&self, row: &Row<'_>) -> Result<Run, String> {
         let at = |sub: &str| self.dir.join(sub);
         for sub in ["out", "reports", "python-started"] {
@@ -404,7 +407,7 @@ impl State {
     /// localhost endpoint of a port from 1 to 65535 behind `--server-endpoint` or no endpoint. The
     /// record's date is a UTC time in the form the script writes. Each result's port is the port
     /// of its command's endpoint and of its case's log, or null where neither names one, and its
-    /// seconds are a duration equal to the seconds of the case's `PASS` line.
+    /// seconds are written as the case's `PASS` line writes them, with one or two decimals.
     fn raw(&self, row: &Row<'_>, run: &Run) -> Result<(), String> {
         let mut endpoints = BTreeMap::new();
         for case in &row.cases {
@@ -421,19 +424,49 @@ impl State {
         let Some(Some(bytes)) = run.files.get("results.json") else {
             return Ok(());
         };
-        let record =
+        let written =
             std::str::from_utf8(bytes).map_err(|error| format!("results.json: {error}"))?;
         let record =
-            json::parse_unique(record).map_err(|error| format!("results.json: {error}"))?;
-        plausible(object(&record)?, &endpoints, &run.stdout)
+            json::parse_unique(written).map_err(|error| format!("results.json: {error}"))?;
+        let seconds: Vec<&str> = SECONDS
+            .captures_iter(written)
+            .filter_map(|found| Some(found.get(1)?.as_str()))
+            .collect();
+        plausible(object(&record)?, &seconds, &endpoints, &run.stdout)
             .map_err(|error| format!("results.json: {error}"))
     }
 }
 
-/// `plausible` validates the record's date and each result's port and seconds, as [`State::raw`] states.
-fn plausible(record: &Object, endpoints: &BTreeMap<&str, u16>, stdout: &str) -> Result<(), String> {
+/// `utc` passes a date of the form `YYYY-MM-DDTHH:MM:SS+00:00`, with six digits of a second's
+/// fraction or none, that names a day of the calendar and a time of the day.
+fn utc(date: &str) -> bool {
+    let Some(found) = DATE.captures(date) else {
+        return false;
+    };
+    let field = |at: usize| found[at].parse::<u32>().unwrap_or(u32::MAX);
+    let (year, month, day) = (field(1), field(2), field(3));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    year >= 1 && (1..=days).contains(&day) && field(4) < 24 && field(5) < 60 && field(6) < 60
+}
+
+/// `plausible` validates the record's date and each result's port and seconds, as [`State::raw`]
+/// states. `seconds` holds the text of each result's seconds as the record writes it, in the
+/// results' order.
+fn plausible(
+    record: &Object,
+    seconds: &[&str],
+    endpoints: &BTreeMap<&str, u16>,
+    stdout: &str,
+) -> Result<(), String> {
     let date = text(record, "date")?;
-    if !DATE.is_match(date) {
+    if !utc(date) {
         return Err(format!(
             "the date {date:?} is no UTC time of the script's form"
         ));
@@ -442,7 +475,14 @@ fn plausible(record: &Object, endpoints: &BTreeMap<&str, u16>, stdout: &str) -> 
         .captures_iter(stdout)
         .filter_map(|found| Some((found.get(1)?.as_str(), found.get(2)?.as_str())))
         .collect();
-    for result in array(record, "results")? {
+    let results = array(record, "results")?;
+    if results.len() != seconds.len() {
+        let (written, results) = (seconds.len(), results.len());
+        return Err(format!(
+            "the record writes {written} seconds for {results} results"
+        ));
+    }
+    for (result, seconds) in results.iter().zip(seconds) {
         let result = object(result)?;
         let case = text(result, "case")?;
         let words = array(result, "command")?
@@ -464,18 +504,8 @@ fn plausible(record: &Object, endpoints: &BTreeMap<&str, u16>, stdout: &str) -> 
                 "{case}: the port {held:?} is not the endpoint of the command, {commanded:?}, and of the log, {logged:?}"
             ));
         }
-        let seconds = match member(result, "seconds")? {
-            Value::Float(seconds) => *seconds,
-            Value::Integer(seconds) => seconds.to_string().parse().unwrap_or(f64::NAN),
-            other => return Err(format!("{case}: {other:?} is no duration")),
-        };
-        if !seconds.is_finite() || seconds < 0.0 {
-            return Err(format!("{case}: {seconds} is no duration"));
-        }
-        let passed = printed
-            .get(case)
-            .and_then(|seconds| seconds.parse::<f64>().ok());
-        if passed != Some(seconds) {
+        let passed = printed.get(case).copied();
+        if passed != Some(*seconds) {
             return Err(format!(
                 "{case}: the seconds {seconds} are not those of the PASS line, {passed:?}"
             ));

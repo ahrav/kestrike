@@ -639,29 +639,62 @@ fn each_changed_observation_of_a_passing_run_fails_its_own_comparison() {
         format!("results.json: {safety}: 0 is no port")
     );
     let timed = format!("\"seconds\": {seconds}");
-    assert_eq!(
-        rewritten("results.json", &timed, "\"seconds\": -1.5"),
-        format!("results.json: {safety}: -1.5 is no duration")
-    );
-    let unprinted = rewritten("results.json", &timed, "\"seconds\": 86400.25");
-    let sentence =
-        format!("results.json: {safety}: the seconds 86400.25 are not those of the PASS line, ");
-    assert!(unprinted.starts_with(&sentence), "{unprinted}");
+    let unequal = |written: &str, printed: &str| {
+        format!(
+            "results.json: {safety}: the seconds {written} are not those of the PASS line, \
+             Some({printed:?})"
+        )
+    };
+    for written in ["-1.5", "86400.25", &format!("{seconds}0"), "1e-05"] {
+        assert_eq!(
+            rewritten("results.json", &timed, &format!("\"seconds\": {written}")),
+            unequal(written, seconds)
+        );
+    }
+    let line = format!("PASS {safety} ({seconds}s)");
     let printed = with(&|run| {
-        let line = format!("PASS {safety} ({seconds}s)");
         assert!(run.stdout.contains(&line), "{}", run.stdout);
         run.stdout = run
             .stdout
             .replace(&line, &format!("PASS {safety} (86400.25s)"));
     });
-    assert!(
-        printed.ends_with("are not those of the PASS line, Some(86400.25)"),
-        "{printed}"
-    );
+    assert_eq!(printed, unequal(seconds, "86400.25"));
+    let long = with(&|run| {
+        let bytes = run.files.get_mut("results.json").and_then(Option::as_mut);
+        let bytes = bytes.expect("the run wrote the record");
+        let text = String::from_utf8(bytes.clone()).expect("the record is text");
+        *bytes = text.replace(&timed, "\"seconds\": 0.123").into_bytes();
+        run.stdout = run
+            .stdout
+            .replace(&line, &format!("PASS {safety} (0.123s)"));
+    });
     assert_eq!(
-        rewritten("results.json", date, "2026-12-08 23:00:00"),
-        "results.json: the date \"2026-12-08 23:00:00\" is no UTC time of the script's form"
+        long,
+        format!("results.json: {safety}: the seconds 0.123 are not those of the PASS line, None")
     );
+    for other in [
+        "2026-12-08 23:00:00",
+        "2026-02-30T23:00:00+00:00",
+        "2026-12-08T24:00:00+00:00",
+        "2026-12-08T23:00:00.5+00:00",
+        "2026-12-08T23:00:00+01:00",
+    ] {
+        assert_eq!(
+            rewritten("results.json", date, other),
+            format!("results.json: the date {other:?} is no UTC time of the script's form")
+        );
+    }
+    for same in [
+        "2024-02-29T23:59:59+00:00",
+        "2026-12-08T00:00:00.000001+00:00",
+    ] {
+        let mut run = run.clone();
+        let bytes = run.files.get_mut("results.json").and_then(Option::as_mut);
+        let bytes = bytes.expect("the run wrote the record");
+        let text = String::from_utf8(bytes.clone()).expect("the record is text");
+        *bytes = text.replace(date, same).into_bytes();
+        assert_eq!(state.compared(row, &run), Ok(()), "{same}");
+    }
 }
 
 /// The control arms of the three absences a passing row shows, each on a start that leaves what
