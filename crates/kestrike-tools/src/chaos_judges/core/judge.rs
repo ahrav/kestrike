@@ -543,8 +543,10 @@ fn refused_usage(out: &mut dyn Write, err: &mut dyn Write, block: &str, error: &
     }
 }
 
-/// `judge_within` is [`judge_hashed`] with the usage block wrapped at `width` columns.
-fn judge_within(
+/// `judge_within` is [`judge_hashed`] with the usage block wrapped at `width` columns, whatever
+/// `COLUMNS` holds: 78 is the width of `argparse` for 80 columns. A caller that replays a
+/// recorded start passes the recorder's width.
+pub fn judge_within(
     start: &Start<'_>,
     args: &[OsString],
     family: &mut dyn Family,
