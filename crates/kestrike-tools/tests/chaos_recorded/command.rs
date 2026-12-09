@@ -171,16 +171,18 @@ fn launcher(tree: &Tree) -> PathBuf {
 /// `judges_named` writes the judge tools' names into the `judge` members of the tree's ledger. It
 /// replaces each of the six judge script paths of `TOOLS` where the text `"judge": "` stands
 /// directly ahead of it and a space behind it, and leaves every other byte. It writes the file only
-/// if the text changes. It processes only readable regular files containing UTF-8 text and
-/// panics where `chaos` is a link, so the write stays inside the tree.
+/// if the text changes. It processes only readable regular files containing UTF-8 text, returns
+/// where the tree holds no `chaos`, and panics where `chaos` is a link or another entry that is
+/// no directory, so the write stays inside the tree.
 fn judges_named(tree: &Tree) {
     let folder = tree.root.join("chaos");
     let ledger = folder.join("ledger.json");
     let kind = |path: &Path| fs::symlink_metadata(path).map(|status| status.file_type());
-    assert!(
-        kind(&folder).is_ok_and(|kind| kind.is_dir()),
-        "the tree's chaos is a directory and no link"
-    );
+    match kind(&folder) {
+        Ok(kind) if kind.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        other => panic!("the tree's chaos is a directory: {other:?}"),
+    }
     if !kind(&ledger).is_ok_and(|kind| kind.is_file()) {
         return;
     }

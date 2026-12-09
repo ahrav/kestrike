@@ -524,8 +524,9 @@ fn parsed(listing: &[u8]) -> Result<BTreeMap<Text, Listed>, Refusal> {
 /// own entries, a regular file being an entry whose mode starts with `100`. It reads each selected
 /// file's blob by the object id `blobs` holds for it, the listing under the frozen paths, and
 /// hashes it before it reads the next. It gives `None` where the commit holds no hashed file in
-/// the library's directory or `blobs` holds no entry of a selected file, and `null` where the
-/// package's listing holds an entry the build script stops at or Git cannot read a blob.
+/// the library's directory or `blobs` holds no entry of a selected file, and `null` where Git
+/// cannot list the package, the listing holds an entry the build script stops at or Git cannot
+/// read a blob.
 ///
 /// [`listed_files`]: crate::judges::listed_files
 fn frozen_build(
@@ -543,7 +544,10 @@ fn frozen_build(
         OsStr::new("--"),
         OsStr::new(PACKAGE),
     ];
-    let package = parsed(&git(environ, root, &words)?.unwrap_or_default())?;
+    let Ok(listing) = git(environ, root, &words)? else {
+        return Ok(Some(Value::Null));
+    };
+    let package = parsed(&listing)?;
     let files = match frozen_files(&package, library) {
         Ok(files) => files,
         Err(error) if error.unhashed() => return Ok(None),

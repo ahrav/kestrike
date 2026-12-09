@@ -279,6 +279,13 @@ pub fn listed_files<'a>(
             }
             continue;
         }
+        let below = shared_files.iter().find(|file| {
+            let rest = path.strip_prefix(file.as_bytes());
+            rest.is_some_and(|rest| rest.starts_with(b"/"))
+        });
+        if let Some(file) = below {
+            return Err(refused(package, Path::new(file), IRREGULAR));
+        }
         let inside = walked
             .iter()
             .enumerate()

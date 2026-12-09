@@ -125,6 +125,11 @@ fn the_frozen_files_refuse_a_listing_the_build_script_stops_at() {
         shared.ends_with("the hashed file is no regular file"),
         "{shared}"
     );
+    let folder = refused(Text::from(format!("{PACKAGE}/build.rs/inner.rs")), "100644");
+    assert_eq!(
+        folder,
+        format!("{PACKAGE}/build.rs: the hashed file is no regular file")
+    );
     let spelled = refused(Text::from(format!("{home}/a\\b.rs")), "100644");
     assert!(spelled.contains("a hashed path is UTF-8"), "{spelled}");
     for (at, mode) in [
