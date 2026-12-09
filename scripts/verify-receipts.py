@@ -861,8 +861,8 @@ def checker_inputs(job):
     the workspace and package manifests, which can configure Kani, and every tracked file of `kestrike` and its path
     dependency `spdk-sys`, which the harness build compiles. A TLC lane binds its declaration and every model,
     configuration and the runner under `tla/`, and a Quint lane its declaration, the model and the runner under `quint/`,
-    and the manifests and tracked package files the Kani judge lists, which its replay cases compile. A tag comparison
-    lane binds its declaration and `scripts/scan-barriers.py`."""
+    the manifests and tracked package files the Kani judge lists, which its replay cases compile, and the build inputs
+    of the binder replay's writer. A tag comparison lane binds its declaration and `scripts/scan-barriers.py`."""
     if job in ("verus", "kani"):
         return judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
