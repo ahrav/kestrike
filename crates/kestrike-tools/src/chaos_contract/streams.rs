@@ -16,7 +16,16 @@ pub const CHUNK: usize = 8192;
 /// The words Python raises where the script writes through a stream it holds as `None`.
 pub(super) const ABSENT: &str = "AttributeError: 'NoneType' object has no attribute 'write'";
 
+/// `system` gives the class and the words Python prints for `error` on standard output: the
+/// buffered writer's own `BlockingIOError` for a write that would block, and the system's error
+/// for each other failure.
 fn system(error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::WouldBlock {
+        return format!(
+            "BlockingIOError: [Errno {}] write could not complete without blocking",
+            libc::EAGAIN
+        );
+    }
     python_text::system(error, None).line().to_string()
 }
 
@@ -95,7 +104,10 @@ impl<'a> Standard<'a> {
     /// `pass` hands the text layer's bytes to the buffer. Bytes that fit the buffer's free space
     /// join it. Otherwise `pass` drains the buffer, then writes from the bytes while more than
     /// `block` of them remain, and the remainder joins the buffer. A failed write drops the bytes
-    /// of the text layer that were not written.
+    /// of the text layer that were not written. A write that would block is the exception: as
+    /// Python's buffered writer does, `pass` keeps the bytes that fit the buffer's free space
+    /// behind a blocked drain, returning `Ok` where all of them fit, and keeps the next `block`
+    /// bytes behind a blocked direct write.
     fn pass(&mut self) -> io::Result<()> {
         let bytes = std::mem::take(&mut self.pending);
         let block = self.streams.block.max(1);
@@ -103,11 +115,29 @@ impl<'a> Standard<'a> {
             self.buffer.extend_from_slice(&bytes);
             return Ok(());
         }
-        self.drain()?;
+        if let Err(error) = self.drain() {
+            if error.kind() != io::ErrorKind::WouldBlock {
+                return Err(error);
+            }
+            let free = block.saturating_sub(self.buffer.len()).min(bytes.len());
+            self.buffer.extend_from_slice(&bytes[..free]);
+            return if free == bytes.len() {
+                Ok(())
+            } else {
+                Err(error)
+            };
+        }
         let mut rest = bytes.as_slice();
         while rest.len() > block {
-            let wrote = self.raw(rest)?;
-            rest = &rest[wrote.min(rest.len())..];
+            match self.raw(rest) {
+                Ok(wrote) => rest = &rest[wrote.min(rest.len())..],
+                Err(error) => {
+                    if error.kind() == io::ErrorKind::WouldBlock {
+                        self.buffer.extend_from_slice(&rest[..block]);
+                    }
+                    return Err(error);
+                }
+            }
         }
         self.buffer.extend_from_slice(rest);
         Ok(())
