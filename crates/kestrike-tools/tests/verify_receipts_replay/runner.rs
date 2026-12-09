@@ -138,9 +138,14 @@ impl Places {
     /// In a text that is one JSON document each string that names a place is decoded, worded by
     /// [`Places::said`] and encoded as [`json::line`] encodes a string, the escapes of the
     /// report's writer. Every other text is worded by [`Places::said`] whole.
-    fn printed(&self, text: &str) -> String {
+    ///
+    /// # Errors
+    ///
+    /// A string of the document that names a place and holds a lone surrogate has no wording, and
+    /// `printed` refuses it as an output of `what`.
+    fn printed(&self, text: &str, what: &str) -> Result<String, String> {
         if json::parse(text).is_err() {
-            return self.said(text);
+            return Ok(self.said(text));
         }
         let (mut printed, mut rest) = (String::new(), text);
         while let Some(open) = rest.find('"') {
@@ -156,20 +161,22 @@ impl Places {
             printed += &rest[..open];
             match json::parse(string) {
                 Ok(Value::String(held)) if PLACES.iter().any(|place| string.contains(place)) => {
-                    let held = held.to_str().expect("a string that names a place is UTF-8");
+                    let held = held
+                        .to_str()
+                        .ok_or_else(|| format!("missing output: {what} holds a surrogate"))?;
                     printed += &json::line(&Value::String(self.said(held).as_str().into()));
                 }
                 _ => printed += string,
             }
             rest = &rest[close + 1..];
         }
-        printed + rest
+        Ok(printed + rest)
     }
 
     fn bytes(&self, value: &Value, what: &str) -> Result<Vec<u8>, String> {
         match value {
             Value::Array(bytes) => bytes.iter().map(|value| byte(value, what)).collect(),
-            other => Ok(self.printed(text(other, what)?).into_bytes()),
+            other => Ok(self.printed(text(other, what)?, what)?.into_bytes()),
         }
     }
 }
@@ -861,6 +868,20 @@ pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
             "{output}"
         );
     }
+    let surrogate = tampered(&|document| {
+        let Some(Value::Object(row)) = rows(document).first_mut() else {
+            panic!("a row is an object");
+        };
+        let Some(Value::Object(script)) = row.get_mut("script") else {
+            panic!("a row holds the script's result");
+        };
+        let report = r#"{"crash": "\ud800 {top}"}"#;
+        script.insert("stdout", Value::String(report.into()));
+    });
+    assert_eq!(
+        refused(surrogate),
+        format!("missing output: {first} holds a surrogate")
+    );
     let equal = tampered(&|document| {
         let row = refused_stated(document);
         let script = row
