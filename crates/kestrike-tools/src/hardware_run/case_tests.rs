@@ -1,0 +1,1363 @@
+//! Each case builds an [`Execution`] over a scratch directory through [`Bench`]: an opened run
+//! under `artifacts`, a lane, the registry row of `the::case` and a stand-in test executable. The
+//! stand-in is a `/bin/sh` script that answers the two listings from the files `listed` and
+//! `ignored` with the exit codes in `listed.exit` and `ignored.exit`, and runs the case by writing
+//! `out` to standard output and `err` to standard error and then sourcing `then`.
+//!
+//! The replay cases hold the tool to the rows of `case_recorded.json`, which a recorder took from
+//! the script at [`COMMIT`]. The document's head holds the recorder's program, the blob of each
+//! file it loaded and, under `in_source`, each value this file holds in the place of a recorded
+//! one. A later change that departs from a rule of that script by intent retires the rows the rule
+//! decides in the same change, names each with the reason, lowers the pin of the rows' family, and
+//! leaves the earlier rows to the history.
+
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+use super::super::entry::{Prepared, RoleHost, cases, object};
+use super::super::kill::tests::{Cue, Group, fifo, kinds, parsed, until, writer};
+use super::super::lane::tests::Place;
+use super::super::options::Options;
+use super::super::role::{Execution, Halt};
+use crate::environ::Environ;
+use crate::hardware_host::{Kernel, Observer, System};
+use crate::hardware_run::{Host, Lane, Role};
+use crate::host_stop::{Delivered, Record};
+use crate::json::{self, Object, Value};
+use crate::process::Interrupt;
+use crate::test_run::{self, Request, Run};
+use crate::text::Text;
+
+pub(crate) const PASSED: &str = "running 1 test\ntest the::case ... ok\n\ntest result: ok. 1 passed; \
+                                 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+/// The owned parts an [`Execution`] borrows: the scratch directory with its custody directory,
+/// process table, boot identity and observer directory, the role's options, and the environment
+/// of the run's own children.
+pub(crate) struct Bench {
+    pub(crate) place: Place,
+    pub(crate) args: Options,
+    pub(crate) interrupt: Interrupt,
+    pub(crate) cue: Cue,
+    kernel: Kernel,
+    ambient: Environ,
+    manifest: Object,
+}
+
+impl Bench {
+    /// `profile` is the profile `host-pair`, whose role `owner` the execution runs on the platform
+    /// row `row`.
+    pub(crate) fn new(label: &str, profile: Object) -> Self {
+        let place = Place::new(label);
+        let root = place.scratch.0.clone();
+        let plain = root.to_str().is_some_and(|root| !root.contains('\''));
+        assert!(
+            plain,
+            "{} holds an apostrophe or is no UTF-8",
+            root.display()
+        );
+        let exe = format!(
+            "#!/bin/sh\nif [ \"$1\" = --list ]; then\n    if [ \"$3\" = --ignored ]; then name=ignored; \
+             else name=listed; fi\n    /usr/bin/cat '{0}/'\"$name\"\n    read -r code < \
+             '{0}/'\"$name\"'.exit'\n    exit \"$code\"\nfi\n/usr/bin/cat '{0}/out'\n/usr/bin/cat \
+             '{0}/err' >&2\n. '{0}/then'\n",
+            root.display()
+        );
+        crate::fixtures::tests::script(&root.join("exe"), &exe);
+        for (name, text) in [
+            ("listed", "the::case: test\n"),
+            ("listed.exit", "0\n"),
+            ("ignored", "the::case: test\n"),
+            ("ignored.exit", "0\n"),
+            ("out", PASSED),
+            ("err", ""),
+            ("then", "exit 0\n"),
+        ] {
+            fs::write(root.join(name), text).expect("the stand-in's file is written");
+        }
+        let mut manifest = parsed(r#"{"platforms":{"row":{}},"profiles":{}}"#);
+        if let Some(Value::Object(profiles)) = manifest.get_mut("profiles") {
+            profiles.insert("host-pair", Value::Object(profile));
+        }
+        let args = Options {
+            manifest: root.join("manifest.json"),
+            artifacts: root.join("artifacts"),
+            custody: place.custody.clone(),
+            cargo: "cargo".into(),
+            platform: Some(Text::from("row")),
+            profile: Text::from("host-pair"),
+            role: Text::from("owner"),
+            episode: "e1".into(),
+            observer: place.observer.clone().into_os_string(),
+            controller: None,
+            environment: None,
+            controller_seconds: 30.0,
+            run_id: Some(Text::from("ci-7")),
+        };
+        let ambient = vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            (
+                "GIT_DIR".into(),
+                root.join("no-repository").into_os_string(),
+            ),
+        ];
+        Self {
+            cue: Cue::new(root.join("cue")),
+            kernel: Kernel::new(std::array::from_fn(|_| Text::new()), Text::new(), 0, [0, 0]),
+            interrupt: Interrupt::new(),
+            place,
+            args,
+            ambient,
+            manifest,
+        }
+    }
+
+    pub(crate) fn at(&self, name: &str) -> PathBuf {
+        self.place.scratch.0.join(name)
+    }
+
+    pub(crate) fn root(&self) -> &str {
+        self.place
+            .scratch
+            .0
+            .to_str()
+            .expect("the scratch path is UTF-8")
+    }
+
+    pub(crate) fn set(&self, name: &str, text: &str) {
+        fs::write(self.at(name), text).expect("the file is written");
+    }
+
+    pub(crate) fn host(&self) -> RoleHost<'_> {
+        RoleHost {
+            proc_root: &self.place.proc,
+            sys_root: &self.place.proc,
+            kernel: &self.kernel,
+            boot: &self.place.boot,
+        }
+    }
+
+    /// `execution` opens the run and makes the role's lane over the process table `table`. The
+    /// case's environment is `PATH` and `environment`, with each `{root}` of a value read as the
+    /// scratch directory's path.
+    pub(crate) fn execution<'a>(
+        &'a self,
+        host: &'a RoleHost<'a>,
+        environment: &[(&str, &str)],
+        table: &Path,
+    ) -> Execution<'a> {
+        let request = Request {
+            test: Text::from("owner"),
+            package: Text::from("kestrike"),
+            cargo: "cargo".into(),
+            artifacts: self.args.artifacts.clone(),
+            run_id: self.args.run_id.clone(),
+            lane: "hardware-host-pair-owner".to_owned(),
+        };
+        let mut given: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+        for (name, value) in environment {
+            given.push(((*name).into(), value.replace("{root}", self.root()).into()));
+        }
+        let receipt = parsed(
+            r#"{"hardware":{"cases":[],"first_failure":null,
+            "platform":{"row":"row","envelope":{"devices":{"0000:00:1e.0":"0x1d0f:0x8061"}}}}}"#,
+        );
+        let observer = |role: &str| {
+            Observer::new(
+                self.place.observer.as_os_str(),
+                OsStr::new("e1"),
+                Text::from("host-pair"),
+                Text::from(role),
+                Duration::from_secs(5),
+            )
+        };
+        let prepared = Prepared {
+            wait: 5.0,
+            environment: given,
+            run: Run::new(request, &self.interrupt, &self.ambient),
+            run_artifacts: self.args.artifacts.clone(),
+            run_environ: &self.ambient,
+            observer: observer("owner"),
+            receipt,
+            manifest: self.manifest.clone(),
+        };
+        let mut execution = Execution::new(&self.args, host, prepared, &self.interrupt);
+        let facts = test_run::Host {
+            uname: Text::from("uname"),
+            cpu: Text::from("cpu"),
+        };
+        let opened = execution.prepared.run.open(&Text::from("local-1-2"), facts);
+        assert!(opened.is_ok(), "{opened:?}");
+        execution.rows = parsed(r#"{"the::case":{"cause":"a cause"}}"#);
+        let role = Role::new(
+            OsStr::new("e1"),
+            Text::from("host-pair"),
+            Text::from("owner"),
+            execution.role(),
+        );
+        let places = Host {
+            custody: &self.place.custody,
+            boot: &self.place.boot,
+            observer: self.place.observer.as_os_str(),
+        };
+        let lane =
+            role.and_then(|role| Lane::new_over(&places, table, role, &self.interrupt, System));
+        match lane {
+            Ok(lane) => execution.lane = Some(lane),
+            Err(error) => panic!("the lane is made: {error}"),
+        }
+        execution
+    }
+}
+
+/// `profile` copies `role` into `owner` and sets `owner.cases` to a single case. Members of `case`
+/// override defaults including the ID `the::case`, one expected test, empty inputs and witnesses,
+/// a 60 s deadline, and a 20 s grace period.
+pub(crate) fn profile(role: &str, case: &str) -> Object {
+    let mut declared = parsed(
+        r#"{"id":"the::case","expected":1,"inputs":[],"deadline":60,"grace":20,"witnesses":[],
+        "restoration":"none","closes_on_sigterm":false}"#,
+    );
+    for (name, value) in parsed(case).iter() {
+        declared.insert(name.clone(), value.clone());
+    }
+    let mut owner = parsed(role);
+    owner.insert("cases", Value::Array(vec![Value::Object(declared)]));
+    let mut roles = Object::new();
+    roles.insert("owner", Value::Object(owner));
+    let mut profile = Object::new();
+    profile.insert("roles", Value::Object(roles));
+    profile
+}
+
+/// What one call of `run_case` left: the halt's code, the role's first failure, the case's entry,
+/// the lane's held rows, the custody directory's entries, the kinds of the observer log's events
+/// and the scratch directory's path.
+pub(crate) struct Ran {
+    pub(crate) halt: Option<u8>,
+    pub(crate) failure: Option<String>,
+    pub(crate) entry: Object,
+    pub(crate) held: Vec<(u32, Text)>,
+    pub(crate) markers: Vec<String>,
+    pub(crate) kinds: Vec<String>,
+    pub(crate) root: String,
+}
+
+impl Ran {
+    pub(crate) fn failed(&self, sentence: &str) {
+        assert_eq!(self.halt, None, "{:?}", self.failure);
+        let sentence = sentence.replace("{root}", &self.root);
+        assert_eq!(self.failure.as_deref(), Some(sentence.as_str()));
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Value {
+        self.entry.get(name).cloned().unwrap_or(Value::Null)
+    }
+
+    pub(crate) fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .entry
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+/// `run` calls `run_case` on the role's first case, records the lane's held rows, and ends each
+/// held group whose ID is nonzero.
+pub(crate) fn run(execution: &mut Execution<'_>, bench: &Bench) -> Ran {
+    let case = object(&cases(execution.role())[0]).clone();
+    let ran = execution.run_case(&bench.at("exe"), &case);
+    let held = match &execution.lane {
+        Some(lane) => lane.held().to_vec(),
+        None => Vec::new(),
+    };
+    let _groups: Vec<Group> = held
+        .iter()
+        .filter(|(group, _)| *group != 0)
+        .map(|(group, _)| Group(*group))
+        .collect();
+    let entry = match execution.section().get("cases") {
+        Some(Value::Array(entries)) => match entries.as_slice() {
+            [Value::Object(entry)] => entry.clone(),
+            other => panic!("the section holds one entry, not {other:?}"),
+        },
+        other => panic!("the section holds its cases, not {other:?}"),
+    };
+    Ran {
+        halt: ran.err().map(|Halt(code)| code),
+        failure: execution.first_failure().map(ToString::to_string),
+        entry,
+        held,
+        markers: bench.place.markers(),
+        kinds: kinds(&bench.place.observer),
+        root: bench.root().to_owned(),
+    }
+}
+
+pub(crate) fn went(
+    label: &str,
+    profile: Object,
+    environment: &[(&str, &str)],
+    arrange: impl FnOnce(&mut Bench),
+) -> Ran {
+    let mut bench = Bench::new(label, profile);
+    arrange(&mut bench);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, environment, Path::new("/proc"));
+    run(&mut execution, &bench)
+}
+
+fn plain() -> Object {
+    profile("{}", "{}")
+}
+
+fn integer(value: i64) -> Value {
+    super::integer(value)
+}
+
+fn text(value: &str) -> Value {
+    Value::String(Text::from(value))
+}
+
+/// The outputs the tool states in its own words for a recorded row, each under the mark of the
+/// head's `in_source` that gives the reason. A name `entry.<member>` is a member the tool's entry
+/// holds beside the recorded ones.
+const OWN: [(&str, &[&str], &str); 4] = [
+    ("evidence-closed", &["failure"], "evidence-closed"),
+    ("witnesses-number", &["failure"], "witnesses-number"),
+    ("deadline-contained", &["entry.reaped"], "reaped"),
+    ("kill-stopped", &["entry.reaped"], "reaped"),
+];
+
+fn each(names: &[&str]) {
+    for name in names {
+        replayed(name);
+    }
+}
+
+#[test]
+fn a_case_that_passes_fails_nothing_and_records_each_member_of_its_entry() {
+    let ran = replayed("passes");
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    assert_eq!(ran.names().len(), 19);
+}
+
+#[test]
+fn a_listing_that_counts_another_number_than_the_declared_one_fails_the_case_unstarted() {
+    each(&["listing-ignored-none", "listing-fails", "listing-twice"]);
+}
+
+#[test]
+fn an_input_the_environment_lacks_fails_the_case_unstarted() {
+    each(&["inputs-lacking", "inputs-given"]);
+}
+
+#[test]
+fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_its_digest() {
+    each(&["evidence-unnamed", "evidence-directory", "evidence-pipe"]);
+    let ran = replayed("evidence-file");
+    assert!(matches!(ran.get("evidence"), Value::Object(_)));
+}
+
+#[test]
+fn a_regular_evidence_file_that_does_not_open_ends_the_role_as_a_fault() {
+    let row = recorded("evidence-closed");
+    let bench = laid(&row);
+    if File::open(bench.at("evidence")).is_ok() {
+        // This process opens a file of mode 000, as the superuser does, so the gate reads it.
+        let ran = ran_on(&row, &bench);
+        assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+        return;
+    }
+    let ran = held_to_row(&row, &bench);
+    let failure = ran.failure.as_deref().unwrap_or_default();
+    let cannot = format!("the evidence file '{}/evidence' cannot be read: ", ran.root);
+    assert!(failure.starts_with(&cannot), "{failure}");
+}
+
+#[test]
+fn a_channel_case_with_no_controller_is_unrun() {
+    each(&["channel-no-controller", "channel-empty-controller"]);
+}
+
+#[test]
+fn a_channel_case_that_makes_no_exchange_fails_the_case() {
+    let ran = replayed("channel-silent");
+    assert_eq!(ran.get("channel"), Value::Array(Vec::new()));
+}
+
+#[test]
+fn a_path_input_that_is_relative_fails_the_case_unstarted() {
+    each(&["relative-mappings", "relative-state"]);
+}
+
+#[test]
+fn a_mappings_file_that_is_absent_or_of_another_format_fails_the_case_unstarted() {
+    each(&["mappings-absent", "mappings-older", "mappings-state"]);
+}
+
+#[test]
+fn a_mappings_file_runs_its_case_only_where_it_binds_functions_of_the_platform_row() {
+    each(&["mappings-unbound", "mappings-outside", "mappings-bound"]);
+}
+
+#[test]
+fn an_input_that_differs_from_the_role_s_declared_value_fails_the_case_unstarted() {
+    each(&["declared-differs", "declared-absent"]);
+}
+
+#[test]
+fn a_case_s_environment_holds_its_inputs_and_the_episode_and_no_other_lane_variable() {
+    let row = recorded("environment");
+    assert!(matches!(output(&row, "seen"), Value::Array(lines) if lines.len() == 4));
+    replayed("environment");
+}
+
+/// `publish` appends an event of `kind` for `role` to the bench's observer log using profile
+/// `host-pair` and episode `e1`.
+pub(crate) fn publish(bench: &Bench, role: &str, kind: &str) {
+    let observer = Observer::new(
+        bench.place.observer.as_os_str(),
+        OsStr::new("e1"),
+        Text::from("host-pair"),
+        Text::from(role),
+        Duration::from_secs(5),
+    );
+    let delivered = Delivered::new();
+    let appended = observer.append(
+        &mut System,
+        &mut Record::new(&delivered),
+        kind,
+        Object::new(),
+    );
+    assert!(appended.is_ok(), "{appended:?}");
+}
+
+pub(crate) fn log(bench: &Bench) -> PathBuf {
+    bench.place.observer.join("e1.jsonl")
+}
+
+/// `locked` returns the observer log, created where it is absent, under an exclusive lock of the
+/// returned file. A competing observer read or append retries while the file holds the lock and
+/// can time out before the caller drops it.
+pub(crate) fn locked(bench: &Bench) -> File {
+    fs::create_dir_all(&bench.place.observer).expect("the observer directory is made");
+    let opened = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log(bench));
+    let file = opened.expect("the log opens");
+    file.try_lock().expect("the log's lock is free");
+    file
+}
+
+/// `opened_twice` reports whether this process holds two or more descriptors of the file at `log`,
+/// as it does while an observer of this process waits for a lock that [`locked`] holds.
+pub(crate) fn opened_twice(log: &Path) -> bool {
+    let wanted = fs::metadata(log).expect("the log's status reads");
+    let entries = fs::read_dir("/proc/self/fd").expect("this process's descriptors list");
+    let same = |entry: &fs::DirEntry| {
+        fs::metadata(entry.path())
+            .is_ok_and(|open| (open.dev(), open.ino()) == (wanted.dev(), wanted.ino()))
+    };
+    entries.filter_map(Result::ok).filter(same).count() >= 2
+}
+
+#[test]
+fn a_case_starts_behind_its_predecessor_s_readiness_and_fails_where_the_predecessor_ended_unready()
+{
+    each(&["after-ended", "after-ready"]);
+    let unnamed = replayed("after-unnamed");
+    assert_eq!(
+        unnamed.entry.get("ack"),
+        None,
+        "an empty name waits on no role"
+    );
+}
+
+/// The second listing's stand-in blocks in its read of the FIFO `ignored.exit` until a second
+/// thread opens it for writing. That thread then records a signal, or writes the listing's exit
+/// code.
+#[test]
+fn a_signal_during_the_second_listing_ends_the_role_with_neither_count_recorded() {
+    assert!(!mark(&document(), "listing-signal").is_empty());
+    for signalled in [false, true] {
+        let bench = Bench::new("case-listing-signal", plain());
+        let gate = bench.at("ignored.exit");
+        fs::remove_file(&gate).expect("the exit code's file goes");
+        fifo(&gate);
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let interrupt = &bench.interrupt;
+        let ran = thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut code = writer(&gate);
+                if signalled {
+                    interrupt.record(libc::SIGTERM);
+                } else {
+                    code.write_all(b"0\n").expect("the exit code is written");
+                }
+            });
+            run(&mut execution, &bench)
+        });
+        if signalled {
+            assert_eq!(ran.halt, Some(5));
+            assert_eq!(ran.failure.as_deref(), Some("interrupted by signal 15"));
+            assert_eq!(ran.entry.get("listed"), None);
+            assert_eq!(ran.entry.get("ignored"), None);
+        } else {
+            assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+            assert_eq!(ran.get("listed"), integer(1));
+            assert_eq!(ran.get("ignored"), integer(1));
+        }
+    }
+}
+
+#[test]
+fn a_case_with_no_registry_row_or_a_row_with_no_cause_ends_the_role_as_a_fault() {
+    each(&["rows-none", "rows-no-cause"]);
+}
+
+#[test]
+fn a_summary_count_past_the_integer_bound_ends_the_role_as_a_fault() {
+    assert!(!mark(&document(), "integer-bound").is_empty());
+    let count = "9".repeat(crate::json::MAX_INTEGER_DIGITS + 1);
+    let ran = went("case-summary-bound", plain(), &[], |bench| {
+        let line = format!(
+            "test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+             finished in 0.00s\n"
+        );
+        bench.set("out", &line);
+    });
+    assert_eq!(ran.halt, Some(2));
+    assert!(ran.failure.is_some());
+    assert!(matches!(ran.get("summary"), Value::Array(lines) if lines.len() == 1));
+    assert_eq!(ran.entry.get("executed"), None);
+}
+
+/// The lane's first use of the log, the wait for the predecessor's readiness or the append of the
+/// start event, blocks on the log's lock, which the test holds until a second thread sees the
+/// lane's descriptor of the log. A signal that thread records before it releases the lock arrives
+/// behind the lane's earlier look at the signal and ahead of the case's start.
+#[test]
+fn a_signal_recorded_during_the_wait_for_the_predecessor_fails_the_case_ahead_of_its_start() {
+    assert!(!mark(&document(), "after-signal").is_empty());
+    for (name, signalled) in [
+        ("after-ready", false),
+        ("after-signal", true),
+        ("start-signal", true),
+    ] {
+        let row = recorded(name);
+        assert_eq!(row.get("signal").is_some(), signalled);
+        let bench = laid(&row);
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let (lock, log, interrupt) = (locked(&bench), log(&bench), &bench.interrupt);
+        let ran = thread::scope(|scope| {
+            scope.spawn(move || {
+                until("the lane waits for the log's lock", || opened_twice(&log));
+                if signalled {
+                    interrupt.record(libc::SIGTERM);
+                }
+                drop(lock);
+            });
+            run(&mut execution, &bench)
+        });
+        agrees(&row, &ran, &[]);
+    }
+}
+
+/// `waits` returns one shell command for the stand-in's `then`: it blocks reading from the bench's
+/// `cue`.
+pub(crate) fn waits(bench: &Bench) -> String {
+    format!("read line < '{}/cue'\n", bench.root())
+}
+
+#[test]
+fn a_case_stopped_at_its_deadline_fails_with_its_stop_and_records_no_exit() {
+    let contained = replayed("deadline-contained");
+    assert_eq!(contained.get("reaped"), integer(-i64::from(libc::SIGKILL)));
+    let held = replayed("deadline-held");
+    assert_eq!(
+        held.entry.get("reaped"),
+        None,
+        "a stopped leader has no wait status"
+    );
+}
+
+#[test]
+fn a_closing_line_in_the_output_of_a_passing_case_fails_the_case() {
+    let ran = replayed("closing");
+    assert_eq!(ran.get("exit"), integer(0));
+}
+
+#[test]
+fn a_case_passes_only_with_exit_0_and_one_summary_line_of_the_expected_count() {
+    each(&[
+        "summary-exit-3",
+        "summary-failed",
+        "summary-twice",
+        "summary-none",
+        "summary-two",
+    ]);
+}
+
+#[test]
+fn a_member_left_in_the_group_of_a_passing_case_fails_the_case_and_is_contained() {
+    let ran = replayed("descendants");
+    assert!(
+        ran.held.is_empty() && ran.markers.is_empty(),
+        "{:?}",
+        ran.held
+    );
+}
+
+#[test]
+fn a_witness_the_output_lacks_fails_the_case_with_each_witness_s_count() {
+    let ran = replayed("witnesses");
+    assert!(matches!(ran.get("witness_counts"), Value::Object(counts) if counts.len() == 3));
+}
+
+#[test]
+fn a_kill_role_s_case_passes_only_where_the_lane_killed_it_with_its_witnesses_printed() {
+    let killed = replayed("kill-killed");
+    assert_eq!((killed.halt, killed.failure.as_deref()), (None, None));
+    each(&["kill-short", "kill-exited"]);
+    let stopped = replayed("kill-stopped");
+    assert_eq!(stopped.get("reaped"), integer(-i64::from(libc::SIGKILL)));
+}
+
+fn killing(case: &str) -> Object {
+    profile(r#"{"ready":"READY","kill":0}"#, case)
+}
+
+/// The lane reads the built process table. A second thread waits for the marker of the case's
+/// group, writes a row of another member of that group in state `S` and gives the cue; the leader
+/// prints its readiness line behind the cue, so the row stands when the lane sends SIGKILL.
+#[test]
+fn a_kill_role_s_group_that_outlives_its_sigkill_fails_the_case_and_is_held() {
+    assert!(!mark(&document(), "outlived").is_empty());
+    let bench = Bench::new("case-outlived", killing(r#"{"grace":0.2}"#));
+    let second = Cue::new(bench.at("cue2"));
+    bench.set("out", "");
+    let then = format!(
+        "read line < '{0}/cue'\necho READY\nread line < '{0}/cue2'\n",
+        bench.root()
+    );
+    bench.set("then", &then);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], &bench.place.proc);
+    let (place, cue) = (&bench.place, &bench.cue);
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
+            let marked = || {
+                let group = |name: &String| name.strip_suffix(".json")?.parse::<u32>().ok();
+                place.markers().iter().find_map(group)
+            };
+            until("the lane marks the case's group", || marked().is_some());
+            let pid = marked().expect("the group's marker stands");
+            let other = pid + 1;
+            let row = place.proc.join(other.to_string());
+            fs::create_dir(&row).expect("the member's row is made");
+            let stat =
+                format!("{other} (member) S 1 {pid} {pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0\n");
+            fs::write(row.join("stat"), stat).expect("the member's record is written");
+            cue.give();
+        });
+        run(&mut execution, &bench)
+    });
+    drop(second);
+    ran.failed("the::case's process group outlived its scheduled SIGKILL");
+    let [(pid, custody)] = ran.held.as_slice() else {
+        panic!("the lane holds the group: {:?}", ran.held);
+    };
+    let stands = format!(
+        "unknown: members [{}] of process group {pid} alive 0.2 s after the SIGKILL of the role's \
+         kill point: the kill has not completed; the group is left for an operator",
+        pid + 1
+    );
+    assert_eq!(custody.to_string(), stands);
+    assert_eq!(ran.get("custody"), text(&stands));
+    assert!(
+        matches!(ran.get("killed"), Value::Object(_)),
+        "{:?}",
+        ran.entry
+    );
+    assert_eq!(ran.get("exit"), integer(-i64::from(libc::SIGKILL)));
+    assert_eq!(
+        ran.markers,
+        [format!("{pid}.json"), "killed-e1.json".to_owned()]
+    );
+}
+
+#[test]
+fn an_evidence_path_with_a_trailing_slash_or_dot_names_its_regular_file() {
+    each(&["evidence-slash", "evidence-dot"]);
+}
+
+#[test]
+fn witnesses_declared_as_an_object_count_its_keys_and_a_number_is_a_fault() {
+    replayed("witnesses-keyed");
+    let ran = replayed("witnesses-number");
+    assert_eq!(
+        ran.failure.as_deref(),
+        Some("the witnesses of the::case are no texts")
+    );
+}
+
+#[test]
+fn two_summary_counts_whose_sum_passes_the_integer_bound_end_the_role_as_a_fault() {
+    assert!(!mark(&document(), "integer-bound").is_empty());
+    let count = "9".repeat(crate::json::MAX_INTEGER_DIGITS);
+    let ran = went("case-summary-sum", plain(), &[], |bench| {
+        let line = format!(
+            "test result: FAILED. {count} passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
+             finished in 0.00s\n"
+        );
+        bench.set("out", &line);
+    });
+    assert_eq!(ran.halt, Some(2));
+    assert_eq!(
+        ran.failure.as_deref(),
+        Some("the executed count passes the integer bound")
+    );
+}
+
+const DATA: &str = include_str!("case_recorded.json");
+
+/// The commit of `main` whose script blobs the recorded rows of the role's inputs and of the case's
+/// verdicts come from.
+pub(crate) const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
+
+/// The interpreter the rows were recorded under.
+pub(crate) const INTERPRETER: &str = "3.9.25";
+
+/// The three script files each recorder loads, each with its blob at [`COMMIT`].
+pub(crate) const SCRIPTS: [(&str, &str); 3] = [
+    (
+        "scripts/hardware-lane.py",
+        "1e353d5d2597a7036225570dbe0c15c9662eb969",
+    ),
+    (
+        "scripts/reproduce-test.py",
+        "628a70ce01803ebde8059e9edd6e02b53981e88a",
+    ),
+    (
+        "scripts/select-tests.py",
+        "84629a5c5fe63e1706d18a49f043febe83d628e3",
+    ),
+];
+
+/// The manifest the recorder of the role's inputs reads beside the scripts, with its blob at
+/// [`COMMIT`].
+pub(crate) const MANIFEST: (&str, &str) = (
+    "scripts/hardware-profiles.json",
+    "939154371143db0b9a543d999f5b7e5fae65ef62",
+);
+
+/// One family of a recorded document: its name, the pinned count of its rows, and the recorded
+/// outputs each row holds. A row that is an object holds a member for each output, and a row that
+/// is an array holds one item for each.
+pub(crate) struct Family {
+    pub(crate) name: &'static str,
+    pub(crate) rows: usize,
+    pub(crate) outputs: &'static [&'static str],
+}
+
+fn word<'a>(head: &'a Object, member: &str) -> Result<&'a str, String> {
+    match head.get(member) {
+        Some(Value::String(text)) => match text.to_str() {
+            Some(text) if !text.is_empty() => Ok(text),
+            _ => Err(format!("the head's {member} is empty or no UTF-8")),
+        },
+        _ => Err(format!("the head lacks its {member}")),
+    }
+}
+
+fn held_to(head: &Object, blobs: &[(&str, &str)], marks: &[&str]) -> Result<(), String> {
+    if word(head, "commit")? != COMMIT {
+        return Err("the head names another commit".to_owned());
+    }
+    if word(head, "interpreter")? != INTERPRETER {
+        return Err("the head names another interpreter".to_owned());
+    }
+    word(head, "machine")?;
+    word(head, "command")?;
+    if !word(head, "recorder")?.contains("--no-replace-objects") {
+        return Err("the head's recorder reads no blob as stored".to_owned());
+    }
+    let Some(Value::Object(recorded)) = head.get("blobs") else {
+        return Err("the head lacks its blobs".to_owned());
+    };
+    if recorded.len() != blobs.len() {
+        return Err("the head names another count of blobs".to_owned());
+    }
+    for (path, blob) in blobs {
+        if word(recorded, path).ok() != Some(*blob) {
+            return Err(format!("the head names another blob of {path}"));
+        }
+    }
+    let Some(Value::Object(named)) = head.get("in_source") else {
+        return Err("the head lacks its in_source".to_owned());
+    };
+    if named.len() != marks.len() {
+        return Err("the head names another count of marks".to_owned());
+    }
+    marks
+        .iter()
+        .try_for_each(|mark| word(named, mark).map(drop))
+}
+
+/// `admitted` parses `text`, which holds each member name once, and returns the document where its
+/// head `source` names [`COMMIT`], [`INTERPRETER`], a machine, a command, a recorder program and
+/// exactly `blobs`, the head's `in_source` holds exactly `marks`, the document holds exactly
+/// `families` beside its head, each family holds its pinned count of rows, and each row holds its
+/// outputs. `admitted` refuses a family pinned at no row.
+pub(crate) fn admitted(
+    text: &str,
+    blobs: &[(&str, &str)],
+    families: &[Family],
+    marks: &[&str],
+) -> Result<Object, String> {
+    let document = match json::parse_unique(text) {
+        Ok(Value::Object(document)) => document,
+        Ok(_) => return Err("the document is no object".to_owned()),
+        Err(error) => return Err(format!("the document does not parse: {error}")),
+    };
+    let Some(Value::Object(head)) = document.get("source") else {
+        return Err("the document lacks its head".to_owned());
+    };
+    held_to(head, blobs, marks)?;
+    if document.len() != families.len() + 1 {
+        return Err("the document holds another count of families".to_owned());
+    }
+    for family in families {
+        let Some(Value::Array(rows)) = document.get(family.name) else {
+            return Err(format!("the document lacks its family {}", family.name));
+        };
+        if family.rows == 0 || rows.len() != family.rows {
+            return Err(format!(
+                "the family {} holds {} rows where {} are pinned",
+                family.name,
+                rows.len(),
+                family.rows
+            ));
+        }
+        for (at, row) in rows.iter().enumerate() {
+            let lacks = |output: &str| format!("row {at} of {} lacks its {output}", family.name);
+            match row {
+                Value::Object(row) => {
+                    if let Some(output) = family.outputs.iter().find(|name| row.get(name).is_none())
+                    {
+                        return Err(lacks(output));
+                    }
+                }
+                Value::Array(items) if items.len() == family.outputs.len() => {}
+                Value::Array(items) => {
+                    return Err(lacks(family.outputs.get(items.len()).unwrap_or(&"width")));
+                }
+                _ => return Err(format!("row {at} of {} is no row", family.name)),
+            }
+        }
+    }
+    Ok(document)
+}
+
+/// `rows_of` returns the rows of an admitted document's family, each of which is an object.
+pub(crate) fn rows_of(document: &Object, family: &str) -> Vec<Object> {
+    let Some(Value::Array(rows)) = document.get(family) else {
+        panic!("the admitted document holds the family {family}");
+    };
+    rows.iter()
+        .map(|row| match row {
+            Value::Object(row) => row.clone(),
+            other => panic!("a row of {family} is an object, not {other:?}"),
+        })
+        .collect()
+}
+
+/// `output` returns the member `name` of a recorded row.
+///
+/// # Panics
+///
+/// The row lacks the member: an absent recorded output is no default.
+pub(crate) fn output<'a>(row: &'a Object, name: &str) -> &'a Value {
+    row.get(name)
+        .unwrap_or_else(|| panic!("the row lacks its recorded {name}"))
+}
+
+/// `mark` returns the sentence under `name` of the head's `in_source`: the reason the replay's
+/// source holds a value in the place of a recorded one.
+///
+/// # Panics
+///
+/// The head lacks the mark.
+pub(crate) fn mark(document: &Object, name: &str) -> String {
+    let Some(Value::Object(head)) = document.get("source") else {
+        panic!("the admitted document holds its head");
+    };
+    let Some(Value::Object(marks)) = head.get("in_source") else {
+        panic!("the admitted head holds its marks");
+    };
+    match word(marks, name) {
+        Ok(reason) => reason.to_owned(),
+        Err(error) => panic!("the mark {name}: {error}"),
+    }
+}
+
+/// `stored` returns the bytes of the blob `path` names at [`COMMIT`], read by
+/// `git --no-replace-objects cat-file blob` in the checkout that holds this crate.
+pub(crate) fn stored(path: &str) -> Vec<u8> {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut git = Command::new("git");
+    git.args(["--no-replace-objects", "cat-file", "blob"])
+        .arg(format!("{COMMIT}:{path}"))
+        .current_dir(top);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    let read = git.output().expect("git starts");
+    assert!(
+        read.status.success(),
+        "{path} at {COMMIT}: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    read.stdout
+}
+
+#[test]
+fn each_recorded_blob_is_the_file_s_blob_at_the_recorded_commit() {
+    for (path, blob) in SCRIPTS.iter().chain([&MANIFEST]) {
+        let id = crate::red_green::tree::blob_id::<sha1::Sha1>(&stored(path));
+        assert_eq!(id, *blob, "{path}");
+    }
+}
+
+/// `each_alteration_is_refused` holds [`admitted`] to the document `text`, which it admits as it
+/// stands. It refuses the document with another commit, interpreter, recorder or blob, with a blob
+/// or a mark added or removed, without its machine or command, with a member named twice, with a
+/// family added, removed, emptied or short of its last row, with an output of a row removed, and
+/// with a family pinned at no row.
+pub(crate) fn each_alteration_is_refused(
+    text: &str,
+    blobs: &[(&str, &str)],
+    families: &[Family],
+    marks: &[&str],
+) {
+    let judged = |document: &Object, families: &[Family]| {
+        admitted(
+            &json::text(&Value::Object(document.clone())),
+            blobs,
+            families,
+            marks,
+        )
+    };
+    let whole = admitted(text, blobs, families, marks).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(judged(&whole, families), Ok(whole.clone()));
+    let part = |document: &mut Object, name: &str| match document.get_mut(name) {
+        Some(Value::Object(part)) => std::mem::take(part),
+        other => panic!("{name} is an object, not {other:?}"),
+    };
+    let headed = |change: &dyn Fn(&mut Object)| {
+        let mut document = whole.clone();
+        let mut head = part(&mut document, "source");
+        change(&mut head);
+        document.insert("source", Value::Object(head));
+        judged(&document, families)
+    };
+    let zeros = || text_of(&"0".repeat(40));
+    for member in ["commit", "interpreter", "recorder", "blobs", "in_source"] {
+        assert!(
+            headed(&|head| drop(head.remove(member))).is_err(),
+            "{member}"
+        );
+        assert!(
+            headed(&|head| head.insert(member, zeros())).is_err(),
+            "{member}"
+        );
+    }
+    for member in ["machine", "command"] {
+        assert!(
+            headed(&|head| drop(head.remove(member))).is_err(),
+            "{member}"
+        );
+        assert!(
+            headed(&|head| head.insert(member, text_of(""))).is_err(),
+            "{member}"
+        );
+    }
+    for (member, name, other) in [
+        ("blobs", blobs[0].0, zeros()),
+        ("in_source", marks[0], text_of("")),
+    ] {
+        let within = |change: &dyn Fn(&mut Object)| {
+            headed(&|head| {
+                let mut inner = part(head, member);
+                change(&mut inner);
+                head.insert(member, Value::Object(inner));
+            })
+        };
+        assert!(
+            within(&|inner| inner.insert(name, other.clone())).is_err(),
+            "{member}"
+        );
+        assert!(
+            within(&|inner| drop(inner.remove(name))).is_err(),
+            "{member}"
+        );
+        assert!(
+            within(&|inner| inner.insert("another", zeros())).is_err(),
+            "{member}"
+        );
+    }
+    let twice = format!("{{\"source\": 1, {}", &text[1..]);
+    assert!(admitted(&twice, blobs, families, marks).is_err());
+    let with = |name: &str, rows: Option<Vec<Value>>| {
+        let mut document = whole.clone();
+        match rows {
+            Some(rows) => document.insert(name, Value::Array(rows)),
+            None => drop(document.remove(name)),
+        }
+        judged(&document, families)
+    };
+    assert!(with("another", Some(Vec::new())).is_err());
+    for family in families {
+        let Some(Value::Array(rows)) = whole.get(family.name) else {
+            panic!("the admitted document holds {}", family.name);
+        };
+        assert!(with(family.name, None).is_err(), "{}", family.name);
+        assert!(
+            with(family.name, Some(Vec::new())).is_err(),
+            "{}",
+            family.name
+        );
+        let short = rows[..rows.len() - 1].to_vec();
+        assert_eq!(
+            with(family.name, Some(short)),
+            Err(format!(
+                "the family {} holds {} rows where {} are pinned",
+                family.name,
+                rows.len() - 1,
+                rows.len()
+            ))
+        );
+        for output in family.outputs {
+            let mut lacking = rows.clone();
+            match &mut lacking[0] {
+                Value::Object(row) => drop(row.remove(output)),
+                Value::Array(items) => drop(items.pop()),
+                other => panic!("a row, not {other:?}"),
+            }
+            assert!(with(family.name, Some(lacking)).is_err(), "{output}");
+        }
+        let none = [Family {
+            name: family.name,
+            rows: 0,
+            outputs: family.outputs,
+        }];
+        let mut alone = Object::new();
+        alone.insert(
+            "source",
+            whole.get("source").cloned().unwrap_or(Value::Null),
+        );
+        alone.insert(family.name, Value::Array(Vec::new()));
+        assert_eq!(
+            judged(&alone, &none),
+            Err(format!(
+                "the family {} holds 0 rows where 0 are pinned",
+                family.name
+            ))
+        );
+    }
+}
+
+fn text_of(words: &str) -> Value {
+    Value::String(Text::from(words))
+}
+
+const FAMILIES: [Family; 1] = [Family {
+    name: "cases",
+    rows: 50,
+    outputs: &[
+        "name", "halt", "failure", "entry", "kinds", "markers", "held",
+    ],
+}];
+
+/// The marks of the head's `in_source`, one for each value this file holds in the place of a
+/// recorded one.
+const MARKS: [&str; 7] = [
+    "after-signal",
+    "evidence-closed",
+    "integer-bound",
+    "listing-signal",
+    "outlived",
+    "reaped",
+    "witnesses-number",
+];
+
+fn document() -> Object {
+    admitted(DATA, &SCRIPTS, &FAMILIES, &MARKS).unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[test]
+fn the_document_of_another_provenance_or_short_of_a_row_or_an_output_is_refused() {
+    each_alteration_is_refused(DATA, &SCRIPTS, &FAMILIES, &MARKS);
+}
+
+fn recorded(name: &str) -> Object {
+    let rows = rows_of(&document(), "cases");
+    let mut named = rows
+        .into_iter()
+        .filter(|row| output(row, "name") == &text(name));
+    let row = named
+        .next()
+        .unwrap_or_else(|| panic!("no recorded row {name}"));
+    assert!(named.next().is_none(), "two recorded rows {name}");
+    row
+}
+
+fn said(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.to_string(),
+        other => panic!("a recorded text, not {other:?}"),
+    }
+}
+
+fn members(row: &Object, name: &str) -> Vec<(String, Value)> {
+    match row.get(name) {
+        None => Vec::new(),
+        Some(Value::Object(members)) => members
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect(),
+        Some(other) => panic!("the row's {name} is an object, not {other:?}"),
+    }
+}
+
+/// `laid` builds the bench of a recorded row: the row's role, case and profile members, its files,
+/// FIFOs and permission bits under the scratch directory, the events it publishes ahead of the
+/// case, and its controller.
+fn laid(row: &Object) -> Bench {
+    let part = |name: &str| row.get(name).map_or_else(|| "{}".to_owned(), json::text);
+    let mut declared = profile(&part("role"), &part("case"));
+    for (name, value) in members(row, "profile") {
+        declared.insert(name, value);
+    }
+    let label = format!("case-{}", said(output(row, "name")));
+    let mut bench = Bench::new(&label, declared);
+    let root = bench.root().to_owned();
+    for (file, lines) in members(row, "files") {
+        bench.set(&file, &said(&lines).replace("{root}", &root));
+    }
+    if let Some(Value::Array(names)) = row.get("fifos") {
+        for name in names {
+            fifo(&bench.at(&said(name)));
+        }
+    }
+    for (file, mode) in members(row, "modes") {
+        let bits = json::text(&mode).parse::<u32>().expect("permission bits");
+        fs::set_permissions(bench.at(&file), fs::Permissions::from_mode(bits))
+            .expect("the mode is set");
+    }
+    if let Some(Value::Array(events)) = row.get("published") {
+        for event in events {
+            let Value::Array(pair) = event else {
+                panic!("a published event is a role and a kind, not {event:?}");
+            };
+            publish(&bench, &said(&pair[0]), &said(&pair[1]));
+        }
+    }
+    if let Some(Value::String(controller)) = row.get("controller") {
+        bench.args.controller = Some(controller.clone());
+    }
+    bench
+}
+
+/// `numbered` returns `text` with each whole number `number` replaced by `456789`.
+fn numbered(text: &str, number: &str) -> String {
+    let word = |byte: Option<&u8>| byte.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    let bytes = text.as_bytes();
+    let (mut shown, mut at) = (String::new(), 0);
+    while let Some(found) = text[at..].find(number) {
+        let (start, end) = (at + found, at + found + number.len());
+        let whole = !word(start.checked_sub(1).and_then(|before| bytes.get(before)))
+            && !word(bytes.get(end));
+        shown.push_str(&text[at..start]);
+        shown.push_str(if whole { "456789" } else { number });
+        at = end;
+    }
+    shown.push_str(&text[at..]);
+    shown
+}
+
+/// `leveled` replaces what a recorder replaces in a recorded value: the scratch directory by
+/// `{root}`, the case's process group by 456789, and each event's host name and two clock readings
+/// by null.
+fn leveled(value: &Value, root: &str, group: Option<&str>) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut shown = Object::new();
+            for (name, member) in object.iter() {
+                shown.insert(name.clone(), leveled(member, root, group));
+            }
+            if shown.get("monotonic_ns").is_some() {
+                for incidental in ["host", "monotonic_ns", "wall_diagnostic"] {
+                    let read = shown.get(incidental);
+                    assert!(
+                        read.is_some_and(|read| *read != Value::Null),
+                        "{incidental}"
+                    );
+                    shown.insert(incidental, Value::Null);
+                }
+            }
+            Value::Object(shown)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| leveled(item, root, group))
+                .collect(),
+        ),
+        Value::String(words) => match words.to_str() {
+            Some(words) => {
+                let words = words.replace(root, "{root}");
+                text(&group.map_or(words.clone(), |group| numbered(&words, group)))
+            }
+            None => value.clone(),
+        },
+        Value::Integer(_) if group == Some(json::text(value).as_str()) => integer(456_789),
+        other => other.clone(),
+    }
+}
+
+/// `agrees` compares what the tool left with each recorded output of `row` but those of `own`,
+/// which the tool states in its own words. A name `entry.<member>` of `own` is a member that the
+/// tool's entry holds and the comparison leaves out.
+fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
+    let name = said(output(row, "name"));
+    let asked = match ran.entry.get("containment") {
+        Some(Value::Object(containment)) => match containment.get("requested") {
+            Some(Value::Object(request)) => request.get("pid").map(json::text),
+            _ => None,
+        },
+        _ => None,
+    };
+    let group = asked.or_else(|| ran.held.first().map(|(group, _)| group.to_string()));
+    let mut entry = ran.entry.clone();
+    if let Some(seconds) = entry.get("seconds") {
+        assert!(
+            matches!(seconds, Value::Float(_) | Value::Integer(_)),
+            "{name}"
+        );
+        entry.insert("seconds", Value::Null);
+    }
+    for member in own.iter().filter_map(|own| own.strip_prefix("entry.")) {
+        assert!(entry.remove(member).is_some(), "{name}: {member}");
+    }
+    let texts = |items: Vec<String>| Value::Array(items.iter().map(|item| text(item)).collect());
+    let left = [
+        (
+            "halt",
+            ran.halt
+                .map_or(Value::Null, |code| integer(i64::from(code))),
+        ),
+        ("failure", ran.failure.as_deref().map_or(Value::Null, text)),
+        ("entry", Value::Object(entry)),
+        ("kinds", texts(ran.kinds.clone())),
+        ("markers", texts(ran.markers.clone())),
+        (
+            "held",
+            texts(ran.held.iter().map(|(_, held)| held.to_string()).collect()),
+        ),
+    ];
+    for (member, value) in left {
+        if own.contains(&member) {
+            continue;
+        }
+        assert_eq!(
+            json::text_sorted(&leveled(&value, &ran.root, group.as_deref())),
+            json::text_sorted(output(row, member)),
+            "{name}: {member}"
+        );
+    }
+}
+
+/// `ran_on` runs the case of the recorded row `row` on its bench with the row's environment and
+/// registry rows, and holds the lines of the file the row reads to the recorded ones.
+fn ran_on(row: &Object, bench: &Bench) -> Ran {
+    let pairs = members(row, "environment");
+    let values: Vec<String> = pairs.iter().map(|(_, value)| said(value)).collect();
+    let given: Vec<(&str, &str)> = pairs
+        .iter()
+        .zip(&values)
+        .map(|((name, _), value)| (name.as_str(), value.as_str()))
+        .collect();
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &given, Path::new("/proc"));
+    if let Some(Value::Object(rows)) = row.get("rows") {
+        execution.rows = rows.clone();
+    }
+    let ran = run(&mut execution, bench);
+    if let Some(file) = row.get("reads") {
+        let lines = fs::read_to_string(bench.at(&said(file))).expect("the case wrote the file");
+        let mut seen: Vec<Value> = lines
+            .lines()
+            .filter(|line| {
+                !["PWD=", "SHLVL=", "_="]
+                    .iter()
+                    .any(|own| line.starts_with(own))
+            })
+            .map(text)
+            .collect();
+        seen.sort_by_key(json::text);
+        assert_eq!(&Value::Array(seen), output(row, "seen"), "seen");
+    }
+    ran
+}
+
+/// `held_to_row` runs the row's case and holds what the tool left to each recorded output but
+/// those [`OWN`] names for the row, each of which stands under a mark of the head.
+fn held_to_row(row: &Object, bench: &Bench) -> Ran {
+    let name = said(output(row, "name"));
+    let ran = ran_on(row, bench);
+    let own = OWN.iter().find(|(row, _, _)| *row == name);
+    if let Some((_, _, reason)) = own {
+        assert!(!mark(&document(), reason).is_empty());
+    }
+    agrees(row, &ran, own.map_or(&[], |(_, own, _)| own));
+    ran
+}
+
+/// `replayed` lays the recorded row `name`, runs its case and holds what the tool left to the row.
+fn replayed(name: &str) -> Ran {
+    let row = recorded(name);
+    held_to_row(&row, &laid(&row))
+}
+
+/// Every row runs here but four, each of which a case of its own runs once: the two rows that
+/// record a signal, the row that closes a file to its reader, and the row `descendants`, whose
+/// result holds only where the system has reaped the killed member before the lane reads the
+/// group again.
+#[test]
+fn each_recorded_row_gives_the_recorded_verdict_entry_events_and_markers() {
+    let rows = rows_of(&document(), "cases");
+    let mut ran = 0;
+    for row in &rows {
+        let name = said(output(row, "name"));
+        if row.get("signal").is_none() && row.get("modes").is_none() && name != "descendants" {
+            replayed(&name);
+            ran += 1;
+        }
+    }
+    assert_eq!(ran, FAMILIES[0].rows - 4);
+}

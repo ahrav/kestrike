@@ -1,5 +1,15 @@
 //! Each preflight gets a private artifact directory and observer log. Only a child changes SIGXFSZ.
+//!
+//! The replay cases hold the tool to the rows of `inputs_recorded.json`, which a recorder took
+//! from the script at the recorded commit. The document's head holds the recorder's program, the
+//! blob of each file it loaded and, under `in_source`, each value this file holds in the place of
+//! a recorded one. A later change that departs from a rule of that script by intent retires the
+//! rows the rule decides in the same change, names each with the reason, lowers the pin of the
+//! rows' family, and leaves the earlier rows to the history.
 
+use super::super::case::tests::{
+    Family, MANIFEST, SCRIPTS, admitted, each_alteration_is_refused, mark, stored,
+};
 use super::*;
 use crate::paths::tests::Scratch;
 use crate::restart::{rerun, started_again};
@@ -11,8 +21,100 @@ use std::process::Command;
 
 const DATA: &str = include_str!("inputs_recorded.json");
 const PLATFORM: &str = "x86_64-nitro-ebs";
-const END: &str = "rejected input: this library does not run a role past its lane yet\n";
+/// The answer of the stand-in registry, which the recorder's stand-in gives in the same words.
+const REFUSED: &str = "the registry was refused: a fixed answer";
 const TOKEN: &str = "KESTRIKE_TOOLS_ROLE_PREFLIGHT";
+
+const RUN: &[&str] = &["args", "result", "log", "written"];
+const STREAM: &[&str] = &["code", "stdout_hex", "error", "log", "written"];
+const fn family(name: &'static str, rows: usize, outputs: &'static [&'static str]) -> Family {
+    Family {
+        name,
+        rows,
+        outputs,
+    }
+}
+const FAMILIES: [Family; 14] = [
+    family("usage", 26, RUN),
+    family("help", 1, RUN),
+    family("refusal", 15, RUN),
+    family(
+        "manifest",
+        32,
+        &["edits", "args", "result", "log", "written"],
+    ),
+    family(
+        "environment",
+        9,
+        &["path", "content", "result", "log", "written"],
+    ),
+    family(
+        "verdict",
+        3,
+        &["args", "result", "log", "written", "platform_variable"],
+    ),
+    family("options", 3, &["args", "platform_variable", "parsed"]),
+    family("assignments", 2, &["role", "content", "said"]),
+    family("wait", 3, &["profile", "role", "seconds"]),
+    family("runtime", 3, RUN),
+    family("encoding", 4, STREAM),
+    family("nul", 3, RUN),
+    family("locale", 2, STREAM),
+    family(
+        "depth",
+        1,
+        &["depth", "exit", "stdout", "error", "unchanged", "written"],
+    ),
+];
+
+/// The marks of the head's `in_source`, one for each value this file holds in the place of a
+/// recorded one.
+const MARKS: [&str; 17] = [
+    "1_0",
+    "depth",
+    "encoding",
+    "episode",
+    "limit",
+    "locale",
+    "loop",
+    "missing",
+    "nesting",
+    "nul",
+    "options",
+    "prepared",
+    "private",
+    "repr",
+    "undecodable",
+    "usage",
+    "writer",
+];
+
+fn blobs() -> [(&'static str, &'static str); 4] {
+    [SCRIPTS[0], SCRIPTS[1], SCRIPTS[2], MANIFEST]
+}
+
+/// The recorded document, admitted: its head names the recorded commit and blobs, each family holds
+/// its pinned count of rows, and each row holds its outputs.
+fn document() -> Value {
+    match admitted(DATA, &blobs(), &FAMILIES, &MARKS) {
+        Ok(document) => Value::Object(document),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// `stated` holds the head to the mark `name`, under which the source states the value that
+/// follows the call in the place of a recorded one.
+fn stated(name: &str) {
+    let Value::Object(document) = document() else {
+        unreachable!("an admitted document")
+    };
+    assert!(!mark(&document, name).is_empty());
+}
+
+#[test]
+fn the_document_of_another_provenance_or_short_of_a_row_or_an_output_is_refused() {
+    each_alteration_is_refused(DATA, &blobs(), &FAMILIES, &MARKS);
+}
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -179,7 +281,7 @@ impl Place {
                 &top(),
                 args,
                 &host,
-                |_| -> Result<(), ()> { panic!("preflight called the registry") },
+                |_| -> Result<Object, String> { Err(REFUSED.to_owned()) },
                 out,
                 err,
             )
@@ -204,6 +306,8 @@ impl Place {
             Err(e) => panic!("observer read failed: {e}"),
         }
     }
+    /// `end` holds the log to one `end` event of status 2 for the role, the event of a refusal
+    /// whose words no row holds.
     fn end(&self, profile: &str, role: &str) {
         let log = self.log().expect("observer log");
         assert_eq!(log.lines().count(), 1);
@@ -224,78 +328,101 @@ impl Place {
         assert_eq!(field(&event, "ordinal"), &parsed("1"));
         assert_eq!(field(&event, "status"), &parsed("2"));
     }
-    fn rejected(&self, args: &[OsString], result: &Value) -> String {
-        let [code, line, error] = list(result) else {
+    /// `written` holds the entries under the artifact directory to the row's recorded `written`.
+    fn written(&self, row: &Value) {
+        let entries = self.artifacts();
+        let names = entries
+            .iter()
+            .map(|path| Value::String(Text::from_os(path.as_os_str())));
+        assert_eq!(&Value::Array(names.collect()), field(row, "written"));
+    }
+    /// `left` holds the observer log's events and the artifact directory's entries to the row's
+    /// recorded `log` and `written`. Each event's host name and two clock readings are the call's
+    /// own, and the row records null for them.
+    fn left(&self, row: &Value) {
+        let mut events = Vec::new();
+        for line in self.log().unwrap_or_default().lines() {
+            let Value::Object(mut event) = parsed(line) else {
+                panic!("an event is an object")
+            };
+            for incidental in ["host", "monotonic_ns", "wall_diagnostic"] {
+                let read = event.get(incidental);
+                assert!(
+                    read.is_some_and(|read| *read != Value::Null),
+                    "{incidental}"
+                );
+                event.insert(incidental, Value::Null);
+            }
+            events.push(Value::Object(event));
+        }
+        assert_eq!(
+            json::text_sorted(&Value::Array(events)),
+            json::text_sorted(field(row, "log"))
+        );
+        self.written(row);
+    }
+    /// `agreed` calls the tool with `args` and holds its status, its two streams, the log and the
+    /// artifact directory to the row.
+    fn agreed(&self, args: &[OsString], row: &Value) {
+        let [code, out, err] = list(field(row, "result")) else {
             panic!("exit and two streams")
         };
-        let missing = "rejected input: FileNotFoundError: [Errno 2] No such file or directory: '{root}/missing'\n";
-        let unread = "rejected input: role environment {root}/private is unreadable: [Errno 13] Permission denied: '{root}/private'\n";
-        let want = match string(line) {
-            "rejected input: UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n" => {
-                "rejected input: role environment {root}/undecodable is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0\n"
-            }
-            s if s == unread => {
-                "rejected input: role environment {root}/private is unreadable: Permission denied (os error 13)\n"
-            }
-            s => s,
+        let said = self.call(args);
+        assert_eq!(parsed(&said.0.to_string()), *code);
+        assert_eq!(said.1, self.expand(string(out)));
+        assert_eq!(said.2, self.expand(string(err)));
+        self.left(row);
+    }
+    /// `rejected` is [`Place::agreed`] for a refusal, with the tool's own sentence in the place of
+    /// a recorded line that holds an exception's text or an escape.
+    fn rejected(&self, args: &[OsString], row: &Value) {
+        let [code, line, error] = list(field(row, "result")) else {
+            panic!("exit and two streams")
         };
-        let (actual, out, err) = self.call(args);
-        assert_eq!(parsed(&actual.to_string()), *code);
-        let want = if string(line) == missing {
+        let recorded = string(line);
+        let want = if recorded.starts_with("rejected input: FileNotFoundError: ") {
+            stated("missing");
             format!(
                 "rejected input: the hardware manifest {} cannot be read: No such file or directory (os error 2)\n",
                 Text::from_os(self.at("missing").as_os_str()).repr()
             )
+        } else if recorded.starts_with("rejected input: UnicodeDecodeError: ") {
+            stated("undecodable");
+            self.expand("rejected input: role environment {root}/undecodable is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0\n")
+        } else if recorded.contains(" is unreadable: [Errno 13] ") {
+            stated("private");
+            self.expand("rejected input: role environment {root}/private is unreadable: Permission denied (os error 13)\n")
+        } else if recorded.contains(r"\u0378") {
+            stated("repr");
+            self.expand(&recorded.replace(r"\u0378", "\u{378}"))
         } else {
-            self.expand(&want.replace(r"\u0378", "\u{378}"))
+            self.expand(recorded)
         };
+        let (actual, out, err) = self.call(args);
+        assert_eq!(parsed(&actual.to_string()), *code);
         assert_eq!(out, want);
         assert_eq!(err, string(error));
-        let value = |k| {
-            args.windows(2).rfind(|p| p[0] == k).unwrap()[1]
-                .to_str()
-                .unwrap()
-        };
-        self.end(value("--profile"), value("--role"));
-        out
+        self.left(row);
     }
-}
-
-/// The recorded rows judge one Git blob of `scripts/hardware-lane.py`. While the checkout holds the
-/// script, its bytes are that blob.
-#[test]
-fn the_recorded_document_names_the_blob_of_the_script() {
-    let script = match fs::read(top().join("scripts/hardware-lane.py")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => panic!("scripts/hardware-lane.py: {error}"),
-    };
-    let rows = parsed(DATA);
-    assert_eq!(
-        string(field(field(&rows, "source"), "blob")),
-        crate::red_green::tree::blob_id::<sha1::Sha1>(&script)
-    );
 }
 
 /// Removing the help or unknown option lets the same observer record the missing platform refusal.
 #[test]
 fn usage_faults_and_help_end_at_the_option_reader() {
     in_role("usage_faults_and_help_end_at_the_option_reader", || {
-        let rows = parsed(DATA);
+        let rows = document();
         let usage = list(field(&rows, "usage"));
-        assert_eq!(usage.len(), 26);
-        assert_eq!(string(field(&usage[25], "stderr_encoding")), "ascii");
+        stated("usage");
         let p = Place::new();
         for row in usage {
             let args = p.args(row);
             let (code, out, err) = p.call(&args);
-            assert!(p.log().is_none());
             let expected = list(field(row, "result"));
             assert_eq!(parsed(&code.to_string()), expected[0], "{args:?}");
             assert_eq!(out, string(&expected[1]));
             let (_, sentence) = string(&expected[2]).split_once(": error: ").unwrap();
-            let want = if args.last().is_some_and(|arg| arg == "café") {
-                assert_eq!(field(row, "ends"), &parsed("[]"));
+            let want = if object(row).get("stderr_encoding").is_some() {
+                stated("repr");
                 assert_eq!(string(field(row, "stderr_encoding")), "ascii");
                 assert!(sentence.contains(r"caf\xe9"));
                 sentence.replace(r"\xe9", "é")
@@ -307,12 +434,14 @@ fn usage_faults_and_help_end_at_the_option_reader() {
                 want.as_bytes(),
                 "{args:?}"
             );
+            p.left(row);
         }
-        let args = words(&["--profile", "spdk-volume", "--role", "owner"]);
-        let mut help = args.clone();
-        help.push("-h".into());
+        let [row] = list(field(&rows, "help")) else {
+            panic!("one help row")
+        };
+        let help = p.args(row);
         let (code, out, err) = p.call(&help);
-        let expected = list(field(&rows, "help"));
+        let expected = list(field(row, "result"));
         assert_eq!(parsed(&code.to_string()), expected[0]);
         assert_eq!(err, string(&expected[2]));
         for word in string(&expected[1])
@@ -321,8 +450,10 @@ fn usage_faults_and_help_end_at_the_option_reader() {
         {
             assert!(out.contains(word.trim_end_matches(']')), "missing {word}");
         }
-        assert!(p.log().is_none());
-        assert_eq!(p.call(&args).0, 2);
+        p.left(row);
+        let args = &help[..help.len() - 1];
+        assert_eq!(help.last().unwrap(), "-h");
+        assert_eq!(p.call(args).0, 2);
         p.end("spdk-volume", "owner");
     });
 }
@@ -330,8 +461,7 @@ fn usage_faults_and_help_end_at_the_option_reader() {
 #[test]
 fn every_refusal_uses_the_requested_role_for_its_end() {
     in_role("every_refusal_uses_the_requested_role_for_its_end", || {
-        let rows = parsed(DATA);
-        assert_eq!(list(field(&rows, "refusal")).len(), 14);
+        let rows = document();
         for row in list(field(&rows, "refusal")) {
             let p = Place::new();
             if object(row).get("loop") == Some(&Value::Bool(true)) {
@@ -344,7 +474,7 @@ fn every_refusal_uses_the_requested_role_for_its_end() {
                 )
                 .unwrap();
             }
-            p.rejected(&p.args(row), field(row, "result"));
+            p.rejected(&p.args(row), row);
         }
     });
 }
@@ -383,14 +513,14 @@ fn malformed(rows: &[Value]) {
         }
         let p = Place::new();
         fs::write(p.at("manifest"), json::text(&m)).unwrap();
-        p.rejected(&p.args(row), field(row, "result"));
+        p.rejected(&p.args(row), row);
     }
 }
 
 #[test]
 fn a_case_naming_half_a_channel_is_rejected() {
     in_role("a_case_naming_half_a_channel_is_rejected", || {
-        let rows = parsed(DATA);
+        let rows = document();
         malformed(&list(field(&rows, "manifest"))[..1]);
     });
 }
@@ -398,20 +528,16 @@ fn a_case_naming_half_a_channel_is_rejected() {
 #[test]
 fn a_malformed_manifest_is_rejected() {
     in_role("a_malformed_manifest_is_rejected", || {
-        let rows = parsed(DATA);
-        let rows = list(field(&rows, "manifest"));
-        assert_eq!(rows.len(), 32);
-        malformed(&rows[1..]);
+        let rows = document();
+        malformed(&list(field(&rows, "manifest"))[1..]);
     });
 }
 
 #[test]
 fn the_wait_counts_every_predecessor_case_deadline_and_its_observer_waits() {
-    let rows = parsed(DATA);
+    let rows = document();
     let doc = manifest();
-    let waits = list(field(&rows, "wait"));
-    assert_eq!(waits.len(), 3);
-    for row in waits {
+    for row in list(field(&rows, "wait")) {
         let [p, r, seconds] = list(row) else {
             panic!("profile, role, seconds")
         };
@@ -443,18 +569,12 @@ fn the_wait_counts_every_predecessor_case_deadline_and_its_observer_waits() {
 #[test]
 fn a_refused_role_file_still_records_the_role_s_end() {
     in_role("a_refused_role_file_still_records_the_role_s_end", || {
-        let original = Place::new();
-        let mut original_args = role_args("host-pair", "owner");
-        original_args.extend(words(&["--environment", "owner.env"]));
-        assert_eq!(
-            original.call(&original_args),
-            (
-                2,
-                "rejected input: role environment owner.env is not an absolute path\n".to_owned(),
-                String::new()
-            )
-        );
-        original.end("host-pair", "owner");
+        let rows = document();
+        let row = &list(field(&rows, "environment"))[0];
+        assert_eq!(string(field(row, "path")), "relative");
+        let p = Place::new();
+        let (_, args) = file_args(&p, row);
+        p.rejected(&args, row);
     });
 }
 
@@ -482,26 +602,26 @@ fn file_args(p: &Place, row: &Value) -> (PathBuf, Vec<OsString>) {
 #[test]
 fn recorded_role_files_require_their_own_inputs() {
     in_role("recorded_role_files_require_their_own_inputs", || {
-        let data = parsed(DATA);
+        let data = document();
         let rows = list(field(&data, "environment"));
-        assert_eq!(rows.len(), 9);
         for row in rows.iter().filter(|r| object(r).get("pairs").is_none()) {
             let p = Place::new();
             let (path, args) = file_args(&p, row);
             if path.ends_with("private") && fs::File::open(&path).is_ok() {
+                // This process opens a file of mode 000, as the superuser does, and reads its line.
                 let line = format!(
                     "rejected input: role environment {} line 1 is not an KESTRIKE_ assignment\n",
                     path.display()
                 );
                 assert_eq!(p.call(&args), (2, line, String::new()));
-                p.end("spdk-containment", "owner");
+                p.left(row);
             } else {
                 let result = field(row, "result");
                 assert_eq!(
                     format!("rejected input: {}\n", string(field(row, "reason"))),
                     string(&list(result)[1])
                 );
-                p.rejected(&args, result);
+                p.rejected(&args, row);
             }
         }
     });
@@ -510,14 +630,15 @@ fn recorded_role_files_require_their_own_inputs() {
 #[test]
 fn prepared_inputs_use_the_recorded_pairs_and_digest() {
     in_role("prepared_inputs_use_the_recorded_pairs_and_digest", || {
-        let data = parsed(DATA);
+        let data = document();
         let mut passing = list(field(&data, "environment"))
             .iter()
             .filter(|r| object(r).get("pairs").is_some());
         let row = passing.next().unwrap();
         assert!(passing.next().is_none());
         let p = Place::new();
-        let (path, mut args) = file_args(&p, row);
+        let (_, mut args) = file_args(&p, row);
+        p.agreed(&args, row);
         args.extend(words(&["--episode", "fixed"]));
         let opts = given(&args);
         let interrupt = Interrupt::new();
@@ -534,16 +655,30 @@ fn prepared_inputs_use_the_recorded_pairs_and_digest() {
         let mut actual = lane.environment;
         actual.sort();
         assert_eq!(actual, expected);
+        for (name, value) in object(field(row, "run")).iter() {
+            assert_eq!(lane.run.record().get_text(name), Some(value), "{name}");
+        }
+        assert_eq!(object(field(row, "run")).len(), 2);
+        // The recorded digest is of the manifest at the recorded commit, and the lane's is of the
+        // manifest it read.
+        let digest = |bytes: &[u8]| parsed(&format!("{:?}", crate::python::hexdigest(bytes)));
+        let Value::Object(mut receipt) = field(row, "receipt").clone() else {
+            panic!("a recorded receipt")
+        };
+        let Some(Value::Object(section)) = receipt.get_mut("hardware") else {
+            panic!("a recorded section")
+        };
         assert_eq!(
-            lane.run.record().get("package"),
-            Some(&parsed("\"kestrike\""))
+            section.get("manifest_sha256"),
+            Some(&digest(&stored(MANIFEST.0)))
         );
-        assert_eq!(lane.run.record().get("test_id"), Some(&parsed("\"owner\"")));
-        let manifest_hash = crate::python::hexdigest(&fs::read(&opts.manifest).unwrap());
-        let receipt=parsed(r#"{"envelope":{"version":1,"section":"hardware"},"hardware":{"profile":"spdk-containment","role":"owner","episode":"fixed","attempts_allowed":1,"retries":0,"cases":[],"first_failure":null,"credited":false,"manifest_sha256":"HASH","environment_file":{"path":PATH,"sha256":"FILE"}}}"#.replace("HASH",&manifest_hash).replace("FILE",string(field(row,"sha256"))).replace("PATH",&json::text(&Value::String(Text::from_os(path.as_os_str())))).as_str());
+        section.insert(
+            "manifest_sha256",
+            digest(&fs::read(&opts.manifest).unwrap()),
+        );
         assert_eq!(
-            json::text_sorted(&Value::Object(lane.receipt)),
-            json::text_sorted(&receipt)
+            json::text_sorted(&Value::Object(lane.receipt)).replace(p.root(), "{root}"),
+            json::text_sorted(&Value::Object(receipt))
         );
         assert_eq!(
             environ::get(snapshot, "KESTRIKE_MAPPINGS").unwrap(),
@@ -555,25 +690,24 @@ fn prepared_inputs_use_the_recorded_pairs_and_digest() {
 #[test]
 fn a_prepared_role_ends_before_opening_its_run() {
     in_role("a_prepared_role_ends_before_opening_its_run", || {
-        let p = Place::new();
-        let args = words(&[
-            "--pro",
-            "host-pair",
-            "--role",
-            "client",
-            "--controller",
-            "'with spaces'",
-            "--environment=",
-        ]);
+        let rows = document();
+        let verdicts = list(field(&rows, "verdict"));
+        for row in verdicts {
+            assert_eq!(string(field(row, "platform_variable")), PLATFORM);
+            let p = Place::new();
+            p.agreed(&p.args(row), row);
+        }
         assert_eq!(
             given(&words(&["--profile=p", "--role=r", "--platform=explicit"]))
                 .platform
                 .unwrap(),
             "explicit"
         );
-        assert_eq!(p.call(&args), (2, END.to_owned(), String::new()));
-        p.end("host-pair", "client");
-        check_refusal_writer("owner", END);
+        stated("writer");
+        let owner = &verdicts[1];
+        assert_eq!(p_role(owner), "owner");
+        check_refusal_writer("owner", string(&list(field(owner, "result"))[1]));
+        let p = Place::new();
         let after = p
             .unchanged(|| {
                 fs::create_dir(p.at("artifacts/run")).unwrap();
@@ -590,47 +724,53 @@ fn a_prepared_role_ends_before_opening_its_run() {
 #[test]
 fn an_empty_platform_variable_names_the_empty_row() {
     in_role("an_empty_platform_variable_names_the_empty_row", || {
-        let opts = given(&words(&["--pro", "p", "--role", "r"]));
-        assert_eq!(opts.platform.unwrap(), "");
-        assert_eq!(opts.manifest, hl::manifest_path(&top()));
-        assert_eq!(opts.artifacts, Path::new("target/hardware"));
-        assert_eq!(opts.custody, Path::new(hl::CUSTODY_DIR));
-        assert_eq!(opts.cargo, "cargo");
-        assert_eq!(opts.controller_seconds, 30.0);
-        assert!(
-            opts.controller.is_none()
-                && opts.environment.is_none()
-                && opts.run_id.is_none()
-                && opts.observer.is_empty()
-        );
-        assert_eq!(opts.episode, "local-41-7000000013");
-        let opts = given(&words(&[
-            "--profile=p",
-            "--role=r",
-            "--episode=id",
-            "--plat=selected",
-            "--controller-s",
-            "2.5",
-            "--cargo=program",
-            "--art=logs",
-            "--cus=custody",
-            "--ob=obs",
-            "--environment=inputs",
-            "--run-id=run",
-            "--controller=controller",
-            "--man=manifest",
-        ]));
-        assert_eq!(opts.platform.unwrap(), "selected");
-        assert_eq!(opts.episode, "id");
-        assert_eq!(opts.controller_seconds, 2.5);
-        assert_eq!(opts.cargo, "program");
-        assert_eq!(opts.artifacts, Path::new("logs"));
-        assert_eq!(opts.custody, Path::new("custody"));
-        assert_eq!(opts.observer, "obs");
-        assert_eq!(opts.environment.as_deref(), Some(Path::new("inputs")));
-        assert_eq!(opts.run_id.unwrap(), "run");
-        assert_eq!(opts.controller.unwrap(), "controller");
-        assert_eq!(opts.manifest, Path::new("manifest"));
+        stated("options");
+        stated("episode");
+        let rows = document();
+        for row in list(field(&rows, "options")) {
+            assert_eq!(string(field(row, "platform_variable")), "");
+            let args: Vec<OsString> = list(field(row, "args"))
+                .iter()
+                .map(|word| string(word).into())
+                .collect();
+            let opts = given(&args);
+            let read = field(row, "parsed");
+            assert_eq!(object(read).len(), 13);
+            let word = |name: &str| match field(read, name) {
+                Value::Null => None,
+                value => Some(string(value).to_owned()),
+            };
+            let path = |path: &Path| path.to_str().map(str::to_owned);
+            let shown = |text: &Text| text.to_string();
+            let named = word("manifest").unwrap();
+            let manifest = match named.strip_prefix("{scripts}/") {
+                Some(name) => top().join("scripts").join(name),
+                None => PathBuf::from(&named),
+            };
+            assert_eq!(opts.manifest, manifest);
+            assert_eq!(path(&opts.artifacts), word("artifacts"));
+            assert_eq!(path(&opts.custody), word("custody"));
+            assert_eq!(opts.cargo.to_str().map(str::to_owned), word("cargo"));
+            assert_eq!(opts.platform.as_ref().map(shown), word("platform"));
+            assert_eq!(Some(shown(&opts.profile)), word("profile"));
+            assert_eq!(Some(shown(&opts.role)), word("role"));
+            // The row records no default episode: its name holds the process identifier and the
+            // clock, which `given` fixes at 41 and 7 s 13 ns.
+            let episode = word("episode").unwrap_or_else(|| "local-41-7000000013".to_owned());
+            assert_eq!(opts.episode.to_str(), Some(episode.as_str()));
+            let observer = word("observer").unwrap_or_default();
+            assert_eq!(opts.observer.to_str(), Some(observer.as_str()));
+            assert_eq!(opts.controller.as_ref().map(shown), word("controller"));
+            assert_eq!(
+                opts.environment.as_deref().and_then(path),
+                word("environment")
+            );
+            assert_eq!(
+                &parsed(&format!("{:?}", opts.controller_seconds)),
+                field(read, "controller_seconds")
+            );
+            assert_eq!(opts.run_id.as_ref().map(shown), word("run_id"));
+        }
     });
 }
 
@@ -638,14 +778,13 @@ fn an_empty_platform_variable_names_the_empty_row() {
 #[test]
 fn runtime_refusals_pin_the_stream_exit_and_end_event() {
     in_role("runtime_refusals_pin_the_stream_exit_and_end_event", || {
-        let doc = parsed(DATA);
-        let rows = list(field(&doc, "runtime"));
-        assert_eq!(rows.len(), 3);
-        for row in rows {
+        let doc = document();
+        for row in list(field(&doc, "runtime")) {
             let p = Place::new();
             let args = p.args(row);
             let expected = list(field(row, "result"));
             if args[0] == "--controller-seconds" {
+                stated("1_0");
                 let (code, out, err) = p.call(&args);
                 assert_eq!(code, 2);
                 assert!(out.is_empty());
@@ -657,26 +796,22 @@ fn runtime_refusals_pin_the_stream_exit_and_end_event() {
                     )
                 );
                 assert!(p.log().is_none());
-                p.rejected(&args[2..], field(row, "result"));
+                p.rejected(&args[2..], row);
             } else {
-                assert_eq!(expected[0], parsed("1"));
-                assert_eq!(string(&expected[1]), "");
-                assert_eq!(
-                    string(&expected[2]),
-                    "RuntimeError: Symlink loop from '{root}/loop'\n"
-                );
+                stated("loop");
+                assert_eq!(field(row, "loop"), &Value::Bool(true));
                 std::os::unix::fs::symlink("loop", p.at("loop")).unwrap();
+                let (code, out, err) = p.call(&args);
+                assert_eq!(parsed(&code.to_string()), expected[0]);
+                assert_eq!(out, string(&expected[1]));
                 assert_eq!(
-                    p.call(&args),
-                    (
-                        1,
-                        String::new(),
-                        format!(
-                            "hardware-lane: symlink loop from {}\n",
-                            Text::from_os(p.at("loop").as_os_str()).repr()
-                        )
+                    err,
+                    format!(
+                        "hardware-lane: symlink loop from {}\n",
+                        Text::from_os(p.at("loop").as_os_str()).repr()
                     )
                 );
+                p.left(row);
                 assert!(p.log().is_none());
                 fs::remove_file(p.at("loop")).unwrap();
                 std::os::unix::fs::symlink("artifacts", p.at("loop")).unwrap();
@@ -693,6 +828,7 @@ fn runtime_refusals_pin_the_stream_exit_and_end_event() {
 #[test]
 fn an_observer_failure_preserves_the_input_refusal() {
     in_role("an_observer_failure_preserves_the_input_refusal", || {
+        stated("limit");
         let args = words(&["--profile", "p", "--role", "r"]);
         let p = Place::new();
         let ok = p.call(&args);
@@ -716,19 +852,20 @@ fn an_observer_failure_preserves_the_input_refusal() {
         };
         assert_eq!(limited, ok);
         assert_eq!(p.log().as_deref(), Some(""));
-        let table = parsed(DATA);
+        stated("depth");
+        let table = document();
         let [row] = list(field(&table, "depth")) else {
             panic!("one nesting row")
         };
-        assert_eq!(field(row, "depth"), &parsed("1200"));
-        assert_eq!(field(row, "exit"), &parsed("1"));
-        assert_eq!(string(field(row, "stdout")), "");
-        assert!(string(field(row, "error")).starts_with("RecursionError:"));
-        assert_eq!(field(row, "unchanged"), &Value::Bool(true));
-        let deep = format!("{}0{}\n", "[".repeat(1200), "]".repeat(1200));
+        let depth = json::text(field(row, "depth")).parse::<usize>().unwrap();
+        let deep = format!("{}0{}\n", "[".repeat(depth), "]".repeat(depth));
         fs::write(p.at("obs/sample.jsonl"), &deep).unwrap();
         assert_eq!(p.call(&args), ok);
-        assert_eq!(p.log().unwrap(), deep);
+        assert_eq!(
+            field(row, "unchanged"),
+            &Value::Bool(p.log().unwrap() == deep)
+        );
+        p.written(row);
         fs::remove_dir_all(p.at("obs")).unwrap();
         fs::write(p.at("obs"), "occupied").unwrap();
         assert_eq!(p.call(&args), ok);
@@ -748,29 +885,37 @@ fn the_file_supplies_every_declared_name_independently_of_ambient_values() {
             ] {
                 assert_eq!(std::env::var(k).unwrap(), v);
             }
-            let p = Place::new();
-            let path = p.at("assignments");
-            fs::write(&path, "KESTRIKE_A=1\n").unwrap();
-            let role = parsed(
-                r#"{"env":{"KESTRIKE_X":"pinned"},"cases":[{"inputs":["KESTRIKE_A","KESTRIKE_Z"]},{"inputs":{"KESTRIKE_B":0,"KESTRIKE_Z":1}}]}"#,
-            );
-            let loaded = |role: &Value| assignments(&path, object(role), &Text::from("p/r"));
-            assert_eq!(
-                loaded(&role).err().unwrap(),
-                format!(
-                    "role environment {} lacks ['KESTRIKE_B', 'KESTRIKE_X', 'KESTRIKE_Z'] for p/r",
-                    path.display()
-                )
-                .as_str()
-            );
-            fs::write(
-                &path,
-                "KESTRIKE_A=1\nKESTRIKE_B=\nKESTRIKE_X=different\nKESTRIKE_Z=last",
-            )
-            .unwrap();
-            assert_eq!(loaded(&role).unwrap().pairs["KESTRIKE_X"], "different");
+            let rows = document();
+            for row in list(field(&rows, "assignments")) {
+                let p = Place::new();
+                let path = p.at("assignments");
+                fs::write(&path, string(field(row, "content"))).unwrap();
+                let role = object(field(row, "role"));
+                let loaded = assignments(&path, role, &Text::from("p/r"));
+                let said = field(row, "said");
+                match object(said).get("pairs") {
+                    Some(pairs) => {
+                        let loaded = loaded.expect("the file supplies each name").pairs;
+                        assert_eq!(loaded.len(), object(pairs).len());
+                        for (name, value) in object(pairs).iter() {
+                            assert_eq!(loaded[name.to_str().unwrap()], string(value));
+                        }
+                    }
+                    None => assert_eq!(
+                        loaded.err().unwrap(),
+                        p.expand(string(field(said, "reason"))).as_str()
+                    ),
+                }
+            }
         },
     );
+}
+
+/// The word behind `--role` in a row's `args`.
+fn p_role(row: &Value) -> &str {
+    let args = list(field(row, "args"));
+    let at = args.iter().position(|word| string(word) == "--role");
+    string(&args[at.expect("a role") + 1])
 }
 
 struct Sink<F>(F);
@@ -820,10 +965,11 @@ fn end_precedes_output_and_the_caller_gets_the_stream_error() {
     in_role(
         "end_precedes_output_and_the_caller_gets_the_stream_error",
         || {
-            check_refusal_writer(
-                "absent",
-                "rejected input: no role 'absent' in profile 'host-pair'\n",
-            );
+            stated("writer");
+            let rows = document();
+            let row = list(field(&rows, "refusal")).last().unwrap();
+            assert_eq!(p_role(row), "absent");
+            check_refusal_writer("absent", string(&list(field(row, "result"))[1]));
             let p = Place::new();
             let mut wrote = false;
             let mut flush_fault = Sink(|| {
@@ -839,27 +985,24 @@ fn end_precedes_output_and_the_caller_gets_the_stream_error() {
     );
 }
 
-fn compare_encoding(kind: &str, code: u8, out: &[u8]) {
-    let table = parsed(DATA);
-    let rows = list(field(&table, "encoding"));
-    assert_eq!(rows.len(), 4);
+/// `compare_encoding` holds the status and standard output the tool gave an input of `kind`, and
+/// the log and artifact directory of `p`, to the recorded row of each stream handler. A strict
+/// stream refuses the byte of a path that is no UTF-8, and the tool writes that byte to any stream.
+fn compare_encoding(p: &Place, kind: &str, code: u8, out: &[u8]) {
+    stated("encoding");
+    let table = document();
     let hex = out.iter().map(|b| format!("{b:02x}")).collect::<String>();
     for handler in ["strict", "surrogateescape"] {
-        let mut matching = rows
+        let mut matching = list(field(&table, "encoding"))
             .iter()
             .filter(|r| string(field(r, "kind")) == kind && string(field(r, "handler")) == handler);
         let row = matching.next().expect("recorded input and handler");
         assert!(matching.next().is_none());
-        if kind == "path" && handler == "strict" {
-            assert_eq!(field(row, "code"), &parsed("1"));
-            assert_eq!(string(field(row, "stdout_hex")), "");
-        } else {
+        if !(kind == "path" && handler == "strict") {
             assert_eq!(field(row, "code"), &parsed(&code.to_string()));
             assert_eq!(string(field(row, "stdout_hex")), hex);
         }
-        if field(row, "code") == &parsed("1") {
-            assert!(string(&list(field(row, "error"))[0]).starts_with("UnicodeEncodeError:"));
-        }
+        p.left(row);
     }
 }
 
@@ -882,13 +1025,11 @@ fn encoding_faults_and_nul_in_artifacts_follow_the_end_attempt() {
                 out,
                 b"rejected input: role environment \xff is not an absolute path\n"
             );
-            compare_encoding("path", 2, &out);
+            compare_encoding(&p, "path", 2, &out);
             assert!(err.is_empty());
-            p.end("host-pair", "owner");
-            let table = parsed(DATA);
-            let locale = list(field(&table, "locale"));
-            assert_eq!(locale.len(), 2);
-            for (row, (enc, exit)) in locale.iter().zip([("ascii", 1), ("latin-1", 2)]) {
+            let table = document();
+            stated("locale");
+            for row in list(field(&table, "locale")) {
                 let p = Place::new();
                 let (code, out, err) = p.call(&role_args("spdk-volume", "café"));
                 assert_eq!((code, err.as_str()), (2, ""));
@@ -896,48 +1037,25 @@ fn encoding_faults_and_nul_in_artifacts_follow_the_end_attempt() {
                     out,
                     "rejected input: no role 'café' in profile 'spdk-volume'\n"
                 );
-                p.end("spdk-volume", "café");
-                assert_eq!(string(field(row, "encoding")), enc);
-                assert_eq!(field(row, "ends"), &parsed("[2]"));
-                assert_eq!(field(row, "code"), &parsed(&exit.to_string()));
-                let hex = if exit == 1 {
-                    assert!(
-                        string(&list(field(row, "error"))[0]).starts_with("UnicodeEncodeError:")
-                    );
-                    String::new()
-                } else {
-                    assert!(list(field(row, "error")).is_empty());
-                    out.chars()
+                p.left(row);
+                // A Latin-1 stream holds each character of the line in one byte, and an ASCII
+                // stream refuses the line.
+                if string(field(row, "encoding")) == "latin-1" {
+                    assert_eq!(field(row, "code"), &parsed("2"));
+                    let hex: String = out
+                        .chars()
                         .map(|c| format!("{:02x}", u8::try_from(u32::from(c)).unwrap()))
-                        .collect()
-                };
-                assert_eq!(string(field(row, "stdout_hex")), hex);
+                        .collect();
+                    assert_eq!(string(field(row, "stdout_hex")), hex);
+                }
             }
-            let rows = list(field(&table, "nul"));
-            assert_eq!(rows.len(), 3);
-            for (row, (script, ends, suffix)) in rows.iter().zip([
-                (
-                    r#"[2,"rejected input: ValueError: embedded null byte\n",""]"#,
-                    "[2]",
-                    "part\0/../dir",
-                ),
-                (
-                    r#"[1,"","RuntimeError: Symlink loop from '{root}/loop'\n"]"#,
-                    "[]",
-                    "loop/part\0/..",
-                ),
-                (
-                    r#"[1,"spdk-volume/owner: not credited: fixture\n",""]"#,
-                    "[1]",
-                    "loop/part\0/../../artifacts",
-                ),
-            ]) {
+            stated("nul");
+            for row in list(field(&table, "nul")) {
                 let p = Place::new();
+                assert_eq!(field(row, "loop"), &Value::Bool(true));
                 std::os::unix::fs::symlink("loop", p.at("loop")).unwrap();
-                assert_eq!(field(row, "result"), &parsed(script));
-                assert_eq!(field(row, "ends"), &parsed(ends));
                 let mut args = p.args(row);
-                assert_eq!(given(&args).artifacts.as_os_str(), p.at(suffix).as_os_str());
+                assert!(given(&args).artifacts.as_os_str().as_bytes().contains(&0));
                 assert_eq!(
                     p.call(&args),
                     (
@@ -947,6 +1065,7 @@ fn encoding_faults_and_nul_in_artifacts_follow_the_end_attempt() {
                     )
                 );
                 p.end("spdk-volume", "owner");
+                p.written(row);
                 fs::remove_file(p.at("obs/sample.jsonl")).unwrap();
                 args.extend(words(&["--environment", "relative"]));
                 assert_eq!(
@@ -976,7 +1095,7 @@ fn encoding_faults_and_nul_in_artifacts_follow_the_end_attempt() {
             let mut args = words(&["--profile", "spdk-volume", "--role", "owner", "--manifest"]);
             args.push(p.at("manifest").into());
             let (code, out, err) = p.call(&args);
-            compare_encoding("manifest", code, out.as_bytes());
+            compare_encoding(&p, "manifest", code, out.as_bytes());
             assert_eq!(
                 (code, out, err),
                 (
@@ -985,7 +1104,7 @@ fn encoding_faults_and_nul_in_artifacts_follow_the_end_attempt() {
                     "hardware-lane: the refusal line is not encodable\n".into()
                 )
             );
-            p.end("spdk-volume", "owner");
+            stated("writer");
             let second = Place::new();
             let mut called = false;
             let mut sink = Sink(|| {
@@ -1054,6 +1173,7 @@ fn each_preflight_process_case_claims_its_own_start() {
 #[test]
 fn the_episode_suffix_counts_nanoseconds_from_the_epoch() {
     use std::time::{Duration, UNIX_EPOCH};
+    stated("episode");
     let d = Duration::new(3, 17);
     for (t, want) in [
         (UNIX_EPOCH + d, "local-42-3000000017"),
@@ -1065,6 +1185,7 @@ fn the_episode_suffix_counts_nanoseconds_from_the_epoch() {
 
 #[test]
 fn a_prepared_client_keeps_the_checked_manifest_and_its_build_inputs() {
+    stated("prepared");
     let p = Place::new();
     let mut doc = manifest();
     let mut rows = list(field(
@@ -1133,6 +1254,7 @@ fn the_artifact_resolver_identifies_loops_and_its_nesting_limit() {
         "the_artifact_resolver_identifies_loops_and_its_nesting_limit",
         || {
             crate::paths::tests::on_main_thread_stack(|| {
+                stated("nesting");
                 let p = Place::new();
                 for at in 0..paths::DEPTH {
                     std::os::unix::fs::symlink((at + 1).to_string(), p.at(&at.to_string()))
