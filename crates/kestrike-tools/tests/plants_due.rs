@@ -1968,22 +1968,23 @@ fn a_proof_that_moves_between_two_names_outside_utf_8_ends_the_run() {
     assert!(err.contains(refusal), "{err}");
 }
 
-/// The checkout holds a graft file that gives the change's commit no parent, so a Git that reads
-/// the file finds no merge base of the base and the change. The run reads each commit's stored
-/// parents and makes the plant of the changed proof due, as the control arm does with no graft
-/// file. The lane script's own Git, which checks the base ahead of the tool, words its advice
+/// The checkout holds a graft file that makes the change's commit a parent of the base's, so a
+/// Git that reads the file takes the change as the merge base, lists no changed path and the run
+/// would print `not due`. The run reads each commit's stored parents and makes the plant of the
+/// changed proof due, as the control arm does with no graft file. The lane script's own Git, which checks the base ahead of the tool, words its advice
 /// on the file on standard error; the tool writes nothing there.
 #[test]
-fn a_graft_file_changes_no_merge_base_of_the_run() {
+fn a_graft_file_hides_no_changed_path_from_the_run() {
     let checkout = Checkout::new(MANIFEST, "failover_unit");
     let due = due_plant("p-library", LIBRARY_PROOF);
     let changed = checkout.due(|checkout| checkout.append(LIBRARY_PROOF, ITEM));
     assert_eq!(changed, due, "no graft file");
-    let change = checkout.git(&["rev-parse", "change"]);
-    write(
-        &checkout.path(".git/info/grafts"),
-        format!("{}\n", change.trim()),
+    let (base, change) = (
+        checkout.git(&["rev-parse", "base"]),
+        checkout.git(&["rev-parse", "change"]),
     );
+    let graft = format!("{} {}\n", base.trim(), change.trim());
+    write(&checkout.path(".git/info/grafts"), graft);
     let (code, out, err) = checkout.lane(&["base"]);
     let lines: Vec<String> = out.lines().map(str::to_owned).collect();
     assert_eq!((code, lines), (Some(0), due), "{err}");
