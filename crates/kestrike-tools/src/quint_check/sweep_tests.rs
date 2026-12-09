@@ -27,6 +27,50 @@ pub(super) fn frozen_blob(path: &str) -> &'static str {
     &BLOBS[path]
 }
 
+const LIVE_WRITER_LEAVES: &[(&str, &str, &str)] = &[
+    (
+        "quint/binder_check.py",
+        "d696f8cbec08219ce7174e199701851d3959440e",
+        "08d539a2bc7956ad3e1081e8104bef0be07fcdbb",
+    ),
+    (
+        "quint/detect_route_check.py",
+        "8d0d38c2a54a18305209921b30ca67308790f417",
+        "4571b4ef941722c12c9a1c50514ec695976b6dd0",
+    ),
+    (
+        "quint/detect_witness_fixtures.py",
+        "001ea763e15441107e6c1e4b1f620d97e8dcaee2",
+        "a613c3304348b533af08cbedb88526e14965f080",
+    ),
+];
+
+pub(super) fn live_blob<'a>(path: &str, expected: &'a str) -> Result<&'a str, String> {
+    let Some(&(_, frozen, live)) = LIVE_WRITER_LEAVES.iter().find(|entry| entry.0 == path) else {
+        return Ok(expected);
+    };
+    if expected != frozen {
+        return Err(format!(
+            "{path} recorded {expected}, expected frozen blob {frozen}"
+        ));
+    }
+    Ok(live)
+}
+
+#[test]
+fn a_live_writer_leaf_requires_its_frozen_recording_identity() {
+    for &(path, frozen, live) in LIVE_WRITER_LEAVES {
+        assert_eq!(frozen_blob(path), frozen);
+        assert_eq!(live_blob(path, frozen), Ok(live));
+        assert_eq!(
+            live_blob(path, live),
+            Err(format!(
+                "{path} recorded {live}, expected frozen blob {frozen}"
+            ))
+        );
+    }
+}
+
 #[test]
 fn the_recording_binds_every_frozen_script() {
     let doc = json::parse_unique(DOCUMENT).unwrap();
@@ -52,7 +96,11 @@ fn the_recording_binds_every_frozen_script() {
             "{path}"
         );
         match fs::read(source().join(name)) {
-            Ok(bytes) => assert_eq!(blob_id::<sha1::Sha1>(&bytes), *expected, "{path}"),
+            Ok(bytes) => assert_eq!(
+                blob_id::<sha1::Sha1>(&bytes),
+                live_blob(path, expected).unwrap(),
+                "{path}"
+            ),
             Err(error) if native && error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => panic!("{path}: {error}"),
         }

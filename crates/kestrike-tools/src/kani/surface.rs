@@ -26,7 +26,8 @@ pub const COMPILED: [&str; 2] = ["crates/kestrike", "crates/spdk-sys"];
 pub const GIT_SECONDS: u64 = 60;
 
 /// `compiled_sources` returns [`MANIFESTS`], then each name that `git -C <top> ls-files -z --` lists
-/// under `<top>/crates/kestrike` and `<top>/crates/spdk-sys`, sorted component by component; every
+/// for the pathspecs `<top>/crates/kestrike`, `<top>/crates/spdk-sys` and `top.join(root)` for each
+/// `root` in `extra`, sorted component by component; every
 /// path is relative to `top`. For a nonempty relative `top`, `listed` first joins `top` to the
 /// working directory, so Git resolves the package paths under the directory named by `-C`. Git
 /// starts in `environ`, with this process's standard input and both output streams captured under
@@ -47,13 +48,17 @@ pub const GIT_SECONDS: u64 = 60;
 /// other than 0, is killed by a signal, runs past the bound or whose capture fails, and a signal
 /// recorded in [`INTERRUPT`]; and `git ls-files lists a compiled path that is not UTF-8: <words>`
 /// for a listing that is no UTF-8.
-pub fn compiled_sources(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, Error> {
-    let listed =
-        listed(top, environ, Duration::from_secs(GIT_SECONDS), &INTERRUPT).map_err(|words| {
-            tool_failure(format!(
-                "git ls-files cannot list the compiled packages: {words}"
-            ))
-        })?;
+pub fn compiled_sources(
+    top: &Path,
+    environ: &Environ,
+    extra: &[&str],
+) -> Result<Vec<PathBuf>, Error> {
+    let limit = Duration::from_secs(GIT_SECONDS);
+    let listed = listed(top, environ, extra, limit, &INTERRUPT).map_err(|words| {
+        tool_failure(format!(
+            "git ls-files cannot list the compiled packages: {words}"
+        ))
+    })?;
     let names = std::str::from_utf8(&listed).map_err(|error| {
         tool_failure(format!(
             "git ls-files lists a compiled path that is not UTF-8: {error}"
@@ -73,6 +78,7 @@ pub fn compiled_sources(top: &Path, environ: &Environ) -> Result<Vec<PathBuf>, E
 pub(super) fn listed(
     top: &Path,
     environ: &Environ,
+    extra: &[&str],
     limit: Duration,
     interrupt: &Interrupt,
 ) -> Result<Vec<u8>, String> {
@@ -88,7 +94,7 @@ pub(super) fn listed(
         git.arg("-C")
             .arg(&top)
             .args(["ls-files", "-z", "--"])
-            .args(COMPILED.map(|root| top.join(root)))
+            .args(COMPILED.iter().chain(extra).map(|root| top.join(root)))
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

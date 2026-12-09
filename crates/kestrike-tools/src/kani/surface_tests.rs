@@ -43,7 +43,8 @@ fn the_listing_starts_git_on_the_two_packages_and_sorts_what_it_lists() {
 printf 'crates/spdk-sys/a-b/c\0crates/kestrike/src/z.rs\0crates/spdk-sys/a/b\0crates/kestrike/Cargo.toml\0'"#,
     );
     let top = scratch.0.join("top");
-    let sources = compiled_sources(&top, &environ).expect("the stand-in lists");
+    let extra = ["crates/more", "tool.sh"];
+    let sources = compiled_sources(&top, &environ, &extra).expect("the stand-in lists");
     let mut wanted: Vec<PathBuf> = MANIFESTS.iter().map(PathBuf::from).collect();
     wanted.extend(
         [
@@ -57,10 +58,14 @@ printf 'crates/spdk-sys/a-b/c\0crates/kestrike/src/z.rs\0crates/spdk-sys/a/b\0cr
     assert_eq!(sources, wanted);
     let argv = fs::read_to_string(scratch.0.join("argv")).expect("the stand-in wrote its argv");
     let top = top.to_str().expect("a UTF-8 scratch path");
-    let roots = COMPILED.map(|root| format!("{top}/{root}"));
+    let roots: Vec<String> = COMPILED
+        .iter()
+        .chain(&extra)
+        .map(|root| format!("{top}/{root}\n"))
+        .collect();
     assert_eq!(
         argv,
-        format!("-C\n{top}\nls-files\n-z\n--\n{}\n{}\n", roots[0], roots[1])
+        format!("-C\n{top}\nls-files\n-z\n--\n{}", roots.concat())
     );
 }
 
@@ -68,7 +73,8 @@ printf 'crates/spdk-sys/a-b/c\0crates/kestrike/src/z.rs\0crates/spdk-sys/a/b\0cr
 fn a_relative_top_names_one_directory_for_the_start_and_the_packages() {
     let scratch = Scratch::new("surface");
     let environ = stand_in(&scratch, r#"printf '%s\n' "$@" > "${0%/*}/../argv""#);
-    let sources = compiled_sources(Path::new("rel/top"), &environ).expect("the stand-in lists");
+    let sources =
+        compiled_sources(Path::new("rel/top"), &environ, &[]).expect("the stand-in lists");
     assert_eq!(sources, MANIFESTS.map(PathBuf::from).to_vec());
     let argv = fs::read_to_string(scratch.0.join("argv")).expect("the stand-in wrote its argv");
     let top = std::env::current_dir()
@@ -114,8 +120,8 @@ fn a_relative_top_lists_what_its_absolute_spelling_lists() {
         relative.push("..");
     }
     relative.push(top.strip_prefix("/").expect("an absolute scratch path"));
-    let absolute = compiled_sources(&top, &environ).expect("the absolute top lists");
-    let named = compiled_sources(&relative, &environ).expect("the relative top lists");
+    let absolute = compiled_sources(&top, &environ, &[]).expect("the absolute top lists");
+    let named = compiled_sources(&relative, &environ, &[]).expect("the relative top lists");
     assert_eq!(named, absolute);
     for package in COMPILED {
         let source = Path::new(package).join("src/lib.rs");
@@ -127,7 +133,7 @@ fn a_relative_top_lists_what_its_absolute_spelling_lists() {
 fn a_git_that_exits_other_than_zero_is_a_tool_failure() {
     let scratch = Scratch::new("surface");
     let environ = stand_in(&scratch, "echo ' fatal: not a repository ' >&2\nexit 3");
-    let (code, reason) = refused(compiled_sources(&scratch.0, &environ));
+    let (code, reason) = refused(compiled_sources(&scratch.0, &environ, &[]));
     assert_eq!(code, Code::ToolFailure);
     assert_eq!(
         reason,
@@ -149,6 +155,7 @@ exec /usr/bin/sleep 30"#,
     let ended = listed(
         Path::new(&scratch.0),
         &environ,
+        &[],
         Duration::from_secs(1),
         &Interrupt::new(),
     );
@@ -175,6 +182,7 @@ fn a_recorded_signal_ends_the_listing_with_its_number() {
     let ended = listed(
         Path::new(&scratch.0),
         &environ,
+        &[],
         Duration::from_secs(30),
         &interrupt,
     );
@@ -217,7 +225,7 @@ fn a_child_the_capture_left_running_is_killed_and_reaped() {
 fn a_git_that_cannot_start_is_a_tool_failure() {
     let scratch = Scratch::new("surface");
     let environ = vec![(OsString::from("PATH"), scratch.0.clone().into_os_string())];
-    let (code, reason) = refused(compiled_sources(&scratch.0, &environ));
+    let (code, reason) = refused(compiled_sources(&scratch.0, &environ, &[]));
     assert_eq!(code, Code::ToolFailure);
     assert!(
         reason.starts_with("git ls-files cannot list the compiled packages: git cannot start: "),
@@ -229,7 +237,7 @@ fn a_git_that_cannot_start_is_a_tool_failure() {
 fn a_listing_that_is_no_utf8_is_a_tool_failure() {
     let scratch = Scratch::new("surface");
     let environ = stand_in(&scratch, r"printf 'crates/kestrike/\377.rs\0'");
-    let (code, reason) = refused(compiled_sources(&scratch.0, &environ));
+    let (code, reason) = refused(compiled_sources(&scratch.0, &environ, &[]));
     assert_eq!(code, Code::ToolFailure);
     assert!(
         reason.starts_with("git ls-files lists a compiled path that is not UTF-8: "),

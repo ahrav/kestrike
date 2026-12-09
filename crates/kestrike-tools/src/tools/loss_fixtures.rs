@@ -15,7 +15,7 @@ const MODEL: Model = Model {
     about: "Volume-loss model traces for the replay against `Reconciler`: directed recipes and seeded runs of `step`.",
     name: "loss",
     style: Style::Format,
-    limit: Duration::from_secs(300),
+    limit: Some(Duration::from_secs(300)),
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
