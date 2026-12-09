@@ -591,11 +591,23 @@ fn wait_for_batch(fixture: &BatchLane, lane: &Running) -> libc::pid_t {
 
 #[test]
 fn the_kani_run_record_holds_each_batch_as_its_child_exits() {
+    run_record_at_a_stop(false);
+}
+
+#[test]
+fn the_kani_run_record_holds_each_batch_where_the_test_inherits_sigterm_ignored() {
+    run_record_at_a_stop(true);
+}
+
+fn run_record_at_a_stop(ignored: bool) {
     let fixture = BatchLane::new();
     let planned = &fixture.scheduled;
-    let child = fixture
-        .lane
-        .start(fixture.command("scheduled", &[("STUB_HANG", &planned[1][0])]));
+    let mut command = fixture.command("scheduled", &[("STUB_HANG", &planned[1][0])]);
+    if ignored {
+        ignoring_term(&mut command);
+    }
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let child = fixture.lane.start(command);
     wait_for_batch(&fixture, &child);
     let run = fixture.record(RECORD);
     let recorded = items(member(&run, "runs"));
