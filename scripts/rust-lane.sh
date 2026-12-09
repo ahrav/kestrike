@@ -2341,7 +2341,7 @@ PY
 
 # Runs the hardware roles this host is provisioned for, each case once by exact
 # ID; every other role is listed unrun. The lane stays outside the Rust gate:
-# a profile credits only through `hardware-lane.py judge` over every role's
+# a profile credits only through `hardware-lane judge` over every role's
 # receipt.
 hardware() {
   local code=0
@@ -2352,7 +2352,7 @@ hardware() {
   # An interruption still summarizes the roles the sweep reported.
   trap 'summary "### Hardware: interrupted" "$(cat "$EVIDENCE/hardware.txt")"; on_signal' TERM INT
   # The step allows 240 minutes; the budget leaves ten for the build and the summary.
-  python3 scripts/hardware-lane.py sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
+  bash scripts/tool.sh hardware-lane sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
     > "$EVIDENCE/hardware.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### Hardware: provisioned roles by exact ID" "$(cat "$EVIDENCE/hardware.txt")"
@@ -2367,9 +2367,10 @@ hardware() {
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
 # effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
-# the seconds of the build timer, which runs from the start of the kestrike library's test build
-# to the end of the `fis-controller` tool's build through `scripts/tool.sh`. That set fits the
-# budget while the timer counts at most 480 s. The checks ahead of the library's build and the
+# the seconds of the build timer, which runs from the start of the platform check, whose launcher
+# builds the tools binary, to the end of the `fis-controller` tool's build through
+# `scripts/tool.sh`. That set fits the
+# budget while the timer counts at most 480 s. The operator check ahead of the platform check and the
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
 # 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
@@ -2394,26 +2395,13 @@ fis() {
     summary "### FIS: unrun"
     fail "this kestrike-fis host carries no operator contract; set KESTRIKE_FIS_OPERATOR"
   fi
-  local refusal
-  if ! refusal=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("lane", "scripts/hardware-lane.py")
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-try:
-    platforms = lane.read_manifest(lane.MANIFEST)[0]
-except (lane.Stop, OSError) as error:
-    sys.exit(str(error))
-row = os.environ.get("KESTRIKE_HARDWARE_PLATFORM")
-if row not in platforms:
-    sys.exit(lane.platform_refusal(row, "KESTRIKE_HARDWARE_PLATFORM"))
-' 2>&1); then
+  local refusal begun=$SECONDS budget
+  if ! refusal=$(bash scripts/tool.sh hardware-lane platform 2>&1); then
     summary "### FIS: unrun"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir fis
-  local begun=$SECONDS budget
   # The build is bounded by the allowance the step leaves it, so a hung compile fails here rather than run the
   # step to its timeout.
   deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
@@ -2467,10 +2455,10 @@ def load(name, path):
 def recipe_key(recipe, env):
     if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
         return None
-    out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
     try:
+        out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
         key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
-    except ValueError:
+    except (OSError, ValueError):
         return None
     return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
 

@@ -4053,7 +4053,9 @@ Abstractions:
 | `UncertainPoisons` | No send is admitted while a chain is quarantined. |
 | `UnprovenStopKeepsHeld` | A stop that is not proven leaves the held buffers, the device's chains and the quarantine as they were, and a recovery's unproven first stop loses the link. |
 
-[burst_check.py](burst_check.py) checks `safety`, the conjunction of the
+The burst cases, which [burst_check.py](burst_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/burst.rs`, check
+`safety`, the conjunction of the
 three, with the free scheduler at `BOUND = 6` steps. Twenty-four
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: a send that the device
@@ -4332,7 +4334,9 @@ Abstractions:
 | `RefusedOnlyWhileBound` | A refused generation is recorded only while a request holds the binding, and lies above the watermark. |
 | `WatermarkCoversAnswered` | Every identity the session answered lies at or below the watermark or the recorded refusal. |
 
-[settle_check.py](settle_check.py) checks `safety`, the conjunction of the
+The settle cases, which [settle_check.py](settle_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/settle.rs`, check
+`safety`, the conjunction of the
 three, with the free scheduler at `BOUND = 8` steps. Twenty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every outcome of every action: an admission and each refusal, a stale
@@ -4448,7 +4452,9 @@ Abstractions:
 | `ExpiredRefusesRearm` | No arm is honored after the expiry. |
 | `WorkerOutlivesDisarm` | The worker ends only by expiring, so a disarmed worker serves the next arm. |
 
-[watchdog_check.py](watchdog_check.py) checks `safety`, the conjunction of
+The watchdog cases, which [watchdog_check.py](watchdog_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/watchdog.rs`, check
+`safety`, the conjunction of
 the five, with the free scheduler at `BOUND = 8` steps. Thirteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action (an honored and a
@@ -4796,7 +4802,9 @@ Abstractions:
 | `RefusalEndsWithNoMedium` | A refused gate has no medium command and no admission, and fill admission is withdrawn. |
 | `LoadingOnlyAfterTheGate` | The readiness word loads only when the gate passed. |
 
-[gate_check.py](gate_check.py) checks `safety`, the conjunction of the five,
+The gate cases, which [gate_check.py](gate_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/gate.rs`, check
+`safety`, the conjunction of the five,
 with the free scheduler at `BOUND = 8` steps. Twenty-four reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 submitted command, a busy submit, a lost device, an idle poll before and
@@ -4880,7 +4888,9 @@ Abstractions:
 |---|---|
 | `Protected` | No reader holds a copy it observed under its current pin once the anchor is released or the slot reused. |
 
-[grace_check.py](grace_check.py) checks `safety`, which is `Protected`,
+The grace cases, which [grace_check.py](grace_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/grace.rs`, check
+`safety`, which is `Protected`,
 with the free scheduler at `BOUND = 10` steps. Twenty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every action and every outcome: a pin that succeeds, one after a bump, one
@@ -5151,7 +5161,9 @@ Abstractions:
 | `ReturnsOnce` | "the slot returns once per incarnation" | An incarnation's slot returns at most once. |
 | `ReusedAsNext` | "and is reused as incarnation two" | The object published into a returned slot carries the next incarnation. |
 
-[reclaim_check.py](reclaim_check.py) checks `safety`, the conjunction of
+The reclaim cases, which [reclaim_check.py](reclaim_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/reclaim.rs`, check
+`safety`, the conjunction of
 the three, with the free scheduler at `BOUND = 11` steps. Eighteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every action and every outcome: an entry, and one
@@ -6284,7 +6296,9 @@ Abstractions:
 | `HitOnVisible` | "a hit is ... witnessed on a visible mapping" | Every lease a lookup returned named the object visible under its key at that step, with admission open and the clock before the deadline. |
 | `HitRetained` | "a hit is retained under protection" | An object with a lease out has not returned. |
 
-[lookup_check.py](lookup_check.py) checks `safety`, the conjunction of the
+The lookup cases, which [lookup_check.py](lookup_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/lookup.rs`, check
+`safety`, the conjunction of the
 two, with the free scheduler at `BOUND = 8` steps. Twenty-one reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every action and every outcome: a publication, a replacement, a removal and
@@ -8183,7 +8197,9 @@ Abstractions:
 | `RefusedEntryKeepsNoNewPin` | `PinError`: "On return the record holds no new pin; `Leaked` leaves the earlier pin intact" | An entry refused `Closed` leaves the record inactive, and one refused `Leaked` leaves the pin it found. |
 | `LeakedPinStays` | "a leaked guard keeps its pin ... Only dropping the registration clears that pin" | A record whose guard was leaked holds its pin until the registration drops. |
 
-[register_check.py](register_check.py) checks `safety`, the conjunction
+The register cases, which [register_check.py](register_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/register.rs`, check
+`safety`, the conjunction
 of the three, with the free scheduler at `BOUND = 8` steps. Sixteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every action and every outcome: a registration, one
