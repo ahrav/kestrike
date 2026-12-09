@@ -286,6 +286,9 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
     let mut other = own.clone();
     other[1] = own[0];
     assert_ne!(other[1], own[1]);
+    let mut last = own.clone();
+    last[count - 1] = own[0];
+    assert_ne!(last[count - 1], own[count - 1]);
     for (texts, exit, refused_at) in [
         (vec![all.as_str(); count], "1", None),
         (own, "1", None),
@@ -301,6 +304,7 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
             Some(0),
         ),
         (other, "1", Some(1)),
+        (last, "1", Some(count - 1)),
         (vec![timed_out.as_str(); count], "124", Some(0)),
     ] {
         let mut command = scoped(&lane, "miri");
