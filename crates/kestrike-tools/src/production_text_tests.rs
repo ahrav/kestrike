@@ -179,3 +179,14 @@ fn spliced_blanks_overlapping_spans_once_and_keeps_newlines() {
     );
     assert_eq!(spliced("\u{e9}x", &[(0, 2)]), "  x");
 }
+
+#[test]
+fn a_field_among_the_tokens_of_a_macro_definition_is_cut() {
+    for name in ["decoy", "r#decoy"] {
+        let source = format!(
+            "macro_rules! {name} {{\n    () => {{\n        struct S {{ a: u8, #[cfg(test)] b: u8 }}\n    }};\n}}\n"
+        );
+        let at = source.find("#[cfg(test)]").unwrap();
+        assert_eq!(analyzed(&source).cut(), [at], "{name}");
+    }
+}

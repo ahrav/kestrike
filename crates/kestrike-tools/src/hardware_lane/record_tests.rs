@@ -1,9 +1,14 @@
-//! The cases of the rules that read a host and one recorded case against the manifest. Each row of
-//! `record_recorded.json`, whose first member names the commit and the interpreter's release, holds a
-//! rule's arguments and the value it returned or the class it raised there; one case holds the rules to
-//! every row. The other cases hold each sentence alone beside a control, and the constants.
+//! The cases of the rules that read a host and one recorded case against the manifest. The first member
+//! of `record_recorded.json` names the commit, the interpreter's release, the machine, the recording
+//! command, the blob ID of each loaded file and the recorder's program text. Each row holds a rule's
+//! arguments and the value it returned or the class and message of the exception it raised there; one
+//! case holds the rules to every row. The other cases hold each sentence alone beside a control, and
+//! the constants.
+//!
+//! A change that departs by intent from a rule these rows decide retires those rows in the same pull
+//! request and names them there with the reason. The retired rows stay in the repository's history.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::{
@@ -11,6 +16,7 @@ use super::{
     envelope_gaps, function_gap, manifest_refusal, mappings_identity, mappings_path, ordinal,
     platform_defect, recorded_row, sorted, stray_untracked,
 };
+use crate::hardware_lane::recorded::{fault_words, provenance};
 use crate::hardware_lane::{DISPOSITIONS, OBSERVED};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
@@ -54,7 +60,8 @@ fn texts(items: Vec<Text>) -> Value {
 
 /// Unicode 13.0 leaves U+0378 unassigned: Python's `repr` escapes it and [`Text::repr`] writes the
 /// code point. Each entry holds a row's place among the recorded rows, a part of the row's recorded
-/// value with that escape, and the part as the rule writes it.
+/// value with that escape, and the part as the rule writes it. The document marks each of these rows
+/// with a `stated` of `unassigned`.
 const WRITTEN: [(usize, &str, &str); 5] = [
     (
         176,
@@ -127,10 +134,27 @@ fn call(function: &str, arguments: &[Value]) -> Result<Value, Text> {
     })
 }
 
+/// The count of each rule's rows that hold `returned` and that hold `raised`.
+const COUNTS: [(&str, [usize; 2]); 12] = [
+    ("acknowledged_exchange", [31, 5]),
+    ("case_arguments", [7, 1]),
+    ("declared_inputs_differ", [12, 6]),
+    ("envelope_gaps", [63, 15]),
+    ("function_gap", [40, 12]),
+    ("manifest_refusal", [16, 6]),
+    ("mappings_identity", [27, 5]),
+    ("mappings_path", [16, 3]),
+    ("ordinal", [11, 0]),
+    ("platform_defect", [19, 5]),
+    ("recorded_row", [8, 0]),
+    ("stray_untracked", [22, 3]),
+];
+
 /// Each recorded row's rule returns the recorded value where the row holds `returned`, and a fault
 /// where it holds `raised`. Values compare by `json::text`, which writes `1`, `1.0`, `true`, `-0.0` and
-/// `0.0` apart and every NaN as `NaN`. All twelve rules have a `returned` row; ten also have a `raised`
-/// row.
+/// `0.0` apart and every NaN as `NaN`. A fault ends with the words [`fault_words`] gives for the
+/// recorded class and message. A row holds `stated` exactly where [`WRITTEN`] names its place. The
+/// rows of each rule count as [`COUNTS`] pins them, so a removed row fails the test.
 #[test]
 fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
     for (left, right) in [("1", "1.0"), ("1", "true"), ("-0.0", "0.0")] {
@@ -139,7 +163,7 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
     let Some(Value::Array(rows)) = RECORDED.get("rows") else {
         panic!("the recorded file holds its rows");
     };
-    let (mut returning, mut raising) = (BTreeSet::new(), BTreeSet::new());
+    let mut counts: BTreeMap<String, [usize; 2]> = BTreeMap::new();
     let mut used = [0; WRITTEN.len()];
     for (place, row) in rows.iter().enumerate() {
         let row = object(row);
@@ -148,9 +172,14 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
             panic!("a row holds its arguments");
         };
         let result = call(&function.to_string(), arguments);
+        let entry = WRITTEN.iter().position(|(at, _, _)| *at == place);
+        let stated = row.get("stated").map(|stated| text(stated).to_string());
+        let marked = entry.map(|_| "unassigned".to_owned());
+        assert_eq!(stated, marked, "{place}");
+        let count = counts.entry(function.to_string()).or_default();
         match (row.get("returned"), row.get("raised"), &result) {
             (Some(returned), None, Ok(value)) => {
-                let expected = match WRITTEN.iter().position(|(at, _, _)| *at == place) {
+                let expected = match entry {
                     Some(entry) => {
                         used[entry] += 1;
                         let (_, script, ours) = WRITTEN[entry];
@@ -165,55 +194,30 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
                     json::text(&expected),
                     "{function} {arguments:?}"
                 );
-                returning.insert(function.to_string());
+                count[0] += 1;
             }
-            (None, Some(Value::String(class)), Err(fault)) => {
-                let fault = fault.to_string();
-                match row.get("key") {
-                    Some(key) if *class == "KeyError" => {
-                        let absent = format!(" holds no `{}`", text(key));
-                        assert!(
-                            fault.ends_with(&absent),
-                            "{function} {arguments:?}: {fault}"
-                        );
-                    }
-                    _ => assert!(
-                        fault.contains(" stand") && !fault.contains(" holds no `"),
-                        "{function} {arguments:?}: {fault}"
-                    ),
-                }
-                raising.insert(function.to_string());
+            (None, Some(Value::String(_)), Err(fault)) => {
+                let words = fault_words(row);
+                assert!(
+                    fault.to_string().ends_with(&words),
+                    "{function} {arguments:?}: {fault}"
+                );
+                count[1] += 1;
             }
             _ => panic!("{function} {arguments:?} gives {result:?} against {row:?}"),
         }
     }
     assert_eq!(used, [1; WRITTEN.len()]);
-    let every = [
-        "acknowledged_exchange",
-        "case_arguments",
-        "declared_inputs_differ",
-        "envelope_gaps",
-        "function_gap",
-        "manifest_refusal",
-        "mappings_identity",
-        "mappings_path",
-        "ordinal",
-        "platform_defect",
-        "recorded_row",
-        "stray_untracked",
-    ];
-    assert_eq!(
-        returning.iter().map(String::as_str).collect::<Vec<_>>(),
-        every
-    );
-    let raised: Vec<&str> = every
-        .into_iter()
-        .filter(|name| !["ordinal", "recorded_row"].contains(name))
+    let pinned: BTreeMap<String, [usize; 2]> = COUNTS
+        .iter()
+        .map(|(rule, count)| ((*rule).to_owned(), *count))
         .collect();
-    assert_eq!(
-        raising.iter().map(String::as_str).collect::<Vec<_>>(),
-        raised
-    );
+    assert_eq!(counts, pinned);
+}
+
+#[test]
+fn the_recorded_file_names_the_commit_and_the_blobs_of_its_recording() {
+    assert_eq!(provenance(&RECORDED, "record_recorded.json", &[]), Ok(()));
 }
 
 #[test]

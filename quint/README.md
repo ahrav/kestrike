@@ -5,9 +5,11 @@ client peers: HELLO, CHALLENGE, CONFIRM, READY, data frames under the active
 session, client reboots with fresh boot nonces, a client reopening beside its
 active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
-environment sets `stable`. [check.py](check.py) runs every case and refuses
-any outcome other than the one the case declares; the scheduled and manual
-`quint` lane runs it, and `scripts/judge-quint.py` credits the run.
+environment sets `stable`. The tool `quint-check` runs every case and refuses
+any outcome other than the one the case declares: the families of its run
+table in its own process and each other case through [check.py](check.py).
+The scheduled and manual `quint` lane starts the tool, and
+`scripts/judge-quint.py` credits the run.
 
 ## Handlers and the client rule
 
@@ -134,11 +136,19 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
-the toolchain the workflow pins, and the tool then replaces its own process
-with `python3 quint/check.py` and the operands it is given, so the script's
-exit is the run's and the script writes the output directory. The lane,
-`bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
-starts the runner through the same command.
+the toolchain the workflow pins. A nonempty `RUN_TABLE` selects families for
+native execution: allowance, board, burst, capture, claims, coverage, custody,
+episode, escrow, extent, fill, gate, grace, identity, join, keyops, lookup,
+marklog, mempool, mint, overlap, parked, pool, prefix, preserve, put, read,
+reclaim, register, report, saturation, settle, tenure, visit, watchdog,
+watermark and window.
+The tool runs legacy cases in interpreter children and owns
+the output directory, `results.json` and the exit. An explicit native-only
+selection uses the native roster. With an empty table the tool replaces itself
+with the script. The separate `cases` command lists the combined roster. See
+[the tools guide](../docs/agents/tools.md) for bridge details. The lane
+`bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
+runner through the same command.
 
 ### Registry, counts and the recipe step
 
@@ -158,8 +168,7 @@ integer; a registry without a `cases` map is drift as well. A name the runner
 declares twice, or the `tests` list names twice, is drift. A name repeated in
 one JSON object of the registry, `identity.json` or `results.json`, the JSON
 files the judge parses, and a JSON root other than an object are a tool
-failure. The judge's self-tests keep the entries in name order, one
-line each, as `pins` prints them, and hold the JSON readers' refusals. The
+failure. `pins` prints the entries in name order, one line each. The
 cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
 checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
@@ -196,9 +205,10 @@ python3 scripts/judge-quint.py pins --evidence evidence
 ```
 
 `pins` applies every check of `judge` except the comparisons with the `cases`
-map, the reads of the receipt's inputs included, and prints each entry, with
-each count read from the case's log, only for a run those checks credit. It
-writes no report or receipt. For any other run it prints nothing on stdout,
+map, including the receipt's inputs and the build inputs of the replay writers
+`binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures`. It prints
+each entry and its count from the case's log only for a run those checks credit.
+It writes no report or receipt. For any other run it prints nothing on stdout,
 writes the refusal to stderr and exits with the refusal's code. That is the
 code `judge` gives the same evidence when the `cases` map is current and each
 pinned count equals its log. A `cases` map that names other cases or outcomes
@@ -245,7 +255,10 @@ minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
-modified tracked file. The lane script reads the pinned toolchain's name from
+modified tracked file, and with no untracked or ignored file under the trace
+writer's sources (`crates/kestrike-tools`, `crates/kept-threads`,
+`crates/unit-test-attribute` and `scripts/tool.sh`): the lane ends at any
+such entry. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
 the script exports it first, and each host installs that toolchain. The replay
 cases build `kestrike`'s library tests, which link the pinned SPDK install, so
@@ -333,8 +346,8 @@ relates the models to the implementation. A count measures reachable states:
 a change that removes transitions between states that stay reachable keeps the
 count, and a model whose `safety` conjunction loses a conjunct keeps its
 outcome text and its count. A change that edits a model and the registry
-together passes, and the registry diff shows it to the reviewer. Pull requests
-run the self-tests. The lane runs on the daily schedule and on a manual
+together passes, and the registry diff shows it to the reviewer. The lane
+runs on the daily schedule and on a manual
 dispatch, so the next scheduled run, or a lane the author dispatches on the
 branch, finds a changed count. The registry gains one line per case, and a
 change that adds a case edits the `cases` map beside the `tests` list, so two
@@ -462,8 +475,9 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [detect_route_check.py](detect_route_check.py) declares legal reachability and
-control recipes and generates the four committed ITF fixtures. For each family,
-run `python3 quint/detect_route_check.py --quint /path/to/quint --family detect --output /path/to/new-directory`
+control recipes, and the tool `detect_route_fixtures` writes the four committed
+ITF fixtures. For each family, run
+`bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
 with `detect` or `route`. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with
@@ -2112,7 +2126,9 @@ capture.
 | `SideBounded` | The side list holds at most `CAP` entries. |
 | `LoadRetains` | In the state a load produces, the bound entries it installed are exactly the completed checkpoint; a load that installs any other set, an empty one or one with another incarnation included, fails even when it raises no alarm. `loadTurn` marks that state, since later binds, publishes and removals change `bound`. |
 
-[capture_check.py](capture_check.py) checks `safety` with the free scheduler
+The capture cases, which [capture_check.py](capture_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/capture.rs`, check
+`safety` with the free scheduler
 at `BOUND = 10`, where it reaches a nonempty load and an abandonment, each
 checked as the inverted invariant `not(witness)`. Three directed runs
 (`cxT1`, `capture-bind-start-publish-scan` and `capture-overflow`) are
@@ -3018,10 +3034,10 @@ single-model cases stay authoritative for their own models. Each join's
 `safety` keeps both source models' `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of a registered mutant
-([test-quint-check.py](../scripts/test-quint-check.py) checks the mutation
-lists, and checks the prefix-saturation floor rule against the prefix
-model's text).
+mutation list of a registered mutant. No case compares the mutation lists,
+and none holds the prefix-saturation floor rule to the prefix model's text:
+an editor of a join mutant reads the registered mutants' lists, and an editor
+of the floor rule or of the prefix model's shrink condition reads the other.
 
 A projection module imports two source models as instances (`import
 capture(BOUND = BOUND) as C from "./capture"`). Each joint step is one
@@ -3873,7 +3889,9 @@ Abstractions:
 |---|---|
 | `OrphanConservation` | The board's orphans equal the leases of closed requests the application still holds. |
 
-[board_check.py](board_check.py) checks `safety`, which is
+The board cases, which [board_check.py](board_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/board.rs`, check
+`safety`, which is
 `OrphanConservation`, with the free scheduler at `BOUND = 12` steps. Twelve
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: an admission and its
@@ -4049,7 +4067,9 @@ Abstractions:
 | `UncertainPoisons` | No send is admitted while a chain is quarantined. |
 | `UnprovenStopKeepsHeld` | A stop that is not proven leaves the held buffers, the device's chains and the quarantine as they were, and a recovery's unproven first stop loses the link. |
 
-[burst_check.py](burst_check.py) checks `safety`, the conjunction of the
+The burst cases, which [burst_check.py](burst_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/burst.rs`, check
+`safety`, the conjunction of the
 three, with the free scheduler at `BOUND = 6` steps. Twenty-four
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action: a send that the device
@@ -4328,7 +4348,9 @@ Abstractions:
 | `RefusedOnlyWhileBound` | A refused generation is recorded only while a request holds the binding, and lies above the watermark. |
 | `WatermarkCoversAnswered` | Every identity the session answered lies at or below the watermark or the recorded refusal. |
 
-[settle_check.py](settle_check.py) checks `safety`, the conjunction of the
+The settle cases, which [settle_check.py](settle_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/settle.rs`, check
+`safety`, the conjunction of the
 three, with the free scheduler at `BOUND = 8` steps. Twenty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every outcome of every action: an admission and each refusal, a stale
@@ -4444,7 +4466,9 @@ Abstractions:
 | `ExpiredRefusesRearm` | No arm is honored after the expiry. |
 | `WorkerOutlivesDisarm` | The worker ends only by expiring, so a disarmed worker serves the next arm. |
 
-[watchdog_check.py](watchdog_check.py) checks `safety`, the conjunction of
+The watchdog cases, which [watchdog_check.py](watchdog_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/watchdog.rs`, check
+`safety`, the conjunction of
 the five, with the free scheduler at `BOUND = 8` steps. Thirteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action (an honored and a
@@ -4629,7 +4653,9 @@ Abstractions:
 | `ClaimsReturnOnce` | `p` equals the places records hold and `c` the credits fills and leases hold: each claim is spent or refunded once. |
 | `RefusalKeepsIncumbent` | A refused reservation or publication leaves every key's visible object as it was. |
 
-[claims_check.py](claims_check.py) checks `safety`, the conjunction of the
+The claims cases, which [claims_check.py](claims_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/claims.rs`, check
+`safety`, the conjunction of the
 four, with the free scheduler at `BOUND = 8` steps. Twenty-one reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach every
 outcome the unmutated model can produce: a reservation and its three refusals, with
@@ -4792,7 +4818,9 @@ Abstractions:
 | `RefusalEndsWithNoMedium` | A refused gate has no medium command and no admission, and fill admission is withdrawn. |
 | `LoadingOnlyAfterTheGate` | The readiness word loads only when the gate passed. |
 
-[gate_check.py](gate_check.py) checks `safety`, the conjunction of the five,
+The gate cases, which [gate_check.py](gate_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/gate.rs`, check
+`safety`, the conjunction of the five,
 with the free scheduler at `BOUND = 8` steps. Twenty-four reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 submitted command, a busy submit, a lost device, an idle poll before and
@@ -4876,7 +4904,9 @@ Abstractions:
 |---|---|
 | `Protected` | No reader holds a copy it observed under its current pin once the anchor is released or the slot reused. |
 
-[grace_check.py](grace_check.py) checks `safety`, which is `Protected`,
+The grace cases, which [grace_check.py](grace_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/grace.rs`, check
+`safety`, which is `Protected`,
 with the free scheduler at `BOUND = 10` steps. Twenty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every action and every outcome: a pin that succeeds, one after a bump, one
@@ -5074,7 +5104,7 @@ refinement mapping to the implementation is claimed.
 
 ### Replay of the visit model
 
-`python3 quint/visit_check.py --quint QUINT --output DIR` writes eight
+`bash scripts/tool.sh visit_fixtures --quint QUINT --output DIR` writes eight
 traces with `quint run --mbt`, with `BOUND` set to each trace's length: four
 directed recipes (`three_extents`, `right_held`, `beside`, `direct`) and four
 traces of sixteen steps of the model's own `step` under pinned seeds. They
@@ -5147,7 +5177,9 @@ Abstractions:
 | `ReturnsOnce` | "the slot returns once per incarnation" | An incarnation's slot returns at most once. |
 | `ReusedAsNext` | "and is reused as incarnation two" | The object published into a returned slot carries the next incarnation. |
 
-[reclaim_check.py](reclaim_check.py) checks `safety`, the conjunction of
+The reclaim cases, which [reclaim_check.py](reclaim_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/reclaim.rs`, check
+`safety`, the conjunction of
 the three, with the free scheduler at `BOUND = 11` steps. Eighteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every action and every outcome: an entry, and one
@@ -6280,7 +6312,9 @@ Abstractions:
 | `HitOnVisible` | "a hit is ... witnessed on a visible mapping" | Every lease a lookup returned named the object visible under its key at that step, with admission open and the clock before the deadline. |
 | `HitRetained` | "a hit is retained under protection" | An object with a lease out has not returned. |
 
-[lookup_check.py](lookup_check.py) checks `safety`, the conjunction of the
+The lookup cases, which [lookup_check.py](lookup_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/lookup.rs`, check
+`safety`, the conjunction of the
 two, with the free scheduler at `BOUND = 8` steps. Twenty-one reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every action and every outcome: a publication, a replacement, a removal and
@@ -6486,7 +6520,9 @@ Abstractions:
 | `RefusalChangesNothing` | A refused claim leaves the visible objects, the retired objects and the charge as they were. |
 | `ChargeCountsRetired` | The charge equals the retired objects' units, from retirement to return, anchored or not. |
 
-[allowance_check.py](allowance_check.py) checks `safety`, the conjunction of
+The allowance cases, which [allowance_check.py](allowance_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/allowance.rs`, check
+`safety`, the conjunction of
 the three, with the free scheduler at `BOUND = 8` steps. Thirteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome the unmutated model can produce: a
@@ -6756,10 +6792,7 @@ and a `states` value one longer than its steps. Its expected results are rows
 recorded from `quint/check.py` into
 `crates/kestrike-tools/src/quint_check/traces_recorded.json`, recorded again
 as the row `crates/kestrike-tools/src/quint_check/` of the table Rules held
-twice in `docs/agents/tools.md` says. `scripts/test-judge-quint.py` compares
-the steps that `creation-replay` and `detect-witness-replay` count with the
-tables of `creation_fixtures.py` and `detect_witness_fixtures.py`, as it does
-for the other replays it names. The `creation-replay` and
+twice in `docs/agents/tools.md` says. The `creation-replay` and
 `detect-witness-replay` cases of `quint/check.py` bind their directories in
 the same way, regenerate each declared trace with Quint and require its
 states to equal
@@ -7711,7 +7744,9 @@ operation runs on its own thread over a proxy store that parks every request
 until the trace's step answers it. The evidence is sampled: it covers the
 schedules of the committed traces alone.
 
-[standbys_fixtures.py](standbys_fixtures.py) declares the 97 traces
+The Rust standbys writer, `bash scripts/tool.sh standbys_fixtures --quint QUINT --output DIR`,
+uses the [Rust declaration](../crates/kestrike-tools/src/quint_check/standbys/fixtures.rs).
+[standbys_fixtures.py](standbys_fixtures.py) declares the same 97 traces for the bridge. They are
 committed under `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [standbys_check.py](standbys_check.py)
 in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
@@ -7739,9 +7774,9 @@ trace's. Three seeds are passed over for that reason: `5b03`, `5b33` and
 `5b34` draw the traces of `5b00`, `5b30` and `5b31`, so S2 and S3 take the
 next seeds past their ranges. A model change moves every seeded run; a
 regenerated seeded trace that fails the replay at one of the differences
-listed below is left out with that difference named beside its seed in
-[standbys_fixtures.py](standbys_fixtures.py), as `LEFT_OUT` names a run, and
-the next seed takes its place. The `standbys-replay` case regenerates every trace with Quint,
+listed below is left out with that difference named beside its seed. A seed
+change updates both declarations while the bridge stands, the committed
+fixtures, the replay’s embedded fixture list and the writer recording. The `standbys-replay` case regenerates every trace with Quint,
 up to eight runs at a time, requires it equal to the committed fixture, states and
 metadata, and replays it. `renewedEntryKeptWhileRecording` is left out: its
 release keeps an entry under the loop's stuck bound, which
@@ -8182,7 +8217,9 @@ Abstractions:
 | `RefusedEntryKeepsNoNewPin` | `PinError`: "On return the record holds no new pin; `Leaked` leaves the earlier pin intact" | An entry refused `Closed` leaves the record inactive, and one refused `Leaked` leaves the pin it found. |
 | `LeakedPinStays` | "a leaked guard keeps its pin ... Only dropping the registration clears that pin" | A record whose guard was leaked holds its pin until the registration drops. |
 
-[register_check.py](register_check.py) checks `safety`, the conjunction
+The register cases, which [register_check.py](register_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/register.rs`, check
+`safety`, the conjunction
 of the three, with the free scheduler at `BOUND = 8` steps. Sixteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every action and every outcome: a registration, one

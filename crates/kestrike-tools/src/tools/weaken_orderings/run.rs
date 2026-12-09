@@ -564,12 +564,9 @@ fn machine() -> Result<Text, Halt> {
 
 /// `cpus` is the count of processors online, JSON null where the system names none.
 fn cpus() -> Value {
-    // SAFETY: `sysconf` takes a constant name and touches no memory of the caller.
-    let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
-    u64::try_from(online)
-        .ok()
-        .filter(|&count| count >= 1)
-        .map_or(Value::Null, |count| Value::Integer(Integer::from(count)))
+    crate::cpuinfo::online().map_or(Value::Null, |count| {
+        Value::Integer(Integer::from(count.get()))
+    })
 }
 
 /// The catalog's selected rows with each label, and the tests of the baseline.

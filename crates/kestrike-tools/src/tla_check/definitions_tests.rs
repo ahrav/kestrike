@@ -191,3 +191,121 @@ fn safety_matches_each_registered_model() {
         assert_eq!(values(&found), *conjuncts, "Safety of {name}");
     }
 }
+
+/// The bytes the runner leaves in a case's directory: the committed `.tla` models with the case's
+/// mutation applied to its target, and `model.cfg`.
+fn retained_inputs() -> Vec<(String, BTreeMap<String, String>)> {
+    let source = top().join("tla");
+    let mut committed = BTreeMap::new();
+    for entry in fs::read_dir(&source).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".tla") {
+            committed.insert(
+                name.clone(),
+                fs::read_to_string(source.join(&name)).unwrap(),
+            );
+        }
+    }
+    let registered = super::super::cases()
+        .into_iter()
+        .filter(|case| case.tier == "pr" || case.tier == "scheduled");
+    registered
+        .map(|case| {
+            let mut files = committed.clone();
+            if let Some((anchor, replacement)) = &case.mutation {
+                let target = files[&case.target].replace(anchor.as_str(), replacement);
+                files.insert(case.target.clone(), target);
+            }
+            let configuration = super::super::configuration(&case, &source).unwrap();
+            files.insert("model.cfg".to_owned(), configuration);
+            (case.name, files)
+        })
+        .collect()
+}
+
+static STATE_WORD: LazyLock<regex::Regex> =
+    LazyLock::new(|| crate::classes::compiled(r"(?i)[\pL\pN_]*state[\pL\pN_]*"));
+
+fn state_names(text: &str) -> Vec<String> {
+    let masked = unquoted(&super::super::uncommented(text));
+    let found: std::collections::BTreeSet<String> = STATE_WORD
+        .find_iter(&masked)
+        .map(|word| word.as_str().to_owned())
+        .collect();
+    found.into_iter().collect()
+}
+
+fn state_strings(text: &str) -> Vec<String> {
+    let found: std::collections::BTreeSet<String> = super::STRING
+        .find_iter(&super::super::uncommented(text))
+        .map(|literal| literal.as_str().to_owned())
+        .filter(|literal| literal.to_lowercase().contains("state"))
+        .collect();
+    found.into_iter().collect()
+}
+
+const PLANTED: &str = "---- MODULE P ----\n(* the volatile state *)\nCONSTANTS IdleState, n\n\
+    VARIABLES mode, note\nInit == note = \"state 1\" /\\ mode = IdleState\nNext == mode' = IdleState\n====\n";
+
+#[test]
+fn no_registered_case_names_state_in_an_identifier() {
+    let inputs = retained_inputs();
+    assert!(inputs.len() > 100, "{} registered cases", inputs.len());
+    for (case, files) in &inputs {
+        for (file, data) in files {
+            assert_eq!(state_names(data), Vec::<String>::new(), "{case}: {file}");
+        }
+    }
+    assert_eq!(state_names(PLANTED), ["IdleState"]);
+}
+
+#[test]
+fn no_registered_case_names_state_in_a_string() {
+    for (case, files) in retained_inputs() {
+        for (file, data) in files {
+            assert_eq!(state_strings(&data), Vec::<String>::new(), "{case}: {file}");
+        }
+    }
+    assert_eq!(state_strings(PLANTED), ["\"state 1\""]);
+}
+
+#[test]
+fn no_registered_case_holds_a_line_break_other_than_lf() {
+    let breaks: Vec<char> = (0..0x3000u32)
+        .filter(|&code| text::is_line_break(code))
+        .filter_map(char::from_u32)
+        .filter(|&c| c != '\n')
+        .collect();
+    assert_eq!(
+        breaks,
+        [
+            '\u{b}', '\u{c}', '\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}'
+        ]
+    );
+    let held = |data: &str| {
+        data.chars()
+            .filter(|c| breaks.contains(c))
+            .collect::<Vec<_>>()
+    };
+    let source = top().join("tla");
+    for (case, files) in retained_inputs() {
+        for (file, data) in files {
+            assert_eq!(held(&data), Vec::<char>::new(), "{case}: {file}");
+        }
+    }
+    for case in super::super::cases() {
+        for name in [&case.base, &case.target] {
+            let committed = String::from_utf8(fs::read(source.join(name)).unwrap()).unwrap();
+            assert_eq!(
+                held(&committed),
+                Vec::<char>::new(),
+                "{}: {name}",
+                case.name
+            );
+        }
+    }
+    assert_eq!(
+        held("---- MODULE P ----\nNote == \"a\u{2028}b\"\n====\n"),
+        ['\u{2028}']
+    );
+}

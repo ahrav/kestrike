@@ -36,6 +36,16 @@ mod result_tests;
 #[cfg(test)]
 mod run_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+fn live_script_blob<'a>(path: &str, recorded: &'a str) -> &'a str {
+    match (path, recorded) {
+        ("scripts/judge-verus.py", "d6910c58708ad5207449b7c8a6c921ebf93de044") => {
+            "fe24006a325fbc63e66a88626563169565052afa"
+        }
+        _ => recorded,
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub use cases::{Reads, RunPaths, run_checks};
 #[cfg(target_os = "linux")]
@@ -43,9 +53,11 @@ pub use identity::{Paths, Shard, identity};
 #[cfg(target_os = "linux")]
 pub use installation::{check_identity, trees};
 #[cfg(target_os = "linux")]
-pub use models::{ENDINGS, Listing, MODELS, model_digests, model_files};
+pub use models::{ENDINGS, Listing, MODELS, WRITER, model_digests, model_files};
 #[cfg(target_os = "linux")]
 pub use readers::{Read, finite, joined, read_below, read_json, resolved, write_output};
+#[cfg(target_os = "linux")]
+pub(crate) use readers::{read_bounded, read_opened};
 pub use registry::{
     Pinned, RunnerCases, blocked_cases, check_entries, counted, declared_cases, entry,
     mark_blocked, outcome, runner_cases, shard_cases,

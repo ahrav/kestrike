@@ -17,6 +17,7 @@ use super::super::{CaseFields, DISPATCH, Family, InputTexts, recorded_tests};
 use super::*;
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
+use crate::restart::{Start, started_again};
 
 const DOCUMENT: &str = include_str!("traces_recorded.json");
 const MALFORMED: &str = ": fixture is malformed: ";
@@ -290,6 +291,39 @@ fn a_directory_binds_or_is_refused_at_its_first_fault() {
         }
         assert!(found.starts_with(&head), "{found} for {row:?}");
         assert_agrees(text(get(row, "result")), &found, row);
+    }
+}
+
+#[test]
+fn a_trace_requires_unique_members_and_an_array_of_state_objects() {
+    let scratch = Scratch::new("quint-trace-shape");
+    let model = b"module sample {}\n";
+    fs::write(scratch.0.join("sample.qnt"), model).unwrap();
+    let mut metadata = Object::new();
+    metadata.insert("steps", Value::Integer(1u64.into()));
+    let trace = Trace::new("case", "sample.qnt", metadata).unwrap();
+    let path = scratch.0.join("case.itf.json");
+    File::create_new(&path).unwrap();
+    let digest = python::hexdigest(model);
+    let head = format!(r##""#meta":{{"k":{{"steps":1,"model_sha256":"{digest}"}}}}"##);
+    let verify = |fields: &str| {
+        fs::write(&path, format!("{{{head},{fields}}}")).unwrap();
+        verify_fixtures(&scratch.0, &scratch.0, "k", std::slice::from_ref(&trace))
+    };
+    assert_eq!(verify(r#""states":[{},{}]"#), Ok(()));
+    for (fields, reason) in [
+        (
+            r#""states":"xx","states":[{},{}]"#,
+            "repeated member states",
+        ),
+        (r#""states":[{"x":0,"x":1},{}]"#, "repeated member x"),
+        (r#""states":"xx""#, "states is no array"),
+        (r#""states":[{},true]"#, "a state is no object"),
+    ] {
+        assert_eq!(
+            verify(fields),
+            Err(Refusal(format!("case: fixture is malformed: {reason}")))
+        );
     }
 }
 
@@ -642,7 +676,18 @@ fn each_state_of_a_made_directory_gives_the_runner_s_result() {
     let mut held = 0;
     for row in &states {
         if let (Some(result), None) = (object(row).get("result"), difference(row)) {
-            assert_agrees(text(result), &Made::new(row).verify(), row);
+            let actual = Made::new(row).verify();
+            match text(get(row, "label")) {
+                "states that are an object" | "states that are a text" => {
+                    assert_eq!(text(result), "ok");
+                    assert_eq!(actual, "t: fixture is malformed: states is no array");
+                }
+                "a repeated key takes its last value" => {
+                    assert_eq!(text(result), "ok");
+                    assert_eq!(actual, "t: fixture is malformed: repeated member k");
+                }
+                _ => assert_agrees(text(result), &actual, row),
+            }
             held += 1;
         }
     }
@@ -1118,10 +1163,17 @@ const EMPTY: Family = Family {
 };
 const EMPTY_ROWS: Dispatch = Dispatch(&[("loss", &EMPTY)]);
 
+fn empty_directory_case() -> String {
+    module_path!()
+        .split_once("::")
+        .map_or("", |(_, rest)| rest)
+        .to_owned()
+        + "::an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory"
+}
+
 #[test]
 fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory() {
-    let parent = std::os::unix::process::parent_id().to_string();
-    if std::env::var_os(EMPTY_DIRECTORY_ROLE).is_some_and(|started| started == *parent) {
+    if started_again(EMPTY_DIRECTORY_ROLE).is_some() {
         let names = ": fixture names differ from the declaration";
         let found = EMPTY_ROWS.inputs(&replay("loss-replay"), Path::new("quint"));
         let code = match found {
@@ -1131,11 +1183,7 @@ fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_dire
         };
         std::process::exit(code);
     }
-    let name = module_path!()
-        .split_once("::")
-        .map_or("", |(_, rest)| rest)
-        .to_owned()
-        + "::an_empty_trace_directory_beside_a_one_component_source_lists_the_working_directory";
+    let name = empty_directory_case();
     let role = |stray: bool| {
         let scratch = Scratch::new("traces-empty-directory");
         DirBuilder::new()
@@ -1145,13 +1193,14 @@ fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_dire
         if stray {
             fs::write(scratch.0.join("v.itf.json"), "{}").unwrap();
         }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args([name.as_str(), "--exact", "--test-threads=1"])
-            .env(EMPTY_DIRECTORY_ROLE, std::process::id().to_string())
             .current_dir(&scratch.0)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+            .stdin(std::process::Stdio::null());
+        let start = Start::of(&mut command, EMPTY_DIRECTORY_ROLE);
+        let output = command.output().unwrap();
+        start.expect_taken();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         (output.status.code(), stderr)
     };
@@ -1159,6 +1208,32 @@ fn an_empty_trace_directory_beside_a_one_component_source_lists_the_working_dire
     assert_eq!(code, Some(0), "{stderr}");
     let (code, stderr) = role(false);
     assert_eq!(code, Some(4), "{stderr}");
+}
+
+/// With the starter's PID in `EMPTY_DIRECTORY_ROLE`, the child runs the case's own rows, and each
+/// of the two children it starts claims its token.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_given_its_starter_s_process_id_as_the_role_runs_the_empty_directory_case_s_own_rows() {
+    let working = Scratch::new("traces-empty-directory-starter");
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            empty_directory_case().as_str(),
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(EMPTY_DIRECTORY_ROLE, std::process::id().to_string())
+        .current_dir(&working.0)
+        .stdin(std::process::Stdio::null());
+    let output = crate::restart::bounded(command, Duration::from_secs(120));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let shown = format!("{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{shown}");
+    assert!(stdout.contains("test result: ok. 1 passed"), "{shown}");
+    let claimed = format!("the child claimed the start that {EMPTY_DIRECTORY_ROLE} names");
+    assert_eq!(stdout.matches(&claimed).count(), 2, "{shown}");
 }
 
 #[test]

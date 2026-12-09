@@ -3,4 +3,49 @@
 //! that `run_case` runs.
 
 /// Each family of the run table, in name order.
-pub const RUN_TABLE: &[&str] = &[];
+pub const RUN_TABLE: &[&str] = &[
+    "allowance",
+    "board",
+    "burst",
+    "capture",
+    "claims",
+    "coverage",
+    "custody",
+    "episode",
+    "escrow",
+    "extent",
+    "fill",
+    "gate",
+    "grace",
+    "identity",
+    "join",
+    "keyops",
+    "lookup",
+    "marklog",
+    "mempool",
+    "mint",
+    "overlap",
+    "parked",
+    "pool",
+    "prefix",
+    "preserve",
+    "put",
+    "read",
+    "reclaim",
+    "register",
+    "report",
+    "saturation",
+    "settle",
+    "standbys",
+    "suffix",
+    "tenure",
+    "visit",
+    "watchdog",
+    "watermark",
+    "window",
+];
+
+#[cfg(target_os = "linux")]
+pub(super) fn all_native(table: &[&str]) -> bool {
+    super::dispatch::family_names().all(|family| table.contains(&family))
+}
