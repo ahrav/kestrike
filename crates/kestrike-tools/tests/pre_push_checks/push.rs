@@ -62,6 +62,30 @@ pub const ZERO: &str = "0000000000000000000000000000000000000000";
 /// The stub every check script of the fixtures holds: the interpreter would run it as the stand-in does.
 pub const STUB: &str = "import os, sys\nname = os.path.basename(sys.argv[0])\nwith open(os.environ[\"STUB_LOG\"], \"a\") as log:\n    log.write(\" \".join([name, *sys.argv[1:]]) + \"\\n\")\nsys.exit(int(os.environ.get(\"STUB_\" + name.replace(\"-\", \"_\").replace(\".py\", \"\").upper(), \"0\")))\n";
 
+/// The Verus source that [`VERUS_DECLARATION`] declares and [`verus_inventory`] digests.
+pub const VERUS_SOURCE: &str = "crates/v.rs";
+pub const VERUS_INVENTORY: &str = "verification/verus/inventory.json";
+
+/// The package root of the fixture's Verus tree. [`verus_inventory`] hashes only [`VERUS_SOURCE`], so a
+/// commit that rewrites the root as a comment line changes one path under `verification/verus/` and
+/// keeps every digest the inventory holds.
+pub const VERUS_PACKAGE: &str = "verification/verus/src/lib.rs";
+
+/// The smallest declaration the Verus reconciliation accepts, naming [`VERUS_SOURCE`] as its one
+/// production source.
+pub const VERUS_DECLARATION: &str = r#"{"verus": {"install": "i", "version": "v", "commit": "c", "toolchain": "t", "platform": "p", "z3": "z"}, "command": ["verus", "--no-cheating", "src/lib.rs"], "verified": 1, "sources": ["crates/v.rs"], "tests": {}}"#;
+
+pub fn verus_inventory(source: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(source)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        r#"{{"sources": {{"{VERUS_SOURCE}": "{digest}"}}, "rows": [{{"item": "v", "class": "excluded", "source": "{VERUS_SOURCE}"}}]}}"#
+    )
+}
+
 /// A links registry the check accepts: it enrolls `tla/Lifecycle.tla`, whose one action `A` has a row
 /// with one anchor in `crates/cited.rs`.
 pub const LINKS_REGISTRY: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "crates/cited.rs", "quote": "fn a("}]}]}"#;
@@ -387,6 +411,35 @@ pub struct Run {
     pub stderr: String,
 }
 
+pub const RECONCILE_FAILED: &str = "failed: bash scripts/tool.sh judge-verus reconcile";
+
+pub fn reconcile_line(tip: &str) -> String {
+    format!(
+        "pre-push: {}: bash scripts/tool.sh judge-verus reconcile\n",
+        &tip[..12]
+    )
+}
+
+pub const RECONCILE_PASSED: &str = "judge-verus: the trust inventory matches its sources\n";
+
+impl Run {
+    pub fn reconciled(&self, tip: &str) -> bool {
+        let announced = self.stderr.contains(&reconcile_line(tip));
+        if !announced || !cfg!(target_os = "linux") {
+            return announced;
+        }
+        let both = format!("{}{}", self.stdout, self.stderr);
+        let starts = self
+            .stderr
+            .lines()
+            .filter(|line| line.ends_with(": bash scripts/tool.sh judge-verus reconcile"))
+            .filter(|line| !line.contains(RECONCILE_FAILED))
+            .count();
+        let passed = both.matches(RECONCILE_PASSED).count();
+        passed == starts || (passed + 1 == starts && both.contains(RECONCILE_FAILED))
+    }
+}
+
 /// The scratch directory, removed on drop, with the repository `repo`, the stand-in's `bin`, the tool's
 /// `TMPDIR` and the log, and the environment each child starts in.
 pub struct Fixture {
@@ -430,9 +483,11 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    /// `new` builds the self-test's repository: the selection, admission and reconciliation scripts as
-    /// stubs, a Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory, with
-    /// `origin/main` at that commit.
+    /// `new` builds the self-test's repository: the admission script and `scripts/judge-verus.py` as
+    /// stubs, a Verus declaration and an inventory whose digest matches `crates/v.rs`, and a plain Rust
+    /// file, with `origin/main` at that commit. The admission is the one check of this tree that starts
+    /// `python3`. The tool's own image runs the Verus reconciliation on this tree, and the test
+    /// selection's check only at a tip to which a case commits a test inventory.
     pub fn new() -> Self {
         Self::with(&[])
     }
@@ -524,16 +579,13 @@ impl Fixture {
         fixture.git(&["init", "-q", "-b", "main", "--template="]);
         unpacked(&fixture.repo);
         fixture.base = fixture.commit(&[
-            ("scripts/test-select-tests.py", STUB),
             ("scripts/verify-receipts.py", STUB),
             ("scripts/judge-verus.py", STUB),
-            (
-                "verification/verus/inventory.json",
-                r#"{"sources": {"crates/v.rs": "d"}}"#,
-            ),
+            ("verification/verus/expected.json", VERUS_DECLARATION),
+            (VERUS_INVENTORY, &verus_inventory(b"v\n")),
+            (VERUS_PACKAGE, ""),
             ("crates/v.rs", "v\n"),
             ("crates/plain.rs", "p\n"),
-            ("scripts/test-inventory.json", "{}"),
             ("Cargo.toml", "[workspace]\n"),
         ]);
         let base = fixture.base.clone();

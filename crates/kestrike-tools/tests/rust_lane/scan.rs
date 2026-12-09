@@ -72,22 +72,18 @@ impl Scan {
         uname(&lane.bin(), machine);
         symlink(top().join("verification"), root.join("verification")).unwrap();
         symlink(lane.bin(), root.join("scan-bin")).unwrap();
-        let (scripts, ci, demangler) = match inspection {
-            Inspection::Barriers { demangler } => (
-                &["scan-barriers.py"][..],
-                ("barriers", "4242", "2"),
-                demangler,
-            ),
-            Inspection::TagComparison { job, .. } => (
-                &["scan-barriers.py", "scan-tag-compare.py", "judge-rc11.py"][..],
-                (job, "4243", "1"),
-                LLVM,
-            ),
+        let (ci, demangler) = match inspection {
+            Inspection::Barriers { demangler } => (("barriers", "4242", "2"), demangler),
+            Inspection::TagComparison { job, .. } => ((job, "4243", "1"), LLVM),
         };
-        for name in scripts {
-            let path = Path::new("scripts").join(name);
-            symlink(top().join(&path), root.join(path)).unwrap();
-        }
+        executable(
+            &root.join("scripts/tool.sh"),
+            &format!(
+                "#!/usr/bin/env bash\nexec {} {} \"$@\"\n",
+                shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
+                shell_word(top())
+            ),
+        );
         let tag = matches!(inspection, Inspection::TagComparison { .. });
         let exe = lane.path(if tag {
             "kestrike-0000000000000002"
