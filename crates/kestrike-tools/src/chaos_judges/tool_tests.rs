@@ -1,14 +1,15 @@
 #![cfg(target_os = "linux")]
 
 use std::alloc::{GlobalAlloc, Layout};
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read as _;
 use std::os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd};
 
 use super::super::core::evidence_support::Run;
-use super::super::core::judge::Fault;
-use super::{arm, columns_on};
+use super::super::core::judge::Stage;
+use super::{alone, arm, columns_on};
 use crate::heap::limited;
 use crate::tools::chaos_validate_contract::{Refusing, disarm, fallible};
 
@@ -82,12 +83,21 @@ enum Armed {
     /// The child arms a fault on descriptor 1 with exit 2, then calls [`disarm`] before
     /// allocating.
     Disarmed,
-    /// The child arms a fault on descriptor 1 with exit 2 that names the created receipt, then
-    /// allocates.
+    /// The child arms `Stage::Fault` on descriptor 1 with exit 2, arms `Stage::Receipt` with
+    /// [`CANNOT`] on descriptor 2 with exit 2, then arms `Stage::Created` and allocates.
     Removing,
+    /// The child follows `Removing` through `Stage::Receipt`, then allocates.
+    Prepared,
+    /// The child follows `Removing`, then arms `Stage::Settled` ahead of allocating.
+    Settled,
+    /// The child follows `Removing`, then closes its descriptor of the receipt's directory
+    /// ahead of allocating.
+    Closed,
 }
 
 const LINE: &str = "i-one: invalid: judge fault: MemoryError: \n";
+
+const CANNOT: &str = "i-one: cannot report the verdict: MemoryError\n";
 
 /// `ended` forks under a limit of 256 bytes. The child puts `out` on descriptor 1 and `err` on
 /// descriptor 2, arms the allocator as `armed` says and asks a [`Refusing`] for a page. `ended`
@@ -97,8 +107,9 @@ fn ended(out: &File, err: &File, armed: Armed, folder: &File) -> Option<i32> {
     let heap = Refusing(Registered);
     let page = Layout::from_size_align(4096, 8).expect("a layout");
     let (out, err) = (out.as_raw_fd(), err.as_raw_fd());
-    // SAFETY: After `dup2`, the child allocates `LINE.to_owned()` before calling `arm`. `arm`
-    // allocates one record and copies the receipt name only for `Armed::Removing`. Each
+    // SAFETY: After `dup2`, the child allocates each stage's line before calling `arm`. `arm`
+    // allocates one record for each stage with a line and copies the receipt name for the
+    // receipt's stage. Each
     // allocation fits the 256-byte limit. The allocator handles the page's request on the
     // refusal path before it reaches the system allocator, and the child ends in `_exit`.
     let child = limited(256, || unsafe {
@@ -111,14 +122,40 @@ fn ended(out: &File, err: &File, armed: Armed, folder: &File) -> Option<i32> {
                 Armed::Through { descriptor, exit } => (descriptor, exit),
                 _ => (libc::STDOUT_FILENO, 2),
             };
-            let created = matches!(armed, Armed::Removing)
-                .then(|| (folder.as_fd(), OsStr::new("receipt.json")));
-            arm(Fault {
-                descriptor,
-                line: LINE.to_owned(),
-                exit,
-                created,
-            });
+            let prepared = Cell::new(None);
+            arm(
+                Stage::Fault {
+                    descriptor,
+                    line: LINE.to_owned(),
+                    exit,
+                },
+                &prepared,
+            );
+            let receipt = matches!(
+                armed,
+                Armed::Removing | Armed::Prepared | Armed::Settled | Armed::Closed
+            );
+            if receipt {
+                arm(
+                    Stage::Receipt {
+                        descriptor: libc::STDERR_FILENO,
+                        line: CANNOT.to_owned(),
+                        exit: 2,
+                        folder: folder.as_fd(),
+                        name: OsStr::new("receipt.json"),
+                    },
+                    &prepared,
+                );
+            }
+            if receipt && !matches!(armed, Armed::Prepared) {
+                arm(Stage::Created, &prepared);
+            }
+            if matches!(armed, Armed::Settled) {
+                arm(Stage::Settled, &prepared);
+            }
+            if matches!(armed, Armed::Closed) {
+                libc::close(folder.as_raw_fd());
+            }
             let got = match armed {
                 Armed::Exempt => fallible(|| heap.alloc(page)),
                 Armed::Disarmed => {
@@ -201,11 +238,41 @@ fn a_fallible_reservation_and_a_disarmed_judge_get_the_null_back() {
 
 /// Under Python 3.9.25, `chaos/judges/core/validity.py` whose report raised `MemoryError`
 /// after it created the receipt removed that receipt, wrote
-/// `<row>: cannot report the verdict: MemoryError` on standard error and exited 2.
+/// `<row>: cannot report the verdict: MemoryError` on standard error and exited 2. The allocator
+/// removes the receipt through its own descriptor of the directory, so a caller that closed its
+/// descriptor gets the same result.
 #[test]
 fn an_armed_judge_removes_the_receipt_it_created_ahead_of_its_line() {
+    for armed in [Armed::Removing, Armed::Closed] {
+        let (run, out, err, folder) = streams();
+        assert_eq!(ended(&out, &err, armed, &folder), Some(2), "{armed:?}");
+        assert_eq!(read(&run, "stderr"), CANNOT, "{armed:?}");
+        assert_eq!(read(&run, "stdout"), "", "{armed:?}");
+        assert!(!run.directory().join("receipt.json").exists(), "{armed:?}");
+    }
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` keeps a receipt it has written once it
+/// has printed the verdict line, and removes only a receipt that its own exclusive creation
+/// made. On refusal at `Armed::Settled`, the allocator writes `CANNOT` to stderr and keeps the
+/// receipt. At `Armed::Prepared`, it writes `LINE` to stdout and keeps the existing
+/// `receipt.json`.
+#[test]
+fn an_armed_judge_keeps_a_reported_receipt_and_a_file_it_did_not_create() {
     let (run, out, err, folder) = streams();
-    assert_eq!(ended(&out, &err, Armed::Removing, &folder), Some(2));
+    assert_eq!(ended(&out, &err, Armed::Settled, &folder), Some(2));
+    assert_eq!(read(&run, "stderr"), CANNOT);
+    assert!(run.directory().join("receipt.json").is_file());
+    let (run, out, err, folder) = streams();
+    assert_eq!(ended(&out, &err, Armed::Prepared, &folder), Some(2));
     assert_eq!(read(&run, "stdout"), LINE);
-    assert!(!run.directory().join("receipt.json").exists());
+    assert_eq!(read(&run, "stderr"), "");
+    assert!(run.directory().join("receipt.json").is_file());
+}
+
+/// The test harness runs each case on a thread beside its main thread, so the process holds
+/// more than one thread and `localized` leaves its locale as it stands.
+#[test]
+fn a_process_with_more_than_one_thread_is_not_alone() {
+    assert!(!alone());
 }

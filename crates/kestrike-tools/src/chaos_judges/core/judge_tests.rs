@@ -1198,6 +1198,136 @@ fn a_refused_reservation_of_the_source_hasher_ends_the_start_as_the_script_s_tra
     assert!(!tree.receipt("refused.json").exists());
     let (exit, out, err, _) = judged((1 << 22) + 1);
     assert_ne!((exit, err.as_str()), (1, "MemoryError\n"), "{out}");
+    let plain = crate::heap::limited(1 << 22, || crate::judges::tree_digest("chaos_judges", &top));
+    let compiled = crate::judges::digest("chaos_judges").expect("the build's digest");
+    assert_eq!(plain.ok().as_deref(), Some(compiled));
+}
+
+/// A family that writes each call of its `decide` and its `scope` to a shared log.
+struct Logged<'a> {
+    inner: Fixed,
+    log: &'a std::cell::RefCell<Vec<String>>,
+}
+
+impl Family for Logged<'_> {
+    fn section(&self) -> Section {
+        self.inner.section()
+    }
+
+    fn decide(
+        &mut self,
+        row: &Object,
+        scenario: &Object,
+        evidence: &mut Evidence,
+    ) -> Result<(Code, Text), Verdict> {
+        self.log.borrow_mut().push("decide".to_owned());
+        self.inner.decide(row, scenario, evidence)
+    }
+
+    fn key(&self) -> Object {
+        self.inner.key()
+    }
+
+    fn scope(&self) -> Option<&'static str> {
+        self.log.borrow_mut().push("scope".to_owned());
+        Some("the scope")
+    }
+}
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` ends a `MemoryError` raised while it
+/// hashes its sources or in the digest pass with a traceback and exit 1, one raised from the
+/// ledger's read to the decision with the verdict line `judge fault: MemoryError: ` and exit 2,
+/// and one raised while it writes the receipt or the verdict with
+/// `<row>: cannot report the verdict: MemoryError` and exit 2, the created receipt removed. An
+/// armed judgement passes its handler those results stage by stage; with a receipt asked, the
+/// decision's stage is the script's result for a receipt it cannot write. A judgement through
+/// `judge_within` passes no stage and calls `scope` after `decide` returns.
+#[test]
+fn an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none() {
+    let tree = Tree::sound();
+    let start = Start {
+        top: &tree.top,
+        tool: "the-judge",
+    };
+    let compiled = crate::judges::digest("chaos_judges").expect("the build's digest");
+    let hashed = || Ok(compiled.to_owned());
+    let log = std::cell::RefCell::new(Vec::new());
+    let run = |receipt: Option<&str>, armed: bool| {
+        log.borrow_mut().clear();
+        let mut args: Vec<OsString> = vec![
+            "i-one".into(),
+            "--evidence".into(),
+            tree.run.directory().into(),
+        ];
+        if let Some(name) = receipt {
+            args.extend(["--receipt".into(), tree.receipt(name).into()]);
+        }
+        let mut family = Logged {
+            inner: Fixed::new(Section::Invariants, HELD, "d"),
+            log: &log,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let record = |stage: super::Stage<'_>| {
+            log.borrow_mut().push(match stage {
+                super::Stage::Fault {
+                    descriptor,
+                    line,
+                    exit,
+                } => format!("fault {descriptor} {exit} {line:?}"),
+                super::Stage::Receipt {
+                    descriptor,
+                    line,
+                    exit,
+                    name,
+                    ..
+                } => format!(
+                    "receipt {descriptor} {exit} {line:?} {}",
+                    name.to_string_lossy()
+                ),
+                super::Stage::Created => "created".to_owned(),
+                super::Stage::Settled => "settled".to_owned(),
+            });
+        };
+        let arming: Option<&dyn Fn(super::Stage<'_>)> = if armed { Some(&record) } else { None };
+        let (out, err): (&mut dyn Write, &mut dyn Write) = (&mut out, &mut err);
+        let exit = super::judged(&start, &args, &mut family, out, err, &hashed, 78, arming);
+        let logged = log.borrow().clone();
+        let first = |word: &str| logged.iter().position(|entry| entry == word);
+        let scope_first = first("scope") < first("decide");
+        let stages: Vec<String> = logged
+            .into_iter()
+            .filter(|entry| entry != "scope")
+            .collect();
+        (exit, scope_first, stages)
+    };
+    let uncaught = "fault 2 1 \"MemoryError\\n\"".to_owned();
+    let cannot = "2 2 \"i-one: cannot report the verdict: MemoryError\\n\"";
+    let faulted = "fault 1 2 \"i-one: invalid: judge fault: MemoryError: ; the scope\\n\"";
+    let decide = "decide".to_owned();
+    let plain = vec![
+        uncaught.clone(),
+        faulted.to_owned(),
+        decide.clone(),
+        uncaught.clone(),
+        format!("fault {cannot}"),
+        "settled".to_owned(),
+    ];
+    assert_eq!(run(None, true), (0, true, plain));
+    let filed = vec![
+        uncaught.clone(),
+        format!("fault {cannot}"),
+        decide.clone(),
+        uncaught,
+        format!("fault {cannot}"),
+        format!("receipt {cannot} armed.json"),
+        "created".to_owned(),
+        "settled".to_owned(),
+    ];
+    assert_eq!(run(Some("armed.json"), true), (0, false, filed));
+    assert!(tree.receipt("armed.json").is_file());
+    for receipt in [None, Some("unarmed.json")] {
+        assert_eq!(run(receipt, false), (0, false, vec![decide.clone()]));
+    }
 }
 
 /// Under Python 3.9.25, `chaos/judges/core/validity.py` beside a source file it cannot open
