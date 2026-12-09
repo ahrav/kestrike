@@ -87,7 +87,7 @@ use std::thread;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
-use crate::hook::{Check, LAUNCHER, TOOLS_TARGET, argument, short};
+use crate::hook::{Check, IMAGE, LAUNCHER, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
@@ -581,6 +581,11 @@ fn checks_in(
             if row.image {
                 started.arg(tree);
             }
+            if *check == Check::Admit
+                && let Some(image) = running_image()
+            {
+                started.env(IMAGE, image);
+            }
             started
                 .args(args)
                 .args(&based)
@@ -653,6 +658,18 @@ fn checks_in(
     Ok(failures)
 }
 
+/// `running_image` names this process's image by its process ID, a link that resolves to the image it
+/// runs while the process stands, even where a build replaces the file at the image's path.
+#[cfg(target_os = "linux")]
+fn running_image() -> Option<PathBuf> {
+    Some(PathBuf::from(format!("/proc/{}/exe", std::process::id())))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn running_image() -> Option<PathBuf> {
+    std::env::current_exe().ok()
+}
+
 fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
     for at in place.lineage() {
         for name in TOOLCHAIN_FILES.iter().filter(|name| **name != ".cargo") {
@@ -693,6 +710,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::SelectTests => {
             Some("the test selection's check runs on Linux alone, so this host does not run it")
         }
+        Check::Admit => Some(
+            "the admission starts the Quint judge's tool, which runs on Linux alone, so this host does not run it; run python3 scripts/verify-receipts.py admit on a Linux host before the push",
+        ),
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
         ),

@@ -51,6 +51,8 @@ mod register;
 mod report;
 mod run_table;
 mod saturation;
+#[cfg(target_os = "linux")]
+pub mod served;
 mod session;
 mod session_argv;
 mod session_cases;
@@ -73,6 +75,8 @@ mod forms_tests;
 mod names_tests;
 #[cfg(test)]
 mod recorded_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod served_tests;
 #[cfg(test)]
 mod session_tests;
 

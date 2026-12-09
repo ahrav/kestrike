@@ -39,16 +39,16 @@ const EARLIER: [&str; 8] = [
 ];
 
 const PYTHON: &str = r#"#!/bin/bash
-case "$1 $2" in
-  "scripts/judge-quint.py artifact") echo quint-shard-1-42-1; exit 0 ;;
-  "scripts/judge-quint.py shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
-  "scripts/judge-quint.py identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
-  "scripts/judge-quint.py judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
-esac
 exec "$STUB_PYTHON" "$@"
 "#;
 
 const BASH: &str = r#"#!/bin/bash
+case "$1 $2 $3" in
+  "scripts/tool.sh judge-quint artifact") echo quint-shard-1-42-1; exit 0 ;;
+  "scripts/tool.sh judge-quint shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
+  "scripts/tool.sh judge-quint identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/tool.sh judge-quint judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
+esac
 case "$1 $2" in
   "scripts/tool.sh --fresh-build")
     echo tools >> "$STUB_CALLS"

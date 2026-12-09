@@ -59,7 +59,7 @@ const FIELDS: [(&str, Kind); 18] = [
 ];
 
 #[derive(Debug, PartialEq)]
-enum Unlisted {
+pub(crate) enum Unlisted {
     /// The refusal's text from the script's `ValueError` or the library's `Refusal`.
     Refused(String),
     Failed(String),
@@ -80,7 +80,8 @@ pub fn run(top: &Path) -> u8 {
     emit(io::stderr().as_fd(), &line).map_or(120, |()| code)
 }
 
-fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
+/// `listed` returns every case of the checkout at `top` in runner order, each with its `inputs`.
+pub(crate) fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
     let script = match bridge::made(top).map_err(Unlisted::Failed)? {
         bridge::Made::Cases(cases) => cases,
         bridge::Made::Refused(sentence) => return Err(Unlisted::Refused(sentence)),

@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. [check.py](check.py) runs every case and refuses
 any outcome other than the one the case declares; the scheduled and manual
-`quint` lane runs it, and `scripts/judge-quint.py` credits the run.
+`quint` lane runs it, and the tool `judge-quint` credits the run.
 
 ## Handlers and the client rule
 
@@ -158,8 +158,7 @@ integer; a registry without a `cases` map is drift as well. A name the runner
 declares twice, or the `tests` list names twice, is drift. A name repeated in
 one JSON object of the registry, `identity.json` or `results.json`, the JSON
 files the judge parses, and a JSON root other than an object are a tool
-failure. The judge's self-tests keep the entries in name order, one
-line each, as `pins` prints them, and hold the JSON readers' refusals. The
+failure. `pins` prints the entries in name order, one line each. The
 cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
 checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
@@ -192,7 +191,7 @@ no count, because an eight-worker search that stops at a violation reports the
 count it had reached. After a run, print the entries of its cases with
 
 ```sh
-python3 scripts/judge-quint.py pins --evidence evidence
+bash scripts/tool.sh judge-quint pins --evidence evidence
 ```
 
 `pins` applies every check of `judge` except the comparisons with the `cases`
@@ -240,7 +239,7 @@ are also kept 90 days as `quint-refused-RUN-ATTEMPT`, so a join is
 re-derivable while those artifacts or a saved copy of them exist.
 
 Outside GitHub the two shards and their join run under a host run, which
-names itself. `python3 scripts/judge-quint.py host-run` mints the name,
+names itself. `bash scripts/tool.sh judge-quint host-run` mints the name,
 `host-YYYYMMDDTHHMMSSZ-XXXXXXXX`: the word `host`, the UTC second of the
 minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
@@ -263,7 +262,7 @@ together, as the two CI jobs start on one VM:
 export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
 rustup toolchain install "${STABLE:?}" --profile minimal
 EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
-name=$(python3 scripts/judge-quint.py host-run)
+name=$(bash scripts/tool.sh judge-quint host-run)
 QUINT_HOST_RUN=$name EVIDENCE=DIR0 bash scripts/rust-lane.sh quint 0 &
 QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
 wait
@@ -337,8 +336,8 @@ relates the models to the implementation. A count measures reachable states:
 a change that removes transitions between states that stay reachable keeps the
 count, and a model whose `safety` conjunction loses a conjunct keeps its
 outcome text and its count. A change that edits a model and the registry
-together passes, and the registry diff shows it to the reviewer. Pull requests
-run the self-tests. The lane runs on the daily schedule and on a manual
+together passes, and the registry diff shows it to the reviewer. The lane
+runs on the daily schedule and on a manual
 dispatch, so the next scheduled run, or a lane the author dispatches on the
 branch, finds a changed count. The registry gains one line per case, and a
 change that adds a case edits the `cases` map beside the `tests` list, so two
@@ -6761,10 +6760,7 @@ and a `states` value one longer than its steps. Its expected results are rows
 recorded from `quint/check.py` into
 `crates/kestrike-tools/src/quint_check/traces_recorded.json`, recorded again
 as the row `crates/kestrike-tools/src/quint_check/` of the table Rules held
-twice in `docs/agents/tools.md` says. `scripts/test-judge-quint.py` compares
-the steps that `creation-replay` and `detect-witness-replay` count with the
-tables of `creation_fixtures.py` and `detect_witness_fixtures.py`, as it does
-for the other replays it names. The `creation-replay` and
+twice in `docs/agents/tools.md` says. The `creation-replay` and
 `detect-witness-replay` cases of `quint/check.py` bind their directories in
 the same way, regenerate each declared trace with Quint and require its
 states to equal
@@ -8803,7 +8799,7 @@ acknowledgments; the driver's truthful single-reach statement, abstracted
 as the ready flag; Quint 0.33.0, Apalache 0.62.1 with the TLC it bundles,
 JDK Temurin 21.0.12.1+1 and Node v24.22.3, from the archives
 `verification/quint/expected.json` pins; `check.py`, which gives each
-command 1,100 seconds; and `scripts/judge-quint.py`. The model holds no
+command 1,100 seconds; and the tool `judge-quint`. The model holds no
 kernel lock, since the incarnations overlap. Conformance to the code, a
 replay against the sequences and a run on a real device are outside this
 check.
