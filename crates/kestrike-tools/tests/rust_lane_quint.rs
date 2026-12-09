@@ -843,6 +843,22 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     assert_eq!(calls(&lane), format!("{REACHED}identity\nidentity\n"));
     assert_eq!(
         lane.read("evidence/failure.txt"),
+        "the trace writer's sources differ from the commit:  M scripts/tool.sh\n"
+    );
+    executable(
+        &lane.bin().join("git"),
+        "#!/bin/bash\ncase \" $* \" in *\" status \"*) exit 1 ;; esac\nexec \"$STUB_GIT\" \"$@\"\n",
+    );
+    let mut unlisted = quint(&lane, &root, &["quint", "1"]);
+    unlisted.env("STUB_GIT", which("git"));
+    let step = lane.run(unlisted);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(
+        calls(&lane),
+        format!("{REACHED}identity\nidentity\nidentity\n")
+    );
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
         "git status could not list the trace writer's sources\n"
     );
 }
