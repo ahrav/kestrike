@@ -396,7 +396,7 @@ fn unhashed<'a>(document: &'a Document, row: &Object) -> &'a Object {
     found.unwrap_or_else(|| panic!("{}: no row holds its traceback", text_of(row, "id")))
 }
 
-fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
+pub(super) fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
     let owed = owed(document, row);
     let tree = Tree::build(document, row);
     tree.sources("chaos_judges");

@@ -1,0 +1,110 @@
+{
+  "item": "284,000 KiB limit, 20,000,000 integers in run.json",
+  "frozen_commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+  "script": "chaos/judges/core/validity.py",
+  "args": [
+    "ks-cluster-link-faults",
+    "--evidence",
+    "$SCRATCH/chaos/runs/cluster-stale-read",
+    "--receipt",
+    "$SCRATCH/chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+  ],
+  "command": [
+    "/usr/bin/prlimit",
+    "--as=290816000",
+    "--",
+    "/usr/bin/python3.9",
+    "-I",
+    "-B",
+    "$SCRATCH/chaos/judges/core/validity.py",
+    "ks-cluster-link-faults",
+    "--evidence",
+    "$SCRATCH/chaos/runs/cluster-stale-read",
+    "--receipt",
+    "$SCRATCH/chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+  ],
+  "cwd": "<checkout>",
+  "env": {
+    "LC_ALL": "C",
+    "PATH": "/usr/bin:/bin"
+  },
+  "start": {
+    "address_space": 284000,
+    "address_space_bytes": 290816000
+  },
+  "inputs": {
+    "scratch_command": "SCRATCH=$(realpath \"$(mktemp -d \"$TMPDIR/p142-j3.XXXXXXXX\")\")",
+    "plant_command": [
+      "/usr/bin/bash",
+      "-eu",
+      "-c",
+      "FROZEN=$1\nSCRATCH=$2\numask 022\nmkdir -p \"$SCRATCH/chaos/judges\" \"$SCRATCH/chaos/runs\" \"$SCRATCH/chaos/receipts/cluster-stale-read\"\ncp -R \"$FROZEN/chaos/judges/core\" \"$SCRATCH/chaos/judges/\"\ncp \"$FROZEN/chaos/ledger.json\" \"$SCRATCH/chaos/ledger.json\"\ncp -R \"$FROZEN/chaos/runs/cluster-stale-read\" \"$SCRATCH/chaos/runs/\"\n/usr/bin/python3.9 -I -B - \"$SCRATCH/chaos/runs/cluster-stale-read\" <<'PY'\nfrom pathlib import Path\nimport sys\nbase = Path(sys.argv[1])\np = base / 'run.json'\nraw = p.read_bytes()\nassert raw[3855:3919] == b'c85eaabd9ff2c2bf0b8353bf0b8ca88d5f2d85546202b23a16c6050d6b766ae7'\nraw = raw[:3855] + b'1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07' + raw[3919:]\nassert raw.startswith(b'{')\nraw = b'{\"filler\":[' + b'7,' * 19_999_999 + b'7],' + raw[1:]\np.write_bytes(raw)\nPY\n",
+      "plant",
+      "<checkout>",
+      "$SCRATCH"
+    ],
+    "plant_env": {
+      "LC_ALL": "C",
+      "PATH": "/usr/bin:/bin"
+    },
+    "sha256": {
+      "chaos/judges/core/common.py": "8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7",
+      "chaos/judges/core/invariant.py": "d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3",
+      "chaos/judges/core/validity.py": "49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941",
+      "chaos/ledger.json": "37aed9c54cc2ccd274717c529a1ca64fb7d692108d9dffdd5b1b6441a7128df0",
+      "chaos/runs/cluster-stale-read/findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "chaos/runs/cluster-stale-read/history.jsonl": "fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed",
+      "chaos/runs/cluster-stale-read/run.json": "3a8f2a178e8390e70c68cbd22a5b556ee91514b4ecbe39499b31ba95e52f7bb0",
+      "chaos/runs/cluster-stale-read/suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "chaos/runs/cluster-stale-read/sweep-status.json": "b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7"
+    }
+  },
+  "invocation_note": "Expand $SCRATCH in the argument vectors to a fresh canonical scratch path. The process starts at the frozen checkout top, using byte-identical copies of the frozen judge files in scratch: --receipt accepts only a real directory beneath the executing judge's own tree. /dev/null is stdin; stdout and stderr go to separate regular files in scratch.",
+  "host": {
+    "os": "Linux",
+    "machine": "x86_64",
+    "kernel_release": "6.12.116-143.222.amzn2023.x86_64",
+    "libc": "glibc 2.34",
+    "interpreter": "CPython 3.9.25 (/usr/bin/python3.9)",
+    "locale_archive_mapped": false,
+    "note": "Observed on this host under the given RLIMIT_AS; the interpreter and locale mappings affect where memory runs out. The fault receipt has a row digest."
+  },
+  "comparison": "Compare captured stdout, stderr, exit status and file creation directly. Receipt text below is raw and unmodified; both captures have the same script-generated run.judged UTC second. On a later replay, compare receipt bytes apart from that wall-clock field. Do not substitute an outcome from the limit.",
+  "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+  "stderr": "",
+  "exit": 2,
+  "written": [
+    {
+      "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+      "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": null,\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {},\n    \"harness\": null,\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": null,\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {\n      \"ks-cluster-link-faults\": \"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07\"\n    },\n    \"scenario\": null,\n    \"system_build\": null\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:31:01Z\",\n    \"run_id\": null,\n    \"started\": null\n  }\n}\n",
+      "sha256": "41ebee08a9337d12387a9f2766258d8e0c63cf01b8a34343edd37a159d67fae3"
+    }
+  ],
+  "capture": {
+    "encoding": "UTF-8 (literal bytes, including final LF and any trailing spaces)",
+    "byte_identical": true,
+    "runs": [
+      {
+        "start_utc": "2026-12-09T22:31:01.454292Z",
+        "end_utc": "2026-12-09T22:31:01.520717Z",
+        "exit": 2,
+        "stdout_sha256": "9fe9cbe58aa1ed0ded7802a0d0208f115dffce02634c7e4f325b282d3489f99a",
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "written_sha256": {
+          "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json": "41ebee08a9337d12387a9f2766258d8e0c63cf01b8a34343edd37a159d67fae3"
+        }
+      },
+      {
+        "start_utc": "2026-12-09T22:31:01.454574Z",
+        "end_utc": "2026-12-09T22:31:01.521291Z",
+        "exit": 2,
+        "stdout_sha256": "9fe9cbe58aa1ed0ded7802a0d0208f115dffce02634c7e4f325b282d3489f99a",
+        "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "written_sha256": {
+          "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json": "41ebee08a9337d12387a9f2766258d8e0c63cf01b8a34343edd37a159d67fae3"
+        }
+      }
+    ]
+  },
+  "prior_row": "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.integers-20000000.address-space-284000"
+}

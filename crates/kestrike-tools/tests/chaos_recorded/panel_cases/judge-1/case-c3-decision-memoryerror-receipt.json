@@ -1,0 +1,129 @@
+{
+ "case": "c3-decision-memoryerror-receipt",
+ "item": "C3: a MemoryError in the decision stage under --receipt",
+ "checkout": {
+  "path": "<checkout>: the frozen checkout, at the commit below",
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1"
+ },
+ "interpreter": "/usr/bin/python3.9 (Python 3.9.25)",
+ "script": "chaos/judges/core/validity.py",
+ "command": [
+  "prlimit",
+  "--as=389120000",
+  "/usr/bin/python3.9",
+  "-I",
+  "-B",
+  "chaos/judges/core/validity.py",
+  "ks-cluster-link-faults",
+  "--evidence",
+  "chaos/runs/cluster-stale-read",
+  "--receipt",
+  "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+ ],
+ "cwd": "<scratch>/tree, the planted tree's top",
+ "env": {
+  "LC_ALL": "C",
+  "PATH": "/usr/bin:/bin"
+ },
+ "env_note": "the environment is cleared and holds only these variables; standard input is /dev/null",
+ "address_space": {
+  "kib": 380000,
+  "bytes": 389120000,
+  "set_by": "prlimit --as=<bytes>"
+ },
+ "inputs": {
+  "plant": "sh plant.sh <checkout> \"$(mktemp -d \"$TMPDIR/p142-j1.XXXXXX\")\" integers:findings.json:60000000",
+  "plant_sha256": "22f5ef705006190a5d6a5f832ed6417fc63be85d63e7eb70e4c1458aefa338c5",
+  "base": "stored:cluster-stale-read: chaos/judges, chaos/harness, chaos/ledger.json and the five files of chaos/runs/cluster-stale-read from the checkout; an empty chaos/receipts/cluster-stale-read",
+  "edits": [
+   {
+    "path": "chaos/runs/cluster-stale-read/run.json",
+    "splice": [
+     [
+      3855,
+      63,
+      "1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0"
+     ]
+    ]
+   },
+   {
+    "path": "chaos/runs/cluster-stale-read/findings.json",
+    "integers": {
+     "member": "filler",
+     "value": 7,
+     "count": 60000000,
+     "at": "the front of the object"
+    }
+   }
+  ]
+ },
+ "host": {
+  "locale_archive_bytes": 223542144,
+  "uname": "6.12.116-143.222.amzn2023.x86_64 #1 SMP PREEMPT_DYNAMIC Tue Dec  1 19:55:30 UTC 2026 x86_64"
+ },
+ "result": {
+  "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+  "stderr": "",
+  "exit": 2,
+  "written": [
+   {
+    "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+    "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": \"cluster-stale-read\",\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {\n      \"findings.json\": \"1d53c6191afd19f71263bfd734ff8d62d91d160be6714d21fa23eb93a32dd456\",\n      \"history.jsonl\": \"fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed\",\n      \"run.json\": \"1557af982300ed02828ae83f5cc013127413c22116865e31e3c61bc8b37c885b\",\n      \"suspects.jsonl\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n      \"sweep-status.json\": \"b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7\"\n    },\n    \"harness\": {\n      \"chaos/harness/reach.py\": \"fcb258d619accd33e1a1fa226551cc8367b562b2279549d774075bd97b7c38d1\",\n      \"chaos/harness/run_scenario.py\": \"6a764f8492d7b6f96357f5dfb0036802078c7266a03444c6a759c9d667036857\"\n    },\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": \"control\",\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {\n      \"ks-cluster-link-faults\": \"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07\"\n    },\n    \"scenario\": \"ks-cluster-link-faults\",\n    \"system_build\": \"9277dc4c7c8f4495390b466353e2fcf92675a2f1eb3dbef5f8720652e8fb6984\"\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"<time>\",\n    \"run_id\": \"cluster-stale-read\",\n    \"started\": \"2026-11-24T10:27:34Z\"\n  }\n}\n"
+   }
+  ],
+  "removed": []
+ },
+ "runs": [
+  {
+   "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+   "stderr": "",
+   "exit": 2,
+   "written": [
+    {
+     "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+     "sha256": "a5c918572b29210d82eb2a7e361cdc5a64f87be1c31144cf62f1fcb3d66dc2fd",
+     "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": \"cluster-stale-read\",\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {\n      \"findings.json\": \"1d53c6191afd19f71263bfd734ff8d62d91d160be6714d21fa23eb93a32dd456\",\n      \"history.jsonl\": \"fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed\",\n      \"run.json\": \"1557af982300ed02828ae83f5cc013127413c22116865e31e3c61bc8b37c885b\",\n      \"suspects.jsonl\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n      \"sweep-status.json\": \"b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7\"\n    },\n    \"harness\": {\n      \"chaos/harness/reach.py\": \"fcb258d619accd33e1a1fa226551cc8367b562b2279549d774075bd97b7c38d1\",\n      \"chaos/harness/run_scenario.py\": \"6a764f8492d7b6f96357f5dfb0036802078c7266a03444c6a759c9d667036857\"\n    },\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": \"control\",\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {\n      \"ks-cluster-link-faults\": \"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07\"\n    },\n    \"scenario\": \"ks-cluster-link-faults\",\n    \"system_build\": \"9277dc4c7c8f4495390b466353e2fcf92675a2f1eb3dbef5f8720652e8fb6984\"\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:13:58Z\",\n    \"run_id\": \"cluster-stale-read\",\n    \"started\": \"2026-11-24T10:27:34Z\"\n  }\n}\n"
+    }
+   ],
+   "removed": []
+  },
+  {
+   "stdout": "ks-cluster-link-faults: invalid: judge fault: MemoryError: \n",
+   "stderr": "",
+   "exit": 2,
+   "written": [
+    {
+     "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+     "sha256": "6362f226709ba17440b65808d18976477df54e5c9abc24572061edee72f501cb",
+     "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": \"cluster-stale-read\",\n    \"detail\": \"judge fault: MemoryError: \",\n    \"evidence\": {\n      \"findings.json\": \"1d53c6191afd19f71263bfd734ff8d62d91d160be6714d21fa23eb93a32dd456\",\n      \"history.jsonl\": \"fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed\",\n      \"run.json\": \"1557af982300ed02828ae83f5cc013127413c22116865e31e3c61bc8b37c885b\",\n      \"suspects.jsonl\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n      \"sweep-status.json\": \"b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7\"\n    },\n    \"harness\": {\n      \"chaos/harness/reach.py\": \"fcb258d619accd33e1a1fa226551cc8367b562b2279549d774075bd97b7c38d1\",\n      \"chaos/harness/run_scenario.py\": \"6a764f8492d7b6f96357f5dfb0036802078c7266a03444c6a759c9d667036857\"\n    },\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": \"control\",\n    \"outcome\": \"invalid\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {\n      \"ks-cluster-link-faults\": \"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07\"\n    },\n    \"scenario\": \"ks-cluster-link-faults\",\n    \"system_build\": \"9277dc4c7c8f4495390b466353e2fcf92675a2f1eb3dbef5f8720652e8fb6984\"\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:14:08Z\",\n    \"run_id\": \"cluster-stale-read\",\n    \"started\": \"2026-11-24T10:27:34Z\"\n  }\n}\n"
+    }
+   ],
+   "removed": []
+  }
+ ],
+ "runs_equal_bytes": false,
+ "runs_equal_with_judged_time_masked": true,
+ "host_dependent": "Where a limit falls depends on the interpreter's own footprint on the host (its mappings, the C library, the locale archive for a locale that maps it); the result is recorded as it falls on this host.",
+ "judged_note": "The receipt's run.judged member is the wall clock at the second the judge writes it; the two runs' stdout, stderr, exit and every other receipt byte are equal, and with judged masked as <time> the runs are byte-equal (runs_equal_with_judged_time_masked: True).",
+ "fault_stage_by_receipt": "after the evidence's construction (scenario named, every evidence file digested)",
+ "item_detail": "A MemoryError raised inside decide() (validity -> trusted/held -> Evidence.findings -> _json -> parse), with --receipt: the script catches it at common.py main's `except Exception`, gives `<row>: invalid: judge fault: MemoryError: ` on stdout, exit 2, and files the fault's receipt.",
+ "why_decision_stage": [
+  "findings.json is read only by Evidence.findings(), which decide() reaches; Evidence.__init__ reads run.json alone, check() reads no file, rows_of reads the ledger alone (common.py 284-313, 355-411, 438-468, 970-991 at the frozen commit).",
+  "The receipt names the scenario and the run (Evidence was constructed; rows_of returned), so the fault is after evidence.check began.",
+  "_json catches OSError, ValueError and RecursionError only; a MemoryError from parse goes to main's `except Exception` (common.py 1077-1078), giving the judge-fault detail.",
+  "A MemoryError in evidence.digests() after the try would end in a traceback and exit 1, not this line.",
+  "Control: the same tree at 1,048,576 KiB holds (exit 0), so the limit alone turns the verdict; the same line, exit and receipt form stood at 300,000, 340,000, 380,000, 420,000 and 460,000 KiB here.",
+  "With 20,000,000 integers in findings.json instead, the script holds from 290,000 KiB and faults in the evidence stage below it, so the count of 60,000,000 puts the parse beyond the limit while the bounded read still fits."
+ ],
+ "control_at_1048576_kib": {
+  "stdout": "ks-cluster-link-faults: held: valid: cluster-broad 103461 covered of 64 required, 37 replays; reached faults, hits, invalidated; 89323 control runs, 62554 caught; control cluster-stale-read 72103 runs, 38 replays, none missed\n",
+  "stderr": "",
+  "exit": 0,
+  "written": [
+   {
+    "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+    "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": \"cluster-stale-read\",\n    \"detail\": \"valid: cluster-broad 103461 covered of 64 required, 37 replays; reached faults, hits, invalidated; 89323 control runs, 62554 caught; control cluster-stale-read 72103 runs, 38 replays, none missed\",\n    \"evidence\": {\n      \"findings.json\": \"1d53c6191afd19f71263bfd734ff8d62d91d160be6714d21fa23eb93a32dd456\",\n      \"history.jsonl\": \"fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed\",\n      \"run.json\": \"1557af982300ed02828ae83f5cc013127413c22116865e31e3c61bc8b37c885b\",\n      \"suspects.jsonl\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n      \"sweep-status.json\": \"b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7\"\n    },\n    \"harness\": {\n      \"chaos/harness/reach.py\": \"fcb258d619accd33e1a1fa226551cc8367b562b2279549d774075bd97b7c38d1\",\n      \"chaos/harness/run_scenario.py\": \"6a764f8492d7b6f96357f5dfb0036802078c7266a03444c6a759c9d667036857\"\n    },\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": \"control\",\n    \"outcome\": \"held\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {\n      \"ks-cluster-link-faults\": \"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07\"\n    },\n    \"scenario\": \"ks-cluster-link-faults\",\n    \"system_build\": \"9277dc4c7c8f4495390b466353e2fcf92675a2f1eb3dbef5f8720652e8fb6984\"\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"<time>\",\n    \"run_id\": \"cluster-stale-read\",\n    \"started\": \"2026-11-24T10:27:34Z\"\n  }\n}\n"
+   }
+  ]
+ }
+}

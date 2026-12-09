@@ -1,0 +1,131 @@
+{
+ "case": "large-list-480000-c",
+ "item": "large list (20,000,000 integers in run.json) at 480,000 KiB",
+ "checkout": {
+  "path": "<checkout>: the frozen checkout, at the commit below",
+  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1"
+ },
+ "interpreter": "/usr/bin/python3.9 (Python 3.9.25)",
+ "script": "chaos/judges/core/validity.py",
+ "command": [
+  "prlimit",
+  "--as=491520000",
+  "/usr/bin/python3.9",
+  "-I",
+  "-B",
+  "chaos/judges/core/validity.py",
+  "ks-cluster-link-faults",
+  "--evidence",
+  "chaos/runs/cluster-stale-read",
+  "--receipt",
+  "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json"
+ ],
+ "cwd": "<scratch>/tree, the planted tree's top",
+ "env": {
+  "LC_ALL": "C",
+  "PATH": "/usr/bin:/bin"
+ },
+ "env_note": "the environment is cleared and holds only these variables; standard input is /dev/null",
+ "address_space": {
+  "kib": 480000,
+  "bytes": 491520000,
+  "set_by": "prlimit --as=<bytes>"
+ },
+ "inputs": {
+  "plant": "sh plant.sh <checkout> \"$(mktemp -d \"$TMPDIR/p142-j1.XXXXXX\")\" integers",
+  "plant_sha256": "22f5ef705006190a5d6a5f832ed6417fc63be85d63e7eb70e4c1458aefa338c5",
+  "base": "stored:cluster-stale-read: chaos/judges, chaos/harness, chaos/ledger.json and the five files of chaos/runs/cluster-stale-read from the checkout; an empty chaos/receipts/cluster-stale-read",
+  "edits": [
+   {
+    "path": "chaos/runs/cluster-stale-read/run.json",
+    "splice": [
+     [
+      3855,
+      63,
+      "1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a0"
+     ]
+    ]
+   },
+   {
+    "path": "chaos/runs/cluster-stale-read/run.json",
+    "integers": {
+     "member": "filler",
+     "value": 7,
+     "count": 20000000,
+     "at": "the front of the object"
+    }
+   }
+  ]
+ },
+ "host": {
+  "locale_archive_bytes": 223542144,
+  "uname": "6.12.116-143.222.amzn2023.x86_64 #1 SMP PREEMPT_DYNAMIC Tue Dec  1 19:55:30 UTC 2026 x86_64"
+ },
+ "result": {
+  "stdout": "ks-cluster-link-faults: held: valid: cluster-broad 103461 covered of 64 required, 37 replays; reached faults, hits, invalidated; 89323 control runs, 62554 caught; control cluster-stale-read 72103 runs, 38 replays, none missed\n",
+  "stderr": "",
+  "exit": 0,
+  "written": [
+   {
+    "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+    "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": \"cluster-stale-read\",\n    \"detail\": \"valid: cluster-broad 103461 covered of 64 required, 37 replays; reached faults, hits, invalidated; 89323 control runs, 62554 caught; control cluster-stale-read 72103 runs, 38 replays, none missed\",\n    \"evidence\": {\n      \"findings.json\": \"b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d\",\n      \"history.jsonl\": \"fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed\",\n      \"run.json\": \"3a8f2a178e8390e70c68cbd22a5b556ee91514b4ecbe39499b31ba95e52f7bb0\",\n      \"suspects.jsonl\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n      \"sweep-status.json\": \"b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7\"\n    },\n    \"harness\": {\n      \"chaos/harness/reach.py\": \"fcb258d619accd33e1a1fa226551cc8367b562b2279549d774075bd97b7c38d1\",\n      \"chaos/harness/run_scenario.py\": \"6a764f8492d7b6f96357f5dfb0036802078c7266a03444c6a759c9d667036857\"\n    },\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": \"control\",\n    \"outcome\": \"held\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {\n      \"ks-cluster-link-faults\": \"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07\"\n    },\n    \"scenario\": \"ks-cluster-link-faults\",\n    \"system_build\": \"9277dc4c7c8f4495390b466353e2fcf92675a2f1eb3dbef5f8720652e8fb6984\"\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"<time>\",\n    \"run_id\": \"cluster-stale-read\",\n    \"started\": \"2026-11-24T10:27:34Z\"\n  }\n}\n"
+   }
+  ],
+  "removed": []
+ },
+ "runs": [
+  {
+   "stdout": "ks-cluster-link-faults: held: valid: cluster-broad 103461 covered of 64 required, 37 replays; reached faults, hits, invalidated; 89323 control runs, 62554 caught; control cluster-stale-read 72103 runs, 38 replays, none missed\n",
+   "stderr": "",
+   "exit": 0,
+   "written": [
+    {
+     "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+     "sha256": "649502dbd6b1cad7c99711dc258b16530fe602fa82811474ded00327e8ed027f",
+     "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": \"cluster-stale-read\",\n    \"detail\": \"valid: cluster-broad 103461 covered of 64 required, 37 replays; reached faults, hits, invalidated; 89323 control runs, 62554 caught; control cluster-stale-read 72103 runs, 38 replays, none missed\",\n    \"evidence\": {\n      \"findings.json\": \"b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d\",\n      \"history.jsonl\": \"fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed\",\n      \"run.json\": \"3a8f2a178e8390e70c68cbd22a5b556ee91514b4ecbe39499b31ba95e52f7bb0\",\n      \"suspects.jsonl\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n      \"sweep-status.json\": \"b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7\"\n    },\n    \"harness\": {\n      \"chaos/harness/reach.py\": \"fcb258d619accd33e1a1fa226551cc8367b562b2279549d774075bd97b7c38d1\",\n      \"chaos/harness/run_scenario.py\": \"6a764f8492d7b6f96357f5dfb0036802078c7266a03444c6a759c9d667036857\"\n    },\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": \"control\",\n    \"outcome\": \"held\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {\n      \"ks-cluster-link-faults\": \"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07\"\n    },\n    \"scenario\": \"ks-cluster-link-faults\",\n    \"system_build\": \"9277dc4c7c8f4495390b466353e2fcf92675a2f1eb3dbef5f8720652e8fb6984\"\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:13:54Z\",\n    \"run_id\": \"cluster-stale-read\",\n    \"started\": \"2026-11-24T10:27:34Z\"\n  }\n}\n"
+    }
+   ],
+   "removed": []
+  },
+  {
+   "stdout": "ks-cluster-link-faults: held: valid: cluster-broad 103461 covered of 64 required, 37 replays; reached faults, hits, invalidated; 89323 control runs, 62554 caught; control cluster-stale-read 72103 runs, 38 replays, none missed\n",
+   "stderr": "",
+   "exit": 0,
+   "written": [
+    {
+     "path": "chaos/receipts/cluster-stale-read/ks-cluster-link-faults.json",
+     "sha256": "020ddce000d2bd15dcdd3fd38076d57b266523a299334fe29fc61dc171517002",
+     "text": "{\n  \"key\": {\n    \"command\": [\n      \"chaos/judges/core/validity.py\",\n      \"ks-cluster-link-faults\"\n    ],\n    \"defect\": \"cluster-stale-read\",\n    \"detail\": \"valid: cluster-broad 103461 covered of 64 required, 37 replays; reached faults, hits, invalidated; 89323 control runs, 62554 caught; control cluster-stale-read 72103 runs, 38 replays, none missed\",\n    \"evidence\": {\n      \"findings.json\": \"b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d\",\n      \"history.jsonl\": \"fca72558da64d45a52e264f1a7250dadcdf4c8ab8f488536be534bb3ec7bb5ed\",\n      \"run.json\": \"3a8f2a178e8390e70c68cbd22a5b556ee91514b4ecbe39499b31ba95e52f7bb0\",\n      \"suspects.jsonl\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n      \"sweep-status.json\": \"b31f69d80373794b60e642542a88e8b93c4c4cd3b57830c57b19be37570122c7\"\n    },\n    \"harness\": {\n      \"chaos/harness/reach.py\": \"fcb258d619accd33e1a1fa226551cc8367b562b2279549d774075bd97b7c38d1\",\n      \"chaos/harness/run_scenario.py\": \"6a764f8492d7b6f96357f5dfb0036802078c7266a03444c6a759c9d667036857\"\n    },\n    \"judge\": {\n      \"chaos/judges/core/common.py\": \"8712c31148444945cc5ceeaa78d4deab6018d23b4cc8064826b7bc09a137dad7\",\n      \"chaos/judges/core/invariant.py\": \"d26be9f04cbccb6a0316d6cba16086264dd8cf11c13025eb9f0d829beb27a0e3\",\n      \"chaos/judges/core/validity.py\": \"49474fa66ff103f0e6d1d79edbc7caa44bf6f36409f9cd787f0626f5a03d5941\"\n    },\n    \"mode\": \"control\",\n    \"outcome\": \"held\",\n    \"row\": \"ks-cluster-link-faults\",\n    \"rows\": {\n      \"ks-cluster-link-faults\": \"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07\"\n    },\n    \"scenario\": \"ks-cluster-link-faults\",\n    \"system_build\": \"9277dc4c7c8f4495390b466353e2fcf92675a2f1eb3dbef5f8720652e8fb6984\"\n  },\n  \"run\": {\n    \"interpreter\": \"3.9.25\",\n    \"judged\": \"2026-12-09T22:13:58Z\",\n    \"run_id\": \"cluster-stale-read\",\n    \"started\": \"2026-11-24T10:27:34Z\"\n  }\n}\n"
+    }
+   ],
+   "removed": []
+  }
+ ],
+ "runs_equal_bytes": false,
+ "runs_equal_with_judged_time_masked": true,
+ "host_dependent": "Where a limit falls depends on the interpreter's own footprint on the host (its mappings, the C library, the locale archive for a locale that maps it); the result is recorded as it falls on this host.",
+ "judged_note": "The receipt's run.judged member is the wall clock at the second the judge writes it; the two runs' stdout, stderr, exit and every other receipt byte are equal, and with judged masked as <time> the runs are byte-equal (runs_equal_with_judged_time_masked: True).",
+ "fault_stage_by_receipt": "none: the script completes",
+ "recorded_row": {
+  "id": "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.integers-20000000.address-space-480000",
+  "from": "p141/frozen/modules-p141/module-judges/judges.diff (the row as the earlier head held it)",
+  "start": {
+   "address_space": 480000,
+   "integers": {
+    "path": "chaos/runs/cluster-stale-read/run.json",
+    "member": "filler",
+    "value": 7,
+    "count": 20000000
+   }
+  },
+  "env": {
+   "LC_ALL": "C"
+  },
+  "agrees": {
+   "stdout": true,
+   "stderr": true,
+   "exit": true,
+   "written": true
+  }
+ }
+}
