@@ -417,9 +417,11 @@ replay's tree uses that text. Where the script ends in a traceback, the tool wri
 `quint-check: ` and the traceback's sentence.
 The cases of `crates/kestrike-tools/tests/quint_replay_1555/mod.rs` hold the tool in the same way to
 `crates/kestrike-tools/tests/quint_replay_1555/<family>_run_recorded.json` for episode, identity and
-parked. A document there holds the same starts and two kinds more: one start of three cases whose second
-fails, which the third never reaches, and for parked two starts of a mutant that declares the length of
-its violation's trace, each on a trace of another length.
+parked. A document there holds one start for each case, one start that names every case, one start of
+three cases whose second fails, which the third never reaches, and 33 starts that a report or a signal
+makes fail; parked's holds three more, of a mutant that declares the length of its violation's trace,
+each on a trace of another length. The replay computes each start's reports and `PROBE` word from the
+family's declared cases and refuses a row that records others.
 The command `bash scripts/tool.sh quint-check cases` prints one JSON array of every case in the runner's order,
 each an object of the fields of the script's `Case` in their order with null for an unset field, then the case's
 input texts `inputs` and a join case's projection module `module`: a family of
