@@ -166,7 +166,7 @@ checker lanes through `--receipt`, and the GenMC judge's `correspondence
 drift`, a kernel that no longer transcribes production, refuses credit as
 `correspondence-drift`. The RC11, GenMC, Verus, Kani, TLC and Quint
 lanes are checker lanes: `scripts/judge-rc11.py`, the tool `judge-genmc`,
-`scripts/judge-verus.py`, the tool `judge-kani`, the tool `judge-tlc` and
+`scripts/judge-verus.py`, the tool `judge-kani`, `scripts/judge-tlc.py` and
 `scripts/judge-quint.py` write their receipts, and their tests are the litmus
 names, case names, verified items or harness names each declaration lists. A GenMC, Kani or TLC
 record and receipt name a profile as their module, as a Loom one names its module, and a record cites only its
@@ -335,8 +335,7 @@ refused, a saved positive report that differs from the judgment is `raw-scan-mis
 `extents.json` is `unbound-input`, and so is a `receipt.json` other than the receipt derived from the evidence.
 `credit --job barriers` writes and judges that receipt the same way, and `credit --job barriers --receipt R` judges
 an imported one. A checker lane's credit is judged again by its judge with host false, in this process or, for GenMC, by
-the started `judge-genmc derive` from the shared binary under `target/tools`, or by the tool `judge-tlc`'s `derive` for
-TLC, as an imported checker receipt's is: the
+the started `judge-genmc derive` from the shared binary under `target/tools`, as an imported checker receipt's is: the
 RC11, GenMC, Kani and TLC judges then check the toolchain identity from the
 record alone and take the lane's recorded command paths by their names. A tag comparison lane's judge is the tool
 scan-tag-compare, whose `derive` prints the report and receipt the evidence supports. The lane's `report.json` must
@@ -475,12 +474,12 @@ CHECKER_JOBS = {
     "tlc": ROOT / "verification/tlc/expected.json", "quint": ROOT / "verification/quint/expected.json",
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
-CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name not in ("genmc", "kani", "tlc")}
+CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name not in ("genmc", "kani")}
 TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
 # takes `host` false to judge the evidence elsewhere.
-HOSTED = ("rc11",)
+HOSTED = ("rc11", "tlc")
 
 
 def lane_evidence(job, module):
@@ -671,6 +670,52 @@ def judge_call(job, call):
         raise Crash(str(error)) from error
 
 
+# The words ahead of `bounded-start` in each start of the tool `judge-genmc`.
+GENMC = ["bash", str(ROOT / "scripts/tool.sh")]
+
+
+def genmc_tool(*words):
+    """Return the standard output of `judge-genmc <words>`, started through `bounded-start` under `REJUDGE_SECONDS`
+    and `RESULT_BYTES`, at its clean end: exit 0 with standard error empty. Every other end is a `Crash` that names
+    the command, its exit and its standard error. `bounded-start` ends its tool once its standard input closes, so
+    this process holds that pipe's write end until `communicate` has read both streams to their end."""
+    command = [*GENMC, "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--",
+               "judge-genmc", *words]
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = child.communicate()
+    except OSError as error:
+        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
+    finally:
+        os.close(read)
+        os.close(write)
+    if child.returncode or err:
+        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')!r}")
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
+
+
+def genmc_json(*words):
+    """Return the one JSON value `judge-genmc <words>` prints, decoded by `strict_json`; any other output is a crash."""
+    try:
+        return strict_json(genmc_tool(*words))
+    except (ValueError, RecursionError) as error:
+        raise Crash(f"judge-genmc {' '.join(words)} printed no JSON value: {error}") from error
+
+
+def genmc_cases(profile, declared):
+    """Return the cases `judge-genmc cases` prints for `profile`: lines that each end in a line feed, each a case of
+    `declared`, the GenMC declaration its caller read before the start, none twice."""
+    out = genmc_tool("cases", f"--profile={profile}")
+    cases = out[:-1].split("\n") if out[:-1] else []
+    if not out.endswith("\n") or len(set(cases)) != len(cases) or not set(cases) <= set(declared["cases"]):
+        raise Crash(f"judge-genmc cases --profile {profile} printed {out!r}, which is no list of declared cases")
+    return cases
+
+
 def kani_prepare(seconds):
     """Build the tools crate once into a new private directory ahead of the first contained judgment of a Kani lane,
     so every start of `judge-kani` in a contained child execs that binary and no child builds; a caller that has set
@@ -730,65 +775,6 @@ def kani_run(*words):
 kani_tool = cache(kani_run)
 
 
-# The words ahead of `bounded-start` in each start of the tool `judge-genmc`.
-GENMC = ["bash", str(ROOT / "scripts/tool.sh")]
-
-
-def genmc_tool(*words):
-    """Return the standard output of `judge-genmc <words>`, started through `bounded-start` under `REJUDGE_SECONDS`
-    and `RESULT_BYTES`, at its clean end: exit 0 with standard error empty. Every other end is a `Crash` that names
-    the command, its exit and its standard error. `bounded-start` ends its tool once its standard input closes, so
-    this process holds that pipe's write end until `communicate` has read both streams to their end."""
-    command = [*GENMC, "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--",
-               "judge-genmc", *words]
-    read, write = os.pipe()
-    try:
-        child = subprocess.Popen(command, stdin=read, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        out, err = child.communicate()
-    except OSError as error:
-        raise Crash(f"{' '.join(command)} cannot start: {error}") from error
-    finally:
-        os.close(read)
-        os.close(write)
-    if child.returncode or err:
-        raise Crash(f"{' '.join(command)} ended with exit {child.returncode} and standard error {err.decode('utf-8', 'replace')!r}")
-    try:
-        return out.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise Crash(f"{' '.join(command)} printed no UTF-8: {error}") from error
-
-
-def genmc_json(*words):
-    """Return the one JSON value `judge-genmc <words>` prints, decoded by `strict_json`; any other output is a crash."""
-    try:
-        return strict_json(genmc_tool(*words))
-    except (ValueError, RecursionError) as error:
-        raise Crash(f"judge-genmc {' '.join(words)} printed no JSON value: {error}") from error
-
-
-def genmc_cases(profile, declared):
-    """Return the cases `judge-genmc cases` prints for `profile`: lines that each end in a line feed, each a case of
-    `declared`, the GenMC declaration its caller read before the start, none twice."""
-    out = genmc_tool("cases", f"--profile={profile}")
-    cases = out[:-1].split("\n") if out[:-1] else []
-    if not out.endswith("\n") or len(set(cases)) != len(cases) or not set(cases) <= set(declared["cases"]):
-        raise Crash(f"judge-genmc cases --profile {profile} printed {out!r}, which is no list of declared cases")
-    return cases
-
-
-def judge_tlc(*words):
-    """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
-    return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
-
-
-def judge_tlc_names(*words):
-    """Return the strings of the JSON array `judge_tlc(*words)` prints; any other document is a `Crash`."""
-    names = judge_tlc(*words)
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        raise Crash(f"judge-tlc {words[0]} printed no array of strings")
-    return names
-
-
 def load_select_tests():
     return load_script("select_tests", ROOT / "scripts/select-tests.py")
 
@@ -805,16 +791,13 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     `report.json` is the report that judgment produces; the tool scan-tag-compare derives a tag comparison lane's.
 
     A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away from the
-    lane's host on import and at aggregation alike: GenMC's is the started `judge-genmc derive`, and a `HOSTED` judge and
-    the tool `judge-kani`'s `derive` run no tool and read no file that the evidence's identity names (Kani's judgment runs
-    the judging checkout's Git to list its tracked sources), and take the lane's recorded paths by their names under its
+    lane's host on import and at aggregation alike: GenMC's is the started `judge-genmc derive`, Kani's the started `judge-kani derive`, and a `HOSTED` judge runs
+    no tool and reads no file that the evidence's identity names (Kani's judgment runs the judging checkout's Git to list
+    its tracked sources and starts `judge-genmc config`), and takes the lane's recorded paths by their names under its
     checkout and evidence directory. The toolchain files are checked by the lane's own judge step, on the host that ran
     them. The quint join judges the shard runs of `ci`, the run and attempt the caller expects, and with no `ci` those of
     the run the environment names, a GitHub run and attempt or a host run.
     """
-    if job == "kani":
-        derived = json.loads(kani_run("derive", f"--evidence={evidence}", *(["--revision", revision] if revision else []), "--profile", module))
-        return derived["receipt"], same_json(derived["report"], read_json(Path(evidence) / "report.json"))
     if job in TAG_COMPARE:
         return (document := scan_tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
             same_json(document["report"], read_json(Path(evidence) / "report.json"))
@@ -823,13 +806,12 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
         if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
             raise Crash(f"judge-genmc derive printed {pair!r}, which is no report and receipt")
         return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
-    if job == "tlc":
-        pair = judge_tlc("derive", "--profile", module, f"--evidence={evidence}", f"--revision={revision}")
-        report, derived = pair["report"], pair["receipt"]
-    else:
-        judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-        report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
-                                       **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
+    if job == "kani":
+        derived = json.loads(kani_run("derive", f"--evidence={evidence}", *(["--revision", revision] if revision else []), "--profile", module))
+        return derived["receipt"], same_json(derived["report"], read_json(Path(evidence) / "report.json"))
+    judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
+    report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
+                                   **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
     return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
@@ -847,9 +829,7 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in load_tlc_runner().PROFILES):
         return {module}
-    judged = (set(judge_tlc_names("profile-cases", "--profile", module)) if job == "tlc" else
-              set(kani_tool("cases", "--profile", module).splitlines() if job == "kani" else genmc_cases(module, expected) if job == "genmc"
-                  else judge_call(job, lambda judge: judge.profile_cases(expected, module))))
+    judged = set(genmc_cases(module, expected) if job == "genmc" else kani_tool("cases", "--profile", module).splitlines() if job == "kani" else judge_call(job, lambda judge: judge.profile_cases(expected, module)))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -895,17 +875,15 @@ def checker_inputs(job):
     include `verification/rc11/expected.json`, and it names the kernel package it builds under the recipe and patches beside
     it; the sources are the ones `judge-genmc declared-sources` prints: the package's, the production sources its `#[path]` attributes
     include, and the production sources the declaration lists as transcribed. A Verus lane's judge names its inputs: the
-    declaration, the trust inventory, the package sources and the production sources the declaration lists. A Kani lane
-    binds the tool's committed list: the declarations, the manifests, the tracked files of the compiled packages and the
-    judge's own hashed sources. A TLC lane binds its declaration and every model,
+    declaration, the trust inventory, the package sources and the production sources the declaration lists. A Kani lane binds the tool's committed list: the
+    declarations, the manifests, the tracked files of the compiled packages and the judge's own hashed sources. A TLC lane binds its declaration and every model,
     configuration and the runner under `tla/`, and a Quint lane its declaration, the model and the runner under `quint/`,
-    the manifests and tracked package files the Kani judge lists, which its replay cases compile, and the build inputs
-    of the binder replay's writer. A tag comparison lane binds its declaration and `scripts/scan-barriers.py`."""
+    and the manifests and tracked package files the Kani judge lists, which its replay cases compile, and the build inputs of the binder replay's writer. A tag
+    comparison lane binds its declaration and `scripts/scan-barriers.py`."""
     if job in ("verus", "kani"):
         return [ROOT / path for path in json.loads(kani_tool("committed"))] if job == "kani" else judge_call(job, lambda judge: judge.committed())
     if job in ("tlc", "quint"):
-        return [CHECKER_JOBS[job], *(map(ROOT.joinpath, judge_tlc_names("model-files")) if job == "tlc" else
-                                     judge_call(job, lambda judge: judge.model_files()))]
+        return [CHECKER_JOBS[job], *judge_call(job, lambda judge: judge.model_files())]
     if job in TAG_COMPARE:
         return [CHECKER_JOBS[job]]
     declaration = CHECKER_JOBS[job]
