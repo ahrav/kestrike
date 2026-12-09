@@ -95,6 +95,10 @@ const GONE: Duration = Duration::from_secs(10);
 /// The harness's stop wait in seconds, `constants.stop_wait_s` of each recorded run record.
 const GRACE: f64 = 120.0;
 
+/// The most bytes of a written file a recorded text takes a digest of: the harness's own bound on
+/// a command's output, `constants.output_bytes` of each recorded run record.
+const DIGESTED: u64 = 1 << 28;
+
 /// SIGXFSZ, which a process that calls `run_under` ignores.
 const FILE_SIZE: &str = "25";
 
@@ -184,9 +188,10 @@ fn value_at<'a>(gave: &'a str, lead: &str, end: &str) -> Option<&'a str> {
 
 /// `regular` opens `path` once and returns an error if its final component is a symbolic link.
 /// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
-/// regular files and returns an error for every other file type.
+/// regular files of at most [`DIGESTED`] bytes and returns an error for a longer file and for
+/// every other file type.
 fn regular(path: &Path) -> std::io::Result<Vec<u8>> {
-    let mut file = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path)?;
@@ -194,7 +199,10 @@ fn regular(path: &Path) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("the entry is no regular file"));
     }
     let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+    file.take(DIGESTED + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > DIGESTED {
+        return Err(std::io::Error::other("the file holds more than 2^28 bytes"));
+    }
     Ok(data)
 }
 
@@ -595,7 +603,8 @@ fn bounds(row: &Object) -> Result<Option<(f64, f64)>, String> {
 }
 
 /// `started` spawns `command` once [`waitable`] holds, so an exited child stays unreaped through
-/// each scheduled send and the kill at the limit until [`waited`], its one waiter, reaps it.
+/// each scheduled send and the kill at the limit until [`waited`], its one waiter, reaps it. The
+/// case must leave the action of SIGCHLD as `started` found it until `waited` returns.
 fn started(command: &mut Command, what: &str) -> Child {
     waitable().unwrap_or_else(|reason| panic!("{what} is not started: {reason}"));
     let child = command.spawn();
