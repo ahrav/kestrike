@@ -12,14 +12,21 @@
 //! which exercises the UTF-8 fallback for an unavailable locale. The replay needs the first three
 //! and `en_US.utf8` installed on its host, with the C library's converters of KOI8-R and GB2312,
 //! and fails with the locale's name where one is absent.
+//!
+//! The file's three other lists capture the script's behavior under `C.UTF-8` in the tree
+//! [`fixtures`] makes: `links`, a chain of links at each argument the script resolves;
+//! `nonblocking`, standard output on a nonblocking pipe that is full or has one page of room;
+//! and `terminal`, standard output on a terminal that hangs up after the start.
 
 use std::ffi::{CString, OsString};
-use std::fs;
-use std::io::{self, Read as _};
-use std::os::unix::ffi::OsStringExt as _;
+use std::fs::{self, File};
+use std::io::{self, Read as _, Write as _};
+use std::os::fd::{AsFd, AsRawFd as _, FromRawFd as _, OwnedFd};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, symlink};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Object, Value};
@@ -264,9 +271,16 @@ fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
         }
         other => panic!("{label}: {other} is no mode"),
     }
-    let mut child = command
+    let child = command
         .spawn()
         .unwrap_or_else(|error| panic!("{label}: the tool starts: {error}"));
+    finished(child, label)
+}
+
+/// `finished` polls `child` for exit, then reads each output pipe it holds to its end, standard
+/// output before standard error. If `try_wait` fails or reports a running child at or after
+/// [`LIMIT`], `finished` attempts to kill and reap `child`, then panics.
+fn finished(mut child: Child, label: &str) -> (Vec<u8>, Vec<u8>, Option<i32>) {
     let begun = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -302,6 +316,96 @@ fn same(row: &Object, stream: &str, written: &[u8]) -> bool {
     }
 }
 
+/// `listed` gives the rows the recorded file holds under `key`, each id named once.
+fn listed(recorded: &Object, key: &str) -> Vec<Object> {
+    let Value::Array(all) = member(recorded, key) else {
+        panic!("{key} is no array");
+    };
+    let mut ids = std::collections::HashSet::new();
+    let rows: Vec<Object> = all
+        .iter()
+        .map(|row| match row {
+            Value::Object(row) => row.clone(),
+            other => panic!("{key}: {other:?} is no row"),
+        })
+        .collect();
+    for row in &rows {
+        let id = text(member(row, "id"));
+        assert!(
+            ids.insert(id.to_owned()),
+            "{key}: the id {id} names two rows"
+        );
+    }
+    rows
+}
+
+fn words(row: &Object) -> Vec<&str> {
+    match member(row, "args") {
+        Value::Array(args) => args.iter().map(text).collect(),
+        other => panic!("{other:?} is no list of arguments"),
+    }
+}
+
+/// `wide` gives the ledger of a row's `wide` member: one top-level member for each length, named
+/// `k` followed by the zero-based index padded to at least three digits and `length - 4` copies
+/// of `x`.
+fn wide(lengths: &Value) -> String {
+    let Value::Array(lengths) = lengths else {
+        panic!("{lengths:?} is no list of lengths");
+    };
+    let members: Vec<String> = lengths
+        .iter()
+        .enumerate()
+        .map(|(at, length)| format!("\"k{at:03}{}\": 1", "x".repeat(count(length) - 4)))
+        .collect();
+    format!("{{{}}}", members.join(", "))
+}
+
+/// `fixtures` makes the tree of the link, pipe and terminal rows: the ledger and the project file
+/// at the top and under `real/`, with `real/policy.md` and `real/receipts/`, and `empty.json`.
+fn fixtures() -> Scratch {
+    let scratch = Scratch(fresh(scratch_root(), "chaos-contract-host-"));
+    scratch.directory(b"real");
+    scratch.directory(b"real/receipts");
+    for folder in [&b""[..], b"real/"] {
+        scratch.write(&[folder, b"ledger.json"].concat(), LEDGER);
+        scratch.write(&[folder, b"project.yaml"].concat(), PROJECT);
+    }
+    scratch.write(b"real/policy.md", "policy\n");
+    scratch.write(b"empty.json", "{}\n");
+    scratch
+}
+
+/// `tool` configures the command to run in `scratch` with `args` and `LC_ALL=C.UTF-8`, with the
+/// null device as standard input and a pipe as standard error.
+fn tool(scratch: &Scratch, args: &[&str]) -> Command {
+    let mut command = Command::new(BINARY);
+    command
+        .arg(&scratch.0)
+        .arg(NAME)
+        .args(args)
+        .current_dir(&scratch.0)
+        .env_clear()
+        .envs([("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin")])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// `differences` names each of `streams`, pairs of a row's member and the bytes the run gave
+/// for it, and the exit that differ from what `row` holds.
+fn differences(row: &Object, streams: &[(&str, &[u8])], code: Option<i32>) -> Vec<String> {
+    let mut differences: Vec<String> = streams
+        .iter()
+        .filter(|(stream, written)| !same(row, stream, written))
+        .map(|(stream, written)| format!("{stream}: {:?}", written.escape_ascii().to_string()))
+        .collect();
+    if i32::try_from(count(member(row, "exit"))).ok() != code {
+        differences.push(format!("the exit: {code:?}"));
+    }
+    differences
+}
+
 #[test]
 fn the_rows_stand_under_three_codesets_and_the_locales_that_keep_utf_8() {
     let (_, rows) = recorded();
@@ -335,35 +439,262 @@ fn the_tool_reads_and_writes_by_the_codec_of_its_locale_as_the_script_does() {
     let mut differing = Vec::new();
     for row in &rows {
         let (out, err, code) = ran(row, &scratch.0);
-        let mut differences = Vec::new();
-        if !same(row, "stdout", &out) {
-            differences.push(format!(
-                "standard output: {:?}",
-                out.escape_ascii().to_string()
-            ));
-        }
-        if !same(row, "stderr", &err) {
-            differences.push(format!(
-                "standard error: {:?}",
-                err.escape_ascii().to_string()
-            ));
-        }
-        if i32::try_from(count(member(row, "exit"))).ok() != code {
-            differences.push(format!("the exit: {code:?}"));
-        }
-        if !differences.is_empty() {
-            differing.push(format!(
-                "{}: {}",
-                text(member(row, "id")),
-                differences.join("; ")
-            ));
-        }
+        let streams: [(&str, &[u8]); 2] = [("stdout", &out), ("stderr", &err)];
+        noted(&mut differing, row, differences(row, &streams, code));
     }
+    settled(&differing, rows.len());
+}
+
+fn noted(differing: &mut Vec<String>, row: &Object, differences: Vec<String>) {
+    if !differences.is_empty() {
+        let id = text(member(row, "id"));
+        differing.push(format!("{id}: {}", differences.join("; ")));
+    }
+}
+
+fn settled(differing: &[String], rows: usize) {
     assert!(
         differing.is_empty(),
-        "{} of {} rows differ:\n{}",
+        "{} of {rows} rows differ:\n{}",
         differing.len(),
-        rows.len(),
         differing.join("\n")
     );
+}
+
+/// Each row of `links` holds a chain of `count` links, each the target of the one before and
+/// the last link pointing to `end`, at the argument its site names; under `relative-policy` the
+/// link `real/approval-policy.md` leads to the chain's first link.
+#[test]
+fn a_chain_of_links_ends_where_the_script_s_recursion_ends() {
+    let (recorded, _) = recorded();
+    let rows = listed(&recorded, "links");
+    assert_eq!(rows.len(), 11);
+    let mut differing = Vec::new();
+    for row in &rows {
+        let scratch = fixtures();
+        scratch.directory(b"chain");
+        let links = count(member(row, "count"));
+        for at in 0..links {
+            let target = match at + 1 {
+                next if next < links => format!("l{next}"),
+                _ => text(member(row, "end")).to_owned(),
+            };
+            symlink(target, scratch.at(format!("chain/l{at}").as_bytes())).expect("a link");
+        }
+        if text(member(row, "site")) == "relative-policy" {
+            symlink("../chain/l0", scratch.at(b"real/approval-policy.md")).expect("a link");
+        }
+        let mut command = tool(&scratch, &words(row));
+        command.stdout(Stdio::piped());
+        let child = command.spawn().expect("the tool starts");
+        let (out, err, code) = finished(child, text(member(row, "id")));
+        let streams: [(&str, &[u8]); 2] = [("stdout", &out), ("stderr", &err)];
+        noted(&mut differing, row, differences(row, &streams, code));
+    }
+    settled(&differing, rows.len());
+}
+
+fn block_of(descriptor: impl AsFd) -> usize {
+    let copy = descriptor
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("the descriptor is duplicated");
+    let status = File::from(copy)
+        .metadata()
+        .expect("the descriptor has a status");
+    usize::try_from(status.blksize()).expect("a block size")
+}
+
+/// Each row of `nonblocking` holds the bytes a nonblocking pipe took behind its fill, `taken`,
+/// where the pipe had `room` bytes free at the start and its reader stayed open and unread until
+/// the exit. The rows hold for the pipe capacity and the block size the file names.
+#[test]
+fn a_nonblocking_standard_output_that_would_block_keeps_a_block_and_ends_120() {
+    let (recorded, _) = recorded();
+    let rows = listed(&recorded, "nonblocking");
+    assert_eq!(rows.len(), 20);
+    let capacity = count(member(&recorded, "pipe"));
+    let scratch = fixtures();
+    let mut differing = Vec::new();
+    for row in &rows {
+        let label = text(member(row, "id"));
+        if let lengths @ Value::Array(_) = member(row, "wide") {
+            scratch.write(b"wide.json", &wide(lengths));
+        }
+        let (mut reader, mut writer) = io::pipe().expect("the pipe is made");
+        let raw = writer.as_raw_fd();
+        // SAFETY: each `fcntl` call takes the open descriptor and integers and reads no memory
+        // of the caller.
+        let (size, set) = unsafe {
+            let flags = libc::fcntl(raw, libc::F_GETFL);
+            let set = flags >= 0 && libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0;
+            (libc::fcntl(raw, libc::F_GETPIPE_SZ), set)
+        };
+        assert!(set, "{label}: the pipe takes O_NONBLOCK");
+        assert_eq!(
+            usize::try_from(size).ok(),
+            Some(capacity),
+            "{label}: the capacity"
+        );
+        let block = count(member(&recorded, "pipe_block"));
+        assert_eq!(
+            block_of(&writer),
+            block,
+            "{label}: the block size of a pipe"
+        );
+        let fill = capacity - count(member(row, "room"));
+        let mut filled = 0;
+        while filled < fill {
+            filled += writer.write(&[b'.'; 4096]).expect("the pipe takes a page");
+        }
+        assert_eq!(filled, fill, "{label}: the fill");
+        let child = {
+            let mut command = tool(&scratch, &words(row));
+            command.stdout(writer);
+            command.spawn().expect("the tool starts")
+        };
+        let (_, err, code) = finished(child, label);
+        let mut data = Vec::new();
+        reader.read_to_end(&mut data).expect("the pipe is read");
+        let streams: [(&str, &[u8]); 2] = [("taken", &data[fill..]), ("stderr", &err)];
+        noted(&mut differing, row, differences(row, &streams, code));
+    }
+    settled(&differing, rows.len());
+}
+
+/// `terminal` returns the pseudoterminal's master and slave descriptors. It opens both with
+/// `O_CLOEXEC`, so a program another case starts meanwhile holds neither after its `exec`, and
+/// the terminal hangs up when the last descriptor for the master closes.
+fn terminal() -> (OwnedFd, OwnedFd) {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let failed = |what: &str| -> ! { panic!("{what}: {}", io::Error::last_os_error()) };
+    // SAFETY: `posix_openpt` takes its flags by value and returns a new descriptor or -1.
+    let master = unsafe { libc::posix_openpt(flags) };
+    if master < 0 {
+        failed("a terminal opens");
+    }
+    // SAFETY: `posix_openpt` returned a new open descriptor that this call alone owns.
+    let master = unsafe { OwnedFd::from_raw_fd(master) };
+    // SAFETY: `grantpt` and `unlockpt` take the open descriptor by value. `TIOCGPTPEER` takes
+    // the open descriptor and open flags by value and returns a new descriptor or -1.
+    let slave = unsafe {
+        if libc::grantpt(master.as_raw_fd()) != 0 || libc::unlockpt(master.as_raw_fd()) != 0 {
+            failed("the terminal is unlocked");
+        }
+        libc::ioctl(master.as_raw_fd(), libc::TIOCGPTPEER, flags)
+    };
+    if slave < 0 {
+        failed("the terminal's other end opens");
+    }
+    // SAFETY: the ioctl returned a new open descriptor that this call alone owns.
+    (master, unsafe { OwnedFd::from_raw_fd(slave) })
+}
+
+/// `held` opens the FIFO at `path` for writing once `child` has opened it for reading. It
+/// attempts to kill and reap `child` and panics where `child` has ended, the open fails for
+/// another reason than a missing reader, or elapsed time reaches [`LIMIT`] after a failed open.
+fn held(path: &Path, child: &mut Child, label: &str) -> File {
+    let begun = Instant::now();
+    loop {
+        let opened = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        let ended = match opened {
+            Ok(writer) => return writer,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => child.try_wait(),
+            Err(error) => Err(error),
+        };
+        if !matches!(ended, Ok(None)) || begun.elapsed() >= LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{label}: the tool has not opened its ledger within {LIMIT:?}: {ended:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// `hung_up` returns once a poll of `slave`, a descriptor of the terminal's slave end, reports
+/// the hang-up that follows the close of the last descriptor for its master. A child that
+/// another case starts holds a copy of the master until its `exec`, so the close of this
+/// process's descriptor alone can leave the terminal open.
+///
+/// # Panics
+///
+/// `hung_up` panics if no poll reports the hang-up within [`LIMIT`], or `poll` fails with an
+/// error other than `EINTR`.
+fn hung_up(slave: &OwnedFd, label: &str) {
+    let begun = Instant::now();
+    loop {
+        let mut polled = libc::pollfd {
+            fd: slave.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `poll` reads and writes the one `pollfd` behind the pointer, which lives
+        // through the call.
+        let ready = unsafe { libc::poll(&raw mut polled, 1, 5) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{label}: {error}");
+        } else if polled.revents & libc::POLLHUP != 0 {
+            return;
+        }
+        assert!(
+            begun.elapsed() < LIMIT,
+            "{label}: the terminal has not hung up within {LIMIT:?}"
+        );
+    }
+}
+
+/// Each row of `terminal` holds the standard error and the exit of a run whose standard output
+/// is a terminal that hangs up after the start: the ledger is a FIFO, the terminal's master
+/// closes once the tool has opened that FIFO, and the ledger's text follows. The rows hold for
+/// the block size recorded in `terminal_block`.
+#[test]
+fn a_terminal_that_hangs_up_behind_the_start_refuses_at_the_write() {
+    let (recorded, _) = recorded();
+    let rows = listed(&recorded, "terminal");
+    assert_eq!(rows.len(), 5);
+    let scratch = fixtures();
+    let fifo = scratch.at(b"held.json");
+    let name = CString::new(fifo.as_os_str().as_bytes()).expect("a path holds no NUL");
+    let mut differing = Vec::new();
+    for row in &rows {
+        let label = text(member(row, "id"));
+        let ledger = match text(member(row, "ledger")) {
+            "empty" => "{}\n".to_owned(),
+            "clean" => LEDGER.to_owned(),
+            "wide" => wide(member(row, "wide")),
+            other => panic!("{label}: {other} is no ledger"),
+        };
+        // SAFETY: `mkfifo` reads the NUL-terminated `name`, which lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{label}");
+        let (master, slave) = terminal();
+        let block = count(member(&recorded, "terminal_block"));
+        assert_eq!(
+            block_of(&slave),
+            block,
+            "{label}: the block size of a terminal"
+        );
+        let watched = slave.try_clone().expect("the slave is duplicated");
+        let mut child = {
+            let mut command = tool(&scratch, &words(row));
+            command.stdout(slave);
+            command.spawn().expect("the tool starts")
+        };
+        let mut writer = held(&fifo, &mut child, label);
+        drop(master);
+        hung_up(&watched, label);
+        drop(watched);
+        writer
+            .write_all(ledger.as_bytes())
+            .expect("the FIFO takes the ledger");
+        drop(writer);
+        let (_, err, code) = finished(child, label);
+        fs::remove_file(&fifo).expect("the FIFO is removed");
+        let streams: [(&str, &[u8]); 1] = [("stderr", &err)];
+        noted(&mut differing, row, differences(row, &streams, code));
+    }
+    settled(&differing, rows.len());
 }

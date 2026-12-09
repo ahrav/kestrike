@@ -14,7 +14,7 @@ use crate::chaos_contract::checker::given;
 use crate::chaos_contract::locale::{self, Handler};
 use crate::chaos_contract::project::claim;
 use crate::chaos_contract::python_text;
-use crate::chaos_contract::reads::{Refusal, load, read_text, resolved, text_of};
+use crate::chaos_contract::reads::{ARGUMENT_LINKS, Refusal, load, read_text, resolved, text_of};
 use crate::chaos_contract::streams::{ABSENT, CHUNK, Standard, Streams};
 use crate::chaos_contract::{Arguments, Checker};
 use crate::classes::compiled;
@@ -427,7 +427,7 @@ fn encoded(path: &Text) -> Result<OsString, Refusal> {
 
 fn inside_root(root: &Path, path: &Text) -> Result<bool, Refusal> {
     let name = encoded(path)?;
-    let found = resolved(Path::new(&name))?;
+    let found = resolved(Path::new(&name), ARGUMENT_LINKS)?;
     Ok(found != root && found.starts_with(root))
 }
 
@@ -540,6 +540,7 @@ pub fn run_on(
         out: Some(out),
         err: Some(err),
         block: CHUNK,
+        lines: false,
     };
     run_with(prog, args, environ, terminal, streams)
 }
@@ -560,7 +561,8 @@ pub fn run_on(
 /// For status 0 or 1, `run_with` flushes standard output twice. If the first flush fails,
 /// `run_with` drops text longer than the free space of the buffer of `streams.block` bytes and
 /// shorter than [`CHUNK`], with the status unchanged and no line on standard error, as the
-/// script's interpreter does.
+/// script's interpreter does. With `streams.lines` set, each write of a text that holds a line
+/// feed or a carriage return flushes at once, and a failed flush there is the write's refusal.
 pub fn run_with(
     prog: &str,
     args: &[OsString],
@@ -718,7 +720,7 @@ fn checked(
     }
     if let Some(root) = given(&args.root) {
         let name = encoded(root)?;
-        let root = resolved(Path::new(&name))?;
+        let root = resolved(Path::new(&name), ARGUMENT_LINKS)?;
         for (label, path) in [("the ledger", &args.ledger), ("--project", &args.project)] {
             if let Some(path) = given(path)
                 && !inside_root(&root, path)?

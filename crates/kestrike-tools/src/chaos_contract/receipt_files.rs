@@ -11,8 +11,8 @@ use crate::chaos_contract::Checker;
 use crate::chaos_contract::locale;
 use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system_at};
 use crate::chaos_contract::reads::{
-    EVIDENCE_ROW_DEPTH, RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory, resolved,
-    row_digest_under, text_of, unread,
+    CHECK_LINKS, EVIDENCE_ROW_DEPTH, RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory,
+    resolved, row_digest_under, text_of, unread,
 };
 use crate::chaos_contract::run::Run;
 use crate::chaos_contract::values::{Rows, as_dict, get, is_string, text};
@@ -107,7 +107,7 @@ impl Checker {
     pub fn read_receipts(&mut self) -> Result<(Vec<Run>, Rows), Refusal> {
         let given = self.args.receipts.clone().unwrap_or_default();
         let name = locale::encode(&given).map_err(|raised| Refusal::raised_by(&raised))?;
-        let base = resolved(Path::new(&name))?;
+        let base = resolved(Path::new(&name), CHECK_LINKS)?;
         let (mut runs, probes) = self.receipt_tree(&base).map_err(|refusal| {
             match refusal.raised().and_then(caught) {
                 Some((class, said)) => {

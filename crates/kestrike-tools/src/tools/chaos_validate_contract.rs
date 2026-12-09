@@ -271,10 +271,13 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let mut out = Unbuffered(stdout.as_fd());
     let mut err = Unbuffered(stderr.as_fd());
+    // SAFETY: `isatty` takes a descriptor number and reads no memory of the caller.
+    let lines = unsafe { libc::isatty(libc::STDOUT_FILENO) } == 1;
     let streams = Streams {
         out: (!closed_at_start(1)).then_some(&mut out as &mut dyn io::Write),
         err: (!closed_at_start(2)).then_some(&mut err as &mut dyn io::Write),
         block: block_size(),
+        lines,
     };
     crate::chaos_contract::entry::run_with(NAME, args, &environ, terminal(), streams)
 }

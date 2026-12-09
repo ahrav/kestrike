@@ -48,6 +48,9 @@ pub struct Streams<'a> {
     /// The block size the status of standard output names, the size of its buffer in the
     /// interpreter; [`CHUNK`] where the status names none above 1.
     pub block: usize,
+    /// Whether standard output was a terminal when the process started. The interpreter then
+    /// flushes each text that holds a line feed or a carriage return as the script writes it.
+    pub lines: bool,
 }
 
 /// `Standard` writes through [`Streams`] as Python 3.9 does. Its text layer holds the bytes of
@@ -165,7 +168,8 @@ impl<'a> Standard<'a> {
 
     /// `put` is the script's write of `bytes` through `sys.stdout`. It passes nonempty `pending`
     /// before appending `bytes` if their combined length exceeds [`CHUNK`]. After appending, `put`
-    /// passes `pending` if its length reaches [`CHUNK`].
+    /// passes `pending` if its length reaches [`CHUNK`]. With `lines` set, `put` flushes after
+    /// appending `bytes` that hold a line feed or a carriage return.
     ///
     /// # Errors
     ///
@@ -180,6 +184,9 @@ impl<'a> Standard<'a> {
             self.pass().map_err(failed)?;
         }
         self.pending.extend_from_slice(bytes);
+        if self.streams.lines && bytes.iter().any(|byte| matches!(byte, b'\n' | b'\r')) {
+            return self.flush().map_err(failed);
+        }
         if self.pending.len() >= CHUNK {
             self.pass().map_err(failed)?;
         }

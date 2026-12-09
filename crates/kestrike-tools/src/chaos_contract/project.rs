@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::locale;
-use crate::chaos_contract::reads::{Refusal, read_text, resolved};
+use crate::chaos_contract::reads::{CHECK_LINKS, Refusal, read_text, resolved};
 use crate::chaos_contract::tools::{judge_tool, kept};
 use crate::chaos_contract::values::{
     Rows, as_dict, as_list, get, inside, is_string, number, one_of, text, under,
@@ -172,7 +172,7 @@ impl Checker {
         let Some(name) = encoded.filter(|name| !nul(name.as_bytes())) else {
             return Ok(Text::new());
         };
-        let found = resolved(Path::new(&name))?;
+        let found = resolved(Path::new(&name), CHECK_LINKS)?;
         let Some(root) = self
             .root
             .as_ref()
@@ -180,7 +180,7 @@ impl Checker {
         else {
             return Ok(Text::new());
         };
-        let base = resolved(root)?;
+        let base = resolved(root, CHECK_LINKS)?;
         Ok(match found.strip_prefix(&base) {
             Ok(rest) if rest.as_os_str().is_empty() => Text::from("."),
             Ok(rest) => locale::decode(rest.as_os_str()),
