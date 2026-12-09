@@ -182,30 +182,63 @@ fn pure(path: &OsStr) -> PathBuf {
     PathBuf::from(OsString::from_vec(pure_os(path.as_bytes())))
 }
 
+/// `pure_text` gives `path` in the pure form Python's `pathlib` gives a text: empty and `.`
+/// components dropped, `..` kept, exactly two leading slashes as `//` and one or three or more as
+/// `/`, and `.` for a relative path with no component left. Python's `open` names this text in a
+/// system's error.
+fn pure_text(path: &Text) -> Text {
+    let slash = u32::from(b'/');
+    let codes: Vec<u32> = path.code_points().collect();
+    let root = match codes.iter().take_while(|&&code| code == slash).count() {
+        0 => "",
+        2 => "//",
+        _ => "/",
+    };
+    let dot = [u32::from(b'.')];
+    let names: Vec<Text> = codes
+        .split(|&code| code == slash)
+        .filter(|name| !name.is_empty() && *name != dot)
+        .map(|name| {
+            Text::from_code_points(name.iter().copied()).expect("the code points of a text")
+        })
+        .collect();
+    if names.is_empty() && root.is_empty() {
+        Text::from(".")
+    } else {
+        text!(root, Text::join("/", &names))
+    }
+}
+
 /// `bytes_of` reads the file `path` names through its pure path, following links, to its end.
 ///
 /// # Errors
 ///
 /// `bytes_of` gives the exception Python's `open` and `read` raise: `UnicodeEncodeError` for a name
 /// no file name encodes, `ValueError` for an embedded NUL, the system's error, which names the
-/// pure path for a failed open and for a directory, and `MemoryError` for a read whose
+/// pure form of `path` for a failed open and for a directory, and `MemoryError` for a read whose
 /// reservation fails. A `read` that the system fails with `ENOMEM` is a system's error.
 pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
-    bytes_at(&locale::encode(path)?)
+    bytes_named(&locale::encode(path)?, &pure_text(path))
 }
 
 /// `bytes_at` is [`bytes_of`] for a path given as its bytes. A caller that listed a directory or
 /// asked a path's status passes those bytes, so its read opens the file its status call named.
+/// Open, metadata, and directory errors name the pure path decoded with the process's codec.
 pub(super) fn bytes_at(name: &OsStr) -> Result<Vec<u8>, Raised> {
+    bytes_named(name, &locale::decode(pure(name).as_os_str()))
+}
+
+/// `bytes_named` opens the pure form of `name`. Open, metadata, and directory errors name
+/// `shown`; `read_failed` passes `None` to `system` for read errors that map to system errors.
+fn bytes_named(name: &OsStr, shown: &Text) -> Result<Vec<u8>, Raised> {
     if name.as_bytes().contains(&0) {
         return Err(python_text::embedded_nul());
     }
     let name = pure(name);
-    let shown = locale::decode(name.as_os_str());
-    let named = |error: io::Error| system(&error, Some(&shown));
+    let named = |error: io::Error| system(&error, Some(shown));
     let mut file = File::open(&name).map_err(named)?;
     if file.metadata().map_err(named)?.is_dir() {
-        return Err(python_text::directory(&shown));
+        return Err(python_text::directory(shown));
     }
     let mut data = Vec::new();
     file.read_to_end(&mut data)
@@ -229,17 +262,19 @@ fn read_failed(error: &io::Error) -> Raised {
 ///
 /// `text_of` propagates errors from [`bytes_of`] and returns `UnicodeDecodeError` for invalid UTF-8.
 pub(super) fn text_of(path: &Text) -> Result<String, Raised> {
-    text_at(&locale::encode(path)?)
+    strict(bytes_of(path)?)
 }
 
 /// `text_at` is [`text_of`] for a path given as its bytes, read by [`bytes_at`].
 pub(super) fn text_at(name: &OsStr) -> Result<String, Raised> {
-    String::from_utf8(bytes_at(name)?)
-        .map(newlines)
-        .map_err(|error| {
-            undecodable(error.as_bytes())
-                .unwrap_or_else(|| Raised::new("UnicodeDecodeError", error.to_string()))
-        })
+    strict(bytes_at(name)?)
+}
+
+fn strict(data: Vec<u8>) -> Result<String, Raised> {
+    String::from_utf8(data).map(newlines).map_err(|error| {
+        undecodable(error.as_bytes())
+            .unwrap_or_else(|| Raised::new("UnicodeDecodeError", error.to_string()))
+    })
 }
 
 /// `document` reads `text` as one JSON document, where a member named twice keeps its first place and

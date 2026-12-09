@@ -12,6 +12,7 @@ use crate::fixtures::tests::script;
 use crate::heap::limited;
 use crate::json::{Text, Value};
 use crate::paths::tests::Scratch;
+use crate::text::text;
 
 const SHA256_ONE: &str = "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed";
 const SHA256_TWO: &str = "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3";
@@ -767,6 +768,58 @@ fn resolved_names_the_link_it_cannot_read_as_python_s_readlink_does() {
             line(&refused),
             "validate_contract: the check itself failed and decided nothing: PermissionError: \
              [Errno 13] Permission denied: '/proc/1/cwd'"
+        );
+    }
+}
+
+/// Python 3.9.25 under UTF-8 names the text `Path.read_text` was given, in its pure form, in
+/// the error of a failed open and of a directory: `'\udcc3\udca9.json'`, `'a/\udcc3\udca9/x.json'`
+/// for `./a//\udcc3\udca9/./x.json` and `'d\udcc3\udca9'` for a directory of the bytes `d\xc3\xa9`.
+/// The codec reads the two bytes of the escapes as U+00E9, the name a read by the bytes gives.
+#[test]
+fn a_read_by_a_text_names_that_text_and_a_read_by_bytes_the_text_the_codec_decodes() {
+    use super::{bytes_at, bytes_of, text_of};
+
+    let scratch = Scratch::new("chaos-contract-named");
+    fs::create_dir(scratch.0.join("d\u{e9}")).expect("a directory");
+    let top = scratch.0.to_str().expect("a UTF-8 path");
+    let escapes = Text::from_code_points([0xdcc3, 0xdca9]).expect("two escaped bytes");
+    let rows = [
+        (
+            "",
+            ".json",
+            "FileNotFoundError",
+            "[Errno 2] No such file or directory",
+        ),
+        (
+            "./a//",
+            "/./x.json",
+            "FileNotFoundError",
+            "[Errno 2] No such file or directory",
+        ),
+        ("d", "", "IsADirectoryError", "[Errno 21] Is a directory"),
+    ];
+    for (lead, tail, class, words) in rows {
+        let given = text!(top, "/", lead, escapes.clone(), tail);
+        let pure = format!(
+            "{}\\udcc3\\udca9{}",
+            lead.replace("./a//", "a/"),
+            tail.replace("/./", "/")
+        );
+        let by_text = bytes_of(&given).expect_err("the read fails");
+        assert_eq!(by_text.class, class, "{lead}");
+        assert_eq!(
+            by_text.words.to_string(),
+            format!("{words}: '{top}/{pure}'")
+        );
+        assert_eq!(text_of(&given).expect_err("the read fails"), by_text);
+        let bytes = given.to_os().expect("the escapes have bytes");
+        let by_bytes = bytes_at(&bytes).expect_err("the read fails");
+        let decoded = pure.replace("\\udcc3\\udca9", "\u{e9}");
+        assert_eq!(by_bytes.class, class, "{lead}");
+        assert_eq!(
+            by_bytes.words.to_string(),
+            format!("{words}: '{top}/{decoded}'")
         );
     }
 }
