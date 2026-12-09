@@ -2006,6 +2006,7 @@ quint() {
   local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested QUINT_TOOLS= refusal= held summary made
   local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
+  export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
@@ -2094,10 +2095,10 @@ quint() {
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
-  changed=$("${own[@]}" GIT_NO_REPLACE_OBJECTS=1 git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- crates/kestrike-tools \
+  changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- crates/kestrike-tools \
     crates/kept-threads crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
   [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
-  hidden=$("${own[@]}" GIT_NO_REPLACE_OBJECTS=1 git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
+  hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
     | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
   [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
   trap '[ -z "$QUINT_TOOLS" ] || rm -rf "$QUINT_TOOLS"' EXIT

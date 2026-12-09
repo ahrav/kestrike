@@ -920,6 +920,39 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
 }
 
 #[test]
+fn the_tools_build_ends_at_a_changed_source_a_replace_ref_shows_as_the_commit_s() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    committed(&lane, &root);
+    fs::write(root.join("scripts/tool.sh"), "two\n").expect("the launcher is rewritten");
+    git(&lane, &root, &["add", "scripts/tool.sh"]);
+    let commit = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=",
+        "commit",
+        "--quiet",
+        "-m",
+        "two",
+    ];
+    git(&lane, &root, &commit);
+    git(&lane, &root, &["reset", "--quiet", "--soft", "HEAD~1"]);
+    git(&lane, &root, &["replace", "HEAD", "ORIG_HEAD"]);
+    let step = lane.run(quint(&lane, &root, &["quint", "1"]));
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the trace writer's sources differ from the commit: M  scripts/tool.sh\n"
+    );
+}
+
+#[test]
 fn the_tools_build_ends_at_a_changed_source_whose_index_entry_git_skips() {
     for (mark, tag) in [("--assume-unchanged", "h"), ("--skip-worktree", "S")] {
         let lane = Lane::new();
