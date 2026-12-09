@@ -293,6 +293,47 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn lock_fixture_creates_exclusively_and_returns_the_created_file() {
+        let lane = Lane::new();
+        let tree = lane.tree();
+        let name = Path::new("Cargo.lock");
+        let path = lane.path("Cargo.lock");
+        let contents = b"planted\n";
+        let planted = tree.create_held(name, contents).unwrap();
+        assert_eq!(tree.bytes(name, 64), contents);
+        let held = planted.metadata().unwrap();
+        let named = fs::symlink_metadata(&path).unwrap();
+        assert!(named.is_file());
+        assert_eq!(
+            (held.ino(), held.mtime(), held.mtime_nsec(), held.len()),
+            (named.ino(), named.mtime(), named.mtime_nsec(), named.len())
+        );
+
+        let existing = b"another writer's\n";
+        tree.replace(name, existing).unwrap();
+        assert_eq!(
+            tree.create_held(name, contents).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(tree.bytes(name, 64), existing);
+
+        tree.remove(name).unwrap();
+        let target = Path::new("missing");
+        tree.symlink(target, name).unwrap();
+        assert_eq!(
+            tree.create_held(name, contents).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_link(&path).unwrap(), target);
+        assert_eq!(
+            fs::symlink_metadata(lane.dir().join(target))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
     fn replacement_and_removal_reject_a_linked_parent_and_keep_a_held_parent() {
         let lane = Lane::new();
         let tree = lane.tree();

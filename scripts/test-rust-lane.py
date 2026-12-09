@@ -127,20 +127,6 @@ def matched(pattern, text, flags=0, message=None):
     return match
 
 
-def plant_lock(path, text):
-    """Create `path` holding `text` where no name stands there and return the new file's stat. Where a file or a link
-    stands at the name, a link to a missing target included, write nothing and return None. The create is exclusive,
-    so a file another process puts at the name is never opened, and the stat is of the file this call created."""
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError:
-        return None
-    with os.fdopen(descriptor, "w") as file:
-        file.write(text)
-        file.flush()
-        return os.fstat(descriptor)
-
-
 class LaneCancellation(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-lane-")
@@ -370,22 +356,6 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
         check = load("judge_quint", ROOT / "scripts/judge-quint.py").runner()
         self.assertGreater(run[0] * 60, max(case.deadline or check.CASE_SECONDS for case in check.cases()))
-
-    def test_a_lock_file_is_planted_only_where_no_name_stands(self):
-        """`plant_lock` creates the file where the name is free and returns the stat of what it wrote, the fields the
-        cleanup of `kani_batches` compares. Where a file stands at the name its bytes stay, and where a link to a
-        missing target stands the target stays absent; each returns None, so the cleanup removes nothing."""
-        lock, text = self.dir / "Cargo.lock", "planted\n"
-        planted, now = plant_lock(lock, text), lock.stat()
-        self.assertEqual((lock.read_text(), lock.is_symlink()), (text, False))
-        self.assertEqual((planted.st_ino, planted.st_mtime_ns, planted.st_size), (now.st_ino, now.st_mtime_ns, now.st_size))
-        lock.write_text("another writer's\n")
-        self.assertEqual((plant_lock(lock, text), lock.read_text()), (None, "another writer's\n"))
-        lock.unlink()
-        target = self.dir / "missing"
-        lock.symlink_to(target)
-        self.assertEqual((plant_lock(lock, text), target.exists(), lock.is_symlink()), (None, False, True))
-
 
 if __name__ == "__main__":
     unittest.main()
