@@ -2,6 +2,7 @@
 //! [`checks_for`] names rows of [`ORDER`] and no command's words, so a check that changes its command
 //! changes its row and the path lists that name its script.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -526,7 +527,7 @@ pub(super) fn contract_change<S: AsRef<str>>(paths: &[S]) -> bool {
 /// Each file that the digest of `chaos_harness` or `chaos_judges` hashes, as a path below the
 /// repository's top. A stored receipt names those digests, so a change to any of the files can
 /// change what its judge writes.
-static CHAOS_HASHED: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new(|| {
+static CHAOS_HASHED: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     ["chaos_harness", "chaos_judges"]
         .into_iter()
         .flat_map(|judge| judges::files(judge).expect("the build hashes each chaos judge"))
