@@ -1,10 +1,10 @@
-use std::ffi::{CString, OsStr};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _};
-use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::fixtures::close;
 use crate::json::Text;
@@ -19,9 +19,13 @@ pub enum ReadError {
     Directory(Text),
     /// The file holds more bytes than the bound, which the error carries.
     Large(Text, u64),
-    /// An open, status call, or read failed. The open refuses a symbolic link in the final path
-    /// component with `ELOOP` and a socket with `ENXIO`.
+    /// The open failed. It refuses a symbolic link in the final path component with `ELOOP` and
+    /// a socket with `ENXIO`.
     System(io::Error),
+    /// A status call, a read or the close of the opened file failed.
+    Opened(io::Error),
+    /// A reservation for the bytes read failed; `sentence` writes an empty string.
+    Memory,
 }
 
 /// `class_of` names the class Python 3.9 gives an `OSError` of the error's number. For an error
@@ -56,13 +60,16 @@ impl ReadError {
             Self::Large(path, bound) => {
                 text!(path, " holds more than ", bound.to_string(), " bytes")
             }
-            Self::System(error) => Text::from(error.to_string()),
+            Self::System(error) | Self::Opened(error) => Text::from(error.to_string()),
+            Self::Memory => Text::from(""),
         }
     }
 
     /// `raised` gives the class and the `str` of the exception the script's `read_regular` raises
-    /// for a read that named the file `named`. For a directory the script's exception names
-    /// `descriptor`, the number of the descriptor its interpreter opened.
+    /// for a read that named the file `named`. For `System` with a raw OS error code, `raised`
+    /// appends the `repr` of `named` to the OS error text; for `Opened` with a code, `raised`
+    /// gives the OS error text alone. For a directory the
+    /// script's exception names `descriptor`, the number of the descriptor its interpreter opened.
     pub fn raised(&self, named: &Text, descriptor: usize) -> (&'static str, Text) {
         match self {
             Self::Irregular(_) | Self::Large(..) => ("OSError", self.sentence()),
@@ -71,6 +78,8 @@ impl ReadError {
                 ("IsADirectoryError", Text::from(words))
             }
             Self::System(error) => (class_of(error), words_of(error, Some(named))),
+            Self::Opened(error) => (class_of(error), words_of(error, None)),
+            Self::Memory => ("MemoryError", Text::from("")),
         }
     }
 }
@@ -83,11 +92,131 @@ impl std::fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
-/// `entry_of` gives the entry of `directory` under `/proc/thread-self/fd`. The kernel resolves that
-/// entry in the calling thread's descriptor table to the directory the descriptor holds, so a lookup
-/// through it reaches that directory after another entry takes its name.
-pub(super) fn entry_of(directory: BorrowedFd<'_>) -> PathBuf {
-    PathBuf::from(format!("/proc/thread-self/fd/{}", directory.as_raw_fd()))
+/// The kind of a listed entry, read without following a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Regular,
+    Link,
+    Other,
+}
+
+impl Kind {
+    fn of(mode: libc::mode_t) -> Self {
+        match mode & libc::S_IFMT {
+            libc::S_IFREG => Self::Regular,
+            libc::S_IFLNK => Self::Link,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// `kind` is an entry's kind from the mode a status call read, and `None` for an entry that left
+/// the directory before the call.
+pub(super) fn kind(read: io::Result<libc::mode_t>) -> io::Result<Option<Kind>> {
+    match read {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => read.map(|mode| Some(Kind::of(mode))),
+    }
+}
+
+/// `clear_errno` sets the calling thread's `errno` to zero, so that a null answer of `readdir`
+/// with `errno` still zero is the end of the directory.
+fn clear_errno() {
+    // SAFETY: `__errno_location` returns a writable pointer to the calling thread's `errno`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+    // SAFETY: `__error` returns a writable pointer to the calling thread's `errno`.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    unsafe {
+        *libc::__error() = 0;
+    }
+}
+
+/// `listed_under` lists the directory that `directory` holds open through a copy of the
+/// descriptor, and gives each entry's name with its kind, `.` and `..` left out. The kind is the
+/// type the directory's record names, or, where the record names none, the mode `fstatat` reads
+/// for the name without following a link.
+///
+/// # Errors
+///
+/// `listed_under` returns the error of the copy, of `fdopendir`, of `readdir` or of a status call
+/// other than `ENOENT`.
+pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsString, Option<Kind>)>> {
+    // SAFETY: `directory` is an open descriptor, and `F_DUPFD_CLOEXEC` takes an integer minimum
+    // descriptor as its third argument.
+    let copy = unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `copy` is an open descriptor that `fdopendir` takes over on success.
+    let stream = unsafe { libc::fdopendir(copy) };
+    if stream.is_null() {
+        let error = io::Error::last_os_error();
+        // SAFETY: `fdopendir` failed, so `copy` is still this call's to close, once.
+        unsafe { libc::close(copy) };
+        return Err(error);
+    }
+    let mut entries = Vec::new();
+    let listed = loop {
+        clear_errno();
+        // SAFETY: `stream` is an open directory stream that this loop alone reads.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            let error = io::Error::last_os_error();
+            break match error.raw_os_error() {
+                Some(0) | None => Ok(()),
+                Some(_) => Err(error),
+            };
+        }
+        // SAFETY: `readdir` returned a live entry whose `d_name` is NUL-terminated. The raw place
+        // projection addresses the first byte of `d_name` even when the record holds fewer than
+        // 256 bytes for the field.
+        let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast::<libc::c_char>()) };
+        if name == c"." || name == c".." {
+            continue;
+        }
+        // SAFETY: `entry` is live until the next call on `stream`.
+        let named = match unsafe { (*entry).d_type } {
+            libc::DT_REG => Ok(Some(Kind::Regular)),
+            libc::DT_LNK => Ok(Some(Kind::Link)),
+            libc::DT_UNKNOWN => kind(mode_under(directory, name)),
+            _ => Ok(Some(Kind::Other)),
+        };
+        match named {
+            Ok(named) => entries.push((OsString::from_vec(name.to_bytes().to_vec()), named)),
+            Err(error) => break Err(error),
+        }
+    };
+    // SAFETY: `stream` is open; `rewinddir` puts the shared offset of `directory` back at the
+    // start, and `closedir` closes the stream here once, which closes `copy`.
+    unsafe {
+        libc::rewinddir(stream);
+        libc::closedir(stream);
+    }
+    listed.map(|()| entries)
+}
+
+/// `mode_under` reads the mode of `name` in `directory` without following a link.
+fn mode_under(directory: BorrowedFd<'_>, name: &CStr) -> io::Result<libc::mode_t> {
+    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let flags = libc::AT_SYMLINK_NOFOLLOW;
+    // SAFETY: `directory` is open, `name` is NUL-terminated and `status` has room for one `stat`,
+    // all live for the call.
+    let read = unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            status.as_mut_ptr(),
+            flags,
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` returned 0, so it filled `status`.
+    Ok(unsafe { status.assume_init() }.st_mode)
 }
 
 /// `opened_under` opens `name` for reading with `flags` through `openat` on `directory`, and starts
@@ -176,9 +305,10 @@ fn open_at(
 ///
 /// [`ReadError::Directory`] for an opened directory, [`ReadError::Irregular`] for another opened entry
 /// that is no regular file, [`ReadError::Large`] for more
-/// bytes than `bound`, and [`ReadError::System`] for a failed open, status call or read. With
+/// bytes than `bound`, [`ReadError::System`] for a failed open, [`ReadError::Opened`] for a failed
+/// status call or read, and [`ReadError::Memory`] for a failed reservation for the bytes read. With
 /// `directory`, an empty `path` yields `ENOENT`. A failed close of the opened descriptor is a
-/// [`ReadError::System`] that takes the place of the status call's, the kind's or the read's error.
+/// [`ReadError::Opened`] that takes the place of the status call's, the kind's or the read's error.
 pub fn read_regular(
     directory: Option<BorrowedFd<'_>>,
     path: &Path,
@@ -192,7 +322,7 @@ pub fn read_regular(
     let file = opened.map_err(ReadError::System)?;
     let named = || Text::from_os(path.as_os_str());
     let read = (|| {
-        let kind = file.metadata().map_err(ReadError::System)?.file_type();
+        let kind = file.metadata().map_err(ReadError::Opened)?.file_type();
         if kind.is_dir() {
             return Err(ReadError::Directory(named()));
         }
@@ -200,13 +330,21 @@ pub fn read_regular(
             return Err(ReadError::Irregular(named()));
         }
         let mut data = Vec::new();
-        (&file)
-            .take(bound.saturating_add(1))
-            .read_to_end(&mut data)
-            .map_err(ReadError::System)?;
+        let mut bounded = (&file).take(bound.saturating_add(1));
+        let mut block = [0u8; 1 << 16];
+        loop {
+            let got = match bounded.read(&mut block) {
+                Ok(0) => break,
+                Ok(got) => got,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(ReadError::Opened(error)),
+            };
+            data.try_reserve(got).map_err(|_| ReadError::Memory)?;
+            data.extend_from_slice(&block[..got]);
+        }
         Ok(data)
     })();
-    close(file).map_err(ReadError::System)?;
+    close(file).map_err(ReadError::Opened)?;
     let data = read?;
     if u64::try_from(data.len()).map_or(true, |read| read > bound) {
         return Err(ReadError::Large(named(), bound));

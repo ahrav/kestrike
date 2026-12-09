@@ -21,8 +21,8 @@ use super::super::core::{
     scenario_profiles,
 };
 use super::shared::{
-    COVERAGE, SCOPE, counter, entries, excused, excused_reached, invalid, quoted, quoted_name,
-    quoted_names, reach_counts, sound,
+    COVERAGE, FRAMES, SCOPE, counter, entries, excused, excused_reached, invalid, quoted,
+    quoted_name, quoted_names, reach_counts, sound,
 };
 
 /// The judge of the required-event invariant on a run of a scenario that lists it.
@@ -169,10 +169,8 @@ impl Family for Reach {
         Section::Invariants
     }
 
-    /// `chaos/judges/reach/reach.py` first calls `Evidence.status` at depth 5 of the interpreter's call
-    /// stack, so it reads a sweep status of 989 nested arrays.
-    fn status_frame(&self) -> usize {
-        5
+    fn frames(&self) -> super::super::core::Frames {
+        FRAMES
     }
 
     fn decide(

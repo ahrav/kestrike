@@ -483,10 +483,3 @@ fn a_break_of_the_planted_profile_by_another_event_names_the_planted_event_in_bo
          cluster-pressure: invalidated, so the break is no effect of the plant"
     );
 }
-
-/// Under Python 3.9.25, `chaos/judges/reach/reach.py` reads a sweep status of 989 nested arrays: 994
-/// less the call depth the family names.
-#[test]
-fn the_reach_judge_names_the_call_depth_at_which_its_script_first_reads_the_status() {
-    assert_eq!(Reach.status_frame(), 5);
-}

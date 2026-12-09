@@ -346,16 +346,20 @@ fn a_listed_file_that_left_is_absent_or_unreadable_and_a_refused_name_has_no_dig
 
 #[test]
 fn an_entry_that_left_before_its_kind_was_read_has_no_kind_and_another_failure_passes_on() {
-    let gone = super::kind(Err(io::Error::from(io::ErrorKind::NotFound)));
+    use super::super::read::{Kind, kind};
+    let gone = kind(Err(io::Error::from(io::ErrorKind::NotFound)));
     assert!(matches!(gone, Ok(None)), "{gone:?}");
-    let denied = super::kind(Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+    let denied = kind(Err(io::Error::from(io::ErrorKind::PermissionDenied)));
     let passed = denied.map_err(|error| error.kind()).err();
     assert_eq!(passed, Some(io::ErrorKind::PermissionDenied));
-    let found = super::kind(fs::metadata("/").map(|metadata| metadata.file_type()));
-    assert!(
-        matches!(found, Ok(Some(kind)) if kind.is_dir()),
-        "{found:?}"
-    );
+    for (mode, named) in [
+        (libc::S_IFDIR | 0o755, Kind::Other),
+        (libc::S_IFREG | 0o644, Kind::Regular),
+        (libc::S_IFLNK | 0o777, Kind::Link),
+        (libc::S_IFIFO | 0o600, Kind::Other),
+    ] {
+        assert_eq!(kind(Ok(mode)).ok(), Some(Some(named)), "{mode:o}");
+    }
 }
 
 #[test]
@@ -496,4 +500,88 @@ fn judged_as_restores_the_view_of_its_caller_behind_a_nested_call_and_an_unwind(
         told(&read),
         (INVALID, "sweep-status.json is not a JSON object".to_owned())
     );
+}
+
+/// Under Python 3.9.25, each frozen judge read a member planted in the top object of
+/// `sweep-status.json`, of `findings.json`, of a line of `history.jsonl` and of a line of
+/// `suspects.jsonl` through the array depth listed for that judge and file (including the top
+/// object), and gave
+/// `<file> is unreadable: ValueError: the document nests deeper than the parser reads` one array
+/// deeper. Each judge accepted one fewer nesting level for objects than for arrays.
+#[test]
+fn each_family_reads_each_file_as_deep_as_its_script_reads_it() {
+    use crate::chaos_judges::core::{Family, Invariant, Validity};
+    use crate::chaos_judges::{ordering, reach};
+    let families: [(&str, Box<dyn Family>, [usize; 4]); 6] = [
+        ("core/validity.py", Box::new(Validity), [987, 987, 986, 986]),
+        (
+            "core/invariant.py",
+            Box::new(Invariant),
+            [988, 988, 987, 987],
+        ),
+        (
+            "ordering/validity.py",
+            Box::new(ordering::Validity),
+            [987, 987, 986, 986],
+        ),
+        (
+            "ordering/figure.py",
+            Box::new(ordering::Figure::default()),
+            [990, 989, 987, 988],
+        ),
+        (
+            "reach/validity.py",
+            Box::new(reach::Validity),
+            [989, 987, 986, 988],
+        ),
+        (
+            "reach/reach.py",
+            Box::new(reach::Reach),
+            [989, 987, 986, 988],
+        ),
+    ];
+    let files = [
+        "sweep-status.json",
+        "findings.json",
+        "history.jsonl",
+        "suspects.jsonl",
+    ];
+    let arrays = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let objects = |levels: usize| {
+        let open = r#"{"a":"#.repeat(levels - 1);
+        format!("{open}{{}}{}", "}".repeat(levels - 1))
+    };
+    let reason = Text::from("absent");
+    for (script, family, deepest) in families {
+        for (file, deepest) in files.into_iter().zip(deepest) {
+            let plants = [
+                (arrays(deepest - 1), true),
+                (arrays(deepest), false),
+                (objects(deepest - 2), true),
+                (objects(deepest - 1), false),
+            ];
+            for (member, reads) in plants {
+                let run = Run::new("r-one");
+                run.write(file, format!("{{\"zz\":{member}}}\n").as_bytes());
+                let mut evidence = run.opened(&object("{}"));
+                evidence.frames = family.frames();
+                let read = if file.ends_with(".json") {
+                    evidence.json(file, INVALID, &reason).map(drop)
+                } else {
+                    evidence.lines(file).map(drop)
+                };
+                let deep = format!(
+                    "{file} is unreadable: ValueError: the document nests deeper than the parser \
+                     reads"
+                );
+                let expected = if reads { Ok(()) } else { Err((INVALID, deep)) };
+                let at = member.len();
+                assert_eq!(
+                    read.map_err(|verdict| told(&verdict)),
+                    expected,
+                    "{script} {file} {at}"
+                );
+            }
+        }
+    }
 }

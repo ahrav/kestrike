@@ -221,3 +221,86 @@ fn a_relative_name_as_long_as_the_kernel_takes_reads_below_the_directory() {
     let said = "[Errno 36] File name too long: 'n'";
     assert_eq!((class, words.to_string().as_str()), ("OSError", said));
 }
+
+/// The frozen `read_regular` under Python 3.9.25 raises `FileNotFoundError: [Errno 2] No such file
+/// or directory: 'absent-name'` for a name that fails to open, and `OSError: [Errno 5] Input/output
+/// error` for `/proc/self/mem`, which opens as a regular file and fails its first read; both by
+/// the path and below the descriptor of `/proc/self`.
+#[test]
+fn a_failed_open_names_the_file_and_a_failure_behind_the_open_names_none() {
+    let here = File::open("/proc/self").expect("the directory opens");
+    let named = Text::from("absent-name");
+    for directory in [None, Some(here.as_fd())] {
+        let absent = read_regular(directory, Path::new("absent-name"), 100).expect_err("absent");
+        assert!(matches!(absent, ReadError::System(_)), "{absent:?}");
+        let (class, words) = absent.raised(&named, 3);
+        let said = "[Errno 2] No such file or directory: 'absent-name'";
+        assert_eq!(
+            (class, words.to_string().as_str()),
+            ("FileNotFoundError", said)
+        );
+    }
+    for (directory, path) in [(None, "/proc/self/mem"), (Some(here.as_fd()), "mem")] {
+        let unread = read_regular(directory, Path::new(path), 100).expect_err("a failed read");
+        assert!(matches!(unread, ReadError::Opened(_)), "{unread:?}");
+        let (class, words) = unread.raised(&Text::from(path), 3);
+        let said = "[Errno 5] Input/output error";
+        assert_eq!(
+            (class, words.to_string().as_str()),
+            ("OSError", said),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_reservation_for_the_bytes_read_is_a_memory_error_without_words() {
+    let scratch = Scratch::new("chaos-judges-read");
+    written(&scratch.0, OsStr::new("wide"), &vec![b'x'; 1 << 20]);
+    let path = scratch.0.join("wide");
+    let refused = crate::heap::limited(1 << 16, || read_regular(None, &path, 1 << 24));
+    let refused = refused.expect_err("a refused reservation");
+    assert!(matches!(refused, ReadError::Memory), "{refused:?}");
+    let (class, words) = refused.raised(&Text::from("wide"), 3);
+    assert_eq!((class, words.to_string().as_str()), ("MemoryError", ""));
+    let read = read_regular(None, &path, 1 << 24).expect("reads");
+    assert_eq!(read.len(), 1 << 20);
+}
+
+#[test]
+fn the_listing_reads_each_entry_s_kind_through_the_open_descriptor() {
+    use super::{Kind, listed_under};
+    let scratch = Scratch::new("chaos-judges-read");
+    let inner = scratch.0.join("inner");
+    fs::create_dir(&inner).expect("a directory");
+    written(&inner, OsStr::new("file"), b"{}");
+    symlink("file", inner.join("link")).expect("a link");
+    symlink("absent", inner.join("dangling")).expect("a link");
+    fs::create_dir(inner.join("folder")).expect("a directory");
+    fifo(&inner.join("pipe"));
+    written(&inner, OsStr::from_bytes(b"not-\xff-utf8"), b"");
+    let opened = File::open(&inner).expect("the directory opens");
+    let moved = scratch.0.join("moved");
+    fs::rename(&inner, &moved).expect("the directory moves");
+    fs::create_dir(&inner).expect("another directory takes the name");
+    for _ in 0..2 {
+        let mut listed = listed_under(opened.as_fd()).expect("the listing");
+        listed.sort_by(|left, right| left.0.cmp(&right.0));
+        let names: Vec<(&[u8], Option<Kind>)> = listed
+            .iter()
+            .map(|(name, kind)| (name.as_bytes(), *kind))
+            .collect();
+        let expected: [(&[u8], Option<Kind>); 6] = [
+            (b"dangling", Some(Kind::Link)),
+            (b"file", Some(Kind::Regular)),
+            (b"folder", Some(Kind::Other)),
+            (b"link", Some(Kind::Link)),
+            (b"not-\xff-utf8", Some(Kind::Regular)),
+            (b"pipe", Some(Kind::Other)),
+        ];
+        assert_eq!(names, expected);
+    }
+    let file = File::open(moved.join("file")).expect("the file opens");
+    let refused = listed_under(file.as_fd()).expect_err("a file is no directory");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENOTDIR));
+}
