@@ -500,10 +500,9 @@ pub(super) fn write_inputs(
 
 fn checked_style_length(style: Style, trace: &Trace, count: usize) -> Result<(), String> {
     if trace.steps.checked_add(1) != Some(count)
-        && matches!(
-            style,
-            Style::Recipe | Style::RecipeWithTraceCount | Style::Kept { .. }
-        )
+        && (matches!(style, Style::Kept { .. })
+            || style == Style::RecipeWithTraceCount
+            || style == Style::Recipe && trace.declared.is_none())
     {
         return Err(format!(
             "{}: recipe stopped before its final action",
