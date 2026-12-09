@@ -8,14 +8,17 @@
 
 #![cfg(target_os = "linux")]
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use kestrike_tools::json::{Value, parse};
 
 use crate::pre_push_checks::push::{Run, top};
+use crate::restart::shell_word;
 use crate::rust_lane::Lane;
 use crate::suite_with_selection::{committed, member, texts};
 
@@ -23,16 +26,22 @@ const SCRIPT: &str = "scripts/rust-lane.sh";
 
 const BASELINE: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// The scratch root needs these files because the `loom` summary loads the selector from its working
-/// directory, and the selector reads the inventory and registry in `scripts/` and the obligations in
-/// `verification/`.
-const COPIED: [&str; 5] = [
+/// The scratch root needs these files because the `loom` summary starts `bash scripts/tool.sh select-tests
+/// inventory` from its working directory, and the tool reads the inventory and registry in `scripts/` and the
+/// obligations in `verification/`.
+const COPIED: [&str; 4] = [
     "scripts/rust-lane.sh",
-    "scripts/select-tests.py",
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "verification/obligations.json",
 ];
+
+/// `launcher` returns the shell source for the scratch root's `scripts/tool.sh`: the script execs the binary
+/// Cargo built for the cases, with `root` as its top and its own arguments behind.
+fn launcher(root: &Path) -> String {
+    let binary = Path::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+    format!("exec {} {} \"$@\"\n", shell_word(binary), shell_word(root))
+}
 
 /// `evidence_dir` panics where `evidence` already stands in the scratch directory, so each case's
 /// evidence files lie in a directory that the case made.
@@ -60,7 +69,25 @@ fn unlink(path: &Path, missing_ok: bool) {
 fn started(lane: &Lane, cwd: &Path, words: &[&str]) -> Run {
     let mut all = vec!["summary"];
     all.extend_from_slice(words);
-    lane.run(lane.lane(cwd, Path::new(SCRIPT), &all))
+    let mut command = lane.lane(cwd, Path::new(SCRIPT), &all);
+    if cwd != top() {
+        scrubbed(&mut command);
+    }
+    lane.run(command)
+}
+
+/// `scrubbed` removes from `command` each name beginning `GIT_` that the test process or `command`
+/// carries, so Git takes the repository from the command's working directory.
+fn scrubbed(command: &mut Command) {
+    let own: Vec<OsString> = command
+        .get_envs()
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    for name in std::env::vars_os().map(|(name, _)| name).chain(own) {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
 }
 
 fn summarized(lane: &Lane, cwd: &Path, words: &[&str]) -> String {
@@ -100,16 +127,62 @@ fn absent(path: &Path) {
 }
 
 #[track_caller]
-fn revision(lane: &Lane) -> String {
+fn revision(lane: &Lane, root: &Path) -> String {
     let mut command = lane.command("git");
-    command.args(["rev-parse", "HEAD"]).current_dir(top());
+    command.args(["rev-parse", "HEAD"]).current_dir(root);
+    scrubbed(&mut command);
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{step:?}");
     step.stdout.trim().to_owned()
 }
 
+#[track_caller]
+fn committed_checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
+    committed_checkout_under(lane, sources, &[])
+}
+
+/// `committed_checkout_under` sets `runner` on each Git command ahead of [`scrubbed`], as the
+/// environment a test runner hands the case.
+#[track_caller]
+fn committed_checkout_under(
+    lane: &Lane,
+    sources: &[(&str, &str)],
+    runner: &[(&str, &Path)],
+) -> PathBuf {
+    let root = checkout(lane, sources);
+    for words in [
+        &["init", "-q"][..],
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "case",
+        ][..],
+    ] {
+        let mut command = lane.command("git");
+        command
+            .args(words)
+            .current_dir(&root)
+            .envs(runner.iter().copied());
+        scrubbed(&mut command);
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null");
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(0), "{words:?}: {step:?}");
+    }
+    root
+}
+
+/// `checkout`'s root name holds a space and a single quote, so each case that starts the root's launcher
+/// reads both paths of [`launcher`] as single shell words.
 fn checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
-    let root = lane.path("checkout");
+    let root = lane.path("the case's checkout");
     let made = |path: &Path| {
         let parent = path.parent().expect("a file of the root has a parent");
         DirBuilder::new()
@@ -124,6 +197,7 @@ fn checkout(lane: &Lane, sources: &[(&str, &str)]) -> PathBuf {
         fs::copy(top().join(name), &destination)
             .unwrap_or_else(|error| panic!("{}: {error}", destination.display()));
     }
+    write(&root.join("scripts/tool.sh"), &launcher(&root));
     for (name, text) in sources {
         let destination = root.join(name);
         made(&destination);
@@ -156,6 +230,79 @@ fn whole(summary: &str, line: &str) {
 
 fn count(summary: &str, line: &str) -> usize {
     summary.lines().filter(|found| *found == line).count()
+}
+
+/// `git_in` removes every inherited `GIT_` name with [`scrubbed`] and then sets `runner`, so the names
+/// in `runner` reach Git; both Git configuration paths point at `/dev/null`.
+#[track_caller]
+fn git_in(lane: &Lane, cwd: &Path, words: &[&str], runner: &[(&str, &Path)]) -> String {
+    let mut command = lane.command("git");
+    command.args(words).current_dir(cwd);
+    scrubbed(&mut command);
+    command
+        .envs(runner.iter().copied())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{words:?}: {step:?}");
+    step.stdout
+}
+
+#[test]
+fn a_scratch_checkout_leaves_the_runner_s_repository_as_it_stands() {
+    for stale in [false, true] {
+        let lane = Lane::new();
+        let other = lane.path("runner's repository");
+        let elsewhere = lane.path("stale work tree");
+        for directory in [&other, &elsewhere] {
+            DirBuilder::new()
+                .mode(0o700)
+                .create(directory)
+                .expect("the directory is made");
+        }
+        write(&other.join("kept"), "kept\n");
+        write(&elsewhere.join("stale"), "stale\n");
+        let author = [
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@example.invalid",
+        ];
+        for words in [
+            &["init", "-q"][..],
+            &["add", "kept"][..],
+            &[&author[..], &["commit", "-q", "-m", "kept"]].concat()[..],
+        ] {
+            git_in(&lane, &other, words, &[]);
+        }
+        let state = || {
+            let head = git_in(&lane, &other, &["symbolic-ref", "HEAD"], &[]);
+            let tip = git_in(&lane, &other, &["rev-parse", "HEAD"], &[]);
+            let index = fs::read(other.join(".git/index")).expect("the index reads");
+            (head, tip, index)
+        };
+        let before = state();
+        let (git_dir, index) = (other.join(".git"), other.join(".git/index"));
+        let mut runner = vec![
+            ("GIT_DIR", git_dir.as_path()),
+            ("GIT_INDEX_FILE", index.as_path()),
+        ];
+        if stale {
+            runner.push(("GIT_WORK_TREE", elsewhere.as_path()));
+        }
+        let root = committed_checkout_under(&lane, &[], &runner);
+        assert_eq!(state(), before, "stale work tree: {stale}");
+        assert_ne!(revision(&lane, &root), before.1.trim());
+        let own = fs::read(root.join(".git/index")).expect("the checkout's index reads");
+        git_in(&lane, &root, &["add", "-A"], &runner);
+        let after = state();
+        assert_ne!(
+            after.2, before.2,
+            "the control arm's add reaches the runner's index; stale work tree: {stale}"
+        );
+        assert_eq!((&after.0, &after.1), (&before.0, &before.1));
+        assert_eq!(fs::read(root.join(".git/index")).expect("it reads"), own);
+    }
 }
 
 /// A credited Quint report prints the replay case's traces and actions and the progress case's
@@ -284,10 +431,11 @@ fn workspace_report(verdict: &str, reason: &str, put_tests: Option<u32>) -> Stri
 #[test]
 fn the_workspace_summary_names_the_executed_witnesses() {
     let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
     let evidence = evidence_dir(&lane);
     let report = evidence.join("report.json");
     write(&report, &workspace_report("credited", "null", Some(36)));
-    let credited = summarized(&lane, top(), &["workspace"]);
+    let credited = summarized(&lane, &root, &["workspace"]);
     holds(&credited, "### Workspace suite: selection credited");
     let per_crate = concat!(
         "- 1696 executed; ignored per crate: 0 campaign-monitor, 0 campaign-supervisor, ",
@@ -295,7 +443,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
         "0 kept-threads, 0 source-anchors, 0 spdk-sys",
     );
     holds(&credited, per_crate);
-    let revision = revision(&lane);
+    let revision = revision(&lane, &root);
     let census = format!("- revision {revision}; census baseline {BASELINE}");
     holds(&credited, &census);
     let witnessed = concat!(
@@ -309,10 +457,10 @@ fn the_workspace_summary_names_the_executed_witnesses() {
         &workspace_report("execution mismatch", mismatch, None),
     );
     let failure = evidence.join("failure.txt");
-    let trap = "rust-lane.sh failed at line 246: python3 scripts/select-tests.py run";
+    let trap = "rust-lane.sh failed at line 246: bash scripts/tool.sh select-tests run";
     write(&failure, &format!("{trap}\n"));
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(
         &summary,
         "### Workspace suite: selection execution mismatch",
@@ -327,7 +475,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     unlink(&report, false);
     unlink(&failure, false);
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(
         &summary,
         &format!("### Workspace suite: red\n- revision {revision}\n- listing not reached"),
@@ -337,7 +485,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     write(&failure, &format!("{trap}\n"));
     write(&report, &workspace_report("credited", "null", None));
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(&summary, "### Workspace suite: red\n");
     whole(&summary, &format!("- reason: {trap}"));
     write(
@@ -345,7 +493,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
         &workspace_report("execution mismatch", r#""the run exited 101""#, Some(35)),
     );
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(
         &summary,
         "### Workspace suite: selection execution mismatch",
@@ -359,7 +507,7 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     );
     unlink(&report, false);
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["workspace"]);
+    let summary = summarized(&lane, &root, &["workspace"]);
     holds(
         &summary,
         &format!(
@@ -384,12 +532,19 @@ fn loom_report(module: &str, count: u32) -> String {
 #[test]
 fn the_loom_summary_names_the_registry_ignores() {
     let lane = Lane::new();
+    let credit_model =
+        fs::read_to_string(top().join("crates/kestrike/src/storage/credit_model.rs"))
+            .expect("the module reads");
+    let root = committed_checkout(
+        &lane,
+        &[("crates/kestrike/src/storage/credit_model.rs", &credit_model)],
+    );
     let evidence = evidence_dir(&lane);
     write(
         &evidence.join("report.json"),
         &loom_report("credit_model", 8),
     );
-    let summary = summarized(&lane, top(), &["loom", "credit_model"]);
+    let summary = summarized(&lane, &root, &["loom", "credit_model"]);
     let ignored = member(committed(), "loom")
         .and_then(|loom| member(loom, "credit_model"))
         .and_then(|module| member(module, "ignored"))
@@ -514,6 +669,7 @@ fn the_genmc_summary_names_the_records_its_receipt_credits() {
 #[test]
 fn the_miri_summary_states_its_detectors_and_limits() {
     let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
     let evidence = evidence_dir(&lane);
     let inventory = top().join("scripts/test-inventory.json");
     let text = fs::read_to_string(&inventory)
@@ -538,7 +694,7 @@ fn the_miri_summary_states_its_detectors_and_limits() {
     let control = "storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
     let controls = evidence.join("controls.txt");
     write(&controls, &format!("{control}\t1\tfound\n"));
-    let credited = summarized(&lane, top(), &["miri"]);
+    let credited = summarized(&lane, &root, &["miri"]);
     for line in [
         "### Miri ownership corpus: selection credited".to_owned(),
         format!(
@@ -564,7 +720,7 @@ fn the_miri_summary_states_its_detectors_and_limits() {
         ),
     );
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["miri"]);
+    let summary = summarized(&lane, &root, &["miri"]);
     holds(&summary, "### Miri ownership corpus: red");
     holds(
         &summary,
@@ -583,7 +739,7 @@ fn the_miri_summary_states_its_detectors_and_limits() {
     );
     unlink(&evidence.join("failure.txt"), false);
     unlink(&lane.path("summary.md"), false);
-    let summary = summarized(&lane, top(), &["miri"]);
+    let summary = summarized(&lane, &root, &["miri"]);
     let heading = summary.split('\n').next().unwrap_or_default();
     holds(heading, "credited");
 }
@@ -617,8 +773,9 @@ fn fuzz_record(runs: u32, campaign: bool, parsers: Option<&[&str]>) -> String {
 #[test]
 fn the_fuzz_summary_names_the_revision_on_both_verdicts() {
     let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
     let evidence = evidence_dir(&lane);
-    let revision = revision(&lane);
+    let revision = revision(&lane, &root);
     let both: &[&str] = &["record", "wire"];
     let full = fuzz_record(1000, true, Some(both));
     let unfinished = "- reason: the run did not finish";
@@ -670,7 +827,7 @@ fn the_fuzz_summary_names_the_revision_on_both_verdicts() {
             write(&evidence.join("failure.txt"), "the fuzz run exited 1\n");
         }
         unlink(&lane.path("summary.md"), true);
-        let summary = summarized_as(&lane, top(), &["fuzz"], &row);
+        let summary = summarized_as(&lane, &root, &["fuzz"], &row);
         let heading =
             format!("### Frame, campaign and parser fuzz: {verdict}\n- revision {revision}\n");
         assert!(
@@ -720,5 +877,24 @@ fn the_loom_summary_reads_the_sources_of_the_modules_own_crate() {
         &root,
         &["loom", "kept_model"],
         "expected one source for Loom kept_model, found 2",
+    );
+}
+
+#[test]
+fn a_summary_whose_inventory_read_fails_is_red_with_the_launcher_s_reason() {
+    let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
+    write(
+        &root.join("scripts/tool.sh"),
+        "echo 'the launcher failed' >&2\nexit 127\n",
+    );
+    evidence_dir(&lane);
+    let step = started(&lane, &root, &["workspace"]);
+    assert_ne!(step.code, Some(0), "{step:?}");
+    let shown = format!("{}{}", step.stdout, lane.read("summary.md"));
+    assert!(shown.contains("### workspace: red"), "{step:?}");
+    assert!(
+        shown.contains("- reason: the declared inventory was not read: the launcher failed"),
+        "{step:?}"
     );
 }

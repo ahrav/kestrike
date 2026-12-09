@@ -1,8 +1,8 @@
 //! The fixture writers share the command line, the case text, the `quint run` call and the rewrite of each
 //! trace's `#meta`.
 //!
-//! A writer reads `quint/<model>.qnt` once: its digest and every model copy, which holds the same bytes,
-//! come from that read. It runs its traces in order. For each trace it creates `<output>/<name>/`, which
+//! A sequential writer reads `quint/<model>.qnt` once: its digest and every model copy come from that read.
+//! For each trace it creates `<output>/<name>/`, which
 //! must be new, and writes the model and `case.qnt` there. It removes an entry at `<output>/<name>.itf.json`,
 //! so the trace it reads next is one this run's Quint wrote, and runs Quint in `<output>/<name>/` with
 //! `--out-itf ../<name>.itf.json`: Quint expands `{seq}` in that argument, which holds the trace's name and
@@ -25,13 +25,18 @@ mod args_tests;
 #[path = "../fixtures_tests.rs"]
 pub(crate) mod tests;
 
+mod pooled;
 mod write;
+
+pub(crate) use pooled::trace_fields;
+pub use pooled::{OutputPolicy, PoolStyle, Pooled, Validate, accept, write_pooled};
 
 // A module compiled for every target calls `close`.
 pub(crate) use write::close;
-pub use write::{Model, Rewrite, Style, Trace, keep, traces, write};
+pub use write::{Model, Rewrite, Style, Trace, keep, traces, write, write_flagged};
 // Outside `write`, only modules compiled for Linux call `drained` and `fits`.
 #[cfg(target_os = "linux")]
 pub(crate) use write::{drained, fits};
+
 #[cfg(test)]
-pub(crate) use write::{generate, generate_closing, replace};
+pub(crate) use write::{arguments, generate, generate_closing, read_trace, replace};

@@ -357,7 +357,10 @@ fn a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases() {
             "a_change_to_the_start_helper_alone_runs_the_links_and_the_host_stop_cases",
         ),
         &[(&helper, &base), (&beside, &helper)],
-        &[(&helper, &[Check::LinksSelfTest, Check::HostStop])],
+        &[(
+            &helper,
+            &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck],
+        )],
     );
 }
 

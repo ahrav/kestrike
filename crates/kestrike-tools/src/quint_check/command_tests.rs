@@ -1160,3 +1160,55 @@ fn a_failed_capture_ends_the_child_only_while_it_is_held() {
     );
     assert!(matches!(process::held(pid), Ok(Held::Gone)));
 }
+
+#[test]
+fn a_signal_after_the_last_result_refuses_run_completion() {
+    let interrupt = Interrupt::new();
+    let mut results = vec![Value::Bool(false), Value::Bool(true)];
+    assert!(before_publication(Some("last"), &mut results, &interrupt).is_none());
+    assert_eq!(results.len(), 2);
+    interrupt.record(libc::SIGTERM);
+    let end = before_publication(Some("last"), &mut results, &interrupt).unwrap();
+    assert_eq!(
+        end,
+        (
+            "last",
+            "last: the runner stopped on a signal (exit 143)".into(),
+            Ok(143)
+        )
+    );
+    assert_eq!(results, vec![Value::Bool(false)]);
+}
+
+#[test]
+fn a_planted_run_table_routes_one_case_to_each_side_in_roster_order() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = top.join("quint");
+    let loaded = DISPATCH.load_cases(&source).unwrap();
+    let native = loaded.cases().first().unwrap().fields();
+    let other = super::super::dispatch::family_names()
+        .find(|name| *name != native.family)
+        .unwrap();
+    let args = [OsString::from("bridge-probe"), OsString::from(&native.name)];
+    let table = [native.family.as_str()];
+    let made = roster(&loaded, &args, false, &table, || {
+        Ok(vec![
+            LegacyCase::planted(&native.name, &native.family),
+            LegacyCase::planted("bridge-probe", other),
+        ])
+    })
+    .unwrap_or_else(|_| panic!("the mixed roster loads"));
+    let selected: Vec<_> = made
+        .iter()
+        .filter(|case| args.iter().any(|name| case.named(name)))
+        .collect();
+    assert!(
+        matches!(selected.as_slice(), [Planned::Native(left), Planned::Legacy(right)]
+        if left.fields().name == native.name && right.key().0 == "bridge-probe")
+    );
+    let named = roster(&loaded, &args[1..], false, &table, || {
+        panic!("native selection opened the bridge")
+    })
+    .unwrap_or_else(|_| panic!("the native roster loads"));
+    assert!(named.iter().all(|case| matches!(case, Planned::Native(_))));
+}

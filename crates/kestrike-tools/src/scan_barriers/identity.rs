@@ -92,13 +92,9 @@ pub fn identity(
     let revision = revision.ok_or_else(|| Refusal::new("git names no checked-out revision"))?;
     let variable =
         |key| environ::get(environ, key).map_or(Value::Null, |v| Value::String(Text::from_os(v)));
-    let mut ci = Object::new();
-    for key in ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"] {
-        ci.insert(key, variable(key));
-    }
     let mut record = Object::new();
     record.insert("revision", Value::String(revision.into()));
-    record.insert("ci", Value::Object(ci));
+    record.insert("ci", super::scan::ci(environ));
     record.insert("executable", Value::String(name));
     record.insert("sha256", Value::String(digest.into()));
     record.insert("profile", Value::String("test".into()));

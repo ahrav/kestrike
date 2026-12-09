@@ -9,4 +9,5 @@
 mod binary;
 mod ends;
 mod recorders;
+mod stalled;
 mod support;
