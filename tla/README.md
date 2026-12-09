@@ -12,7 +12,7 @@ and cases.
 
 ## Finite verification suite
 
-[check.py](check.py) runs SANY, exhaustive TLC checks, reachability witnesses,
+`tla-check` runs SANY, exhaustive TLC checks, reachability witnesses,
 and fault injections. Positive checks have no state or action constraints and
 keep deadlock checking enabled.
 
@@ -23,12 +23,12 @@ modifies the committed specification.
 
 ## Running and retaining evidence
 
-Install Python 3.9 or later, a JDK, and `tla2tools.jar` from the
+Install a JDK and `tla2tools.jar` from the
 [TLA+ releases](https://github.com/tlaplus/tlaplus/releases). From the repository
 root:
 
 ```sh
-python3 tla/check.py --jar /absolute/path/to/tla2tools.jar
+bash scripts/tool.sh tla-check --jar /absolute/path/to/tla2tools.jar
 ```
 
 `TLA_TOOLS_JAR` can supply the jar path. `--workers` defaults to `8`;
@@ -72,10 +72,9 @@ an opening parenthesis, or the line's end, or TLC's `Back to state` marker;
 the coverage report's own header and span lines are no candidates. Inside the
 block every line that holds the word `state` is a candidate, so a step whose
 action, field or value names the word reads as no step; in the traces of the
-registered cases the word stands in state headers alone, and the self-test
-pins that no registered case names it in an identifier or a string. The
-checker numbers a
-trace's states from 1 with no gap: a block whose first header is another
+registered cases the word stands in state headers alone, since no registered
+case names it in an identifier or a string. The definition tests check this
+for every registered case. The checker numbers a trace's states from 1 with no gap: a block whose first header is another
 line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
 and so on in order, or that holds a header candidate that is no step, gives
 no step, and both checks refuse it. So does a block with a line that
@@ -107,8 +106,13 @@ conjuncts of each model that defines `Safety` and of no other model,
 `uncontrolled` lists the conjuncts no mutation case kills, and `type_kills`
 lists the mutation cases whose outcome is the `TypeOK` violation. The
 `profiles` lists stay beside the map. The judge applies this static contract
-on every judgment, and its self-test applies it to the committed tree on every
-pull request. It checks in this order and refuses the first breach as drift,
+on every judgment, and the receipt verifier applies it through
+`credited_modules` where it credits a TLC receipt. Both run in the `tlc` job
+on schedule and on a manual start. The case
+`the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case` of
+`crates/kestrike-tools/src/judge_tlc/contract_tests.rs` applies it to the
+committed tree on every pull request. The contract checks in this order and
+refuses the first breach as drift,
 by case or conjunct name: each runner case named once, in a tier a profile
 runs; an entry per case;
 every `.cfg` the base of a case and every base and mutation target present;
@@ -127,17 +131,19 @@ and they pin no count because the rule covers every violation. A count sees
 states: a guard edit that removes transitions between states that stay
 reachable keeps it, and so does an added fairness conjunct.
 
-After a lane run, print the entries of its cases with
+After a lane run, print the entries of its cases with the commands below. The
+tool `judge-tlc` runs on Linux, and `bash scripts/tool.sh` builds it with
+`rustup` and the stable toolchain that `.github/workflows/agent-checks.yml`
+pins.
 
 ```sh
 GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr
-python3 scripts/judge-tlc.py pins --evidence evidence
+bash scripts/tool.sh judge-tlc pins --evidence evidence
 ```
 
-`pins` reads the evidence directory a `scripts/rust-lane.sh tlc` run wrote, at
-the path the run recorded in `tlc.argv` (`$EVIDENCE`, by default `evidence`),
-and output that `tla/check.py` writes alone lacks the lane's identity and
-command records. It reads the profile from `tlc.argv`, applies every check of
+`pins` reads the lane's evidence directory (`$EVIDENCE`, default `evidence`).
+The TLC lane writes the runner evidence, identity and command records. `pins`
+reads the profile from `tlc.argv`, applies every check of
 `judge` except the comparisons with the `cases` map, and prints each entry,
 with the count of each completing case derived from its log, only for a run
 those checks credit. Every other section of the registry must already hold,
@@ -208,17 +214,19 @@ invariant bodies, and the conjuncts under `uncontrolled` rest on their
 baselines alone. A change that edits a model and the registry together passes
 the static contract, and the registry diff shows it to the reviewer.
 
-A pull request's checks apply the static contract, which checks that each
-completing entry holds a positive integer count and compares it with no run;
-the TLC lane runs on
+The static contract checks that each completing entry holds a positive
+integer count and compares it with no run. On a pull request the `workspace`
+job applies the contract to the committed tree: its run of the workspace's
+tests holds the case
+`the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case`. The
+TLC lane alone compares a count with a run. It runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
-earns no TLC credit. No time bound applies to a case beyond the lane's
-deadline on the whole profile run, which ends when the lane's allowance has
-passed since the lane started: twice the seconds of the `scheduled`
-profile's longest run on the runner class the schedule uses, which
-`scripts/rust-lane.sh` declares as `TLC_MEASURED_SECONDS`.
+earns no TLC credit. The runner bounds each Java start. The lane also bounds
+the whole profile run to twice `TLC_MEASURED_SECONDS`, measured from the
+start of the lane. The constant records the longest scheduled run used to
+set the allowance.
 
 ### Unreached spans
 
@@ -237,15 +245,16 @@ lane summary prints each entry, each refusal, or, when all three lists are
 empty, one line with those two numbers. The member is a report: it decides no
 verdict, exit code or credit.
 
-A refusal string `<case>: <reason>` names the first case by name whose log
-fails its digest check, is refused by the reader below, or lists a section
-span outside its module's committed text. The form
-`<case>: the span report failed: <error>` reports a failure of the rule or of
-anything else; its case is the model's first case by name, a label rather than
-the cause. The form `<model file>: <reason>`, with the bare file name such as
-`Recovery.tla`, reports a profile with no case of the model, a failure before
-the model's cases are selected, or a failure of the setup the three models
-share.
+A refusal string `<case>: <reason>` names the first case by name whose kept
+log text is missing, is refused by the reader below, lists a section span
+outside its module's committed text, or shows a section of its `coverage` as
+no section that ran. The form `<case>: the span report failed: <error>`
+reports a case whose log text the judgment kept none of, or an unreached
+span whose text cannot be read; for the latter its case is the model's first
+case by name, a label rather than the cause. The form
+`<model file>: <reason>`, with the bare file name such as `Recovery.tla`,
+reports a profile with no case of the model or a failure before the model's
+cases are selected.
 
 The reader takes the last complete coverage report of each log, the one a
 line `End of statistics.` or `End of statistics (` ends. A section is a
@@ -315,11 +324,13 @@ The unreached span report has these limits:
   leaves no entry. The case's `coverage`, not this report, checks that an
   action ran.
 - The rule's work grows with the square of the number of span lines a model's
-  cases list, and no reader caps a log's size. The time limits of the lane's
+  cases list, and the judge reads each log once, up to 1 GiB. The time limits of the lane's
   step and job bound it on the lane: a log with enough span lines to run past
   them ends the lane with no credit. At aggregation, `verify-receipts.py`
-  judges the lane again in a child process limited to `REJUDGE_SECONDS`, and a
-  judgment past it leaves the lane incomplete as `unbound-input`.
+  judges the lane again in a child process limited to `REJUDGE_SECONDS`, in which
+  each start of the tool `judge-tlc` is bounded to 60 seconds and 64 MiB of
+  output, and a judgment past either bound leaves the lane incomplete as
+  `unbound-input`.
 - Coverage is blind where a model has no state: session identity and replay
   are outside Lifecycle.
 - It describes the model-checking cases at their finite bounds and says
@@ -398,7 +409,7 @@ whether the model matches the code stay outside the check.
 | `ReadHeld` | A read has at most `1 + Ahead` commands issued and not handed off, and so as many outstanding at most. |
 | `ClosedIsFinal` | Close releases the upload, so a closed client's outcome is final. |
 
-Each case in [check.py](check.py) enables only the faults its obligation
+Each lifecycle case enables only the faults its obligation
 needs, over two fragments, two write ranges (three in `put-three-ranges`),
 a grant window of one fragment and two read commands. `put-zero-bytes` is a
 header-only upload. `get-seven-ahead` is a header-only upload and a read of
@@ -444,8 +455,9 @@ without abandonment (`Releases`), and `unproven-stop` (`Drains`).
 
 Every case is in the `pr` tier, so `--tier pr` and `--tier scheduled` run the
 same cases. Each TLC obligation record names the `pr` module.
-`scripts/rust-lane.sh tlc pr|scheduled` runs a profile under the JDK and jar
-pinned in `verification/tlc/expected.json`, and `scripts/judge-tlc.py` credits
+`scripts/rust-lane.sh tlc pr|scheduled` runs a profile on Linux with the
+pinned Rust toolchain and the JDK and jar from `verification/tlc/expected.json`.
+The tool `judge-tlc` credits
 it when the installed JDK tree, the jar, the models and each case's generated
 configuration match that declaration and the run meets the
 [registry and kill rules](#registry-counts-and-kill-rules), among them each
@@ -463,9 +475,9 @@ and version together. A new jar can change counts, so in the same change run
 the lane's `pr` profile under the new pin, compare each completing case's
 count with what `pins` prints, and update the `cases` counts that changed. A
 lane run whose counts differ from the pins fails at the judge, and `pins`
-still prints its entries; run `pins` on the run's evidence before the next
-lane run replaces it, since a run deletes the previous `tlc` directory and
-`results.json`.
+still prints its entries. Save the evidence before starting another run.
+Once the lane accepts the invocation and evidence directory, it clears the
+previous TLC output tree and flat run records there before reading the lockfile.
 ## Request identity and replay
 
 [Identity.tla](Identity.tla) models the identities that bound every effect of
@@ -708,8 +720,7 @@ model states rather than checks; the bound is declared here and in the
 catalog records. The model covers one crash, taken while the incarnation
 runs. [RecoveryMC.tla](RecoveryMC.tla) holds inverted-invariant witnesses
 of the terminals and of the states the invariants constrain, and each
-invariant has a unique-anchor mutation in
-[check.py](check.py); a mutation case checks `TypeOK` and its named
+invariant has a unique-anchor mutation in the recovery case catalog; a mutation case checks `TypeOK` and its named
 invariant, so another invariant a mutation also breaks goes unreported
 there (`crash-clears-exclusions` also breaks `AckAfterX`). `ServeFresh` has a
 second mutation, `feed-trims-acknowledged`, in which `FreshAck` drops the
@@ -912,7 +923,7 @@ read, which is the loser of two deciders on one read version (`Lose`). Each
 mutation removes one rule from its action and must violate its invariant or
 action property; a mutation case checks `TypeOK` and its named property
 alone. Each violation case, witness or mutation, declares in the `ends`
-field of its case in [check.py](check.py) the action that takes its
+field of its case the action that takes its
 counterexample's last step, and the runner and the judge refuse a
 counterexample that ends with another action or with a header they cannot
 read, as the suite's rule above states. The parentheses above give each witness's action,

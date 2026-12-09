@@ -24,6 +24,38 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+if [ "${1:-}" = tlc ]; then
+  if [[ $# != 2 || ( $2 != pr && $2 != scheduled ) ]]; then
+    printf 'usage: rust-lane.sh tlc pr|scheduled\n' >&2
+    exit 2
+  fi
+  : "${STABLE:?tlc needs the pinned toolchain}"
+  while [[ $EVIDENCE != / && ( $EVIDENCE == */ || $EVIDENCE == */. ) ]]; do
+    EVIDENCE=${EVIDENCE%/*}
+    : "${EVIDENCE:=/}"
+  done
+  if [[ $EVIDENCE/ == */../* || -L $EVIDENCE || ( -e $EVIDENCE && ! -d $EVIDENCE ) ]]; then
+    printf 'tlc: the evidence path is not a plain directory: %s\n' "$EVIDENCE" >&2
+    exit 2
+  fi
+  old_tlc=("$EVIDENCE"/{results.json,tlc.argv,tlc.exit,tlc.txt,tlctools.txt,identity.txt,identity.json,pins.txt,report.json,receipt.json,credit.json,exit.txt,failure.txt})
+  for old in "${old_tlc[@]}"; do
+    if [[ -L $old || ( -e $old && ! -f $old ) ]]; then
+      printf 'tlc: an old evidence record is not a regular file: %s\n' "$old" >&2
+      exit 2
+    fi
+  done
+  if [[ -L $EVIDENCE/tlc || ( -e $EVIDENCE/tlc && ! -d $EVIDENCE/tlc ) ]]; then
+    printf 'tlc: the old TLC output is not a directory: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  if [[ -d $EVIDENCE/tlc ]] && mountpoint -q -- "$EVIDENCE/tlc"; then
+    printf 'tlc: the old TLC output is a mount point: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  rm -f -- "${old_tlc[@]}"
+  rm -rf --one-file-system -- "$EVIDENCE/tlc"
+fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
@@ -1905,13 +1937,12 @@ tlc() {
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
   export PATH="$prefix/jdk/bin:$PATH"
-  # The jar and output are recorded canonical, the form tla/check.py prints
+  # The TLC runner prints the canonical output path
   # on its `Evidence:` line, so the judge compares them as written.
   jar=$(realpath "$prefix/tla2tools.jar") && output=$(realpath -m "$EVIDENCE/tlc") || fail "the TLC paths do not resolve"
-  step identity python3 scripts/judge-tlc.py identity --java "$prefix/jdk/bin/java" --jar "$jar" \
+  step identity bash scripts/tool.sh judge-tlc identity --java "$prefix/jdk/bin/java" --jar "$jar" \
     --evidence "$EVIDENCE"
-  rm -rf "$EVIDENCE/tlc" "$EVIDENCE/results.json"
-  argv=(python3 tla/check.py --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
+  argv=(bash scripts/tool.sh tla-check --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/tlc.argv"
   # The run's limit is what the tool check and identity left of the lane's
   # allowance, twice TLC_MEASURED_SECONDS, since the lane started, so a cold
@@ -1930,7 +1961,7 @@ tlc() {
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
-  python3 scripts/judge-tlc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   echo "tlc-lane took $SECONDS s of its ${allowance}s allowance"
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"

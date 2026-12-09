@@ -1,7 +1,7 @@
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{
     DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink,
@@ -25,7 +25,7 @@ use crate::hit_gate::test_support::{
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, admit, campaign_id, campaign_seed, obligation_ids, parse,
-    render, schedule,
+    schedule,
 };
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -33,6 +33,9 @@ use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::{Scratch, names_in};
 use crate::python;
 use crate::text::Text;
+
+#[path = "command_credit_tests.rs"]
+mod credit;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("command_recorded.json"))
@@ -71,7 +74,9 @@ fn utf8(value: &Value) -> String {
 }
 
 fn row(name: &str) -> &'static Object {
-    members(at(members(at(&RECORDED, "rows")), name))
+    let row = members(at(members(at(&RECORDED, "rows")), name));
+    crate::hit_gate::test_support::replay_support::used("command", name);
+    row
 }
 
 fn input(name: &str) -> String {
@@ -94,12 +99,27 @@ fn edited(text: &str) -> String {
 fn document_text(name: &str) -> String {
     let document = members(at(members(at(&RECORDED, "documents")), name));
     let mut value = json::parse_unique(&input("manifest")).expect("the recorded manifest is JSON");
-    for step in items(at(document, "steps")) {
+    edit_document(&mut value, items(at(document, "steps")));
+    let text = json::line(&value);
+    assert_eq!(
+        python::hexdigest(text.as_bytes()),
+        utf8(at(document, "sha256")),
+        "the document {name} is written as the recorder wrote it"
+    );
+    text
+}
+
+fn edit_document(value: &mut Value, edits: &[Value]) {
+    let index = |number: &crate::json::Integer| {
+        number
+            .to_string()
+            .parse::<usize>()
+            .expect("an index fits a usize")
+    };
+    for step in edits {
         let step = items(step);
-        let path: &[Value] = items(&step[1]);
-        let (last, above) = path.split_last().expect("a step names a member");
-        let last = string(last);
-        let mut place = &mut value;
+        let (last, above) = items(&step[1]).split_last().expect("a step names a member");
+        let mut place = &mut *value;
         for key in above {
             place = match (place, key) {
                 (Value::Object(members), Value::String(key)) => members
@@ -108,36 +128,27 @@ fn document_text(name: &str) -> String {
                             .expect("a step's path above its member is UTF-8"),
                     )
                     .expect("the step's path stands"),
-                (Value::Array(entries), Value::Integer(at)) => entries
-                    .get_mut(
-                        at.to_string()
-                            .parse::<usize>()
-                            .expect("an index fits a usize"),
-                    )
-                    .expect("the step's index stands"),
+                (Value::Array(entries), Value::Integer(at)) => {
+                    entries.get_mut(index(at)).expect("the step's index stands")
+                }
                 (other, key) => panic!("a step's path crosses {other:?} at {key:?}"),
             };
         }
-        let Value::Object(place) = place else {
-            panic!("a step's member stands in an object");
-        };
-        match utf8(&step[0]).as_str() {
-            "set" => place.insert(last.clone(), step[2].clone()),
-            "delete" => drop(
-                place
-                    .remove(last.to_str().expect("a deleted member's key is UTF-8"))
+        match (utf8(&step[0]).as_str(), place, last) {
+            ("set", Value::Object(object), Value::String(key)) => {
+                object.insert(key.clone(), step[2].clone())
+            }
+            ("set", Value::Array(values), Value::Integer(at)) => {
+                values[index(at)] = step[2].clone()
+            }
+            ("delete", Value::Object(object), Value::String(key)) => drop(
+                object
+                    .remove(key.to_str().expect("a deleted member's key is UTF-8"))
                     .expect("the deleted member stands"),
             ),
-            other => panic!("a step of kind {other}"),
+            (op, _, key) => panic!("unsupported operation {op} at {key:?}"),
         }
     }
-    let text = json::line(&value);
-    assert_eq!(
-        python::hexdigest(text.as_bytes()),
-        utf8(at(document, "sha256")),
-        "the document {name} is written as the recorder wrote it"
-    );
-    text
 }
 
 fn fifo(path: &Path) {
@@ -263,7 +274,17 @@ impl Arranged {
             let kind = utf8(&step[0]);
             let bytes = match kind.as_str() {
                 "file" => Some(utf8(&step[2]).into_bytes()),
-                "document" => Some(document_text(&utf8(&step[2])).into_bytes()),
+                "document" => {
+                    let source = document_text(&utf8(&step[2]));
+                    let source = if let Some(edits) = step.get(3) {
+                        let mut document = json::parse_unique(&source).expect("manifest JSON");
+                        edit_document(&mut document, items(edits));
+                        json::line(&document)
+                    } else {
+                        source
+                    };
+                    Some(source.into_bytes())
+                }
                 "catalog" => Some(input("catalog").into_bytes()),
                 "utf-16" => {
                     let mut bytes = vec![0xff, 0xfe];
@@ -446,12 +467,47 @@ fn arranged_ran(row: &Object) -> (Arranged, Ran) {
     (arranged, found)
 }
 
+fn compare_replay(found: &Ran, after: &Value, row: &Object) -> Result<(), String> {
+    let expected = recorded_ran(row);
+    if *found != expected {
+        return Err(format!(
+            "command outcome: expected {expected:?}, found {found:?}"
+        ));
+    }
+    let expected = recorded_after(row);
+    if *after != expected {
+        return Err(format!(
+            "scratch after command: expected {expected:?}, found {after:?}"
+        ));
+    }
+    Ok(())
+}
+
 fn held(name: &str) -> Ran {
     let row = row(name);
     let (arranged, found) = arranged_ran(row);
-    assert_eq!(found, recorded_ran(row), "{name}");
-    assert_eq!(arranged.after(), recorded_after(row), "{name}");
+    compare_replay(&found, &arranged.after(), row)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
     found
+}
+
+#[test]
+fn changing_the_recorded_verdict_fails_command_replay() {
+    let expected = row("a receipt on standard output");
+    let (arranged, found) = arranged_ran(expected);
+    let after = arranged.after();
+    assert_eq!(compare_replay(&found, &after, expected), Ok(()));
+    let mut altered = expected.clone();
+    let output = utf8(at(expected, "stdout"));
+    let verdict = r#""verdict": "handoff""#;
+    assert_eq!(output.matches(verdict).count(), 1);
+    altered.insert(
+        "stdout",
+        text(&output.replace(verdict, r#""verdict": "pass""#)),
+    );
+    let error =
+        compare_replay(&found, &after, &altered).expect_err("the changed verdict must fail");
+    assert!(error.starts_with("command outcome:"), "{error}");
 }
 
 /// `held_to` runs the row `name` and holds its exit, standard output and scratch tree to the recorded
@@ -484,6 +540,225 @@ fn apart(name: &str) -> (Ran, Ran) {
     let (arranged, found) = arranged_ran(row);
     assert_eq!(arranged.after(), recorded_after(row), "{name}");
     (found, recorded_ran(row))
+}
+
+const ENTRY_DIR: &str = "KESTRIKE_HIT_GATE_ENTRY_DIR";
+const ENTRY_ARGS: [&str; 3] = [
+    "--exact",
+    "hit_gate::command::tests::role_at_the_tool_entry",
+    "--nocapture",
+];
+
+fn ran_at_tool_entry(arranged: &Arranged) -> Ran {
+    let streams = scratch("hit-gate-entry-streams");
+    let mut child = Command::new(std::env::current_exe().expect("the test executable is named"));
+    child.args(ENTRY_ARGS).env(ENTRY_DIR, &streams.0).env(
+        "KESTRIKE_HIT_GATE_ARG_COUNT",
+        arranged.args.len().to_string(),
+    );
+    for (index, arg) in arranged.args.iter().enumerate() {
+        child.env(format!("KESTRIKE_HIT_GATE_ARG_{index}"), arg);
+    }
+    if arranged.cwd {
+        child.current_dir(&arranged.scratch.0);
+    }
+    let output = masked(arranged.mask, || {
+        crate::restart::bounded(child, Duration::from_secs(30))
+    });
+    let exit = output
+        .status
+        .code()
+        .and_then(|code| u8::try_from(code).ok())
+        .unwrap_or_else(|| panic!("tool had no exit code: {output:?}"));
+    let read = |name| {
+        fs::read_to_string(streams.0.join(name))
+            .unwrap_or_else(|error| {
+                panic!("{name} was not captured: {error}; child reported {output:?}")
+            })
+            .replace(arranged.dir(), "{dir}")
+    };
+    Ran {
+        exit,
+        out: read("stdout"),
+        err: read("stderr"),
+    }
+}
+
+#[test]
+fn role_at_the_tool_entry() {
+    if std::env::args().skip(1).ne(ENTRY_ARGS) {
+        return;
+    }
+    let Some(dir) = std::env::var_os(ENTRY_DIR) else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let count: usize = std::env::var("KESTRIKE_HIT_GATE_ARG_COUNT")
+        .expect("the count is set")
+        .parse()
+        .expect("the count is numeric");
+    assert!(count <= 64, "the test's argument list is bounded");
+    let args: Vec<OsString> = (0..count)
+        .map(|index| {
+            std::env::var_os(format!("KESTRIKE_HIT_GATE_ARG_{index}"))
+                .expect("each argument is set")
+        })
+        .collect();
+    for (name, descriptor) in [
+        ("stdout", libc::STDOUT_FILENO),
+        ("stderr", libc::STDERR_FILENO),
+    ] {
+        let capture = File::create_new(dir.join(name)).expect("the capture is created");
+        // SAFETY: The capture is open across dup2. Only this child's test writes the descriptors.
+        assert_eq!(
+            unsafe { libc::dup2(capture.as_raw_fd(), descriptor) },
+            descriptor
+        );
+    }
+    let entry = crate::tools::entry("hit-gate").expect("the tool is registered");
+    std::process::exit(i32::from(entry(&top(), &args)));
+}
+
+#[test]
+fn the_registered_command_replays_a_receipt_write_and_a_refusal() {
+    for name in [
+        "a receipt over an earlier one under the mask 022",
+        "equal revisions",
+    ] {
+        let expected = row(name);
+        let arranged = Arranged::of(expected);
+        let found = ran_at_tool_entry(&arranged);
+        assert_eq!(
+            compare_replay(&found, &arranged.after(), expected),
+            Ok(()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn qualification_refusals_reach_the_registered_check_command() {
+    let fixture = json::parse_unique(include_str!("command_qualification_recorded.json"))
+        .expect("the qualification command recording has unique keys");
+    let fixture = members(&fixture);
+    let rows = members(at(fixture, "rows"));
+    assert_eq!(
+        rows.iter().count(),
+        49,
+        "one passing row and 48 refusal rows"
+    );
+    let base = json::parse_unique(&document_text("filled")).expect("the base manifest is JSON");
+    assert_eq!(
+        python::hexdigest(json::text(&base).as_bytes()),
+        utf8(at(members(at(fixture, "recorded")), "manifest_sha256"))
+    );
+    let template = row("check over the filled manifest");
+    for (name, expected) in rows.iter() {
+        let name = name.to_str().expect("a row name is UTF-8");
+        let expected = members(expected);
+        let mut manifest = base.clone();
+        edit_document(&mut manifest, items(at(expected, "edits")));
+        let mut setup = template.clone();
+        let mut steps = items(at(template, "steps")).to_vec();
+        let [manifest_step, catalog_step] = &mut steps[..] else {
+            panic!("a check row writes its manifest and catalog");
+        };
+        assert_eq!(items(manifest_step)[1], text("manifest.json"));
+        assert_eq!(items(catalog_step)[1], text("catalog.json"));
+        *manifest_step = Value::Array(vec![
+            text("file"),
+            text("manifest.json"),
+            text(&json::text(&manifest)),
+        ]);
+        setup.insert("steps", Value::Array(steps));
+        let arrange = Arranged::of(&setup);
+        let before = arrange.after();
+        let found = ran_at_tool_entry(&arrange);
+        assert_eq!(found, recorded_ran(expected), "{name}");
+        assert_eq!(
+            arrange.after(),
+            before,
+            "{name}: the input tree stays unchanged"
+        );
+        assert_eq!(found.exit, if name == "clean" { 0 } else { 2 }, "{name}");
+        crate::hit_gate::test_support::replay_support::used("qualification through command", name);
+    }
+}
+
+#[test]
+fn each_safety_gap_through_the_command_adds_one_campaign_reason() {
+    let fixture = json::parse_unique(include_str!("command_safety_recorded.json"))
+        .expect("the safety command recording has unique keys");
+    let rows = members(at(members(&fixture), "rows"));
+    let template = row("a receipt on standard output");
+    let clean = at(members(at(rows, "clean")), "reasons");
+    assert_eq!(items(clean), [text("no predeclared protocol")]);
+    for name in [
+        "clean",
+        "no resources",
+        "manifest",
+        "tag",
+        "owner",
+        "budget",
+        "deadline",
+        "teardown on failure",
+        "id record",
+        "resource tags",
+        "preexisting",
+        "standing",
+        "teardown set",
+        "residue",
+    ] {
+        let expected = members(at(rows, name));
+        let campaign = at(expected, "campaign");
+        let mut setup = template.clone();
+        let mut steps = items(at(template, "steps")).to_vec();
+        let [manifest, catalog, campaign_step] = &mut steps[..] else {
+            panic!("a judge row writes its manifest, catalog and campaign");
+        };
+        assert_eq!(items(manifest)[1], text("manifest.json"));
+        *manifest = Value::Array(vec![
+            text("file"),
+            text("manifest.json"),
+            text(&input("manifest")),
+        ]);
+        assert_eq!(items(catalog)[1], text("catalog.json"));
+        assert_eq!(items(campaign_step)[1], text("campaign.json"));
+        *campaign_step = Value::Array(vec![text("file"), text("campaign.json"), campaign.clone()]);
+        setup.insert("steps", Value::Array(steps));
+        let arranged = Arranged::of(&setup);
+        let before = arranged.after();
+        let found = ran_at_tool_entry(&arranged);
+        assert_eq!(
+            integer(u64::from(found.exit)),
+            *at(expected, "exit"),
+            "{name}"
+        );
+        assert_eq!(found.err, utf8(at(expected, "stderr")), "{name}");
+        assert_eq!(
+            arranged.after(),
+            before,
+            "{name}: the input tree stays unchanged"
+        );
+        let receipt = json::parse_unique(&found.out).expect("judge prints a receipt");
+        let actual = members(&receipt);
+        assert_eq!(at(actual, "judge_sha256"), &text(judge_sha256()), "{name}");
+        assert_eq!(at(actual, "reasons"), at(expected, "reasons"), "{name}");
+        let reasons = items(at(actual, "reasons"));
+        let allowed = matches!(name, "clean" | "no resources");
+        assert_eq!(reasons.len(), if allowed { 1 } else { 2 }, "{name}");
+        assert_eq!(&reasons[..1], items(clean), "{name}");
+        let normalized = found.out.replace(
+            &format!(r#""judge_sha256": "{}""#, judge_sha256()),
+            r#""judge_sha256": "{judge_sha256}""#,
+        );
+        assert_eq!(
+            python::hexdigest(normalized.as_bytes()),
+            utf8(at(expected, "stdout_sha256")),
+            "{name}"
+        );
+        crate::hit_gate::test_support::replay_support::used("safety through command", name);
+    }
 }
 
 fn object_of(pairs: Vec<(&str, Value)>) -> Value {
@@ -565,20 +840,36 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     assert!(
         items(at(open, "open")).contains(&text("the workload manifest declares no offered_rate"))
     );
-    let judged = held("judge over the committed manifest in place");
-    assert_eq!(judged.exit, 1);
-    let receipt = json::parse_unique(&judged.out).expect("the receipt is JSON");
-    let receipt = members(&receipt);
-    assert_eq!(*at(receipt, "verdict"), text("handoff"));
-    let campaign = &items(at(
-        row("judge over the committed manifest in place"),
-        "steps",
-    ))[0];
+    let judged = row("judge over the committed manifest in place");
+    let over = Arranged::of(judged);
     assert_eq!(
-        *at(receipt, "campaign_sha256"),
-        text(&python::hexdigest(utf8(&items(campaign)[2]).as_bytes()))
+        ran_at_tool_entry(&over),
+        number_refusal("campaign {dir}/campaign.json")
     );
-    assert_eq!(*at(receipt, "judge_sha256"), text(judge_sha256()));
+    assert_eq!(over.after(), recorded_after(judged));
+    let campaign = utf8(&items(&items(at(judged, "steps"))[0])[2]);
+    let long_budget = format!(r#""budget_usd": 1{},"#, "0".repeat(400));
+    let bounded_budget = format!(r#""budget_usd": 1{},"#, "0".repeat(63));
+    assert_eq!(campaign.matches(&long_budget).count(), 1);
+    let control = campaign.replacen(&long_budget, &bounded_budget, 1);
+    let arranged = replaced_inputs(judged, &[("campaign.json", &control)]);
+    let before = arranged.after();
+    let found = ran_at_tool_entry(&arranged);
+    assert_eq!(arranged.after(), before);
+    let mut reference = recorded_ran(judged);
+    assert_eq!(reference.exit, 1);
+    let long_hash = python::hexdigest(campaign.as_bytes());
+    let bounded_hash = python::hexdigest(control.as_bytes());
+    let field = format!(r#""campaign_sha256": "{long_hash}""#);
+    assert_eq!(reference.out.matches(&field).count(), 1);
+    reference.out = reference.out.replacen(
+        &field,
+        &format!(r#""campaign_sha256": "{bounded_hash}""#),
+        1,
+    );
+    assert_eq!(found, reference);
+    let receipt = json::parse_unique(&found.out).expect("the receipt is JSON");
+    assert_eq!(*at(members(&receipt), "verdict"), text("handoff"));
     for name in [
         "a campaign of an empty list over the committed manifest in place",
         "a campaign of a run whose block is true over the committed manifest in place",
@@ -593,7 +884,7 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
     held_to(
         "a campaign of 100000 open brackets over the committed manifest in place",
         "is not JSON: ",
-        "hit-gate: refused: campaign {dir}/campaign.json is not JSON: nesting deeper than the reader takes at byte 1000\n",
+        "hit-gate: refused: campaign {dir}/campaign.json is not JSON: nesting deeper than 900 levels\n",
     );
     let scheduled = held("schedule over the committed manifest in place");
     assert_eq!(scheduled.exit, 2, "an undeclared protocol has no schedule");
@@ -677,6 +968,7 @@ fn a_special_file_is_refused_instead_of_read() {
         "{}{err}",
         String::from_utf8_lossy(&output.stdout)
     );
+    crate::hit_gate::test_support::replay_support::used("command", "a campaign that is a FIFO");
 }
 
 #[test]
@@ -1449,12 +1741,8 @@ fn an_unassigned_code_point_is_written_as_it_is() {
     }
 }
 
-/// The library's JSON reader takes UTF-8 alone and reads a campaign nested up to `json::MAX_DEPTH`
-/// levels. The script accepts UTF-16 and refuses the campaign nested 995 levels deep. The nested
-/// campaign produces the receipt of the campaign without its `note`, with `campaign_sha256` the digest
-/// of the nested campaign's bytes.
 #[test]
-fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
+fn a_utf16_campaign_is_refused_by_the_command() {
     let (found, recorded) = apart("a campaign in UTF-16");
     assert_eq!(recorded.exit, 1);
     assert_eq!(
@@ -1465,53 +1753,282 @@ fn a_campaign_the_two_readers_read_apart_gives_the_entrys_outcome() {
             err: "hit-gate: refused: campaign {dir}/campaign.json is not JSON: the bytes are not UTF-8 from byte 0\n".to_owned(),
         }
     );
+}
+
+#[test]
+fn campaign_depth_is_bounded_at_the_tool_entry() {
     let name = "a campaign nested 995 levels";
-    let (found, recorded) = apart(name);
-    assert_eq!(recorded.exit, 2);
-    let campaign = &items(at(row(name), "steps"))
-        .iter()
-        .map(items)
-        .find(|step| utf8(&step[1]) == "campaign.json")
-        .expect("the row writes its campaign")[2];
-    let shallow = recorded_ran(row("a receipt on standard output"));
-    let mut receipt = json::parse_unique(&shallow.out).expect("the receipt is JSON");
-    let Value::Object(members) = &mut receipt else {
-        panic!("a receipt is an object");
-    };
-    members.insert(
-        "campaign_sha256",
-        text(&python::hexdigest(utf8(campaign).as_bytes())),
+    let template = row(name);
+    let arranged = Arranged::of(template);
+    assert_eq!(recorded_ran(template).exit, 2);
+    assert!(
+        recorded_ran(template)
+            .err
+            .contains("maximum recursion depth exceeded")
     );
     assert_eq!(
-        found,
-        Ran {
-            exit: 1,
-            out: render(&receipt).expect("the text fits"),
-            err: String::new(),
-        }
+        ran_at_tool_entry(&arranged),
+        depth_refusal("campaign {dir}/campaign.json")
     );
+    assert_eq!(arranged.after(), recorded_after(template));
+
+    let recording = json::parse_unique(include_str!("command_depth_recorded.json"))
+        .expect("the depth recording has unique keys");
+    let rows = members(at(members(&recording), "rows"));
+    for (name, depth, reference_exit) in [("900", 900, 1), ("950", 950, 1), ("995", 995, 2)] {
+        let expected = at(rows, name);
+        let campaign = format!(
+            "{{\"campaign\": \"c1\", \"runs\": [], \"note\": {}}}",
+            nested_arrays(depth - 1)
+        );
+        let command = replaced_inputs(
+            template,
+            &[
+                ("manifest.json", &input("manifest")),
+                ("campaign.json", &campaign),
+            ],
+        );
+        let before = command.after();
+        let found = ran_at_tool_entry(&command);
+        assert_eq!(before, command.after(), "{name}: file effects");
+        let reference = members(expected);
+        assert_eq!(*at(reference, "exit"), integer(reference_exit), "{name}");
+        let digest = utf8(at(reference, "stdout_sha256"));
+        let stderr = utf8(at(reference, "stderr"));
+        if depth == 900 {
+            assert_eq!(found.exit, 1);
+            assert_eq!(found.err, stderr);
+            let receipt = json::parse_unique(&found.out).expect("a receipt was judged");
+            assert_eq!(*at(members(&receipt), "judge_sha256"), text(judge_sha256()));
+            let normalized = found.out.replace(
+                &format!(r#""judge_sha256": "{}""#, judge_sha256()),
+                r#""judge_sha256": "{judge_sha256}""#,
+            );
+            assert_eq!(python::hexdigest(normalized.as_bytes()), digest);
+        } else {
+            assert_eq!(
+                found,
+                depth_refusal("campaign {dir}/campaign.json"),
+                "{name}"
+            );
+            if reference_exit == 2 {
+                assert_eq!(digest, python::hexdigest(b""));
+                assert!(stderr.contains("maximum recursion depth exceeded"));
+            } else {
+                assert_ne!(digest, python::hexdigest(b""));
+                assert!(stderr.is_empty());
+            }
+        }
+        crate::hit_gate::test_support::replay_support::used("depth through command", name);
+    }
+}
+
+fn nested_arrays(depth: usize) -> String {
+    format!("{}0{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+fn depth_refusal(input: &str) -> Ran {
+    Ran {
+        exit: 2,
+        out: String::new(),
+        err: format!("hit-gate: refused: {input} is not JSON: nesting deeper than 900 levels\n"),
+    }
+}
+
+fn number_refusal(input: &str) -> Ran {
+    Ran {
+        exit: 2,
+        out: String::new(),
+        err: format!(
+            "hit-gate: refused: {input} is not JSON: a number token longer than 64 bytes\n"
+        ),
+    }
+}
+
+fn replaced_inputs(template: &Object, replacements: &[(&str, &str)]) -> Arranged {
+    let mut setup = template.clone();
+    let mut steps = items(at(template, "steps")).to_vec();
+    for &(filename, bytes) in replacements {
+        let at = steps
+            .iter()
+            .position(|step| items(step)[1] == text(filename))
+            .expect("the template writes the input");
+        steps[at] = Value::Array(vec![text("file"), text(filename), text(bytes)]);
+    }
+    setup.insert("steps", Value::Array(steps));
+    Arranged::of(&setup)
+}
+
+fn with_earlier_output(mut command: Arranged) -> Arranged {
+    let path = command.scratch.0.join("receipt.json");
+    let name = if command.cwd {
+        OsString::from("receipt.json")
+    } else {
+        path.clone().into_os_string()
+    };
+    command.args.extend(["--output".into(), name]);
+    file(&path, b"earlier receipt");
+    command
+}
+
+#[test]
+fn over_nested_documents_refuse_without_replacing_the_output() {
+    let template = row("a campaign nested 995 levels");
+    for (filename, subject) in [
+        ("manifest.json", "manifest"),
+        ("catalog.json", "catalog"),
+        ("campaign.json", "campaign"),
+    ] {
+        let command = with_earlier_output(replaced_inputs(
+            template,
+            &[(filename, &nested_arrays(901))],
+        ));
+        let before = command.after();
+        assert_eq!(
+            ran_at_tool_entry(&command),
+            depth_refusal(&format!("{subject} {{dir}}/{filename}"))
+        );
+        assert_eq!(before, command.after());
+    }
+}
+
+#[test]
+fn oversized_numbers_in_the_manifest_or_catalog_refuse_the_command() {
+    let template = row("a campaign nested 995 levels");
+    let token = "1".repeat(65);
+    for (filename, subject) in [("manifest.json", "manifest"), ("catalog.json", "catalog")] {
+        let command = with_earlier_output(replaced_inputs(template, &[(filename, &token)]));
+        let before = command.after();
+        assert_eq!(
+            ran_at_tool_entry(&command),
+            number_refusal(&format!("{subject} {{dir}}/{filename}"))
+        );
+        assert_eq!(command.after(), before);
+    }
+}
+
+#[test]
+fn the_number_bound_refuses_campaigns_the_reference_judges() {
+    let fixture =
+        json::parse_unique(include_str!("command_number_recorded.json")).expect("number corpus");
+    let rows = members(at(members(&fixture), "rows"));
+    assert_eq!(rows.len(), 2);
+    let template = row("a campaign nested 995 levels");
+    let manifest = input("manifest");
+    let campaign = |token: &str| format!(r#"{{"campaign": "c1", "runs": [], "note": {token}}}"#);
+    let arrange = |body: &str| {
+        replaced_inputs(
+            template,
+            &[("manifest.json", &manifest), ("campaign.json", body)],
+        )
+    };
+    for (name, short) in [
+        ("long-integer", "1".repeat(64)),
+        ("long-fraction-exponent", "1e1000000001".into()),
+    ] {
+        let reference = members(at(rows, name));
+        let token = utf8(at(reference, "token"));
+        let body = campaign(&token);
+        let reference_campaign = utf8(at(reference, "input_sha256"));
+        assert_eq!(
+            python::hexdigest(body.as_bytes()),
+            reference_campaign,
+            "{name}"
+        );
+        let command = with_earlier_output(arrange(&body));
+        let before = command.after();
+        assert_eq!(
+            ran_at_tool_entry(&command),
+            number_refusal("campaign {dir}/campaign.json"),
+            "{name}"
+        );
+        assert_eq!(command.after(), before, "{name}");
+
+        assert_eq!(*at(reference, "exit"), integer(1), "{name}");
+        assert_eq!(utf8(at(reference, "stdout")), "", "{name}");
+        assert_eq!(utf8(at(reference, "stderr")), "", "{name}");
+        let short_body = campaign(&short);
+        let control = arrange(&short_body);
+        let control_before = control.after();
+        let found = ran_at_tool_entry(&control);
+        assert_eq!((found.exit, found.err.as_str()), (1, ""), "{name}");
+        assert_eq!(control.after(), control_before, "{name}");
+        let receipt = json::parse_unique(&found.out).expect("the control publishes a receipt");
+        let receipt = members(&receipt);
+        let digest = python::hexdigest(short_body.as_bytes());
+        assert_eq!(*at(receipt, "campaign_sha256"), text(&digest), "{name}");
+        assert_eq!(*at(receipt, "judge_sha256"), text(judge_sha256()), "{name}");
+        let identity = format!(r#""judge_sha256": "{}""#, judge_sha256());
+        let campaign_hash = format!(r#""campaign_sha256": "{digest}""#);
+        assert_eq!(found.out.matches(&identity).count(), 1, "{name}");
+        assert_eq!(found.out.matches(&campaign_hash).count(), 1, "{name}");
+        let normalized = found
+            .out
+            .replacen(&identity, r#""judge_sha256": "{judge_sha256}""#, 1)
+            .replacen(
+                &campaign_hash,
+                &format!(r#""campaign_sha256": "{reference_campaign}""#),
+                1,
+            );
+        assert_eq!(
+            python::hexdigest(normalized.as_bytes()),
+            utf8(at(reference, "receipt_sha256")),
+            "{name}"
+        );
+        crate::hit_gate::test_support::replay_support::used("number through command", name);
+    }
+}
+
+#[test]
+fn an_end_marker_is_refused_as_a_schedule_revision_at_the_tool_entry() {
+    let name = "a main revision that is the end marker";
+    let expected = row(name);
+    let arranged = Arranged::of(expected);
+    let found = ran_at_tool_entry(&arranged);
+    compare_replay(&found, &arranged.after(), expected)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!((found.exit, found.out.as_str()), (2, ""));
+}
+
+fn replay_argument_rows(names: &[&str]) {
+    let recording = json::parse_unique(include_str!("command_args_recorded.json"))
+        .expect("the argument recording has unique keys");
+    let rows = members(at(members(&recording), "rows"));
+    for name in names {
+        let expected = members(at(rows, name));
+        let arranged = Arranged::of(expected);
+        let found = ran_at_tool_entry(&arranged);
+        compare_replay(&found, &arranged.after(), expected)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        crate::hit_gate::test_support::replay_support::used("arguments through command", name);
+    }
+}
+
+#[test]
+fn an_attached_end_marker_cannot_name_an_input_file() {
+    replay_argument_rows(&[
+        "an attached end marker as manifest",
+        "an attached end marker as catalog",
+        "an attached end marker as campaign",
+    ]);
+}
+
+#[test]
+fn an_attached_end_marker_is_refused_as_candidate() {
+    replay_argument_rows(&["an attached end marker as candidate"]);
+}
+
+#[test]
+fn an_attached_end_marker_cannot_name_a_schedule_cell() {
+    replay_argument_rows(&[
+        "an attached end marker as workload",
+        "an attached end marker as phase",
+        "an attached end marker as permille",
+    ]);
 }
 
 #[test]
 fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
-    let (found, recorded) = apart("a main revision that is the end marker");
-    assert_eq!(recorded.exit, 2);
-    let key = format!(
-        "{}/--/{CANDIDATE}",
-        python::hexdigest(document_text("filled").as_bytes())
-    );
-    let seed = u64::from_str_radix(&python::hexdigest(key.as_bytes())[..16], 16)
-        .expect("sixteen hexadecimal digits are a u64");
-    let head = format!("{{\"campaign\": \"hit-gate-{seed:016x}\", \"seed\": {seed}}}\n");
-    assert!(found.out.starts_with(&head), "{}", found.out);
-    assert_eq!(
-        found,
-        Ran {
-            exit: 0,
-            out: printed_schedule("--"),
-            err: String::new(),
-        }
-    );
     for (name, help, tool) in [
         ("an empty attachment to -h", HELP, "hit-gate"),
         (
@@ -1539,13 +2056,16 @@ fn arguments_the_shared_reader_reads_otherwise_give_the_entrys_outcome() {
     assert_eq!(held("an empty attachment to --help").exit, 2);
 }
 
-/// The hit gate's check reads a case's `witnesses` as a list alone, and a run's id formats the plain
-/// fields alone. The script iterates a `witnesses` object and applies a field's format specification
-/// to its value.
 #[test]
-fn rules_the_library_holds_otherwise_give_the_entrys_outcome() {
-    let (found, recorded) = apart("check over a witness object");
-    assert_eq!(recorded.exit, 0);
+fn the_witness_dictionary_is_accepted_by_the_reference_and_refused_by_the_tool() {
+    let expected = row("check over a witness object");
+    let accepted = recorded_ran(row("check over the committed manifest in place"));
+    assert_eq!((accepted.exit, accepted.err.as_str()), (0, ""));
+    assert!(!accepted.out.is_empty());
+    assert_eq!(recorded_ran(expected), accepted);
+    let arranged = Arranged::of(expected);
+    let found = ran_at_tool_entry(&arranged);
+    assert_eq!(arranged.after(), recorded_after(expected));
     assert_eq!(
         found,
         Ran {
@@ -1555,6 +2075,10 @@ fn rules_the_library_holds_otherwise_give_the_entrys_outcome() {
                 .to_owned(),
         }
     );
+}
+
+#[test]
+fn rules_the_library_holds_otherwise_give_the_entrys_outcome() {
     let (found, recorded) = apart("a run identity with a format specification");
     assert_eq!(recorded.exit, 1);
     assert_eq!((found.exit, found.out.as_str()), (2, ""));

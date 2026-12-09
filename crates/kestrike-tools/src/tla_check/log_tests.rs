@@ -264,3 +264,68 @@ fn locations_order_by_module_then_by_each_number_s_value() {
     found.sort();
     assert_eq!(found, ordered);
 }
+
+/// For a CRLF log of 20,000 value lines, the block spans line 1 through the end of the log, and the
+/// reader strips each CRLF terminator while it asks for fewer bytes than three times the log's length.
+/// For 20,000 value lines with 2,000 `a` characters inside each quoted string, the reader requests
+/// fewer bytes than half the log's length, which a reader that copies each line exceeds.
+#[test]
+fn the_block_reader_holds_a_cr_lf_log_s_lines_once() {
+    let value = "/\\ media = <<[l |-> 1, g |-> 1], [l |-> 0, g |-> 0]>>\n";
+    let step = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n";
+    let crlf = |value: &str| {
+        format!(
+            "{}\nState 1: <Initial predicate>\n{step}{}",
+            super::TRACE_HEADINGS[0],
+            value.repeat(20_000)
+        )
+        .replace('\n', "\r\n")
+    };
+    let log = crlf(value);
+    let _ = super::counterexample(&crlf("/\\ x = 1\n"));
+    let ((lines, start, end), bytes) = crate::heap::asked(|| super::counterexample(&log));
+    assert_eq!(
+        (start, end, lines[1], lines[lines.len() - 2]),
+        (
+            1,
+            20_004,
+            "State 1: <Initial predicate>",
+            value.trim_end_matches('\n')
+        )
+    );
+    assert!(
+        bytes < 3 * log.len(),
+        "{bytes} bytes asked for a log of {}",
+        log.len()
+    );
+    let wide = crlf(&format!("/\\ x = \"{}\"\n", "a".repeat(2_000)));
+    let (_, bytes) = crate::heap::asked(|| super::counterexample(&wide));
+    assert!(
+        bytes < wide.len() / 2,
+        "{bytes} bytes asked for a log of {}",
+        wide.len()
+    );
+}
+
+/// `closed` differs from the first line only by the closing quote, so the refusal of that line rests on
+/// its open string.
+#[test]
+fn an_unterminated_string_of_escaped_quotes_refuses_its_step() {
+    let location = " line 1, col 1 to line 1, col 2 of module M>";
+    let escaped = "\\\"".repeat(16_000);
+    let trace = |line: &str| {
+        format!(
+            "{}\nState 1: <Initial predicate>\n{line}\n",
+            super::TRACE_HEADINGS[0]
+        )
+    };
+    for line in [
+        format!("State 2: <Exclude(\"{escaped}){location}"),
+        format!("/\\ x = \"{escaped}"),
+    ] {
+        assert!(!ends_with(&trace(&line), &["Exclude"]), "{}", &line[..20]);
+        assert!(!takes_step(&trace(&line), &["Exclude"]), "{}", &line[..20]);
+    }
+    let closed = format!("State 2: <Exclude(\"{escaped}\"){location}");
+    assert!(ends_with(&trace(&closed), &["Exclude"]));
+}

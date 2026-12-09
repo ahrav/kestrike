@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use std::cell::Cell;
 
-use super::{obligation_ids, read_document, read_document_with};
+use super::{obligation_ids, parse, read_document, read_document_with};
 use crate::hit_gate::Form;
 use crate::hit_gate::test_support::{self, plain_scratch, top};
 use crate::hit_gate::{Kind, MANIFEST, OBLIGATIONS, Refusal};
@@ -340,7 +340,7 @@ fn the_manifest_is_parsed_and_named_from_one_load() {
             Ok(data)
         };
         let (document, digest) =
-            read_document_with(&path, Form::Text, &load).expect("the first manifest passes");
+            read_document_with(&path, Form::Text, parse, &load).expect("the first manifest passes");
         assert_eq!(loads.get(), 1);
         assert_eq!(
             digest,

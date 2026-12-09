@@ -23,10 +23,11 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::binding::{got, item, listed, object, read_named, under, within};
+use super::binding::{bound_samples_using, got, item, listed, object, read_named, under, within};
 use super::cell::{member, section};
+use super::parse::Decode;
 use super::statistics::{fault, grow, shown};
-use super::{DIGEST, Refusal, Sample, bound_samples, parse, unreserved};
+use super::{DIGEST, Refusal, Sample, parse, unreserved};
 use crate::json::{Object, Value};
 use crate::python;
 use crate::text::{Text, text};
@@ -376,12 +377,24 @@ pub fn admit(
     revision: &Text,
     seed: u64,
 ) -> Result<Admitted, Refusal> {
+    admit_using(lane, document, digest, run, id, (revision, seed), parse)
+}
+
+pub(super) fn admit_using(
+    lane: &Lane<'_>,
+    document: &Value,
+    digest: &Text,
+    run: &Object,
+    id: &Text,
+    (revision, seed): (&Text, u64),
+    decode: Decode,
+) -> Result<Admitted, Refusal> {
     let document = object(document, "the manifest")?;
     let q = member(document, "qualification", "the manifest")?;
     let mut receipts = Vec::new();
     for path in receipt_paths(member(run, "receipts", "run")?)? {
         let data = read_named(&path, "receipt")?;
-        receipts.push(parse(&data, &text!("receipt ", python::str_of(&path)))?);
+        receipts.push(decode(&data, &text!("receipt ", python::str_of(&path)))?);
     }
     let platforms = member(document, "platforms", "the manifest")?;
     let q = object(q, "qualification")?;
@@ -436,7 +449,7 @@ pub fn admit(
         ));
     };
     let section = roles[client_at].section;
-    let bound = bound_samples(section, run, q, seed)?;
+    let bound = bound_samples_using(section, run, q, seed, decode)?;
     if !python::equal(
         got(section, "build_environment"),
         member(q, "build_environment", "qualification")?,
