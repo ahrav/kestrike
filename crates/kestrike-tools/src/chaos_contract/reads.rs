@@ -218,7 +218,8 @@ fn pure_text(path: &Text) -> Text {
 /// pure form of `path` for a failed open and for a directory, and `MemoryError` for a read whose
 /// reservation fails. A `read` that the system fails with `ENOMEM` is a system's error.
 pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
-    bytes_named(&locale::encode(path)?, &pure_text(path))
+    let pure = pure_text(path);
+    bytes_named(&locale::encode(&pure)?, &pure)
 }
 
 /// `bytes_at` is [`bytes_of`] for a path given as its bytes. A caller that listed a directory or

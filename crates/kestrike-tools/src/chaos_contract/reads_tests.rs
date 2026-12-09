@@ -822,4 +822,13 @@ fn a_read_by_a_text_names_that_text_and_a_read_by_bytes_the_text_the_codec_decod
             format!("{words}: '{top}/{decoded}'")
         );
     }
+    // Python 3.9.25 encodes the pure form, so the position counts `a/` ahead of U+D800.
+    let refused = Text::from_code_points("./a//".chars().map(u32::from).chain([0xd800]))
+        .expect("a lone surrogate");
+    let raised = bytes_of(&refused).expect_err("a text without bytes");
+    assert_eq!(raised.class, "UnicodeEncodeError");
+    assert_eq!(
+        raised.words.to_string(),
+        "'utf-8' codec can't encode character '\\ud800' in position 2: surrogates not allowed"
+    );
 }
