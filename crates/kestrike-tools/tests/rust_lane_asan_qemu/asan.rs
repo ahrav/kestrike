@@ -332,6 +332,7 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
         ("RUSTFLAGS", FLAGS),
         ("ASAN_OPTIONS", OPTIONS),
         ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+        ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
     ] {
         let actual = dump
             .lines()
