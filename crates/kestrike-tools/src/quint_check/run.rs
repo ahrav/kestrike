@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use super::{Case, Command, End, Expected, LoadedCases, Refused, SessionModel, judge};
 use crate::environ::{self, Environ};
 use crate::json::{Integer, Object, Value};
-use crate::process::{self, GroupStop, GroupStopped, Interrupt, Leader, POLL};
+use crate::process::{self, GroupStop, GroupStopped, Held, Interrupt, Leader, POLL};
 use crate::python;
 use crate::shell;
 use crate::test_run::{Stop, start_opened};
@@ -50,8 +50,8 @@ pub(crate) enum Bounded {
 /// # Errors
 ///
 /// `run_bounded` returns a sentence if the start fails or is refused, the leader's state check
-/// fails, the stop fails, or the leader was reaped elsewhere or outlived the stop. After a failed
-/// stop, members of the group may still run.
+/// fails, the stop fails, or the leader was reaped elsewhere or outlived the stop. `run_bounded`
+/// returns start errors directly and passes errors from `concluded` to `released` for cleanup.
 pub(crate) fn run_bounded(
     argv: &[OsString],
     cwd: &Path,
@@ -120,7 +120,31 @@ fn bounded(
     ended.map_err(|sentence| released(&mut child, sentence))
 }
 
+/// `released` returns `sentence` after a failed conclusion and appends any cleanup report. If
+/// `process::held` reports the leader's id as an unreaped child of this process, `released`
+/// attempts to send SIGKILL to the group of that id; if `killpg` succeeds, it calls `child.wait()`
+/// and reports the result. Otherwise, if `child.try_wait()` returns `Ok(None)`, `released` calls
+/// `child.kill()` and waits if the kill succeeds.
 fn released(child: &mut Child, sentence: String) -> String {
+    let sentence = match process::held(child.id()) {
+        Ok(Held::Running | Held::Ended(_)) => {
+            let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+            // SAFETY: `killpg` takes two integers and touches no memory of the caller.
+            if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+                return match child.wait() {
+                    Ok(_) => {
+                        format!("{sentence}; the group was sent SIGKILL and the leader was reaped")
+                    }
+                    Err(error) => format!(
+                        "{sentence}; the group was sent SIGKILL and the leader cannot be reaped: {error}"
+                    ),
+                };
+            }
+            let error = io::Error::last_os_error();
+            format!("{sentence}; the leader's group cannot be killed: {error}")
+        }
+        Ok(Held::Gone) | Err(_) => sentence,
+    };
     match child.try_wait() {
         Ok(Some(_)) => sentence,
         Err(error) if error.raw_os_error() == Some(libc::ECHILD) => sentence,
@@ -434,6 +458,9 @@ impl Made<'_> {
             digests.insert(file.as_str(), digest);
         }
         result.insert("inputs", Value::Object(digests));
+        if let Some(signal) = self.runner.interrupt.recorded() {
+            return Ok(stopped(signal));
+        }
         Ok(End::Passed(Value::Object(result)))
     }
 

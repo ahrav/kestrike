@@ -380,10 +380,61 @@ fn a_failed_conclusion_kills_and_reaps_the_leader_its_child_still_holds() {
         .spawn()
         .unwrap();
     let said = released(&mut child, "refused".to_owned());
-    assert_eq!(said, "refused; the leader was killed and reaped");
+    assert_eq!(
+        said,
+        "refused; the leader's group cannot be killed: No such process (os error 3); \
+         the leader was killed and reaped"
+    );
     let status = child.try_wait().unwrap().unwrap();
     assert_eq!(status.signal(), Some(libc::SIGKILL));
     assert_eq!(released(&mut child, "again".to_owned()), "again");
+}
+
+#[test]
+fn a_failed_conclusion_kills_the_group_of_a_leader_the_kernel_still_holds() {
+    let member = "(i=0; while [ ! -e release ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; \
+                  [ -e release ] && echo seen > ack)";
+    let script = leader_of(member);
+    let argv = ["/bin/sh", "-c", script.as_str()].map(OsString::from);
+    let environ: Environ = std::env::vars_os().collect();
+    let led = Scratch::new("quint-released");
+    let log = File::create(led.0.join("quint.log")).unwrap();
+    let (out, err) = (log.try_clone().unwrap(), log);
+    let started = start_opened(&argv, out, err, Some(&led.0), &environ);
+    let mut leader = started.unwrap().unwrap();
+    assert!(lines(&led.0.join("pids"), 2));
+    let said = released(&mut leader, "refused".to_owned());
+    assert_eq!(
+        said,
+        "refused; the group was sent SIGKILL and the leader was reaped"
+    );
+    let read = fs::read_to_string(led.0.join("pids")).unwrap();
+    let pids: Vec<u32> = read.lines().map(|line| line.parse().unwrap()).collect();
+    assert_eq!(pids.len(), 2);
+    assert!(pids.into_iter().all(gone));
+    fs::write(led.0.join("release"), b"").unwrap();
+
+    let plain = Scratch::new("quint-released");
+    let mut ungrouped = std::process::Command::new("/bin/sh")
+        .args(["-c", script.as_str()])
+        .current_dir(&plain.0)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(lines(&plain.0.join("pids"), 2));
+    let said = released(&mut ungrouped, "refused".to_owned());
+    assert_eq!(
+        said,
+        "refused; the leader's group cannot be killed: No such process (os error 3); \
+         the leader was killed and reaped"
+    );
+    fs::write(plain.0.join("release"), b"").unwrap();
+    assert!(
+        lines(&plain.0.join("ack"), 1),
+        "a member outside the leader's group runs on"
+    );
+    assert!(!led.0.join("ack").exists());
 }
 
 #[test]

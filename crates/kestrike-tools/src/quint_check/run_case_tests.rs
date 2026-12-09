@@ -455,6 +455,23 @@ struct Own {
 }
 
 fn own(case: &Case, quint: &str, seconds: u64, interrupt: &Interrupt) -> Own {
+    let mut out = Vec::new();
+    let (end, output, standins) = own_through(case, quint, seconds, interrupt, &mut out);
+    Own {
+        end,
+        lines: String::from_utf8(out).unwrap(),
+        output,
+        _standins: standins,
+    }
+}
+
+fn own_through(
+    case: &Case,
+    quint: &str,
+    seconds: u64,
+    interrupt: &Interrupt,
+    out: &mut dyn io::Write,
+) -> (End, Scratch, Scratch) {
     let source = source();
     let loaded = DISPATCH.load_cases(&source).unwrap();
     let standins = Scratch::new("quint-standins");
@@ -468,7 +485,6 @@ fn own(case: &Case, quint: &str, seconds: u64, interrupt: &Interrupt) -> Own {
         seconds,
         grace: Duration::from_secs(1),
     };
-    let mut out = Vec::new();
     let workers = Integer::from(1u64);
     let end = run_case(
         &runner,
@@ -478,14 +494,56 @@ fn own(case: &Case, quint: &str, seconds: u64, interrupt: &Interrupt) -> Own {
         &output.0,
         program.as_os_str(),
         &workers,
-        &mut out,
+        out,
     );
-    Own {
-        end,
-        lines: String::from_utf8(out).unwrap(),
-        output,
-        _standins: standins,
+    (end, output, standins)
+}
+
+/// `Signals` records SIGTERM in `interrupt` whenever the buffer passed to `write` starts with the
+/// prefix configured in `at`.
+struct Signals<'a> {
+    interrupt: &'a Interrupt,
+    at: Option<&'static str>,
+    lines: Vec<u8>,
+}
+
+impl io::Write for Signals<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.at.is_some_and(|at| bytes.starts_with(at.as_bytes())) {
+            self.interrupt.record(libc::SIGTERM);
+        }
+        self.lines.extend_from_slice(bytes);
+        Ok(bytes.len())
     }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_signal_recorded_behind_the_command_s_end_stops_the_case_ahead_of_its_result() {
+    let case = typecheck("late", None);
+    let quint = "#!/bin/sh\nexit 0\n";
+    let ended = |at| {
+        let interrupt = Interrupt::new();
+        let mut out = Signals {
+            interrupt: &interrupt,
+            at,
+            lines: Vec::new(),
+        };
+        let (end, _output, _standins) = own_through(&case, quint, 600, &interrupt, &mut out);
+        let lines = String::from_utf8(out.lines).unwrap();
+        (
+            end,
+            SECONDS.replace_all(&lines, "(<seconds>s)").into_owned(),
+        )
+    };
+    let lines = "RUN  late\nPASS late (<seconds>s)\n";
+    let (quiet, said) = ended(None);
+    assert!(matches!(quiet, End::Passed(_)), "{quiet:?}");
+    assert_eq!(said, lines);
+    assert_eq!(ended(Some("PASS")), (End::Stopped(143), lines.to_owned()));
 }
 
 fn listed(name: &str) -> Case {
