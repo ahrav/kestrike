@@ -14,7 +14,7 @@ use super::{
 use crate::json::{Object, Value};
 use crate::{classes, fixtures, python};
 
-const CONSTANTS: &[(&str, &str)] = &[
+pub(crate) const CONSTANTS: &[(&str, &str)] = &[
     ("CLIENTS", r#"Set("c1", "c2")"#),
     ("BOOTS", "2"),
     ("REKEYS", "1"),

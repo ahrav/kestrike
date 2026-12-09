@@ -343,11 +343,6 @@ fn recorded_shard() -> String {
     digest.clone()
 }
 
-/// `shard` derives its names from the runner's case declarations. The scratch checkout holds the
-/// committed runner, models and registry with one changed constant in `replay.qnt`, whose input
-/// text the runner refuses. The listing with input texts, `quint-check cases`, is the control and
-/// exits 2 with a line that names `REPEATS` as the constant bound to another value.
-/// `shard --shard 0` prints the names the replay document records for the committed checkout.
 #[test]
 fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_recorded() {
     let scratch = Scratch::new();
@@ -476,30 +471,42 @@ fn outcomes_prints_each_case_s_expected_word_beside_its_two_properties() {
 }
 
 #[test]
-fn a_runner_that_fails_to_load_is_a_refusal_of_exit_2_and_a_runner_that_loads_is_none() {
+fn properties_refuse_missing_and_unreadable_models() {
+    let current = ran(&["properties", "session.qnt"], &[]);
+    assert_eq!((current.code, current.err.as_str()), (Some(0), ""));
+    let report = json::parse_unique(&current.out).unwrap();
+    let Value::Object(report) = report else {
+        panic!("expected an object")
+    };
+    assert!(matches!(report.get("properties"), Some(Value::Array(items)) if !items.is_empty()));
+    let no_model = ran(&["properties", "not-a-model.qnt"], &[]);
+    assert_eq!((no_model.code, no_model.err.as_str()), (Some(0), ""));
+    let Value::Object(unread) = json::parse_unique(&no_model.out).unwrap() else {
+        panic!("expected an unreadable document");
+    };
+    assert_eq!(unread.len(), 1);
+    assert!(
+        matches!(unread.get("unreadable"), Some(Value::String(reason)) if reason.to_string().contains("not-a-model.qnt"))
+    );
+
     let scratch = Scratch::new();
     let models = scratch.0.join("quint");
-    std::fs::create_dir(&models).expect("the scratch quint directory is made");
-    std::fs::write(models.join("session.qnt"), "module session {}\n").expect("a model is written");
-    let script = models.join("check.py");
-    for (text, loads) in [
-        ("def cases():\n    return []\n", true),
-        ("import a_module_no_checkout_holds\n", false),
-        ("def cases(:\n", false),
-    ] {
-        std::fs::write(&script, text).expect("the runner is written");
-        let ended = ran_at(&scratch.0, &["properties", "session.qnt"], &[]);
-        if loads {
-            assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""), "{text}");
-        } else {
-            assert_eq!((ended.code, ended.out.as_str()), (Some(2), ""), "{text}");
-            let named = format!(
-                "judge-quint: {}/quint/check.py fails to load: ",
-                scratch.0.display()
-            );
-            assert!(ended.err.starts_with(&named), "{}", ended.err);
-        }
-    }
+    fs::create_dir(&models).unwrap();
+    let missing = ran_at(&scratch.0, &["properties", "session.qnt"], &[]);
+    assert_eq!((missing.code, missing.out.as_str()), (Some(2), ""));
+    assert!(
+        missing.err.contains("No such file or directory"),
+        "{}",
+        missing.err
+    );
+    fs::write(models.join("session.qnt"), b"\xff").unwrap();
+    let unreadable = ran_at(&scratch.0, &["properties", "session.qnt"], &[]);
+    assert_eq!((unreadable.code, unreadable.out.as_str()), (Some(2), ""));
+    assert!(
+        unreadable.err.to_ascii_lowercase().contains("utf-8"),
+        "{}",
+        unreadable.err
+    );
 }
 
 /// The checkout holds the committed models and the committed trace directories: the tool lists the
@@ -579,32 +586,21 @@ fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_
         assert!(status.success(), "git {args:?}");
     };
     git(&["init", "-q"]);
-    let runner = scratch.0.join("quint/check.py");
-    let loads = "import dataclasses\n\n@dataclasses.dataclass\nclass Case:\n    name: str\n\n\
-                 CONSTANTS = {\"n\": 1}\nREPLAY_TRACES = 0\nREPLAY_ACTIONS = ()\nSAMPLES = \"1\"\n\
-                 WITNESSES = ()\n\ndef cases():\n    return []\n";
-    let unloaded = format!(
-        "{}/quint/check.py fails to load: ModuleNotFoundError(\"No module named \
-         'a_module_no_checkout_holds'\")",
-        scratch.0.display()
-    );
+    let session = scratch.0.join("quint/session.qnt");
     let lookup = scratch.0.join("quint/lookup.qnt");
-    let unlisted = format!(
-        "the runner {}/quint/check.py gives no cases: ",
-        scratch.0.display()
-    );
-    for (text, evidence) in [
-        ("import a_module_no_checkout_holds\n", "fails"),
-        (loads, "loads"),
-        (loads, "lacks"),
-        (loads, "joined"),
+    let sound = fs::read(&session).unwrap();
+    for (file, evidence) in [
+        (Some(&session), "fails"),
+        (None, "loads"),
+        (Some(&lookup), "lacks"),
+        (Some(&lookup), "joined"),
     ] {
-        let joined = evidence != "fails" && evidence != "loads";
-        if joined {
-            fs::write(&lookup, b"\xff").expect("the witness model is written");
+        fs::write(&session, &sound).unwrap();
+        if let Some(file) = file {
+            fs::write(file, b"\xff").unwrap();
         }
-        fs::write(&runner, text).expect("the runner is written");
         git(&["add", "-A"]);
+        let joined = evidence != "fails" && evidence != "loads";
         let evidence = scratch.0.join(evidence);
         let path = evidence.to_str().expect("a UTF-8 path");
         let ended = ran_at(
@@ -630,33 +626,50 @@ fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_
         let Some(Value::Object(bounds)) = receipt.get("bounds") else {
             panic!("the receipt holds no bounds");
         };
-        assert_eq!(ended.err, format!("judge-quint: {reason}\n"), "{text}");
+        let constants = || {
+            let Some(Value::Object(constants)) = bounds.get("constants") else {
+                panic!("the loaded runner has constants");
+            };
+            assert_eq!(member(constants, "FAULTS"), "\"2\"");
+        };
+        assert_eq!(ended.err, format!("judge-quint: {reason}\n"));
         assert_eq!(member(&receipt, "executions"), "0");
         if evidence.ends_with("lacks") {
             assert_eq!(ended.code, Some(3), "{reason}");
             assert_eq!(member(&report, "code"), "3");
-            let lead = "Quint needs precisely this attempt's shard artifacts: ";
-            assert!(reason.starts_with(lead), "{reason}");
-            assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
+            assert!(
+                reason.starts_with("Quint needs precisely this attempt's shard artifacts: "),
+                "{reason}"
+            );
+            constants();
             continue;
         }
-        assert_eq!(ended.code, Some(2), "{text}");
+        assert_eq!(ended.code, Some(2), "{reason}");
         assert_eq!(member(&report, "verdict"), "\"tool failure\"");
         assert_eq!(member(&receipt, "completion"), "\"tool failure\"");
         if joined {
             assert!(
-                reason.starts_with(&unlisted)
-                    && reason.contains(&lookup.display().to_string())
-                    && reason.contains("UTF-8"),
+                reason.contains(&lookup.display().to_string()) && reason.contains("UTF-8"),
                 "{reason}"
             );
-            assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
-        } else if text == loads {
+            constants();
+        } else if file.is_none() {
             let unread = format!("unreadable {}/identity.json: ", evidence.display());
             assert!(reason.starts_with(&unread), "{reason}");
-            assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
+            let Some(Value::Object(constants)) = bounds.get("constants") else {
+                panic!("the loaded runner has constants");
+            };
+            assert_eq!(member(constants, "FAULTS"), "\"2\"");
         } else {
-            assert_eq!(reason, unloaded);
+            let unloaded = format!(
+                "the runner {}/quint gives no cases: {}: ",
+                scratch.0.display(),
+                session.display()
+            );
+            assert!(
+                reason.starts_with(&unloaded) && reason.contains("UTF-8"),
+                "{reason}"
+            );
             assert_eq!(member(&report, "cases"), "{}");
             assert_eq!(member(bounds, "constants"), "null");
         }
