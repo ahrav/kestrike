@@ -115,7 +115,7 @@ pub use fault::Fault;
 pub use fuzz::fuzz_completion;
 pub use histories::history_names;
 #[cfg(target_os = "linux")]
-pub use ingest::{Artifact, ingest};
+pub use ingest::{Artifact, Reading, ingest};
 pub use intake::{Lookups, intake_judgment};
 pub use items::{Item, Items, Kind};
 pub use lane::{

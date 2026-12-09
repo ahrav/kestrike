@@ -12,25 +12,16 @@
  },
  "recorded": {
   "command": "aggregate",
-  "commit": "db18ff4326c17afd40a04306a15c3aaf24d5a175",
+  "commit": "6b44e4f34c27801b7f097b397273f62da3e4bf47",
   "invocation": "env -i PATH=/usr/bin:/bin [the row's env] python3 -I -B scripts/verify-receipts.py [the row's args], in the row's checkout",
+  "launcher": "scripts/tool.sh of the row's checkout hands the script the tools binary built at the commit above; the script's runs on these rows started it 0 times",
   "modules": {
-   "scripts/classify-atomics.py": "1853c2832d7d1131ce1aa0671e6a672777f77988",
-   "scripts/hardware-lane.py": "1e353d5d2597a7036225570dbe0c15c9662eb969",
    "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65",
    "scripts/judge-genmc.py": "73aa6e1bcc6fd38f194ab46b798737695c099707",
-   "scripts/judge-kani.py": "646590eec03f521ef7f496dc1bf937ece955fc7b",
-   "scripts/judge-quint.py": "07981c88102312de164f6b859935a838e2c31e28",
+   "scripts/judge-quint.py": "a8146c45a0b67fafc84893ae8436b2342a7c36ad",
    "scripts/judge-rc11.py": "760007728e15658de02779c576dee08de4b85a9a",
-   "scripts/judge-tlc.py": "4a940ee07489e93260dc2eb86e57e3bb6dc0362b",
-   "scripts/judge-verus.py": "d6910c58708ad5207449b7c8a6c921ebf93de044",
-   "scripts/peak-rss.py": "2996a86f52d5a633f18d922d0fe9296f51184f4c",
-   "scripts/reproduce-test.py": "628a70ce01803ebde8059e9edd6e02b53981e88a",
-   "scripts/run-receipt-selftests.py": "8b695a95fbaf3422e2d759fbce8b45e23871d7b0",
-   "scripts/scan-barriers.py": "6c6ed5860891f8249dce441bfd862da8540253dd",
-   "scripts/scan-tag-compare.py": "f0321215cd31768148d112e7dc3f3d1e4d63d231",
-   "scripts/select-tests.py": "84629a5c5fe63e1706d18a49f043febe83d628e3",
-   "scripts/verify-receipts.py": "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64"
+   "scripts/select-tests.py": "67ea9ca3e01de49003c92423e7269673b2b28c5b",
+   "scripts/verify-receipts.py": "19d8c302f538deab192d7d60ac96c3bc90c9bcc5"
   },
   "python": "3.9.25",
   "rows": [
@@ -51,7 +42,7 @@
    "empty-attempt",
    "with-base"
   ],
-  "script": "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64",
+  "script": "19d8c302f538deab192d7d60ac96c3bc90c9bcc5",
   "switch": {
    ".github/workflows/agent-checks.yml": [
     "bash scripts/tool.sh verify-receipts",
@@ -386,7 +377,7 @@
    "rule": "a checkout with no inventory cannot be judged",
    "script": {
     "code": 1,
-    "stderr": "Traceback (most recent call last):\n  File \"{top}/scripts/verify-receipts.py\", line 440, in <module>\n    LANES = json.loads(COMMITTED[0].read_text())[\"qualified\"]\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1194, in read_text\n    with self.open(mode='r', encoding=encoding, errors=errors) as f:\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1180, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1038, in _opener\n    return self._accessor.open(self, flags, mode)\nFileNotFoundError: [Errno 2] No such file or directory: '{top}/scripts/test-inventory.json'\n",
+    "stderr": "Traceback (most recent call last):\n  File \"{top}/scripts/verify-receipts.py\", line 434, in <module>\n    LANES = json.loads(COMMITTED[0].read_text())[\"qualified\"]\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1194, in read_text\n    with self.open(mode='r', encoding=encoding, errors=errors) as f:\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1180, in open\n    return io.open(self, mode, buffering, encoding, errors, newline,\n  File \"/usr/lib64/python3.9/pathlib.py\", line 1038, in _opener\n    return self._accessor.open(self, flags, mode)\nFileNotFoundError: [Errno 2] No such file or directory: '{top}/scripts/test-inventory.json'\n",
     "stdout": "",
     "written": {}
    },

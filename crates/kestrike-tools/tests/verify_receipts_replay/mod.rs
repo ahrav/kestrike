@@ -106,7 +106,7 @@ const CHILDREN: &str = include_str!("aggregate_children_recorded.json");
 fn aggregate_rows_with_an_artifact_replay_through_the_command_line() {
     assert_eq!(
         replayed(&CommandLine, "aggregate", &document(CHILDREN)),
-        Ok(11)
+        Ok(22)
     );
 }
 

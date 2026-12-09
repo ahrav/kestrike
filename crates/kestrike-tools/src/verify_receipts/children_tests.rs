@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use super::{JUDGE, READ, Started, is_child, judged, receipt_digest, serve_child};
+use super::{JUDGE, READ, Reading, Started, is_child, judged, receipt_digest, serve_child};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -69,10 +69,18 @@ fn started<T>(starts: &Starts, call: impl FnOnce(&mut Started<'_>) -> T) -> T {
     call(&mut Started::new(starts, expected).unwrap())
 }
 
+/// The reading of an event that leaves the barrier lane out.
+const UNSELECTED: Reading = Reading {
+    selected: false,
+    judge: false,
+};
+
 fn read(starts: &Starts, evidence: &Path) -> Result<String, String> {
-    started(starts, |children| children.read(evidence, BRIEF))
-        .map(|value| json::line(&value))
-        .map_err(|crash| crash.to_string())
+    started(starts, |children| {
+        children.read(evidence, UNSELECTED, BRIEF)
+    })
+    .map(|value| json::line(&value))
+    .map_err(|crash| crash.to_string())
 }
 
 #[test]
@@ -87,7 +95,16 @@ fn a_start_names_the_child_s_word_the_artifact_and_the_expected_run() {
     let path = evidence.display();
     assert_eq!(
         read(&starts, &evidence).unwrap(),
-        format!(r#""{limits}[read-artifact][{path}][r1]""#)
+        format!(r#""{limits}[read-artifact][{path}][r1][unselected][classify]""#)
+    );
+    let judging = Reading {
+        selected: true,
+        judge: true,
+    };
+    let read = started(&starts, |children| children.read(&evidence, judging, BRIEF));
+    assert_eq!(
+        json::line(&read.unwrap()),
+        format!(r#""{limits}[read-artifact][{path}][r1][selected][judge]""#)
     );
     let Value::Object(receipt) = json::parse(r#"{"job": "x", "executions": 3}"#).unwrap() else {
         panic!("no receipt");
@@ -197,12 +214,29 @@ fn a_judging_child_judges_the_receipt_the_aggregate_read_and_no_other() {
     for short in [
         &[READ, path][..],
         &[JUDGE, path, "r1", "77", "2"],
-        &[READ, path, "r1", "more"],
+        &[READ, path, "r1"],
+        &[READ, path, "r1", "unselected", "classify", "more"],
     ] {
         let fault = judged(&scratch.0, &words(short), &starts, &Unreached).unwrap_err();
         assert!(
             fault.to_string().starts_with("ValueError: the word "),
             "{fault}"
+        );
+    }
+    // A reading child takes the two words of a reading and no other.
+    for (selected, judge) in [
+        ("selected", "scan"),
+        ("yes", "judge"),
+        ("classify", "selected"),
+        ("", ""),
+    ] {
+        let unnamed = words(&[READ, path, "r1", selected, judge]);
+        assert_eq!(
+            judged(&scratch.0, &unnamed, &starts, &Unreached)
+                .unwrap_err()
+                .to_string(),
+            "ValueError: the word read-artifact names no reading of an artifact",
+            "{selected} {judge}"
         );
     }
     assert!(is_child(&words(&[READ])) && is_child(&words(&[JUDGE, "x"])));
@@ -236,7 +270,13 @@ fn role_of_a_reading_child() {
     let evidence = scratch.join("evidence-x-77-2");
     let starts = Starts::of(Path::new("/bin/false"), scratch);
     let mut out = Vec::new();
-    let words = [OsString::from(READ), evidence.into_os_string(), "r1".into()];
+    let words = [
+        OsString::from(READ),
+        evidence.into_os_string(),
+        "r1".into(),
+        "unselected".into(),
+        "classify".into(),
+    ];
     let code = serve_child(scratch, &words, &starts, &Unreached, &mut out);
     fs::write(scratch.join("document"), out).unwrap();
     let mut limit = libc::rlimit {

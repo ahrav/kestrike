@@ -13,6 +13,7 @@ use crate::paths::tests::Scratch;
 use crate::verify_receipts::admit::Checkout;
 use crate::verify_receipts::aggregate::Children;
 use crate::verify_receipts::domains::lane_domains;
+use crate::verify_receipts::ingest::Reading;
 use crate::verify_receipts::shapes::Expected;
 use crate::verify_receipts::shared::Crash;
 use crate::verify_receipts::starts::Limit;
@@ -30,7 +31,7 @@ impl Children for Honest {
         Duration::ZERO
     }
 
-    fn read(&mut self, evidence: &Path, _: Limit) -> Result<Value, Crash> {
+    fn read(&mut self, evidence: &Path, _: Reading, _: Limit) -> Result<Value, Crash> {
         let receipt = fs::read_to_string(evidence.join("receipt.json")).unwrap();
         Ok(json::parse(&format!(r#"{{"receipt": {receipt}, "refusals": null}}"#)).unwrap())
     }

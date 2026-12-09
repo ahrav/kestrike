@@ -8,7 +8,7 @@
 //! [`REJUDGE`]'s seconds and the time left, and an artifact or a lane reached after the time ran
 //! out is refused by itself, so every lane still gets its entry.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,7 +17,7 @@ use super::completion::Completion;
 use super::credit::blocked_lines;
 use super::domains::{Domain, LaneKey};
 use super::fault::Fault;
-use super::ingest::{Artifact, codes_of};
+use super::ingest::{Artifact, BARRIER_ARTIFACT, BARRIERS, Reading, codes_of};
 use super::policy::{ADVISORY_JOBS, PENDING_JOBS};
 use super::report::Refusal;
 use super::shapes::{Expected, identity_gap};
@@ -37,13 +37,13 @@ pub trait Children {
     /// The time on a monotonic clock since a fixed instant.
     fn elapsed(&mut self) -> Duration;
 
-    /// `read` returns the document `ingest` gives for the artifact at `evidence`, computed
-    /// under `limit`.
+    /// `read` returns the document `ingest` gives for the artifact at `evidence` under
+    /// `reading`, computed under `limit`.
     ///
     /// # Errors
     ///
     /// `read` returns a crash with the reason the child returned no document.
-    fn read(&mut self, evidence: &Path, limit: Limit) -> Result<Value, Crash>;
+    fn read(&mut self, evidence: &Path, reading: Reading, limit: Limit) -> Result<Value, Crash>;
 
     /// `judge` returns the refusals `recredit` gives the lane of `receipt` from `evidence`, a
     /// list of refusal objects, computed under `limit`.
@@ -116,10 +116,12 @@ impl Entry {
 pub struct Verdict {
     /// Every lane that is neither advisory nor pending is complete.
     pub complete: bool,
-    /// One entry for each selected or found lane in the order of its job and module, then one
-    /// for each pending job with no receipt.
+    /// One entry for each selected or found lane, and for an unselected barrier lane with an
+    /// unread artifact, in the order of its job and module; then one for each pending job with
+    /// no receipt and no such artifact.
     pub lanes: Vec<Entry>,
-    /// Each artifact whose receipt is of another attempt, with that attempt.
+    /// Each artifact whose receipt is of another attempt, with that attempt, in the order of
+    /// the artifacts' names.
     pub other: Vec<(Text, Text)>,
 }
 
@@ -243,10 +245,12 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// selects, and `expected`, the revision, run and attempt of the workflow run.
 ///
 /// An artifact is a directory directly below `lanes`; they are read in the order of their
-/// names. An artifact the read refuses, and one with no receipt, is kept by name for its lane's
-/// reason. A receipt of another attempt than the expected one is listed in `other` and left
-/// out. A receipt whose artifact's name does not end in `-<run>-<attempt>` of its own `ci`
-/// carries the refusal `identity`, and credit does not judge it again.
+/// names. Where `domains` selects the barrier lane, an artifact the first read answers as that
+/// lane's scan is read once more, with the judgment, behind every other artifact. An artifact
+/// the read refuses, and one with no receipt, is kept by name for its lane's reason. A receipt
+/// of another attempt than the expected one is listed in `other` and left out. A receipt whose
+/// artifact's name does not end in `-<run>-<attempt>` of its own `ci` carries the refusal
+/// `identity`, and credit does not judge it again.
 ///
 /// A lane is incomplete for the first of: a receipt no domain selects; no receipt, with the
 /// first refused artifact or the first receiptless artifact whose name opens with the lane's
@@ -255,6 +259,12 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// receipt that leaves the domain uncovered. `blocks` returns the Quint records withheld at an
 /// external gate, which the Quint lane's entry lists. A pending job with no receipt gets one
 /// more entry.
+///
+/// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
+/// read marked it or its name opens with `evidence-barriers-`. With such an artifact and no
+/// receipt for the lane, the lane `barriers` is incomplete with the first such artifact and
+/// its refusal. With such an artifact the job `barriers` gets no pending entry, so an unread
+/// barrier artifact never reads as a lane that did not run.
 ///
 /// # Errors
 ///
@@ -289,10 +299,17 @@ pub fn aggregate(
         ));
     }
     let ends = children.elapsed().saturating_add(AGGREGATE);
+    let barriers: LaneKey = (Text::from(BARRIERS), None);
+    let selected = domains.contains_key(&barriers);
     let mut found: BTreeMap<LaneKey, Vec<Found>> = BTreeMap::new();
     let (mut other, mut unread) = (Vec::new(), Vec::new());
     let mut refused: Vec<(Text, Text)> = Vec::new();
-    for evidence in artifacts(lanes)? {
+    let mut marked: BTreeSet<Text> = BTreeSet::new();
+    let mut queue: VecDeque<(PathBuf, bool)> = artifacts(lanes)?
+        .into_iter()
+        .map(|evidence| (evidence, false))
+        .collect();
+    while let Some((evidence, judge)) = queue.pop_front() {
         let name = name_of(&evidence);
         let left = ends.saturating_sub(children.elapsed());
         let Some(limit) = limit_of(left) else {
@@ -301,15 +318,28 @@ pub fn aggregate(
         };
         let what = text!("reading ", name);
         let began = children.elapsed();
-        let read = match children.read(&evidence, limit) {
+        let reading = Reading { selected, judge };
+        let read = match children.read(&evidence, reading, limit) {
             _ if children.elapsed().saturating_sub(began) > allowed(left) => {
-                Artifact::Refused(late(&what, allowed(left)))
+                Artifact::unmarked(late(&what, allowed(left)))
             }
             Ok(document) => Artifact::of(&what, document),
-            Err(crash) => Artifact::Refused(crash.sentence().clone()),
+            Err(crash) => Artifact::unmarked(crash.sentence().clone()),
         };
         let (receipt, mut codes) = match read {
-            Artifact::Refused(reason) => {
+            Artifact::Scan if !judge => {
+                queue.push_back((evidence, true));
+                continue;
+            }
+            // A read that judges returns the judgment, so a second `scan` is no document.
+            Artifact::Scan => {
+                refused.push((name, text!(what, " returned no artifact document")));
+                continue;
+            }
+            Artifact::Refused { reason, barrier } => {
+                if barrier {
+                    marked.insert(name.clone());
+                }
                 refused.push((name, reason));
                 continue;
             }
@@ -346,7 +376,18 @@ pub fn aggregate(
             .or_default()
             .push((evidence, receipt, codes));
     }
-    let keys: BTreeSet<&LaneKey> = domains.keys().chain(found.keys()).collect();
+    // Every second read follows the first reads, so the list takes the order of the
+    // artifacts' names here.
+    other.sort_by(|left: &(Text, Text), right| left.0.cmp(&right.0));
+    let prefix = Text::from(BARRIER_ARTIFACT);
+    let barred = refused
+        .iter()
+        .find(|(name, _)| !selected && (marked.contains(name) || name.starts_with(&prefix)));
+    let keys: BTreeSet<&LaneKey> = domains
+        .keys()
+        .chain(found.keys())
+        .chain(barred.map(|_| &barriers))
+        .collect();
     let mut verdict = Verdict {
         complete: true,
         lanes: Vec::new(),
@@ -361,6 +402,21 @@ pub fn aggregate(
         let entries = found.get(key).map_or(&[][..], Vec::as_slice);
         let domain = domains.get(key);
         let reason = match (domain, entries) {
+            (None, []) => {
+                let Some((artifact, refusal)) = barred else {
+                    unreachable!("an unselected lane with no receipt is the barred barrier lane");
+                };
+                Some(text!(
+                    "an artifact for ",
+                    lane,
+                    ", which the ",
+                    event,
+                    " event does not select, is left unread: ",
+                    artifact,
+                    ": ",
+                    refusal
+                ))
+            }
             (None, _) => Some(text!(
                 "a receipt for ",
                 lane,
@@ -442,7 +498,8 @@ pub fn aggregate(
         });
     }
     for (job, reason) in PENDING_JOBS {
-        if !found.keys().any(|(found, _)| found == job) {
+        let unread = *job == BARRIERS && barred.is_some();
+        if !unread && !found.keys().any(|(found, _)| found == job) {
             verdict.lanes.push(Entry {
                 lane: Text::from(*job),
                 reason: Some(Text::from(*reason)),
