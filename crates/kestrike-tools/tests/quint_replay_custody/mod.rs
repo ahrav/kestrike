@@ -941,6 +941,9 @@ static PASSED: LazyLock<Regex> =
 static ENDPOINT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^arg=127\.0\.0\.1:(.*)$").unwrap());
 
+/// The recorder's marker of the state's path.
+const STATE: &str = "{state}";
+
 /// `port` passes the decimal text of a TCP port from 1 to 65535.
 fn port(digits: &str) -> Result<&str, String> {
     match digits.parse::<u16>() {
@@ -956,7 +959,8 @@ impl State {
     /// # Errors
     ///
     /// `measured` returns `Err` unless standard output opens with `Evidence: ` and the state's
-    /// `out`, each `arg=127.0.0.1:` line of a `quint.log` ends in a port, and `results.json`,
+    /// `out`, no stream and no output other than a `.qnt` file holds [`STATE`] where the state's
+    /// path holds none, each `arg=127.0.0.1:` line of a `quint.log` ends in a port, and `results.json`,
     /// where the run wrote one, holds a `date` of UTC in ISO form and for each result finite
     /// `seconds` of zero or more that the result's `PASS` line of standard output prints. A
     /// result's `port` must be null where its command holds no `--server-endpoint`. Otherwise the
@@ -973,6 +977,19 @@ impl State {
                 .map_err(|error| format!("{name}: {error}")),
             _ => Ok(None),
         };
+        let streams = [
+            ("standard output", &run.stdout),
+            ("standard error", &run.stderr),
+        ];
+        let streams = streams.map(|(name, text)| (name, Some(text.as_str())));
+        let texts = run.files.keys().filter(|name| !name.ends_with(".qnt"));
+        let texts = texts.map(|name| text_of(name).map(|text| (name.as_str(), text)));
+        for named in streams.into_iter().map(Ok).chain(texts) {
+            let (name, text) = named?;
+            if text.is_some_and(|text| text.contains(STATE)) && !state.contains(STATE) {
+                return Err(format!("{name} holds the marker {STATE} itself"));
+            }
+        }
         for name in run.files.keys().filter(|name| name.ends_with("/quint.log")) {
             let log = text_of(name)?.unwrap_or_default();
             for found in ENDPOINT.captures_iter(log) {
@@ -1592,6 +1609,14 @@ fn each_comparison_of_a_run_refuses_a_change_of_what_it_compares() {
     assert_eq!(
         said_of(&|run| run.stdout = run.stdout.replacen(&directory, "{state}", 1)),
         "standard output opens with another line than the evidence's"
+    );
+    let working = format!("cwd={directory}/out/{safety}\n");
+    assert_eq!(
+        said_of(&|run| {
+            let marked = format!("cwd={{state}}/out/{safety}\n");
+            rewritten(run, &format!("{safety}/quint.log"), &working, &marked)
+        }),
+        format!("{safety}/quint.log holds the marker {{state}} itself")
     );
     let record = String::from_utf8(run.files["results.json"].clone().unwrap()).unwrap();
     let held = |pattern: &str| {
