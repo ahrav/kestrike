@@ -414,31 +414,6 @@ class LaneCancellation(unittest.TestCase):
         lock.symlink_to(target)
         self.assertEqual((plant_lock(lock, text), target.exists(), lock.is_symlink()), (None, False, True))
 
-class EventPolicy(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.jobs = workflow_jobs(WORKFLOW.read_text()) | workflow_jobs(HARDWARE_WORKFLOW.read_text())
-        cls.verify = load("verify_receipts", ROOT / "scripts/verify-receipts.py")
-        cls.FAST, cls.HEAVY, cls.PENDING = set(cls.verify.FAST_JOBS), set(cls.verify.HEAVY_JOBS), set(cls.verify.PENDING_JOBS)
-
-    def statuses(self, event):
-        selected = self.verify.selected_jobs(event)
-        return {name: {"result": "success" if name in selected else "skipped"}
-                for name in self.FAST | self.HEAVY | self.PENDING}
-
-    def test_nightly_verus_preserves_proof_deadlines_and_evidence(self):
-        body = self.jobs["verus"]
-        self.assertIn("needs: workspace", body)
-        self.assertIn("timeout-minutes: 60", body)
-        self.assertEqual(re.findall(r"scripts/rust-lane\.sh ([\w-]+)", body), ["toolchains", "verus", "summary"])
-        self.assertEqual(re.findall(r"--kill-after=(\d+)s (\d+)m", body), [("60", "10"), ("60", "40")])
-        self.assertIn("python3 scripts/verify-receipts.py credit --job verus", body)
-        self.assertIn("--receipt evidence/receipt.json --evidence evidence", body)
-        self.assertEqual(body.count("if: always()"), 3)
-        self.assertIn("evidence-verus-${{ github.run_id", body)
-        self.assertIn("if-no-files-found: error", body)
-        self.assertNotIn("continue-on-error", body)
-
 
 if __name__ == "__main__":
     unittest.main()

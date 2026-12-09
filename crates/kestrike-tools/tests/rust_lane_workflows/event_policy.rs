@@ -3,7 +3,9 @@
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::verify_receipts;
 
-use super::workflow::{HARDWARE_WORKFLOW, WORKFLOW, read, run_values, runner, workflow_jobs};
+use super::workflow::{
+    HARDWARE_WORKFLOW, WORKFLOW, lane_calls, read, run_values, runner, workflow_jobs,
+};
 use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, sorted};
 
 const SAME_REPOSITORY: &str = "    if: >-\n      github.event_name != 'pull_request' ||\n      \
@@ -407,4 +409,30 @@ fn object_member<'a>(value: &'a Value, name: &str) -> &'a Object {
         },
         _ => panic!("the parent of {name} is an object"),
     }
+}
+
+#[test]
+fn nightly_verus_preserves_proof_deadlines_and_evidence() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let body = jobs.get("verus");
+    assert_eq!(find_all(r"(?m)^    needs: (.+)$", body), ["workspace"]);
+    assert_eq!(find_all(r"(?m)^    timeout-minutes: (.+)$", body), ["60"]);
+    assert_eq!(
+        lane_calls(body).collect::<Vec<_>>(),
+        ["toolchains", "verus", "summary"]
+    );
+    assert_eq!(
+        find_all(r"(--kill-after=\d+s \d+m)\b", body),
+        ["--kill-after=60s 10m", "--kill-after=60s 40m"],
+        "Verus toolchain and proof deadlines"
+    );
+    assert_in(
+        "python3 scripts/verify-receipts.py credit --job verus",
+        body,
+    );
+    assert_in("--receipt evidence/receipt.json --evidence evidence", body);
+    assert_eq!(body.matches("if: always()").count(), 3);
+    assert_in("evidence-verus-${{ github.run_id", body);
+    assert_in("if-no-files-found: error", body);
+    assert_not_in("continue-on-error", body);
 }
