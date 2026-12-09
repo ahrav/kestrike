@@ -55,10 +55,10 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The count of the rows for which [`conditional`] gives `false`.
-const UNCONDITIONAL: usize = 36;
+const UNCONDITIONAL: usize = 39;
 
 /// The count of the rows for which [`conditional`] gives `true`.
-const CONDITIONAL: usize = 8;
+const CONDITIONAL: usize = 10;
 
 fn unhex(digits: &str) -> Vec<u8> {
     assert!(
@@ -355,7 +355,7 @@ fn one_command_is_refused_under_one_limit_and_held_under_another() {
                 .any(|held| same(held, refused) && exit(held) == "0")
         })
         .count();
-    assert_eq!(pairs, 16);
+    assert_eq!(pairs, 19);
 }
 
 #[test]
