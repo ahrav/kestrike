@@ -5,10 +5,10 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -182,7 +182,7 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         } else {
             written.and(close(copy)).map_err(at(&output))?;
         }
-        digests.insert(key, digest);
+        digests.insert(key, string(digest));
     }
     if let Some((old, new)) = &case.mutation {
         let (bytes, copy) = target.ok_or_else(|| {
@@ -204,14 +204,10 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         rewritten.and(close(copy).map_err(at(&path)))?;
         digests.insert(
             Text::from(case.target.as_str()),
-            python::hexdigest(text.as_bytes()),
+            string(python::hexdigest(text.as_bytes())),
         );
     }
-    let mut inputs = Object::new();
-    for (file, digest) in digests {
-        inputs.insert(file, string(digest));
-    }
-    Ok(inputs)
+    Ok(Object::from(digests))
 }
 
 fn rewrite_copy(path: &Path, copy: &File, bytes: &[u8]) -> Result<(), RunFailure> {
@@ -281,12 +277,68 @@ pub(super) struct Java<'a> {
     pub(super) expiry: &'a str,
 }
 
+struct Capture<'a> {
+    reader: io::PipeReader,
+    bytes: Vec<u8>,
+    limit: u64,
+    name: &'a str,
+    eof: bool,
+}
+
+impl Capture<'_> {
+    fn drain(
+        &mut self,
+        mut check: impl FnMut() -> Result<(), RunFailure>,
+    ) -> Result<(), RunFailure> {
+        let mut buf = [0; 8192];
+        while !self.eof {
+            check()?;
+            match self.reader.read(&mut buf) {
+                Ok(0) => self.eof = true,
+                Ok(count)
+                    if (self.bytes.len() as u64).saturating_add(count as u64) > self.limit =>
+                {
+                    return Err(RunFailure::Limit(format!(
+                        "{} is larger than {} bytes",
+                        self.name, self.limit
+                    )));
+                }
+                Ok(count) => self.bytes.extend_from_slice(&buf[..count]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn wait(&self, pause: Duration) -> io::Result<()> {
+        let mut ready = libc::pollfd {
+            fd: self.reader.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: pause.subsec_nanos().into(),
+        };
+        // SAFETY: The reader owns the descriptor, and ppoll borrows one pollfd and one timespec for the call.
+        if unsafe { libc::ppoll(&mut ready, 1, &time, std::ptr::null()) } == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Java<'_> {
     fn execute(
         &self,
         stdout: impl Fn() -> io::Result<Stdio>,
-        capture: impl FnMut() -> Result<(), RunFailure>,
-    ) -> Result<(ExitStatus, Instant), RunFailure> {
+        capture: Option<&mut Capture<'_>>,
+    ) -> Result<ExitStatus, RunFailure> {
         check_interrupt(self.interrupt)?;
         process::refuse_ignored_sigchld().map_err(RunFailure::Sigchld)?;
         let mut child = process::spawned(OsStr::new("java"), self.environ, &mut |command| {
@@ -304,45 +356,65 @@ impl Java<'_> {
     fn supervise(
         &self,
         child: &mut Child,
-        mut capture: impl FnMut() -> Result<(), RunFailure>,
-    ) -> Result<(ExitStatus, Instant), RunFailure> {
+        mut capture: Option<&mut Capture<'_>>,
+    ) -> Result<ExitStatus, RunFailure> {
         let started = Instant::now();
         let poll = |child: &mut Child| match process::held(child.id())? {
             process::Held::Running => Ok(None),
             process::Held::Ended(_) => child.try_wait(),
             process::Held::Gone => Err(io::Error::from_raw_os_error(libc::ECHILD)),
         };
-        let interrupted = || {
-            self.interrupt
-                .is_some_and(|record| record.recorded().is_some())
-        };
+        let mut status = None;
+        let mut pause = process::FIRST_PAUSE;
         loop {
-            let slice = self
-                .limit
-                .saturating_sub(started.elapsed())
-                .min(Duration::from_millis(10));
-            let status = process::polled(slice, process::POLL, &interrupted, || poll(child))?;
-            let observed = Instant::now();
-            let acceptance = check_interrupt(self.interrupt)
-                .and_then(|()| capture())
-                .and_then(|()| self.completed_by(started, observed));
-            if let Some(status) = status {
-                acceptance?;
-                return Ok((status, started));
+            if status.is_none() {
+                status = poll(child)?;
             }
-            let left = self.limit.saturating_sub(observed.duration_since(started));
-            if acceptance.is_err() || left.is_zero() {
-                child.kill()?;
-                process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
-                    poll(child)
-                })?
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::TimedOut, "Java did not end after SIGKILL")
-                })?;
-                check_interrupt(self.interrupt)?;
-                return Err(acceptance
-                    .err()
-                    .unwrap_or_else(|| RunFailure::Limit(self.expiry.to_owned())));
+            let acceptance = (|| {
+                let check = || {
+                    check_interrupt(self.interrupt)?;
+                    self.completed_by(started, Instant::now())
+                };
+                check()?;
+                if let Some(capture) = &mut capture {
+                    capture.drain(check)?;
+                }
+                check()?;
+                if let Some(status) = status
+                    && capture.as_ref().is_none_or(|capture| capture.eof)
+                {
+                    return Ok(Some(status));
+                }
+                let left = self.limit.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    return Err(RunFailure::Limit(self.expiry.to_owned()));
+                }
+                let wait = pause.min(left);
+                match capture.as_ref() {
+                    Some(capture) if !capture.eof => capture.wait(wait)?,
+                    _ => thread::sleep(wait),
+                }
+                Ok(None)
+            })();
+            match acceptance {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => pause = (pause * 2).min(process::POLL),
+                Err(error) => {
+                    if status.is_none() {
+                        child.kill()?;
+                        process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
+                            poll(child)
+                        })?
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "Java did not end after SIGKILL",
+                            )
+                        })?;
+                    }
+                    check_interrupt(self.interrupt)?;
+                    return Err(error);
+                }
             }
         }
     }
@@ -360,47 +432,22 @@ impl Java<'_> {
         name: &str,
     ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
         let (reader, writer) = io::pipe()?;
-        let (send, receive) = mpsc::sync_channel(1);
-        let name = name.to_owned();
-        thread::Builder::new().spawn(move || {
-            let result = read_limited(reader, bytes, &name);
-            let _ = send.send((Instant::now(), result));
-        })?;
-        let mut completed = None;
-        let (status, started) = self.execute(
+        // SAFETY: The new reader owns its descriptor, and F_SETFL takes an integer flag mask.
+        if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let mut capture = Capture {
+            reader,
+            bytes: Vec::new(),
+            limit: bytes,
+            name,
+            eof: false,
+        };
+        let status = self.execute(
             move || writer.try_clone().map(Stdio::from),
-            || {
-                if let Ok((observed, result)) = receive.try_recv() {
-                    completed = Some((observed, result?));
-                }
-                Ok(())
-            },
+            Some(&mut capture),
         )?;
-        if let Some((eof, bytes)) = completed {
-            self.completed_by(started, eof)?;
-            return Ok((status, bytes));
-        }
-        loop {
-            check_interrupt(self.interrupt)?;
-            let remaining = self.limit.saturating_sub(started.elapsed());
-            let slice = remaining.min(Duration::from_millis(20));
-            let event = receive.recv_timeout(slice);
-            check_interrupt(self.interrupt)?;
-            match event {
-                Ok((eof, payload)) => {
-                    let bytes = payload?;
-                    self.completed_by(started, eof)?;
-                    return Ok((status, bytes));
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) if slice == remaining => {
-                    return Err(RunFailure::Limit(self.expiry.to_owned()));
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(io::Error::other("Java output reader stopped").into());
-                }
-            }
-        }
+        Ok((status, capture.bytes))
     }
 }
 
@@ -598,7 +645,7 @@ pub(super) fn run_with(
         .write(true)
         .open(&path)
         .map_err(at(&path))?;
-    let (status, _) = Java {
+    let status = Java {
         args: &tlc,
         directory: Some(&directory),
         environ,
@@ -611,7 +658,7 @@ pub(super) fn run_with(
             shown(&path)
         ),
     }
-    .execute(|| log.try_clone().map(Stdio::from), || Ok(()))?;
+    .execute(|| log.try_clone().map(Stdio::from), None)?;
     let created = log.metadata().map_err(at(&path))?;
     let named = fs::symlink_metadata(&path).map_err(at(&path))?;
     if (created.dev(), created.ino()) != (named.dev(), named.ino()) {

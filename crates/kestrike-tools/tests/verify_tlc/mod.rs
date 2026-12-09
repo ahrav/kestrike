@@ -426,6 +426,108 @@ fn credit_refuses_a_runner_document_that_is_not_one_clean_typed_line() {
 }
 
 #[test]
+fn admission_binds_a_model_citation_through_an_alias_to_the_bytes_the_runner_reads() {
+    let fixture = Fixture::new();
+    let tree = fixture.scratch("citation-tree");
+    made(&tree);
+    let mut archive = Command::new("bash");
+    archive
+        .args([
+            "-o",
+            "pipefail",
+            "-c",
+            "git -C \"$1\" archive HEAD | tar -xf - -C \"$2\"",
+            "archive",
+        ])
+        .arg(&checkout().top)
+        .arg(&tree);
+    let copied = capture(archive, Duration::from_secs(30));
+    assert_eq!(copied.code, Some(0), "{copied}");
+    let temp = fixture.scratch("citation-temp");
+    made(&temp);
+
+    symlink("Lifecycle.tla", tree.join("tla/Alias.fixture.tla"))
+        .expect("the in-tree alias is made");
+    let citation = tree.join("verification/intake/contract-change-made-tlc-citation.json");
+    let declaration = |property| {
+        format!(
+            r#"{{
+      "id": "contract-change-made-tlc-citation", "kind": "contract-change", "pull_request": 1,
+      "changed": "An intake fixture names a model property.",
+      "property_action": {{"action": "added", "place": "model", "model": "tla/Alias.fixture.tla",
+                           "reference": "{property}", "reason": "The model has a completing case."}}
+    }}"#
+        )
+    };
+    let launcher = tree.join("scripts/tool.sh");
+    fs::remove_file(&launcher).expect("replace the scratch checkout's launcher");
+    let program = format!(
+        "#!/bin/bash\nset -eu\nroot=$(cd -- \"$(dirname -- \"$0\")/..\" && pwd)\nbinary={}\n\
+        if [ \"$1\" = --fresh-build ]; then\n\
+          mkdir -m 700 \"$2/host\" \"$2/host/debug\"\n\
+          ln -s -- \"$binary\" \"$2/host/debug/kestrike-tools\"\n\
+          exit 0\n\
+        fi\n\
+        if [ \"${{CITATION_DRIFT-}}\" = yes ] && [ \"$*\" = 'tla-check properties Alias.fixture.tla' ]; then\n\
+          printf '\\n' >> \"$root/tla/Lifecycle.tla\"\n\
+        fi\n\
+        exec \"$binary\" \"$root\" \"$@\"\n",
+        shell_word(Path::new(BINARY))
+    );
+    created(&launcher, program.as_bytes(), 0o700);
+    let admit = |drift| {
+        let mut command = Command::new("python3");
+        command
+            .current_dir(&tree)
+            .env_remove("GITHUB_STEP_SUMMARY")
+            .env_remove("KESTRIKE_ADMIT_TOOLS_TARGET")
+            .env("CITATION_DRIFT", drift)
+            .env("TMPDIR", &temp)
+            .args(["-B", "scripts/verify-receipts.py", "admit"]);
+        capture(command, Duration::from_secs(120))
+    };
+    for (property, drift, reason) in [
+        ("ReadHeld", "no", None),
+        (
+            "FixtureNotAProperty",
+            "no",
+            Some("'FixtureNotAProperty' is no invariant of the model 'tla/Alias.fixture.tla'"),
+        ),
+        (
+            "ReadHeld",
+            "yes",
+            Some("tla/Alias.fixture.tla changed between the verifier and runner reads"),
+        ),
+    ] {
+        created(&citation, declaration(property).as_bytes(), 0o600);
+        let run = admit(drift);
+        let report = parsed(&run.stdout);
+        let Value::Array(refusals) = member(&report, "refusals") else {
+            panic!("admission refusal list: {run}")
+        };
+        let matching: Vec<_> = refusals
+            .iter()
+            .filter(|row| member(row, "record") == &text("contract-change-made-tlc-citation"))
+            .collect();
+        if let Some(reason) = reason {
+            assert_eq!(run.code, Some(1), "{run}");
+            assert_eq!(matching.len(), 1, "{run}");
+            assert_eq!(member(matching[0], "code"), &text("intake"), "{run}");
+            assert!(
+                python::str_of(member(matching[0], "reason"))
+                    .to_string()
+                    .contains(reason),
+                "{run}"
+            );
+        } else {
+            assert_eq!(run.code, Some(0), "{run}");
+            assert!(matching.is_empty(), "{run}");
+        }
+        fs::remove_file(&citation).expect("the citation is removed");
+    }
+}
+
+#[test]
 fn credit_refuses_a_missing_or_changed_runner_source_digest() {
     let fixture = judged_scheduled();
     let path = fixture.evidence.join("receipt.json");

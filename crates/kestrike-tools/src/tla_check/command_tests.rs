@@ -242,6 +242,29 @@ fn timestamp_formats_whole_seconds_and_leading_fractional_zeroes() {
 }
 
 #[test]
+fn an_invalid_version_line_preserves_the_nonzero_java_exit() {
+    for (exit, expected) in [
+        (0, "invalid utf-8 sequence of 1 bytes from index 0"),
+        (7, "java -version failed with exit 7"),
+    ] {
+        let scratch = Scratch::new("tlc-version-exit");
+        let env = java(
+            &scratch.0,
+            &format!("#!/bin/sh\nprintf '\\377' >&2\nexit {exit}\n"),
+        );
+        let facts = Facts {
+            available: &[],
+            environ: &env,
+            now: fixed_now,
+            jar_bound: JAR_BOUND,
+            version_limit: VERSION_LIMIT,
+            interrupt: None,
+        };
+        assert_eq!(runtime(&facts).unwrap_err().to_string(), expected);
+    }
+}
+
+#[test]
 fn jar_and_version_limits_stop_before_the_result_record() {
     let records = rows("command_recorded.json", DOCUMENT);
     for fault in ["jar", "version"] {
@@ -530,6 +553,7 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
     const TEST: &str =
         "tla_check::command::tests::a_signal_ends_the_entry_waiting_to_write_a_full_pipe";
     const FIXTURE: &str = "KESTRIKE_TLC_FULL_PIPE_FIXTURE";
+    const INHERITED: &str = "KESTRIKE_TLC_FULL_PIPE_INHERITED";
     if let Ok(stream) = std::env::var(ROLE) {
         let sink = OpenOptions::new()
             .write(true)
@@ -541,6 +565,22 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
         } else {
             ("--invalid-option", &null, &sink)
         };
+        if std::env::var_os(INHERITED).is_some() {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: The calls access the live `limit` struct; `setrlimit` changes the soft limit of this child.
+            unsafe {
+                assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+                limit.rlim_cur = 3;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+            }
+            assert_eq!(
+                open_pipe(sink.as_fd()).unwrap_err().raw_os_error(),
+                Some(libc::EMFILE)
+            );
+        }
         std::process::exit(i32::from(run_at(
             Path::new("."),
             &[arg.into()],
@@ -549,7 +589,12 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
             err.as_fd(),
         )));
     }
-    for stream in ["stdout", "stderr"] {
+    for (stream, inherited) in [
+        ("stdout", false),
+        ("stderr", false),
+        ("stdout", true),
+        ("stderr", true),
+    ] {
         let scratch = Scratch::new("tlc-full-pipe");
         let pipe = scratch.0.join("pipe");
         crate::red_green::evidence::tests::mkfifo(&pipe);
@@ -572,10 +617,13 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
         }
         drop(fill);
         let exe = std::env::current_exe().unwrap();
-        let env = vec![
+        let mut env = vec![
             (ROLE.into(), stream.into()),
             (FIXTURE.into(), pipe.into_os_string()),
         ];
+        if inherited {
+            env.push((INHERITED.into(), "1".into()));
+        }
         let mut role = process::spawned(OsStr::new("/usr/bin/env"), &env, &mut |cmd| {
             cmd.args(["--default-signal=INT", "--"])
                 .arg(&exe)
@@ -597,10 +645,37 @@ fn a_signal_ends_the_entry_waiting_to_write_a_full_pipe() {
                 .filter_map(Result::ok)
                 .filter(|fd| fs::read_link(fd.path()).is_ok_and(|target| target == identity))
                 .count();
-            if matches >= 2 {
+            let waiting = if inherited {
+                matches == 1
+                    && fs::read_dir(format!("/proc/{}/task", role.id()))
+                        .unwrap()
+                        .any(|task| {
+                            let path = task.unwrap().path().join("syscall");
+                            let call = fs::read_to_string(path).unwrap();
+                            let number = call
+                                .split_ascii_whitespace()
+                                .next()
+                                .and_then(|n| n.parse::<libc::c_long>().ok());
+                            #[cfg(target_arch = "x86_64")]
+                            if number == Some(libc::SYS_poll) {
+                                return true;
+                            }
+                            number == Some(libc::SYS_ppoll)
+                        })
+            } else {
+                matches >= 2
+            };
+            if waiting {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(10));
+            assert!(
+                !pin.ended(),
+                "{stream} inherited={inherited}: child exited before waiting"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{stream} inherited={inherited}"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(pin.signal(libc::SIGINT).unwrap());

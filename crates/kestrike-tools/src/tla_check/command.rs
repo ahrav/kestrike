@@ -210,14 +210,13 @@ fn runtime(facts: &Facts<'_>) -> Result<String, RunFailure> {
         ),
     }
     .captured(LIMITS.log, "java -version output")?;
-    let log = normalized(log)?;
     if !status.success() {
         return Err(RunFailure::Runtime(format!(
             "java -version failed with exit {}",
             process::exit_code(status)
         )));
     }
-    Ok(log)
+    normalized(log)
 }
 
 fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {

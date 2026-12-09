@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+use std::sync::mpsc;
 
 use super::*;
 use crate::paths::tests::Scratch;
@@ -181,7 +182,15 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
             Some("unexpected TLC outcome or exit 12"),
         ),
         ("both", &["Act"], 12, "", true, Some("tlc.log is not UTF-8")),
-        ("mutation", &["Later"], 12, "", false, None),
+        ("mutation", &["Other", "Later"], 12, "", false, None),
+        (
+            "wrong-property",
+            &["Act"],
+            12,
+            "",
+            false,
+            Some("unexpected TLC outcome or exit 12"),
+        ),
         (
             "mutation",
             &["Other"],
@@ -229,9 +238,13 @@ fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
         if mode != "mutation" {
             case.ends = vec!["Act".into()];
         }
+        let terminal = if mode == "wrong-property" {
+            "Error: Invariant Different is violated."
+        } else {
+            &case.expected
+        };
         let mut log = format!(
-            "{}\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n",
-            case.expected
+            "{terminal}\nError: The behavior up to this point is:\nState 1: <Initial predicate>\n"
         );
         for (at, action) in actions.iter().enumerate() {
             use std::fmt::Write;
@@ -823,7 +836,7 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
         interrupt: None,
         expiry: "TLC deadline",
     };
-    let result = job.supervise(&mut child, || Ok(()));
+    let result = job.supervise(&mut child, None);
     let reaped = pin.reaped();
     if !reaped {
         pin.signal(libc::SIGKILL).unwrap();
@@ -951,6 +964,48 @@ fn the_writer_reports_a_close_error_after_writing_the_bytes() {
         Err(io::Error::from_raw_os_error(libc::EIO))
     }), Err(RunFailure::IoAt { path: failed, error }) if failed == path && error.raw_os_error() == Some(libc::EIO)));
     assert_eq!(fs::read(&path).unwrap(), b"kept");
+}
+
+#[test]
+fn a_capture_deadline_closes_the_pipe_even_when_a_writer_inherits_it() {
+    let scratch = Scratch::new("tlc-inherited-capture");
+    let env = java(
+        &scratch.0,
+        concat!(
+            "#!/bin/sh\n",
+            "( set -C; : > writer-ready; n=0; ",
+            "while [ ! -e release ] && [ \"$n\" -lt 400 ]; do /usr/bin/sleep .01; n=$((n+1)); done; ",
+            "[ -e release ] || exit 98; ",
+            "if ( printf probe 2>/dev/null ); then echo open > answer; else echo closed > answer; fi ) &\n",
+            "exit 0\n",
+        ),
+    );
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_millis(500),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let error = job.captured(1024, "made output").unwrap_err();
+    assert!(matches!(error, RunFailure::Limit(text) if text == "capture deadline"));
+    assert!(scratch.0.join("writer-ready").is_file());
+    new_file(&scratch.0.join("release"), b"").unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(answer) = fs::read_to_string(scratch.0.join("answer"))
+            && answer.ends_with('\n')
+        {
+            assert_eq!(answer, "closed\n", "the timed-out capture leaves no reader");
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the writer reports whether the pipe still has a reader"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
