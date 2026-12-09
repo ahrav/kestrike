@@ -198,3 +198,165 @@ fn the_probe_reads_each_exit_as_0_under_an_ignored_sigchld() {
     let cause = "reach: cannot read the Unix user from id -un\n";
     assert_eq!(said(&output), (Some(2), String::new(), cause.to_owned()));
 }
+
+/// `installed` holds where the C library builds a locale object for `name`.
+fn installed(name: &str) -> bool {
+    let name = std::ffi::CString::new(name).expect("a locale name holds no NUL");
+    // SAFETY: `newlocale` reads the NUL-terminated `name`, which lives through the call, and takes
+    // a null base. A locale object it returns is freed once, here, and used nowhere else.
+    unsafe {
+        let locale = libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut());
+        if locale.is_null() {
+            return false;
+        }
+        libc::freelocale(locale);
+        true
+    }
+}
+
+/// Each row holds a locale, the codec's name in the first line of a failed flush, and the bytes
+/// in the answer for each role: `campaña`, then `campж`, `None` where the frozen script gave
+/// exit 2 and `reach: stopped by UnicodeEncodeError`. The script ran under `python3 -I -B` with
+/// `LC_ALL` set to the locale: `identity` with the role's UTF-8 bytes in the caller's ARN,
+/// `identity` with standard output on `/dev/full`, and the harness's `--help` with standard
+/// output on `/dev/full`. The test requires every listed locale on the host and fails with the
+/// locale's name where one is absent.
+#[test]
+fn the_answer_and_a_failed_flush_take_the_codec_of_the_locale() {
+    type Role = Option<&'static [u8]>;
+    let rows: [(&str, &str, Role, Role); 6] = [
+        ("en_US.iso88591", "iso8859-1", Some(b"campa\xf1a"), None),
+        ("ru_RU.koi8r", "koi8-r", None, Some(b"camp\xd6")),
+        ("zh_CN.gb2312", "gb2312", None, Some(b"camp\xa7\xd8")),
+        ("C", "utf-8", Some(b"campa\xc3\xb1a"), Some(b"camp\xd0\xb6")),
+        (
+            "POSIX",
+            "utf-8",
+            Some(b"campa\xc3\xb1a"),
+            Some(b"camp\xd0\xb6"),
+        ),
+        (
+            "en_US.utf8",
+            "utf-8",
+            Some(b"campa\xc3\xb1a"),
+            Some(b"camp\xd0\xb6"),
+        ),
+    ];
+    let (probe, harness) = (chaos_reach_probe::NAME, chaos_run_scenario::NAME);
+    let plain = ["/usr/bin/env"];
+    let full = || {
+        let mut options = fs::OpenOptions::new();
+        options
+            .write(true)
+            .open("/dev/full")
+            .expect("the full device opens")
+    };
+    for (locale, codec, tilde, zhe) in rows {
+        assert!(installed(locale), "the case needs the locale {locale}");
+        let unflushed = format!(
+            "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' \
+             encoding='{codec}'>\nOSError: [Errno 28] No space left on device\n"
+        );
+        let raised = "reach: stopped by UnicodeEncodeError\n";
+        for (octal, role) in [(r"campa\303\261a", tilde), (r"camp\320\266", zhe)] {
+            let tree = Tree::new("echo tsw");
+            let arn = format!("arn:aws:sts::123456789012:assumed-role/{octal}/i-0123456789abcdef0");
+            executable(&tree.0.join("bin/aws"), &format!("printf '{arn}\\n'"));
+            let mut tool = tree.tool(&plain, &[probe, "identity"]);
+            let ran = tool.env("LC_ALL", locale).output().expect("the probe");
+            let answer = role.map(|role| {
+                let (head, tail) = (b"unix user tsw; aws role ", b"; github login octo\n");
+                [&head[..], role, &tail[..]].concat()
+            });
+            let expected = match answer {
+                Some(answer) => (Some(0), answer, Vec::new()),
+                None => (Some(2), Vec::new(), raised.as_bytes().to_vec()),
+            };
+            assert_eq!(
+                (ran.status.code(), ran.stdout, ran.stderr),
+                expected,
+                "{locale} {octal}"
+            );
+            let mut tool = tree.tool(&plain, &[probe, "identity"]);
+            let ran = tool.env("LC_ALL", locale).stdout(full()).output();
+            let flushed = match role {
+                Some(_) => (Some(120), String::new(), unflushed.clone()),
+                None => (Some(2), String::new(), raised.to_owned()),
+            };
+            assert_eq!(said(&ran.expect("the probe")), flushed, "{locale} {octal}");
+        }
+        let tree = Tree::new("echo tsw");
+        let mut tool = tree.tool(&plain, &[harness, "--help"]);
+        let ran = tool.env("LC_ALL", locale).stdout(full()).output();
+        assert_eq!(
+            said(&ran.expect("the harness")),
+            (Some(120), String::new(), unflushed),
+            "{locale}"
+        );
+    }
+}
+
+/// Each row holds a locale and the UTF-8 bytes the frozen script wrote on standard error for the
+/// byte 0xE9 in an argument under `python3 -I -B` with `LC_ALL` set to the locale: a run id
+/// `r\xE9`, a scenario `\xE9`, a defect `d\xE9`, and an archive `a\xE9` in the working
+/// directory, which the script names by its resolved path. Each
+/// start exited with 2 and wrote nothing on standard output.
+#[test]
+fn a_refusal_names_an_argument_as_the_codec_of_the_locale_decodes_it() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let rows: [(&str, &[u8]); 5] = [
+        ("en_US.iso88591", b"\xc3\xa9"),
+        ("ru_RU.koi8r", b"\xd0\x98"),
+        ("zh_CN.gb2312", br"\udce9"),
+        ("C", br"\udce9"),
+        ("en_US.utf8", br"\udce9"),
+    ];
+    let harness = chaos_run_scenario::NAME;
+    let rule = b": lowercase letters and digits joined by single hyphens\n";
+    let word = |bytes: &'static [u8]| std::ffi::OsStr::from_bytes(bytes);
+    for (locale, shown) in rows {
+        assert!(installed(locale), "the case needs the locale {locale}");
+        let tree = Tree::new("echo tsw");
+        let refused = |words: &[&std::ffi::OsStr], line: Vec<u8>| {
+            let mut tool = tree.tool(&["/usr/bin/env"], &[harness]);
+            let ran = tool.args(words).env("LC_ALL", locale).current_dir(&tree.0);
+            let ran = ran.output().expect("the harness");
+            assert_eq!(
+                (ran.status.code(), ran.stdout, ran.stderr),
+                (Some(2), Vec::new(), line),
+                "{locale} {words:?}"
+            );
+        };
+        let dry = word(b"--dry-run");
+        let line = [b"run_scenario: run id 'r", shown, b"' is no id", &rule[..]].concat();
+        refused(&[word(b"ks-a"), word(b"r\xe9"), dry], line);
+        let line = [
+            b"run_scenario: no scenario '",
+            shown,
+            b"' in chaos/ledger.json\n",
+        ]
+        .concat();
+        refused(&[word(b"\xe9"), word(b"run-1"), dry], line);
+        let label = b"' is no profile name or label";
+        let line = [b"run_scenario: defect 'd", shown, label, &rule[..]].concat();
+        let control = [word(b"--control"), word(b"d\xe9")];
+        refused(
+            &[word(b"ks-a"), word(b"run-1"), dry, control[0], control[1]],
+            line,
+        );
+        let resolved = fs::canonicalize(&tree.0).expect("the tree resolves");
+        let record = b" holds no build record: --archive names what campaign sim archive wrote\n";
+        let head = [b"run_scenario: ", resolved.as_os_str().as_bytes(), b"/a"].concat();
+        let line = [&head[..], shown, &record[..]].concat();
+        let archive = [word(b"--archive"), word(b"a\xe9")];
+        let rest = [
+            word(b"--campaign"),
+            word(b"c"),
+            word(b"--roots"),
+            word(b"r"),
+        ];
+        let run = [word(b"ks-a"), word(b"run-1"), archive[0], archive[1]];
+        refused(&[&run[..], &rest[..]].concat(), line);
+    }
+}

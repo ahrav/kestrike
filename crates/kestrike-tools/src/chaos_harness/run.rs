@@ -16,6 +16,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer};
+use crate::chaos_contract::locale;
 use crate::chaos_judges::core::receipt::stamp_now;
 use crate::chaos_judges::core::rows::is_name;
 use crate::chaos_judges::core::values::cut;
@@ -28,7 +29,7 @@ use crate::python;
 use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
-use super::files::{at, quoted, replace_file, sha256, unflushed};
+use super::files::{at, decoded, quoted, replace_file, sha256, unflushed};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, Sources, result, tree_sources};
 use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
@@ -110,7 +111,7 @@ fn spaces(count: i64) -> String {
 /// `i64::MAX`, else the columns of `terminal`, else 80; less 2.
 fn width(environ: &Environ, terminal: Option<u16>) -> i64 {
     let named = environ::get(environ, "COLUMNS")
-        .and_then(|value| integer(&Text::from_os(value)).ok())
+        .and_then(|value| integer(&locale::decode(value)).ok())
         .filter(|columns| *columns > Integer::from(0_u64));
     let columns = match named {
         Some(columns) => columns.to_string().parse().unwrap_or(i64::MAX),
@@ -332,7 +333,7 @@ fn say(stream: &mut dyn Write, line: &Text) {
 }
 
 fn shown(path: &Path) -> Value {
-    Value::String(Text::from_os(path.as_os_str()))
+    Value::String(decoded(path))
 }
 
 fn string(text: &str) -> Value {
@@ -430,7 +431,7 @@ impl Recorded<'_> {
         }
         let mut commands = Object::new();
         for (name, argv) in &swept.commands {
-            let words = argv.iter().map(|word| Value::String(Text::from_os(word)));
+            let words = argv.iter().map(|word| Value::String(locale::decode(word)));
             commands.insert(*name, Value::Array(words.collect()));
         }
         let mut runs = Object::new();
@@ -634,7 +635,7 @@ fn harness(
         }
     };
     let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
-    let scenario = Text::from_os(values.get("scenario").unwrap_or_default());
+    let scenario = locale::argument(values.get("scenario").unwrap_or_default());
     let run_id = values.get("run-id").map(OsStr::to_owned);
     let settings = Settings::read(start.top, &scenario, start.judges).map_err(Refused)?;
     let id = |text: &OsStr| {
@@ -698,10 +699,10 @@ fn harness(
     let (archive, campaign, roots) = (resolved(archive)?, resolved(campaign)?, resolved(roots)?);
     if !fs::metadata(archive.join("build")).is_ok_and(|status| status.is_file()) {
         let rule = " holds no build record: --archive names what campaign sim archive wrote";
-        return Err(Refused(text!(archive, rule)));
+        return Err(Refused(text!(decoded(&archive), rule)));
     }
     if !executable(&campaign) {
-        return Err(Refused(text!(campaign, " is no executable file")));
+        return Err(Refused(text!(decoded(&campaign), " is no executable file")));
     }
     if !fs::metadata(&roots).is_ok_and(|status| status.is_dir()) {
         return Err(Refused(Text::from("--roots names a directory")));
@@ -714,9 +715,9 @@ fn harness(
     if taken(&root)? || taken(&scratch)? {
         let head = text!(
             "the sweep root ",
-            root,
+            decoded(&root),
             " or the harness's directory ",
-            scratch
+            decoded(&scratch)
         );
         return Err(Refused(text!(head, " exists: a run sweeps a new root")));
     }

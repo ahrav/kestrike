@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use sha2::{Digest as _, Sha256};
 
+use crate::chaos_contract::locale;
 use crate::chaos_judges::core::{LEVELS, ParseError, WALL_CLOCK_KEYS, parse, parse_within};
 use crate::chaos_replay::opened_at;
 use crate::fixtures::close;
@@ -57,16 +58,18 @@ pub fn closed_at_start(descriptor: u8) -> bool {
 }
 
 /// `unflushed` gives the two lines the script's interpreter writes on standard error when the
-/// flush of its UTF-8 standard output at shutdown fails with `error`: a fixed first line, then
-/// the error's class and words.
+/// flush of its standard output at shutdown fails with `error`: a first line that names the
+/// codec of the process's locale as `sys.stdout.encoding` holds it, then the error's class and
+/// words.
 pub(super) fn unflushed(error: &io::Error) -> String {
     let class = error.raw_os_error().map_or("OSError", os_error_class);
     let words = match error.raw_os_error() {
         Some(code) => os_error_text(code, None),
         None => error.to_string(),
     };
+    let codec = locale::process().stream();
     format!(
-        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n\
+        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='{codec}'>\n\
          {class}: {words}\n"
     )
 }
@@ -106,7 +109,13 @@ pub(super) fn os_words(error: &io::Error, named: Option<&str>) -> Text {
 }
 
 pub(super) fn quoted(path: &Path) -> String {
-    python::repr_3_9(&Value::String(Text::from_os(path.as_os_str())))
+    python::repr_3_9(&Value::String(decoded(path)))
+}
+
+/// `decoded` gives `path` as the script holds it in a line or a record: its bytes decoded with
+/// the codec of the process's locale.
+pub(super) fn decoded(path: &Path) -> Text {
+    locale::decode(path.as_os_str())
 }
 
 pub(super) fn at<T>(result: io::Result<T>, path: &Path) -> Result<T, Fault> {
@@ -114,11 +123,11 @@ pub(super) fn at<T>(result: io::Result<T>, path: &Path) -> Result<T, Fault> {
 }
 
 fn unread(path: &Path, words: &Text) -> RunError {
-    RunError(text!("cannot read ", path, ": ", words))
+    RunError(text!("cannot read ", decoded(path), ": ", words))
 }
 
 pub(super) fn absent(path: &Path) -> RunError {
-    RunError(text!("cannot read ", path, ": it does not exist"))
+    RunError(text!("cannot read ", decoded(path), ": it does not exist"))
 }
 
 /// `open_at` opens `path` with `flags`, through `openat` on `directory` where one is given. An open
@@ -173,7 +182,7 @@ pub fn open_regular(directory: Option<BorrowedFd<'_>>, path: &Path) -> Result<Op
             let error = io::Error::from_raw_os_error(libc::EISDIR);
             Err(Fault::Named(error, file.as_raw_fd().to_string()))
         }
-        Ok(_) => Err(RunError(text!(path, " is no regular file")).into()),
+        Ok(_) => Err(RunError(text!(decoded(path), " is no regular file")).into()),
         Err(error) => Err(Fault::Os(error)),
     }
 }
@@ -292,7 +301,7 @@ pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, Fault> {
     closed.map_err(|error| unread(path, &os_words(&error, None)))?;
     if u64::try_from(data.len()).map_or(true, |length| length > bound) {
         let bound = bound.to_string();
-        return Err(RunError(text!(path, " holds more than ", bound, " bytes")).into());
+        return Err(RunError(text!(decoded(path), " holds more than ", bound, " bytes")).into());
     }
     Ok(data)
 }
@@ -316,7 +325,15 @@ pub(super) fn read_json_below(path: &Path, bound: u64, calls: usize) -> Result<V
         let error = unparsed(error)?;
         let (class, words) = raised(&data, &error, calls);
         let words: String = words.chars().take(200).collect();
-        Err(RunError(text!("cannot read ", path, ": ", class, ": ", words)).into())
+        Err(RunError(text!(
+            "cannot read ",
+            decoded(path),
+            ": ",
+            class,
+            ": ",
+            words
+        ))
+        .into())
     })
 }
 

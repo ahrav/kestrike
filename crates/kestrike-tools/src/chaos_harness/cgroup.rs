@@ -18,13 +18,14 @@ use std::os::unix::fs::{DirEntryExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::chaos_contract::locale;
 use crate::json::{Text, Value};
 use crate::paths::realpath;
 use crate::python;
 use crate::python_errors::unicode_decode_text;
 use crate::text::text;
 
-use super::files::{RunError, open_at, open_regular, os_words, quoted};
+use super::files::{RunError, decoded, open_at, open_regular, os_words, quoted};
 use super::sweep::Fault;
 
 /// The two child groups `campaign` makes under a delegated root.
@@ -98,7 +99,7 @@ fn children(directory: &File) -> io::Result<Vec<(Text, u64)>> {
     for entry in fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
-            found.push((Text::from_os(&entry.file_name()), entry.ino()));
+            found.push((locale::decode(&entry.file_name()), entry.ino()));
         }
     }
     Ok(found)
@@ -109,7 +110,7 @@ fn unlisted(directory: &File, error: &io::Error) -> Text {
 }
 
 fn named(name: &Text) -> PathBuf {
-    PathBuf::from(name.to_os().unwrap_or_default())
+    PathBuf::from(locale::encode(name).unwrap_or_default())
 }
 
 fn repr(name: &Text) -> String {
@@ -352,7 +353,7 @@ impl Root {
         }
         let unopened = |path: &Path, error: &io::Error| {
             let cause = os_words(error, Some(&quoted(path)));
-            text!("cannot open the cgroup root ", path, ": ", cause)
+            text!("cannot open the cgroup root ", decoded(path), ": ", cause)
         };
         let path =
             realpath(Path::new(named)).map_err(|error| unopened(Path::new(named), &error))?;
@@ -360,7 +361,7 @@ impl Root {
         if !mounted(&handle)? {
             let rule = " is no directory of the cgroup v2 file system: --cgroup-root names a \
                         delegated cgroup";
-            return Err(text!(path, rule));
+            return Err(text!(decoded(&path), rule));
         }
         Self::admitted(handle, path)
     }
@@ -378,7 +379,7 @@ impl Root {
             handle: Rc::new(handle),
             path,
         };
-        let path = &root.path;
+        let path = &decoded(&root.path);
         let unread = |cause: Text| text!("cannot read the cgroup root ", path, ": ", cause);
         let procs = open_regular(Some(root.handle.as_fd()), Path::new("cgroup.procs"));
         if procs.map_err(|fault| unread(fault.words()))?.is_none() {

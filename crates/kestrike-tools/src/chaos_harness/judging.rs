@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use crate::chaos_contract::locale;
 use crate::chaos_judges::core::values::{held, member, object, string};
 use crate::chaos_judges::core::{BROKEN, Code, HELD, INCOMPLETE, INVALID, row_digest};
 use crate::environ::{self, Environ};
@@ -105,7 +106,7 @@ pub fn evidence_digests(folder: &Path) -> Result<Object, Fault> {
     for entry in at(fs::read_dir(folder), folder)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        let name = Text::from_os(&entry.file_name());
+        let name = locale::decode(&entry.file_name());
         if kind.is_symlink() {
             found.push((name, Value::Null));
         } else if kind.is_file() {
