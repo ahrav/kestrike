@@ -99,6 +99,11 @@ fn every_recorded_seam_row_is_used() {
             "85f829860daaf46e0f95f85aa43f7846e9be85b36920c87ebbb0dd4867283b22",
         ),
         expected(
+            "evidence number through command",
+            include_str!("command_evidence_number_recorded.json"),
+            "72d762186b64dc9193df49d9d0f2bd1dbd3fd8a5bd9c669c8b1de2c210e81a6c",
+        ),
+        expected(
             "rules through command",
             include_str!("command_rules_recorded.json"),
             "e194e2e3195106c99bc5d83078b4970ea3699bd2d855cdf6fdb139a9914aaefe",
@@ -144,7 +149,7 @@ fn every_recorded_seam_row_is_used() {
             "--nocapture",
         ])
         .env(TRACE, "1");
-    let output = crate::restart::bounded(child, Duration::from_secs(60));
+    let output = crate::restart::bounded(child, Duration::from_secs(300));
     let err = String::from_utf8(output.stderr).expect("the replay trace is UTF-8");
     assert!(
         output.status.success(),

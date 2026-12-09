@@ -26,14 +26,7 @@ pub enum Kind {
 pub struct Refusal {
     sentence: Text,
     kind: Kind,
-    disposition: Disposition,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Disposition {
-    Ordinary,
-    Unfit,
-    OversizedNumber,
+    unfit: bool,
 }
 
 impl Refusal {
@@ -42,19 +35,8 @@ impl Refusal {
         Self {
             sentence,
             kind: Kind::Refused,
-            disposition: Disposition::Ordinary,
+            unfit: false,
         }
-    }
-
-    pub(super) fn oversized_number(sentence: Text) -> Self {
-        Self {
-            disposition: Disposition::OversizedNumber,
-            ..Self::refused(sentence)
-        }
-    }
-
-    pub(super) fn is_oversized_number(&self) -> bool {
-        self.disposition == Disposition::OversizedNumber
     }
 
     /// A refusal of kind [`Kind::Fault`] holding `sentence`.
@@ -62,7 +44,7 @@ impl Refusal {
         Self {
             sentence,
             kind: Kind::Fault,
-            disposition: Disposition::Ordinary,
+            unfit: false,
         }
     }
 
@@ -72,13 +54,13 @@ impl Refusal {
         Self {
             sentence: Text::new(),
             kind: Kind::Fault,
-            disposition: Disposition::Unfit,
+            unfit: true,
         }
     }
 
     /// Whether [`Refusal::unfit`] made the refusal.
     pub fn is_unfit(&self) -> bool {
-        self.disposition == Disposition::Unfit
+        self.unfit
     }
 
     pub fn sentence(&self) -> &Text {

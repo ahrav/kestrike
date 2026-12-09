@@ -2,8 +2,8 @@
 
 use super::{REQUESTS, arranged_cells};
 use crate::hit_gate::command::tests::{
-    Ran, Value, as_object_mut, at_mut, integer, json, judge_sha256, members, nested_arrays,
-    number_refusal, python, ran_at_tool_entry, text, utf8, with_earlier_output,
+    Ran, Value, as_object_mut, at_mut, integer, json, judge_sha256, members, nested_arrays, python,
+    ran_at_tool_entry, text, utf8, with_earlier_output,
 };
 use crate::hit_gate::run_support::at as node;
 use crate::hit_gate::test_support::replay_support::used;
@@ -52,7 +52,7 @@ fn depth_case(variant: &str) -> Option<(&str, usize)> {
 }
 
 pub(super) fn changed_run(variant: &str) -> u64 {
-    u64::from(depth_case(variant).is_some())
+    u64::from(depth_case(variant).is_some() || variant.ends_with("-number"))
 }
 
 pub(super) fn evidence_depth(variant: &str, site: &str) -> Option<usize> {
@@ -254,7 +254,11 @@ fn syntax_errors_before_deep_run_evidence_publish_an_inconclusive_cell() {
     }
 }
 
-fn depth_cases() -> impl Iterator<Item = (String, &'static str, super::Arranged)> {
+const SITES: [&str; 3] = ["receipt", "header", "sample"];
+
+type EvidenceCase = (String, &'static str, super::Arranged);
+
+fn evidence_cases(variants: Vec<String>) -> impl Iterator<Item = EvidenceCase> {
     let credit =
         json::parse_unique(include_str!("command_credit_recorded.json")).expect("credit corpus");
     let rules =
@@ -263,14 +267,13 @@ fn depth_cases() -> impl Iterator<Item = (String, &'static str, super::Arranged)
     let alternate = utf8(node(&rules, "alternate"));
     let manifest = super::manifest();
     let digest = python::hexdigest(json::text(&manifest).as_bytes());
-    [
-        ("receipt", "receipt 1.owner.json"),
-        ("header", "the samples header"),
-        ("sample", "a sample"),
-    ]
-    .into_iter()
-    .flat_map(|(site, what)| [901, 1001].map(|depth| (format!("{site}-depth-{depth}"), what)))
-    .map(move |(name, what)| {
+    variants.into_iter().map(move |name| {
+        let what = match name.split_once('-').map(|(site, _)| site) {
+            Some("receipt") => "receipt 1.owner.json",
+            Some("header") => "the samples header",
+            Some("sample") => "a sample",
+            _ => panic!("{name} names no evidence site"),
+        };
         let cells = [
             ("request-weighted", idle.as_str()),
             ("large-object", alternate.as_str()),
@@ -278,6 +281,17 @@ fn depth_cases() -> impl Iterator<Item = (String, &'static str, super::Arranged)
         let case = arranged_cells(&manifest, &digest, &cells, &name);
         (name, what, case)
     })
+}
+
+fn depth_cases() -> impl Iterator<Item = EvidenceCase> {
+    let variants = SITES
+        .iter()
+        .flat_map(|site| [901, 1001].map(|depth| format!("{site}-depth-{depth}")));
+    evidence_cases(variants.collect())
+}
+
+fn number_cases() -> impl Iterator<Item = EvidenceCase> {
+    evidence_cases(SITES.map(|site| format!("{site}-number")).to_vec())
 }
 
 fn inputs_digest(case: &super::Arranged) -> String {
@@ -290,13 +304,16 @@ fn inputs_digest(case: &super::Arranged) -> String {
     python::hexdigest(inputs.as_bytes())
 }
 
-#[test]
-fn an_over_nested_run_refuses_only_its_cell() {
-    let fixture = json::parse_unique(include_str!("command_evidence_depth_recorded.json"))
-        .expect("evidence depth corpus");
+fn refused_evidence_stays_in_its_cell(
+    corpus: &str,
+    fixture: &str,
+    cases: impl Iterator<Item = EvidenceCase>,
+    bound: &str,
+) {
+    let fixture = json::parse_unique(fixture).expect("evidence corpus");
     let rows = members(node(&fixture, "rows"));
-    assert_eq!(rows.len(), 6);
-    for (name, what, case) in depth_cases() {
+    let mut replayed = 0;
+    for (name, what, case) in cases {
         let reference = rows.get(name.as_str()).expect("the reference row exists");
         assert_eq!(
             inputs_digest(&case),
@@ -321,16 +338,14 @@ fn an_over_nested_run_refuses_only_its_cell() {
         let cells = node(&receipt, "cells");
         let idle = node(cells, "request-weighted/idle/0");
         assert_eq!(node(idle, "verdict"), &text("inconclusive"), "{name}");
-        let reason = text(&format!(
-            "Refusal: {what} is not JSON: nesting deeper than 900 levels"
-        ));
+        let reason = text(&format!("Refusal: {what} is not JSON: {bound}"));
         assert_eq!(
             node(idle, "reasons"),
             &Value::Array(vec![reason.clone()]),
             "{name}"
         );
-        let bound = ["i-client", "i-owner", "vol-1"].map(text).to_vec();
-        assert_eq!(node(idle, "bound"), &Value::Array(bound), "{name}");
+        let hosts = ["i-client", "i-owner", "vol-1"].map(text).to_vec();
+        assert_eq!(node(idle, "bound"), &Value::Array(hosts), "{name}");
         let alternate = node(node(cells, "large-object/idle/0"), "verdict");
         assert_eq!(alternate, &text("pass"), "{name}");
         assert_eq!(alternate, node(reference, "alternate"), "{name}");
@@ -346,31 +361,30 @@ fn an_over_nested_run_refuses_only_its_cell() {
             utf8(node(reference, "receipt_sha256")),
             "{name}"
         );
-        used("evidence depth through command", &name);
+        used(corpus, &name);
+        replayed += 1;
     }
+    assert_eq!(replayed, rows.len(), "{corpus}");
 }
 
 #[test]
-fn oversized_numbers_in_run_evidence_refuse_the_command() {
-    let fixture =
-        json::parse_unique(include_str!("command_credit_recorded.json")).expect("credit corpus");
-    let idle = utf8(node(&fixture, "schedule"));
-    let manifest = super::manifest();
-    let digest = python::hexdigest(json::text(&manifest).as_bytes());
-    for (name, what) in [
-        ("receipt-number", "receipt 0.owner.json"),
-        ("header-number", "the samples header"),
-        ("sample-number", "a sample"),
-    ] {
-        let case = with_earlier_output(super::arranged(&manifest, &digest, &idle, name));
-        let before = case.after();
-        assert_eq!(ran_at_tool_entry(&case), number_refusal(what), "{name}");
-        assert_eq!(
-            case.after(),
-            before,
-            "{name}: input tree and earlier output"
-        );
-    }
+fn an_over_nested_run_refuses_only_its_cell() {
+    refused_evidence_stays_in_its_cell(
+        "evidence depth through command",
+        include_str!("command_evidence_depth_recorded.json"),
+        depth_cases(),
+        "nesting deeper than 900 levels",
+    );
+}
+
+#[test]
+fn an_oversized_number_in_a_run_refuses_only_its_cell() {
+    refused_evidence_stays_in_its_cell(
+        "evidence number through command",
+        include_str!("command_evidence_number_recorded.json"),
+        number_cases(),
+        "a number token longer than 64 bytes",
+    );
 }
 
 #[test]

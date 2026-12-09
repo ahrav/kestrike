@@ -5,7 +5,7 @@
 //! near 990 levels of nesting, the row holds the parse's refusal or value, a stated difference.
 
 use super::{parse, parse_command};
-use crate::hit_gate::Kind;
+use crate::hit_gate::{Kind, Refusal};
 use crate::json;
 use crate::text::Text;
 
@@ -146,10 +146,12 @@ fn number_tokens_count_the_sign_fraction_and_exponent_toward_the_limit() {
         );
         assert!(parse(over_limit.as_bytes(), &what).is_ok(), "{over_limit}");
         let refusal = parse_command(over_limit.as_bytes(), &what).expect_err("overlength number");
-        assert!(refusal.is_oversized_number(), "{over_limit}");
         assert_eq!(
-            refusal.to_string(),
-            "input is not JSON: a number token longer than 64 bytes"
+            refusal,
+            Refusal::refused(Text::from(
+                "input is not JSON: a number token longer than 64 bytes"
+            )),
+            "{over_limit}"
         );
     }
 }
@@ -164,10 +166,12 @@ fn the_number_cap_checks_decoded_values_in_syntax_order() {
         Ok(quoted)
     );
     let repeated = format!(r#"{{"x":{over},"x":0}}"#);
-    assert!(
-        parse_command(repeated.as_bytes(), &what)
-            .expect_err("the discarded number exceeds the limit")
-            .is_oversized_number()
+    assert_eq!(
+        parse_command(repeated.as_bytes(), &what),
+        Err(Refusal::refused(Text::from(
+            "input is not JSON: a number token longer than 64 bytes"
+        ))),
+        "the discarded number exceeds the limit"
     );
     for malformed in [
         format!("!{over}"),

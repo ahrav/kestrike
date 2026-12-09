@@ -39,7 +39,8 @@ pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
 /// # Errors
 ///
 /// Returns the errors of [`parse`]. Attempting to enter a container past `COMMAND_DEPTH` returns
-/// a depth refusal. An overlength number token returns [`Refusal::oversized_number`].
+/// a depth refusal. An overlength number token returns a [`Refusal::refused`]
+/// `<what> is not JSON: a number token longer than 64 bytes`.
 pub(super) fn parse_command(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     let (skipped, decoded) = decoded(data, what)?;
     if decoded.len() > COMMAND_NUMBER_BYTES.min(COMMAND_DEPTH) {
@@ -109,7 +110,7 @@ fn command_limits(decoded: &str, what: &Text) -> Result<(), Refusal> {
                 if length > COMMAND_NUMBER_BYTES {
                     let digit = at + usize::from(byte == b'-');
                     if reaches_value(decoded, at, digit)? {
-                        return Err(Refusal::oversized_number(text!(
+                        return Err(Refusal::refused(text!(
                             what,
                             " is not JSON: a number token longer than ",
                             COMMAND_NUMBER_BYTES,
