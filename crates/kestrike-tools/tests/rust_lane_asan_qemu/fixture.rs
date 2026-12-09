@@ -60,6 +60,8 @@ impl Fixture {
             shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
         );
         new_file(&root.join("scripts/tool.sh"), launcher.as_bytes());
+        std::os::unix::fs::symlink(top().join("scripts"), lane.path("scripts"))
+            .expect("link the verifier scripts beside the lane evidence");
         uname(&lane.bin(), "x86_64");
         made(&lane.path("home"));
         Self { lane, root }
@@ -195,14 +197,11 @@ impl Fixture {
     }
 
     pub fn credit(&self, job: &str, expected: i32, env: &[(&str, OsString)]) -> Value {
-        let credit = receipt_credit(job);
-        let step = credit
-            .strip_suffix("--evidence evidence")
-            .expect("the workflow passes its evidence path last");
         let mut command = self.lane.command("bash");
         command
-            .args(["-c", &format!("{step}--evidence \"$EVIDENCE\"")])
-            .current_dir(top())
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+            .arg(receipt_credit(job))
+            .current_dir(self.lane.dir())
             .envs(env.iter().cloned())
             .env("PATH", own_path());
         let ran = self.lane.run_within(command, TWO_MINUTES);
