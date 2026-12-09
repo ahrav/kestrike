@@ -350,9 +350,8 @@ fn tree(scratch: &Scratch) -> Text {
         std::fs::write(scratch.0.join(name), name).expect("a scratch file");
     }
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let planted = scratch.0.join(crate::chaos_contract::tools::PACKAGE);
     for path in crate::judges::files("chaos_harness").expect("the build lists the harness") {
-        let to = planted.join(path);
+        let to = scratch.0.join(crate::judges::below_top(path));
         std::fs::create_dir_all(to.parent().expect("a hashed file stands in a directory"))
             .expect("the library's directory");
         std::fs::copy(package.join(path), &to).expect("a hashed file of the harness");
@@ -427,15 +426,23 @@ fn stale_gives_each_reason_in_its_order() {
         assert_eq!(reason(receipt).as_deref(), expected);
     }
     let hashed = crate::judges::files("chaos_harness").expect("the build lists the harness");
-    let changed = scratch
-        .0
-        .join(crate::chaos_contract::tools::PACKAGE)
-        .join(hashed.first().expect("a hashed file"));
-    std::fs::write(&changed, b"another library").expect("a hashed file changes in the tree");
-    assert_eq!(
-        reason(with(fresh, "harness", Value::Object(built))).as_deref(),
-        Some("chaos-run-scenario differs from the build that produced it")
-    );
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for path in ["build.rs", "../../Cargo.lock"] {
+        assert!(hashed.contains(&path), "{path}");
+        let changed = scratch.0.join(crate::judges::below_top(path));
+        std::fs::write(&changed, b"another library").expect("a hashed file changes in the tree");
+        assert_eq!(
+            reason(with(fresh.clone(), "harness", Value::Object(built.clone()))).as_deref(),
+            Some("chaos-run-scenario differs from the build that produced it"),
+            "{path}"
+        );
+        std::fs::copy(package.join(path), &changed).expect("the hashed file stands again");
+        assert_eq!(
+            reason(with(fresh.clone(), "harness", Value::Object(built.clone()))),
+            None,
+            "{path}"
+        );
+    }
 }
 
 #[test]
