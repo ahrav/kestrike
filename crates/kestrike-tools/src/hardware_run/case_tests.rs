@@ -16,7 +16,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -27,6 +26,7 @@ use super::super::options::Options;
 use super::super::role::{Execution, Halt};
 use crate::environ::Environ;
 use crate::hardware_host::{Kernel, Observer, System};
+use crate::hardware_run::recorded::{COMMIT, INTERPRETER, SCRIPTS};
 use crate::hardware_run::{Host, Lane, Role};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{self, Object, Value};
@@ -733,36 +733,6 @@ fn two_summary_counts_whose_sum_passes_the_integer_bound_end_the_role_as_a_fault
 
 const DATA: &str = include_str!("case_recorded.json");
 
-/// The commit of `main` whose script blobs the recorded rows of the role's inputs and of the case's
-/// verdicts come from.
-pub(crate) const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
-
-/// The interpreter the rows were recorded under.
-pub(crate) const INTERPRETER: &str = "3.9.25";
-
-/// The three script files each recorder loads, each with its blob at [`COMMIT`].
-pub(crate) const SCRIPTS: [(&str, &str); 3] = [
-    (
-        "scripts/hardware-lane.py",
-        "1e353d5d2597a7036225570dbe0c15c9662eb969",
-    ),
-    (
-        "scripts/reproduce-test.py",
-        "628a70ce01803ebde8059e9edd6e02b53981e88a",
-    ),
-    (
-        "scripts/select-tests.py",
-        "84629a5c5fe63e1706d18a49f043febe83d628e3",
-    ),
-];
-
-/// The manifest the recorder of the role's inputs reads beside the scripts, with its blob at
-/// [`COMMIT`].
-pub(crate) const MANIFEST: (&str, &str) = (
-    "scripts/hardware-profiles.json",
-    "939154371143db0b9a543d999f5b7e5fae65ef62",
-);
-
 /// One family of a recorded document: its name, the pinned count of its rows, and the recorded
 /// outputs each row holds. A row that is an object holds a member for each output, and a row that
 /// is an array holds one item for each.
@@ -910,36 +880,6 @@ pub(crate) fn mark(document: &Object, name: &str) -> String {
     match word(marks, name) {
         Ok(reason) => reason.to_owned(),
         Err(error) => panic!("the mark {name}: {error}"),
-    }
-}
-
-/// `stored` returns the bytes of the blob `path` names at [`COMMIT`], read by
-/// `git --no-replace-objects cat-file blob` in the checkout that holds this crate.
-pub(crate) fn stored(path: &str) -> Vec<u8> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut git = Command::new("git");
-    git.args(["--no-replace-objects", "cat-file", "blob"])
-        .arg(format!("{COMMIT}:{path}"))
-        .current_dir(top);
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            git.env_remove(name);
-        }
-    }
-    let read = git.output().expect("git starts");
-    assert!(
-        read.status.success(),
-        "{path} at {COMMIT}: {}",
-        String::from_utf8_lossy(&read.stderr)
-    );
-    read.stdout
-}
-
-#[test]
-fn each_recorded_blob_is_the_file_s_blob_at_the_recorded_commit() {
-    for (path, blob) in SCRIPTS.iter().chain([&MANIFEST]) {
-        let id = crate::red_green::tree::blob_id::<sha1::Sha1>(&stored(path));
-        assert_eq!(id, *blob, "{path}");
     }
 }
 
