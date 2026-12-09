@@ -385,39 +385,98 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
     }
 }
 
+/// A credit reports these refusal codes when the lane stops before the envelope check.
+const EARLY: [&str; 5] = [
+    "tool-failure",
+    "missing-provenance",
+    "zero-executions",
+    "unqualified",
+    "missing-result",
+];
+/// A credit reports these refusal codes when the lane stops at or after the envelope check and
+/// before the run.
+const MID: [&str; 4] = [
+    "tool-failure",
+    "zero-executions",
+    "unqualified",
+    "missing-result",
+];
+const REFUSED_ENVELOPE: &str = "the qualified envelope was refused";
+
+fn root() -> bool {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    unsafe { libc::geteuid() == 0 }
+}
+
+fn refuses(case: Case, failure: &str, codes: &[&str]) -> bool {
+    use Case::*;
+    // `RefusedEnvelope` requires a read-permission failure, and root can read the mode-000 runtime
+    // archive.
+    if case == RefusedEnvelope && root() {
+        eprintln!(
+            "skipped: root reads the runtime archive of mode 000, so the envelope is accepted"
+        );
+        return false;
+    }
+    let fx = Fixture::new();
+    let (lane, credit) = run(&fx, case);
+    assert_ne!(lane.code, Some(0), "{failure}: {lane:?}");
+    refusal_codes(&credit, codes, failure);
+    if fx.lane.path("evidence/failure.txt").try_exists().unwrap() {
+        contains(&fx.lane.read("evidence/failure.txt"), failure);
+    }
+    if !matches!(case, MissingControl | CutRun | FailedControl) {
+        assert!(
+            !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+            "the refusal came before any build"
+        );
+        assert!(
+            !std::fs::read_dir(fx.lane.path("evidence"))
+                .unwrap()
+                .any(|entry| {
+                    let name = entry.unwrap().file_name();
+                    name.to_str()
+                        .is_some_and(|name| name.starts_with("build") && name.ends_with(".txt"))
+                }),
+            "no build step ran"
+        );
+    }
+    if matches!(case, RefusedEnvelope | UnmeasuredThirdBuild) {
+        contains(&fx.lane.read("evidence/failure.txt"), failure);
+        assert!(
+            !fx.lane
+                .path("evidence/qualified.json")
+                .try_exists()
+                .unwrap()
+        );
+        assert_eq!(
+            member(&parsed(&fx.lane.read("evidence/receipt.json")), "qualified"),
+            &Value::Null
+        );
+    }
+    true
+}
+
 #[test]
 fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_envelope_a_missing_control_and_a_cut_run()
  {
     use Case::*;
-    let early = [
-        "tool-failure",
-        "missing-provenance",
-        "zero-executions",
-        "unqualified",
-        "missing-result",
-    ];
-    let mid = [
-        "tool-failure",
-        "zero-executions",
-        "unqualified",
-        "missing-result",
-    ];
     for (case, failure, codes) in [
-        (Unsanitized, "links no -lasan", early.as_slice()),
-        (MissingRuntime, "no address sanitizer runtime", &early),
+        (Unsanitized, "links no -lasan", EARLY.as_slice()),
+        (MissingRuntime, "no address sanitizer runtime", &EARLY),
         (
             UnusableSymbolizer,
             "llvm-symbolizer --version failed",
-            &early,
+            &EARLY,
         ),
-        (Uninstrumented, "references no __asan_init", &early),
-        (RefusedEnvelope, "the qualified envelope was refused", &mid),
+        (Uninstrumented, "references no __asan_init", &EARLY),
+        (RefusedEnvelope, REFUSED_ENVELOPE, &MID),
         (
             UnmeasuredThirdBuild,
             "the sanitized build of failover_unit has no measured deadline",
-            &mid,
+            &MID,
         ),
-        (MissingControl, "select-tests.py listing", &mid),
+        (MissingControl, "select-tests.py listing", &MID),
         (CutRun, "run", &["timeout"]),
         (
             FailedControl,
@@ -430,43 +489,48 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
             ],
         ),
     ] {
-        let fx = Fixture::new();
-        let (lane, credit) = run(&fx, case);
-        assert_ne!(lane.code, Some(0), "{failure}: {lane:?}");
-        refusal_codes(&credit, codes, failure);
-        if fx.lane.path("evidence/failure.txt").try_exists().unwrap() {
-            contains(&fx.lane.read("evidence/failure.txt"), failure);
-        }
-        if !matches!(case, MissingControl | CutRun | FailedControl) {
-            assert!(
-                !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
-                "the refusal came before any build"
-            );
-            assert!(
-                !std::fs::read_dir(fx.lane.path("evidence"))
-                    .unwrap()
-                    .any(|entry| {
-                        let name = entry.unwrap().file_name();
-                        name.to_str()
-                            .is_some_and(|name| name.starts_with("build") && name.ends_with(".txt"))
-                    }),
-                "no build step ran"
-            );
-        }
-        if matches!(case, RefusedEnvelope | UnmeasuredThirdBuild) {
-            contains(&fx.lane.read("evidence/failure.txt"), failure);
-            assert!(
-                !fx.lane
-                    .path("evidence/qualified.json")
-                    .try_exists()
-                    .unwrap()
-            );
-            assert_eq!(
-                member(&parsed(&fx.lane.read("evidence/receipt.json")), "qualified"),
-                &Value::Null
-            );
-        }
+        refuses(case, failure, codes);
     }
+}
+
+const AS_ROOT: &str =
+    "the_refused_envelope_arm_judges_nothing_where_root_reads_the_runtime_archive_of_mode_000";
+
+/// The envelope refusal requires a read-permission failure. Root can read the mode-000 runtime
+/// archive.
+#[test]
+fn the_refused_envelope_arm_judges_nothing_where_root_reads_the_runtime_archive_of_mode_000() {
+    if root() {
+        assert!(
+            !refuses(Case::RefusedEnvelope, REFUSED_ENVELOPE, &MID),
+            "root judged a refusal that the archive's mode cannot cause"
+        );
+        return;
+    }
+    let lane = Lane::new();
+    let unshared = || {
+        let mut command = lane.command("bash");
+        command.args(["-c", "exec unshare --user --map-root-user \"$@\"", "bash"]);
+        command
+    };
+    let mut probe = unshared();
+    probe.arg("true");
+    let probe = lane.run(probe);
+    if probe.code != Some(0) {
+        eprintln!(
+            "skipped: this host makes no user namespace that maps the caller to root: exit {:?}: {}",
+            probe.code,
+            probe.stderr.trim()
+        );
+        return;
+    }
+    let mut again = unshared();
+    again
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", &crate::case_id(module_path!(), AS_ROOT)]);
+    let ran = lane.run_within(again, TWO_MINUTES);
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert!(ran.stdout.contains("1 passed; 0 failed"), "{ran:?}");
 }
 
 #[test]
