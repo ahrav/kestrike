@@ -645,8 +645,8 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
     controlled(document, name, count, same, &tree_model, compared);
 }
 
-/// `retired` holds the recording of the [`RUN_TABLE`] family `name` in a tree that holds the
-/// models and no family module: the comparison passes over `count` rows, and a recording that names
+/// `retired` compares the recording of the [`RUN_TABLE`] family `name` in a tree that holds the
+/// models and no family module: the comparison checks `count` case rows, and a recording that names
 /// another module blob is refused with the frozen blob.
 pub(super) fn retired(document: &str, name: &str, count: usize) {
     assert!(RUN_TABLE.contains(&name), "{name}");

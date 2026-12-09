@@ -1,40 +1,40 @@
 #![cfg(target_os = "linux")]
 //! Each `<family>_run_recorded.json` holds starts of `quint/check.py` on the cases of allowance,
 //! board, capture or claims, recorded at the commit its head names: one start for each case, one that
-//! names every case, one for each probe of [`PROBES`], whose report or signal makes the case fail, and
-//! for capture, whose mutants declare the length of an earlier trace, one for each probe of
-//! [`TRACED`]. The rows have the members of the rows under `tests/quint_replay/`. A case starts
+//! names every case, one for each probe of [`probes::PROBES`], whose report or signal makes the case
+//! fail, and for capture, whose mutants declare the length of an earlier trace, one for each probe of
+//! [`probes::TRACED`]. The rows use the `tests/quint_replay/` schema. A case starts
 //! `bash scripts/tool.sh quint-check` on the same words in a Git tree of its own, whose launcher
-//! execs the test binary, and compares the exit code, standard output, standard error and every
-//! entry under the output directory with the row.
+//! execs the `kestrike-tools` binary of this build, and compares the exit code, standard output,
+//! standard error and every entry under the output directory with the row.
 //!
 //! The tree uses the model recorded in the head, so the rows remain valid when the checkout's model
-//! changes. [`checked`] refuses a document whose head names other blobs than the family's declared
-//! recording, whose model text is not the recorded blob, or whose rows are not the family's cases,
-//! the start of every case and the probes, in that order.
+//! changes. [`corpus::checked`] requires the head to name the pinned commit, the family's declared
+//! recording blobs and the pinned programs. It requires the model text to match the recorded blob.
+//! It checks for one row per family case, the all-cases run and the probes, in that order, each with
+//! the reports of its position.
 
-use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
-use std::path::{Component, Path, PathBuf};
+mod corpus;
+mod probes;
+mod state;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
 use std::time::Duration;
 
-use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::python::hexdigest;
-use kestrike_tools::red_green::tree::blob_id;
-use regex::Regex;
+use kestrike_tools::json::{self, Integer, Object, Value};
+use kestrike_tools::quint_check::RUN_TABLE;
 
-use crate::pre_push_checks::push::{fresh, top};
+use self::corpus::{
+    COMMIT, Corpus, MEMBERS, PROGRAMS, PYTHON, RUNNER, array, checked, member, object, string, text,
+};
+use self::probes::OK;
+use self::state::{Run, State, unescaped, usable};
+use crate::pre_push_checks::push::fresh;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
-
-const TOOL: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-const LIMIT: Duration = Duration::from_secs(120);
-/// The blob of `quint/check.py` that every row was recorded from.
-const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
-const PYTHON: &str = "3.9.25";
 
 /// Each family pairs its recorded runs with the case declarations from `src/quint_check/` that
 /// constrain their order.
@@ -50,801 +50,27 @@ const FAMILIES: [Family; 4] = [
         name: "allowance",
         runs: include_str!("allowance_run_recorded.json"),
         declared: include_str!("../../src/quint_check/allowance_recorded.json"),
-        rows: 52,
+        rows: 54,
     },
     Family {
         name: "board",
         runs: include_str!("board_run_recorded.json"),
         declared: include_str!("../../src/quint_check/board_recorded.json"),
-        rows: 50,
+        rows: 52,
     },
     Family {
         name: "capture",
         runs: include_str!("capture_run_recorded.json"),
         declared: include_str!("../../src/quint_check/capture_recorded.json"),
-        rows: 50,
+        rows: 53,
     },
     Family {
         name: "claims",
         runs: include_str!("claims_run_recorded.json"),
         declared: include_str!("../../src/quint_check/claims_recorded.json"),
-        rows: 61,
+        rows: 63,
     },
 ];
-
-/// The case of a family that a probe runs on: the first declared case of each form.
-#[derive(Clone, Copy)]
-enum Kind {
-    Typecheck,
-    Safety,
-    /// A violation expected with no recipe.
-    Reach,
-    /// A completed search expected under a recipe.
-    Run,
-    /// A violation expected under a recipe with no mutation.
-    Reached,
-    /// A mutant whose violation ends at its recipe's last action.
-    Mutant,
-}
-
-const OK: &str = "expected a completed check without violation";
-const VIOLATION: &str = "expected 'Error: Invariant q_inv is violated.'";
-
-/// Each refusing row of a family, in the document's order: the rule that refuses, the case, the
-/// label's suffix, and the refusal's words behind `<case>: `, where `{ok}` is [`OK`], `{violation}`
-/// is [`VIOLATION`], `{last}` is the mutant's recipe length plus one and `{late}` one more.
-#[rustfmt::skip]
-const PROBES: [(&str, Kind, &str, &str); 29] = [
-    ("failed run", Kind::Typecheck, "exit-1", "the model does not typecheck"),
-    ("failed run", Kind::Safety, "exit-1", "{ok} (exit 1)"),
-    ("failed run", Kind::Mutant, "exit-2", "{violation} (exit 2)"),
-    ("mismatch", Kind::Typecheck, "error-word", "the model does not typecheck"),
-    ("mismatch", Kind::Safety, "violated", "{ok} (exit 1)"),
-    ("mismatch", Kind::Safety, "no-marker", "{ok} (exit 0)"),
-    ("mismatch", Kind::Safety, "second-terminal", "{ok} (exit 0)"),
-    ("mismatch", Kind::Run, "violated", "{ok} (exit 1)"),
-    ("mismatch", Kind::Mutant, "survives", "{violation} (exit 0)"),
-    ("mismatch", Kind::Mutant, "other-terminal", "{violation} (exit 1)"),
-    ("mismatch", Kind::Mutant, "no-marker", "{violation} (exit 1)"),
-    ("missing witness", Kind::Reach, "unreached", "{violation} (exit 0)"),
-    ("missing witness", Kind::Reached, "unreached", "{violation} (exit 0)"),
-    ("incomplete end", Kind::Typecheck, "exit-124", "incomplete command exit 124"),
-    ("incomplete end", Kind::Safety, "exit-124", "incomplete command exit 124"),
-    ("incomplete end", Kind::Safety, "exit-130", "incomplete command exit 130"),
-    ("incomplete end", Kind::Safety, "exit-137", "incomplete command exit 137"),
-    ("incomplete end", Kind::Safety, "exit-143", "incomplete command exit 143"),
-    ("incomplete end", Kind::Safety, "killed", "incomplete command exit -9"),
-    ("incomplete end", Kind::Safety, "terminated", "incomplete command exit -15"),
-    ("incomplete end", Kind::Mutant, "exit-137", "incomplete command exit 137"),
-    ("stopped runner", Kind::Safety, "runner-term", "the runner stopped on a signal (exit 143)"),
-    ("no explored state", Kind::Safety, "unreported-states", "TLC reports no explored state"),
-    ("no explored state", Kind::Safety, "zero-states", "TLC reports no explored state"),
-    ("states left", Kind::Safety, "queue", "the search stopped with 3 states left on its queue"),
-    ("recipe end", Kind::Run, "short", "recipe stopped before its final action"),
-    ("initial state", Kind::Reach, "initial", "the violation holds in the initial state"),
-    ("state order", Kind::Reach, "order",
-     "the violation's trace holds 2 states labelled ['1', '3'], not states 1 to N in order"),
-    ("trace length", Kind::Mutant, "late",
-     "the violation's trace holds {late} states, not states 1 to {last} in order, which end at its recipe's last action"),
-];
-
-/// The two further refusing rows of a family whose mutants declare the length of an earlier trace,
-/// on the first such mutant: the rule, the label's suffix and the refusal's words, where `{last}` is
-/// the declared length, `{late}` one more and `{end}` the recipe length plus one.
-#[rustfmt::skip]
-const TRACED: [(&str, &str, &str); 2] = [
-    ("trace length", "late",
-     "the violation's trace holds {late} states, not states 1 to {last} in order"),
-    ("trace length", "recipe-end",
-     "the violation's trace holds {end} states, not states 1 to {last} in order"),
-];
-
-/// `worded` writes a probe's words with [`OK`], [`VIOLATION`] and the lengths `last` and `end`.
-fn worded(words: &str, last: usize, end: usize) -> String {
-    words
-        .replace("{ok}", OK)
-        .replace("{violation}", VIOLATION)
-        .replace("{last}", &last.to_string())
-        .replace("{late}", &(last + 1).to_string())
-        .replace("{end}", &end.to_string())
-}
-
-fn object(value: &Value) -> Result<&Object, String> {
-    match value {
-        Value::Object(members) => Ok(members),
-        other => Err(format!("{other:?} is no object")),
-    }
-}
-
-fn member<'a>(of: &'a Object, key: &str) -> Result<&'a Value, String> {
-    of.get(key).ok_or_else(|| format!("no member {key}"))
-}
-
-fn string(value: &Value) -> Result<&str, String> {
-    match value {
-        Value::String(text) => text.to_str().ok_or_else(|| format!("{text} is no UTF-8")),
-        other => Err(format!("{other:?} is no text")),
-    }
-}
-
-fn text<'a>(of: &'a Object, key: &str) -> Result<&'a str, String> {
-    string(member(of, key)?).map_err(|error| format!("{key}: {error}"))
-}
-
-fn array<'a>(of: &'a Object, key: &str) -> Result<&'a [Value], String> {
-    match member(of, key)? {
-        Value::Array(items) => Ok(items),
-        other => Err(format!("{key}: {other:?} is no array")),
-    }
-}
-
-fn status(value: &Value) -> Result<i32, String> {
-    match value {
-        Value::Integer(code) => code
-            .to_string()
-            .parse()
-            .map_err(|_| format!("{code} is no exit status")),
-        other => Err(format!("{other:?} is no exit status")),
-    }
-}
-
-/// `file_name` passes a case's name that is one component of a path, since a start writes the
-/// case's report under that name.
-fn file_name(name: &str) -> Result<&str, String> {
-    let mut parts = Path::new(name).components();
-    match (parts.next(), parts.next()) {
-        (Some(Component::Normal(_)), None) if !name.contains('/') => Ok(name),
-        _ => Err(format!("{name:?} is no file name")),
-    }
-}
-
-fn object_id(id: &str) -> bool {
-    id.len() == 40 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// What a row records of one entry under the output directory.
-#[derive(Debug, PartialEq)]
-enum Entry<'a> {
-    Directory,
-    /// The SHA-256 of a model's or an instance's bytes, or of a file's marked text.
-    Digest(&'a str),
-    Text(&'a str),
-}
-
-/// The count of a row's members, each a field of [`Row`].
-const MEMBERS: usize = 10;
-
-struct Row<'a> {
-    label: &'a str,
-    rule: Option<&'a str>,
-    cases: Vec<&'a str>,
-    probe: &'a str,
-    /// Each case's report and the exit status its command ends with, `None` being 0.
-    reports: Vec<(&'a str, &'a str, Option<i32>)>,
-    exit: i32,
-    stdout: &'a str,
-    stderr: &'a str,
-    /// The class and the sentence of the script's refusal.
-    refusal: Option<(&'a str, &'a str)>,
-    files: BTreeMap<&'a str, Entry<'a>>,
-}
-
-impl<'a> Row<'a> {
-    fn read(value: &'a Value) -> Result<Self, String> {
-        let row = object(value)?;
-        let label = text(row, "label")?;
-        Self::members(row, label).map_err(|error| format!("{label}: {error}"))
-    }
-
-    fn members(row: &'a Object, label: &'a str) -> Result<Self, String> {
-        if row.len() != MEMBERS {
-            return Err(format!("the row holds other members than its {MEMBERS}"));
-        }
-        let rule = match member(row, "rule")? {
-            Value::Null => None,
-            rule => Some(string(rule)?),
-        };
-        let cases = array(row, "cases")?
-            .iter()
-            .map(|case| string(case).and_then(file_name))
-            .collect::<Result<_, _>>()?;
-        let mut reports = Vec::new();
-        for (name, pair) in object(member(row, "reports")?)?.iter() {
-            let name = file_name(name.to_str().ok_or("a report's name is no UTF-8")?)?;
-            let Value::Array(pair) = pair else {
-                return Err(format!("the report of {name} is no pair"));
-            };
-            let [report, exit] = pair.as_slice() else {
-                return Err(format!("the report of {name} is no pair"));
-            };
-            let exit = match exit {
-                Value::Null => None,
-                exit => Some(status(exit)?),
-            };
-            reports.push((name, string(report)?, exit));
-        }
-        let refusal = match member(row, "refusal")? {
-            Value::Null => None,
-            Value::Array(pair) => match pair.as_slice() {
-                [class, sentence] => Some((string(class)?, string(sentence)?)),
-                _ => return Err("the refusal is no pair".into()),
-            },
-            other => return Err(format!("{other:?} is no refusal")),
-        };
-        let mut files = BTreeMap::new();
-        for (name, entry) in object(member(row, "files")?)?.iter() {
-            let name = name.to_str().ok_or("a file's name is no UTF-8")?;
-            let entry = match entry {
-                Value::Null if name.ends_with('/') => Entry::Directory,
-                Value::String(_) => Entry::Text(string(entry)?),
-                Value::Object(digest) if digest.len() == 1 => {
-                    Entry::Digest(text(digest, "sha256")?)
-                }
-                other => return Err(format!("{name} records {other:?}")),
-            };
-            files.insert(name, entry);
-        }
-        Ok(Row {
-            label,
-            rule,
-            cases,
-            probe: text(row, "probe")?,
-            reports,
-            exit: status(member(row, "exit")?)?,
-            stdout: text(row, "stdout")?,
-            stderr: text(row, "stderr")?,
-            refusal,
-            files,
-        })
-    }
-
-    /// `recorded` refuses a row that holds no record or no log of a case it names.
-    fn recorded(&self) -> Result<(), String> {
-        let logs = self.cases.iter().map(|case| format!("{case}/quint.log"));
-        for file in std::iter::once("results.json".to_owned()).chain(logs) {
-            if !self.files.contains_key(file.as_str()) {
-                return Err(format!("{}: the row records no {file}", self.label));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// A document that [`checked`] passed: the stand-ins and the model of its head, and its rows.
-struct Corpus<'a> {
-    family: &'static str,
-    model: &'a str,
-    quint: &'a str,
-    java: &'a str,
-    launcher: &'a str,
-    rows: Vec<Row<'a>>,
-}
-
-/// The declared cases of a family: each name, the first case of each [`Kind`] with the mutant's
-/// recipe length, and the first mutant that declares the length of an earlier trace, with that
-/// length and its recipe length.
-struct Declared {
-    names: Vec<String>,
-    kinds: [String; 6],
-    recipe: usize,
-    traced: Option<(String, usize, usize)>,
-}
-
-impl Declared {
-    /// Each refusing row in the document's order: its rule, its case, its label's suffix and its
-    /// refusal's words. The rows of [`TRACED`] follow those of [`PROBES`] where a mutant declares
-    /// an earlier trace.
-    fn probes(&self) -> impl Iterator<Item = (&'static str, &str, &'static str, String)> {
-        let last = self.recipe + 1;
-        let own = PROBES.into_iter().map(move |(rule, kind, suffix, words)| {
-            let case = self.kinds[kind as usize].as_str();
-            (rule, case, suffix, worded(words, last, last))
-        });
-        let traced = self.traced.iter().flat_map(|(case, trace, recipe)| {
-            TRACED.map(|(rule, suffix, words)| {
-                (
-                    rule,
-                    case.as_str(),
-                    suffix,
-                    worded(words, *trace, recipe + 1),
-                )
-            })
-        });
-        own.chain(traced)
-    }
-}
-
-fn declared(family: &Family) -> Result<(Value, Declared), String> {
-    let document = json::parse_unique(family.declared).map_err(|error| error.to_string())?;
-    let cases = array(object(&document)?, "cases")?;
-    let mut names = Vec::new();
-    let mut kinds: [Option<String>; 6] = Default::default();
-    let (mut recipe, mut traced) = (0, None);
-    for case in cases {
-        let case = object(case)?;
-        let name = text(case, "name")?;
-        let steps = array(case, "recipe")?.len();
-        let mutated = !array(case, "mutations")?.is_empty();
-        let violation = text(case, "expected")? == "violation";
-        let trace = match member(case, "trace")? {
-            Value::Null => None,
-            Value::Integer(trace) => Some(
-                trace
-                    .to_string()
-                    .parse::<usize>()
-                    .map_err(|_| format!("{name}: {trace} is no trace length"))?,
-            ),
-            other => return Err(format!("{name}: {other:?} is no trace length")),
-        };
-        names.push(name.to_owned());
-        let kind = match (text(case, "command")?, violation, steps > 0, mutated, trace) {
-            ("typecheck", ..) => Kind::Typecheck,
-            (_, false, false, false, None) => Kind::Safety,
-            (_, true, false, false, None) => Kind::Reach,
-            (_, false, true, false, None) => Kind::Run,
-            (_, true, true, false, None) => Kind::Reached,
-            (_, true, true, true, None) => Kind::Mutant,
-            (_, true, true, true, Some(trace)) if (2..=steps).contains(&trace) => {
-                traced.get_or_insert((name.to_owned(), trace, steps));
-                continue;
-            }
-            _ => return Err(format!("{name}: the case has a form no probe names")),
-        };
-        if kinds[kind as usize].is_none() {
-            kinds[kind as usize] = Some(name.to_owned());
-            if matches!(kind, Kind::Mutant) {
-                recipe = steps;
-            }
-        }
-    }
-    let mut first = Vec::new();
-    for kind in kinds {
-        first.push(kind.ok_or_else(|| format!("{}: a form declares no case", family.name))?);
-    }
-    let kinds = first.try_into().expect("six forms give six cases");
-    Ok((
-        document,
-        Declared {
-            names,
-            kinds,
-            recipe,
-            traced,
-        },
-    ))
-}
-
-/// `provenance` holds the head to the script's blob, the interpreter, the two blobs the family's
-/// declared recording names, and a model text of the recorded blob.
-fn provenance(family: &Family, head: &Object, declared: &Value) -> Result<(), String> {
-    if !object_id(text(head, "commit")?) {
-        return Err("recorded.commit is no Git object id".into());
-    }
-    let named = object(member(object(declared)?, "recorded")?)?;
-    for (document, head) in [
-        ("the run recording", head),
-        ("the declared recording", named),
-    ] {
-        let blob = text(head, "blob")?;
-        if blob != RUNNER {
-            return Err(format!(
-                "{document} names the runner's blob {blob}, where {RUNNER} stands"
-            ));
-        }
-    }
-    if text(head, "python")? != PYTHON {
-        return Err(format!(
-            "the rows were recorded under another Python than {PYTHON}"
-        ));
-    }
-    for key in ["command", "recorder"] {
-        if text(head, key)?.trim().is_empty() {
-            return Err(format!("recorded.{key} is empty"));
-        }
-    }
-    let blobs = object(member(head, "blobs")?)?;
-    let wanted = object(member(named, "blobs")?)?;
-    let model = format!("quint/{}.qnt", family.name);
-    for path in [format!("quint/{}_check.py", family.name), model.clone()] {
-        let (found, wanted) = (text(blobs, &path)?, text(wanted, &path)?);
-        if found != wanted {
-            return Err(format!(
-                "{path} is recorded as blob {found}, declared as {wanted}"
-            ));
-        }
-    }
-    if blobs.len() != 2 {
-        return Err("recorded.blobs names other files than the model and the family module".into());
-    }
-    let held = blob_id::<sha1::Sha1>(text(head, "model")?.as_bytes());
-    if held != text(blobs, &model)? {
-        return Err(format!(
-            "recorded.model is blob {held}, where the head names another"
-        ));
-    }
-    Ok(())
-}
-
-/// `checked` reads `document` as the family's corpus.
-///
-/// # Errors
-///
-/// `checked` returns a sentence for a head [`provenance`] refuses, for a document with no row, and
-/// for the first row that is missing, stands out of place, lacks a member or an output, or records
-/// another end than its place gives: a passing start for each declared case and for the start of
-/// every case, and for each probe of [`PROBES`], and of [`TRACED`] where a mutant declares an earlier
-/// trace, its rule and the refusal of its words.
-fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, String> {
-    let name = family.name;
-    let document = object(document)?;
-    let head = object(member(document, "recorded")?)?;
-    let (cases, declared) = declared(family)?;
-    provenance(family, head, &cases)?;
-    let entries = array(document, "rows")?;
-    if entries.is_empty() {
-        return Err(format!("{name}: the document holds no row"));
-    }
-    let rows = entries
-        .iter()
-        .map(Row::read)
-        .collect::<Result<Vec<_>, _>>()?;
-    let every = format!("{name}/every-case");
-    let passing = declared.names.iter().cloned().chain([every.clone()]);
-    let probes = declared
-        .probes()
-        .map(|(_, case, suffix, _)| format!("{case}/{suffix}"));
-    let labels: Vec<String> = passing.chain(probes).collect();
-    for (at, label) in labels.iter().enumerate() {
-        match rows.get(at) {
-            None => return Err(format!("{name}: the row {label} is missing")),
-            Some(row) if row.label != label => {
-                let found = row.label;
-                return Err(format!("{name}: row {at} is {found}, where {label} stands"));
-            }
-            Some(_) => (),
-        }
-    }
-    if let Some(row) = rows.get(labels.len()) {
-        return Err(format!(
-            "{name}: the row {} stands behind the last",
-            row.label
-        ));
-    }
-    let (starts, refusing) = rows.split_at(declared.names.len() + 1);
-    for row in starts {
-        let label = row.label;
-        let reversed: Vec<&str> = declared.names.iter().rev().map(String::as_str).collect();
-        let named = if label == every {
-            row.cases == reversed
-        } else {
-            row.cases == [label]
-        };
-        if !named || !row.probe.is_empty() {
-            return Err(format!("{label}: the row starts other cases or a probe"));
-        }
-        if row.rule.is_some() || row.refusal.is_some() || row.exit != 0 || !row.stderr.is_empty() {
-            return Err(format!("{label}: the row records no passing start"));
-        }
-        row.recorded()?;
-    }
-    for (row, (rule, case, _, words)) in refusing.iter().zip(declared.probes()) {
-        let label = row.label;
-        if row.cases != [case] {
-            return Err(format!("{label}: the row starts other cases than {case}"));
-        }
-        if row.rule != Some(rule) {
-            return Err(format!("{label}: the row names another rule than {rule}"));
-        }
-        let sentence = format!("{case}: {words}");
-        let (class, exit) = match rule {
-            "incomplete end" => ("Incomplete", 124),
-            "stopped runner" => ("SystemExit", 143),
-            _ => ("RuntimeError", 1),
-        };
-        if row.refusal != Some((class, sentence.as_str())) || row.exit != exit {
-            return Err(format!(
-                "{label}: the row records another end than exit {exit} with {class}: {sentence}"
-            ));
-        }
-        let traced = row
-            .stderr
-            .starts_with("Traceback (most recent call last):\n")
-            && row.stderr.ends_with(&format!("\n{class}: {sentence}\n"));
-        if if exit == 1 {
-            !traced
-        } else {
-            !row.stderr.is_empty()
-        } {
-            return Err(format!(
-                "{label}: the row's standard error is not its refusal's"
-            ));
-        }
-        row.recorded()?;
-    }
-    Ok(Corpus {
-        family: name,
-        model: text(head, "model")?,
-        quint: text(head, "quint")?,
-        java: text(head, "java")?,
-        launcher: text(head, "launcher")?,
-        rows,
-    })
-}
-
-/// The stand-in of `python3`: a start of it leaves `python-started` in the state directory.
-const PYTHON3: &str = "#!/bin/sh\n: > \"$HOME/python-started\"\nexit 97\n";
-const GIT_ENV: [(&str, &str); 2] = [
-    ("GIT_CONFIG_NOSYSTEM", "1"),
-    ("GIT_CONFIG_GLOBAL", "/dev/null"),
-];
-
-static PORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"127\.0\.0\.1:[0-9]+").unwrap());
-static PASS_SECONDS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^(PASS [^\n]+ \()[0-9]+\.[0-9]+(s\))$").unwrap());
-static REVISION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#""revision": "([0-9a-f]{40})""#).unwrap());
-static RECORD: LazyLock<[(Regex, &str); 3]> = LazyLock::new(|| {
-    [
-        (r#""date": "[^"]+""#, r#""date": "{date}""#),
-        (r#""seconds": [0-9.e-]+"#, r#""seconds": "{seconds}""#),
-        (r#""port": [0-9]+"#, r#""port": "{port}""#),
-    ]
-    .map(|(pattern, marker)| (Regex::new(pattern).unwrap(), marker))
-});
-
-/// A scratch directory with the corpus's stand-ins and the Git tree `tree`, which holds the
-/// launcher, the checkout's models and the corpus's model in one commit. Its drop removes the
-/// directory.
-struct State {
-    dir: PathBuf,
-    revision: String,
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// What one start left: the exit code, both streams, and each entry under the output directory,
-/// a directory's name ending in `/` and holding no bytes.
-struct Run {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-    files: BTreeMap<String, Option<Vec<u8>>>,
-}
-
-impl State {
-    fn new(corpus: &Corpus<'_>) -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        let dir = fresh(&root, "quint-replay-");
-        for sub in ["bin", "tmp", "tree/scripts", "tree/quint"] {
-            fs::create_dir_all(dir.join(sub)).expect("the state's directories are made");
-        }
-        executable(&dir.join("quint"), corpus.quint);
-        executable(&dir.join("bin/java"), corpus.java);
-        executable(&dir.join("bin/python3"), PYTHON3);
-        executable(&dir.join("tree/scripts/tool.sh"), corpus.launcher);
-        let models = dir.join("tree/quint");
-        let own = format!("{}.qnt", corpus.family);
-        for entry in fs::read_dir(top().join("quint")).expect("the models list") {
-            let path = entry.expect("the models list").path();
-            let name = path.file_name().expect("a model has a name");
-            if path.extension().is_some_and(|extension| extension == "qnt") && name != own.as_str()
-            {
-                fs::copy(&path, models.join(name)).expect("a model is copied");
-            }
-        }
-        let mut model = File::create_new(models.join(&own)).expect("the recorded model is made");
-        model
-            .write_all(corpus.model.as_bytes())
-            .expect("the recorded model is written");
-        drop(model);
-        let tree = dir.join("tree");
-        let git = |words: &[&str]| {
-            let mut git = Command::new("git");
-            git.args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
-                .arg(&tree)
-                .args(words)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .envs(GIT_ENV)
-                .stdin(Stdio::null());
-            let done = bounded(git, LIMIT);
-            let shown = String::from_utf8_lossy(&done.stderr);
-            assert!(done.status.success(), "git {words:?}: {shown}");
-            String::from_utf8(done.stdout).expect("git writes UTF-8")
-        };
-        git(&["-c", "init.defaultBranch=main", "init", "-q"]);
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "tree"]);
-        let revision = git(&["rev-parse", "HEAD"]).trim().to_owned();
-        State { dir, revision }
-    }
-
-    /// `start` runs `bash scripts/tool.sh quint-check` on the row's cases in the tree, under the
-    /// recorder's environment with `TOOL_UNDER_TEST` set to the test binary, over the row's reports
-    /// and a new output directory.
-    fn start(&self, row: &Row<'_>) -> Result<Run, String> {
-        let at = |sub: &str| self.dir.join(sub);
-        for sub in ["out", "reports", "python-started"] {
-            let path = at(sub);
-            let removed = match fs::symlink_metadata(&path) {
-                Ok(entry) if entry.is_dir() => fs::remove_dir_all(&path),
-                Ok(_) => fs::remove_file(&path),
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
-            };
-            removed.map_err(|error| format!("{}: {error}", path.display()))?;
-        }
-        let reports = at("reports");
-        fs::create_dir(&reports).map_err(|error| format!("{}: {error}", reports.display()))?;
-        for (case, report, exit) in &row.reports {
-            let written = fs::write(reports.join(case), report).and_then(|()| match exit {
-                Some(exit) => fs::write(reports.join(format!("{case}.exit")), format!("{exit}\n")),
-                None => Ok(()),
-            });
-            written.map_err(|error| format!("the report of {case}: {error}"))?;
-        }
-        let state = self.dir.to_str().expect("the state's path is text");
-        let mut command = Command::new("bash");
-        command
-            .args(["scripts/tool.sh", "quint-check", "--quint"])
-            .arg(at("quint"))
-            .args(["--workers", "2", "--output"])
-            .arg(at("out"))
-            .args(row.cases.iter().flat_map(|case| ["--case", *case]))
-            .current_dir(at("tree"))
-            .env_clear()
-            .envs(GIT_ENV)
-            .env("LC_ALL", "C.UTF-8")
-            .env("PATH", format!("{state}/bin:/usr/bin:/bin"))
-            .env("TMPDIR", at("tmp"))
-            .env("HOME", &self.dir)
-            .env("PROBE", row.probe)
-            .env("REPORT", &reports)
-            .env("GITHUB_RUN_ID", "7")
-            .env("GITHUB_RUN_ATTEMPT", "2")
-            .env("QUINT_HOST_RUN", "replay")
-            .env("TOOL_UNDER_TEST", TOOL)
-            .stdin(Stdio::null());
-        let done = bounded(command, LIMIT);
-        let stream = |bytes: Vec<u8>| String::from_utf8(bytes).map_err(|error| error.to_string());
-        let mut files = BTreeMap::new();
-        let out = at("out");
-        let mut directories = match fs::symlink_metadata(&out) {
-            Ok(entry) if entry.is_dir() => vec![out.clone()],
-            Ok(_) => return Err("the output directory is no directory".into()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(format!("{}: {error}", out.display())),
-        };
-        while let Some(directory) = directories.pop() {
-            let listed = |error: std::io::Error| format!("{}: {error}", directory.display());
-            for entry in fs::read_dir(&directory).map_err(listed)? {
-                let entry = entry.map_err(listed)?;
-                let path = entry.path();
-                let name = path.strip_prefix(&out).expect("the entry stands under out");
-                let name = name
-                    .to_str()
-                    .ok_or("an output's name is no UTF-8")?
-                    .to_owned();
-                let kind = entry.file_type().map_err(listed)?;
-                if kind.is_dir() {
-                    files.insert(format!("{name}/"), None);
-                    directories.push(path);
-                } else if kind.is_file() {
-                    let bytes = fs::read(&path).map_err(|error| format!("{name}: {error}"))?;
-                    files.insert(name, Some(bytes));
-                } else {
-                    return Err(format!("the output {name} is no file and no directory"));
-                }
-            }
-        }
-        Ok(Run {
-            code: done.status.code(),
-            stdout: stream(done.stdout)?,
-            stderr: stream(done.stderr)?,
-            files,
-        })
-    }
-}
-
-impl State {
-    /// `marked` writes the state's path as `{state}` and a port behind `127.0.0.1:` as `{port}`,
-    /// the recorder's markers.
-    fn marked(&self, text: &str) -> String {
-        let state = self.dir.to_str().expect("the state's path is text");
-        PORT.replace_all(&text.replace(state, "{state}"), "127.0.0.1:{port}")
-            .into_owned()
-    }
-
-    /// `shown` is the marked text of the output `name`. For `results.json` it also writes the
-    /// recorder's markers in place of the date, each result's seconds and port, and the revision.
-    ///
-    /// # Errors
-    ///
-    /// `shown` refuses bytes that are no UTF-8 and a record whose revision is not the tree's.
-    fn shown(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
-        let text = std::str::from_utf8(bytes).map_err(|error| format!("{name}: {error}"))?;
-        let mut text = self.marked(text);
-        if name != "results.json" {
-            return Ok(text);
-        }
-        let revision = REVISION.captures(&text).map(|found| found[1].to_owned());
-        if revision.as_deref() != Some(self.revision.as_str()) {
-            return Err(format!(
-                "{name} names the revision {revision:?}, where the tree stands at {}",
-                self.revision
-            ));
-        }
-        text = REVISION
-            .replace(&text, regex::NoExpand(r#""revision": "{revision}""#))
-            .into_owned();
-        for (pattern, marker) in RECORD.iter() {
-            text = pattern
-                .replace_all(&text, regex::NoExpand(marker))
-                .into_owned();
-        }
-        Ok(text)
-    }
-
-    /// `compared` holds `run` to `row`. Where the row's standard error is the interpreter's
-    /// traceback, the tool's is the one line `quint-check: ` and the traceback's sentence.
-    fn compared(&self, row: &Row<'_>, run: &Run) -> Result<(), String> {
-        if run.code != Some(row.exit) {
-            let (code, exit) = (run.code, row.exit);
-            return Err(format!("the exit is {code:?}, recorded {exit}"));
-        }
-        let stdout = self.marked(&run.stdout);
-        let stdout = PASS_SECONDS.replace_all(&stdout, "${1}{seconds}${2}");
-        if stdout != row.stdout {
-            return Err(format!("standard output differs: {stdout:?}"));
-        }
-        let wanted = match row.refusal {
-            Some((_, sentence)) if !row.stderr.is_empty() => format!("quint-check: {sentence}\n"),
-            _ => row.stderr.to_owned(),
-        };
-        let stderr = self.marked(&run.stderr);
-        if stderr != wanted {
-            return Err(format!("standard error differs: {stderr:?}"));
-        }
-        let marker = self.dir.join("python-started");
-        match marker.try_exists() {
-            Ok(false) => (),
-            Ok(true) => return Err("the run started python3".into()),
-            Err(error) => return Err(format!("{}: {error}", marker.display())),
-        }
-        for (name, entry) in &row.files {
-            let Some(found) = run.files.get(*name) else {
-                return Err(format!("the output {name} is missing"));
-            };
-            let same = match (entry, found) {
-                (Entry::Directory, None) => true,
-                (Entry::Digest(digest), Some(bytes)) if name.ends_with(".qnt") => {
-                    hexdigest(bytes) == *digest
-                }
-                (Entry::Digest(digest), Some(bytes)) => {
-                    hexdigest(self.shown(name, bytes)?.as_bytes()) == *digest
-                }
-                (Entry::Text(text), Some(bytes)) => self.shown(name, bytes)? == *text,
-                (Entry::Directory, Some(_)) | (_, None) => false,
-            };
-            if !same {
-                return Err(format!("the output {name} differs"));
-            }
-        }
-        match run
-            .files
-            .keys()
-            .find(|name| !row.files.contains_key(name.as_str()))
-        {
-            Some(name) => Err(format!("the output {name} is not recorded")),
-            None => Ok(()),
-        }
-    }
-}
 
 /// `replay` starts each row of `corpus`, or the one row labelled `only`, and returns the count of
 /// rows it started and compared.
@@ -911,6 +137,30 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_claims_row() {
     whole("claims");
 }
 
+/// A family of `RUN_TABLE` runs through the native runner alone, so a command-level replay holds
+/// it: this module's for a family of [`FAMILIES`], and for each other one the document under
+/// `tests/quint_replay/`, whose cases that module runs.
+#[test]
+fn each_family_of_the_run_table_has_one_command_level_replay() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for family in RUN_TABLE {
+        let document = format!("{family}_run_recorded.json");
+        let held = ["quint_replay", "quint_starts"].map(|replay| {
+            let path = tests.join(replay).join(&document);
+            match fs::symlink_metadata(&path) {
+                Ok(entry) => entry.is_file(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => panic!("{}: {error}", path.display()),
+            }
+        });
+        let own = FAMILIES.iter().any(|own| own.name == *family);
+        assert_eq!(held, [!own, own], "{family}");
+    }
+    for family in &FAMILIES {
+        assert!(RUN_TABLE.contains(&family.name), "{}", family.name);
+    }
+}
+
 /// `changed` is `document` with `change` applied to its head and its rows.
 fn changed(document: &Value, change: impl FnOnce(&mut Object, &mut Vec<Value>)) -> Value {
     let Value::Object(mut document) = document.clone() else {
@@ -943,6 +193,12 @@ fn edited(rows: &mut [Value], label: &str, key: &str, edit: impl FnOnce(&mut Val
     edit(row.get_mut(key).expect("the row holds the member"));
 }
 
+/// `held` is the member `key` of the row labelled `label`.
+fn held(rows: &[Value], label: &str, key: &str) -> Value {
+    let row = object(&rows[labelled(rows, label)]).expect("a row is an object");
+    member(row, key).expect("the row holds the member").clone()
+}
+
 fn refusal(family: &Family, document: &Value) -> String {
     match checked(family, document) {
         Ok(_) => panic!("{}: the changed document passes", family.name),
@@ -954,6 +210,13 @@ fn refusal(family: &Family, document: &Value) -> String {
 fn flipped(id: &str) -> String {
     let first = if id.starts_with('0') { "1" } else { "0" };
     format!("{first}{}", &id[1..])
+}
+
+fn files(value: &mut Value) -> &mut Object {
+    let Value::Object(files) = value else {
+        panic!("files is an object");
+    };
+    files
 }
 
 #[test]
@@ -983,20 +246,49 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
             format!("{name}: the document holds no row")
         );
         let typecheck = format!("{name}-typecheck");
-        for file in ["results.json".to_owned(), format!("{typecheck}/quint.log")] {
-            let unrecorded = changed(&document, |_, rows| {
-                edited(rows, &typecheck, "files", |files| {
-                    let Value::Object(files) = files else {
-                        panic!("files is an object");
-                    };
-                    files.remove(&file).expect("the row records the file");
-                });
+        let in_row = |label: &str, key: &'static str, edit: &dyn Fn(&mut Value)| {
+            refusal(
+                family,
+                &changed(&document, |_, rows| edited(rows, label, key, edit)),
+            )
+        };
+        for file in ["results.json", "/", "/case.qnt", "/tlc.json", "/quint.log"]
+            .map(|file| {
+                if file.starts_with('/') {
+                    format!("{typecheck}{file}")
+                } else {
+                    file.to_owned()
+                }
+            })
+            .into_iter()
+            .chain([format!("{typecheck}/{name}.qnt")])
+        {
+            let unrecorded = in_row(&typecheck, "files", &|entries| {
+                files(entries)
+                    .remove(&file)
+                    .expect("the row records the file");
             });
             assert_eq!(
-                refusal(family, &unrecorded),
+                unrecorded,
                 format!("{typecheck}: the row records no {file}")
             );
         }
+        let instance = format!("{typecheck}/case.qnt");
+        let text_for_digest = in_row(&typecheck, "files", &|entries| {
+            files(entries).insert(instance.as_str(), Value::String("".into()));
+        });
+        assert_eq!(
+            text_for_digest,
+            format!("{typecheck}: the row records {instance} as another kind of entry")
+        );
+        let stopped = format!("{name}-safety/runner-term");
+        let kept = format!("{name}-safety/_apalache-out/");
+        let cleared = in_row(&stopped, "files", &|entries| {
+            files(entries)
+                .remove(&kept)
+                .expect("the stopped runner keeps the directory");
+        });
+        assert_eq!(cleared, format!("{stopped}: the row records no {kept}"));
         let extra = changed(&document, |_, rows| {
             let Value::Object(row) = &mut rows[0] else {
                 panic!("a row is an object");
@@ -1007,14 +299,48 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
             refusal(family, &extra),
             format!("{typecheck}: the row holds other members than its {MEMBERS}")
         );
-        let outside = changed(&document, |_, rows| {
-            edited(rows, &typecheck, "cases", |cases| {
-                *cases = Value::Array(vec![Value::String("../outside".into())]);
-            });
+        let outside = in_row(&typecheck, "cases", &|cases| {
+            *cases = Value::Array(vec![Value::String("../outside".into())]);
         });
         assert_eq!(
-            refusal(family, &outside),
+            outside,
             format!("{typecheck}: \"../outside\" is no file name")
+        );
+        let below = Integer::from_digits(true, "1").expect("an integer");
+        for (exit, shown) in [
+            (Value::Integer(256u64.into()), "256"),
+            (Value::Integer(below), "-1"),
+        ] {
+            let unheld = in_row(&typecheck, "reports", &|reports| {
+                let pair = vec![Value::String("".into()), exit.clone()];
+                files(reports).insert(typecheck.as_str(), Value::Array(pair));
+            });
+            assert_eq!(
+                unheld,
+                format!(
+                    "{typecheck}: the report of {typecheck}: {shown} is no exit status of a command"
+                )
+            );
+        }
+        let (plain, second) = (
+            format!("{name}-safety/no-marker"),
+            format!("{name}-safety/second-terminal"),
+        );
+        let rows_now = array(object(&document).unwrap(), "rows").unwrap();
+        let sibling = held(rows_now, &second, "reports");
+        assert_ne!(sibling, held(rows_now, &plain, "reports"), "{name}");
+        let traded = in_row(&plain, "reports", &|reports| *reports = sibling.clone());
+        assert_eq!(
+            traded,
+            format!("{plain}: the row's reports are not those of its start")
+        );
+        let killed = format!("{name}-safety/killed");
+        let signalled = in_row(&killed, "probe", &|probe| {
+            *probe = Value::String("term".into())
+        });
+        assert_eq!(
+            signalled,
+            format!("{killed}: the row starts other cases or another probe")
         );
         let head = |key: &'static str, value: &str| {
             let value = Value::String(value.into());
@@ -1032,14 +358,24 @@ fn the_runner_refuses_a_missing_row_a_missing_output_wrong_provenance_and_no_row
             )
         );
         assert_eq!(
-            head("commit", "7592e8ab22ec"),
-            "recorded.commit is no Git object id"
+            head("commit", &flipped(COMMIT)),
+            format!(
+                "the rows were recorded at the commit {}, where {COMMIT} stands",
+                flipped(COMMIT)
+            )
         );
         assert_eq!(
             head("python", "3.9.24"),
             format!("the rows were recorded under another Python than {PYTHON}")
         );
         assert_eq!(head("recorder", " "), "recorded.recorder is empty");
+        for (key, _) in PROGRAMS {
+            let altered = format!("{}\n", text(recorded, key).unwrap());
+            assert_eq!(
+                head(key, &altered),
+                format!("recorded.{key} is another text than the pinned program")
+            );
+        }
         let model = format!("{} ", text(recorded, "model").unwrap());
         assert!(head("model", &model).starts_with("recorded.model is blob "));
         for path in [
@@ -1081,14 +417,12 @@ fn an_altered_verdict_a_removed_refusal_row_and_an_unwritten_output_each_fail_th
     );
     let record = |label: &'static str, from: &'static str, to: &'static str| {
         changed(&document, |_, rows| {
-            edited(rows, label, "files", |files| {
-                let Value::Object(files) = files else {
-                    panic!("files is an object");
-                };
-                let text = string(files.get("results.json").unwrap()).unwrap();
+            edited(rows, label, "files", |entries| {
+                let entries = files(entries);
+                let text = string(entries.get("results.json").unwrap()).unwrap();
                 let altered = text.replace(from, to);
                 assert_ne!(altered, text, "{label}: the record holds {from}");
-                files.insert("results.json", Value::String(altered.as_str().into()));
+                entries.insert("results.json", Value::String(altered.as_str().into()));
             });
         })
     };
@@ -1110,35 +444,18 @@ fn an_altered_verdict_a_removed_refusal_row_and_an_unwritten_output_each_fail_th
             Err(format!("{label}: the output results.json differs"))
         );
     }
-    let files = |label: &'static str, change: fn(&mut Object)| {
-        changed(&document, |_, rows| {
-            edited(rows, label, "files", |files| {
-                let Value::Object(files) = files else {
-                    panic!("files is an object");
-                };
-                change(files);
-            });
-        })
-    };
-    let absent = files(safety, |files| {
-        files.insert("capture-safety/absent.log", Value::String("".into()));
+    let absent = changed(&document, |_, rows| {
+        edited(rows, safety, "files", |entries| {
+            files(entries).insert("capture-safety/absent.log", Value::String("".into()));
+        });
     });
-    let unrecorded = files(safety, |files| {
-        files.remove("capture-safety/tlc.json").unwrap();
-    });
-    for (altered, sentence) in [
-        (absent, "the output capture-safety/absent.log is missing"),
-        (
-            unrecorded,
-            "the output capture-safety/tlc.json is not recorded",
-        ),
-    ] {
-        let corpus = checked(family, &altered).expect("the altered files pass the head's check");
-        assert_eq!(
-            replay(&corpus, &state, Some(safety)),
-            Err(format!("{safety}: {sentence}"))
-        );
-    }
+    let corpus_absent = checked(family, &absent).expect("the added file passes the head's check");
+    assert_eq!(
+        replay(&corpus_absent, &state, Some(safety)),
+        Err(format!(
+            "{safety}: the output capture-safety/absent.log is missing"
+        ))
+    );
     let exit = changed(&document, |_, rows| {
         edited(rows, safety, "exit", |exit| {
             *exit = Value::Integer(1u64.into())
@@ -1174,11 +491,12 @@ fn an_altered_verdict_a_removed_refusal_row_and_an_unwritten_output_each_fail_th
         format!("capture: row {at} is {next}, where {unreached} stands")
     );
     replay(&corpus, &state, Some(unreached)).expect("the unchanged refusal row passes");
-    let (traced, early) = (
-        "capture-mutant-CaptureConsistent",
-        "capture-mutant-CaptureConsistent/recipe-end",
-    );
-    for label in [traced, early] {
+    let traced = "capture-mutant-CaptureConsistent";
+    let probes = ["late", "early", "recipe-end"].map(|suffix| format!("{traced}/{suffix}"));
+    for label in [traced]
+        .into_iter()
+        .chain(probes.iter().map(String::as_str))
+    {
         assert_eq!(replay(&corpus, &state, Some(label)), Ok(1), "{label}");
     }
     let longer = record(traced, r#""trace": 12"#, r#""trace": 14"#);
@@ -1187,6 +505,7 @@ fn an_altered_verdict_a_removed_refusal_row_and_an_unwritten_output_each_fail_th
         replay(&corpus, &state, Some(traced)),
         Err(format!("{traced}: the output results.json differs"))
     );
+    let early = probes[2].as_str();
     let ended = changed(&document, |_, rows| {
         edited(rows, early, "refusal", |refusal| {
             let Value::Array(pair) = refusal else {
@@ -1203,9 +522,322 @@ fn an_altered_verdict_a_removed_refusal_row_and_an_unwritten_output_each_fail_th
              violation's trace holds 14 states, not states 1 to 12 in order"
         )
     );
-    let dropped = changed(&document, |_, rows| drop(rows.pop()));
+}
+
+/// `after` is the text of `record` between `key` and the next `end`.
+fn after<'a>(record: &'a str, key: &str, end: char) -> &'a str {
+    let from = record.find(key).expect("the record holds the key") + key.len();
+    let rest = &record[from..];
+    &rest[..rest.find(end).expect("the value ends")]
+}
+
+/// The controls of [`State::compared`], on one start of `capture-safety`: the unchanged run passes,
+/// and each copy of it with one observation changed fails with that observation's sentence.
+#[test]
+fn each_changed_observation_of_a_passing_run_fails_its_own_comparison() {
+    let family = named("capture");
+    let document = parsed(family);
+    let corpus = checked(family, &document).expect("the document is the family's corpus");
+    let state = State::new(&corpus);
+    let safety = "capture-safety";
+    let row = corpus.rows.iter().find(|row| row.label == safety);
+    let row = row.expect("the corpus holds the safety case");
+    let run = state.start(row).expect("the row starts");
+    assert_eq!(state.compared(row, &run), Ok(()));
+    let with = |change: &dyn Fn(&mut Run)| {
+        let mut run = run.clone();
+        change(&mut run);
+        state
+            .compared(row, &run)
+            .expect_err("the changed run fails")
+    };
+    let rewritten = |name: &'static str, from: &str, to: &str| {
+        with(&|run| {
+            let bytes = run.files.get_mut(name).and_then(Option::as_mut);
+            let bytes = bytes.expect("the run wrote the file");
+            let text = String::from_utf8(bytes.clone()).expect("the file is text");
+            assert!(text.contains(from), "{name} holds {from}");
+            *bytes = text.replace(from, to).into_bytes();
+        })
+    };
     assert_eq!(
-        refusal(family, &dropped),
-        format!("capture: the row {early} is missing")
+        with(&|run| run.code = Some(7)),
+        "the exit is Some(7), recorded 0"
     );
+    assert!(with(&|run| run.stdout.push_str("more\n")).starts_with("standard output differs: "));
+    assert!(with(&|run| run.stderr.push_str("more\n")).starts_with("standard error differs: "));
+    assert_eq!(with(&|run| run.python = true), "the run started python3");
+    assert_eq!(
+        with(&|run| run.process = Some("process 1 in /state".into())),
+        "the run left process 1 in /state"
+    );
+    assert_eq!(
+        with(&|run| run.stray.push("tmp/left".into())),
+        "the run left tmp/left in the state directory"
+    );
+    for name in ["case.qnt", "capture.qnt", "quint.log", "tlc.json"] {
+        let name = format!("{safety}/{name}");
+        let longer = with(&|run| {
+            let bytes = run.files.get_mut(&name).and_then(Option::as_mut);
+            bytes.expect("the run wrote the file").push(b'\n');
+        });
+        assert_eq!(longer, format!("the output {name} differs"));
+    }
+    let settings = format!("{safety}/tlc.json");
+    assert_eq!(
+        with(&|run| drop(run.files.insert(settings.clone(), None))),
+        format!("the output {settings} differs")
+    );
+    assert_eq!(
+        with(&|run| drop(run.files.remove(&settings))),
+        format!("the output {settings} is missing")
+    );
+    let extra = format!("{safety}/extra.log");
+    assert_eq!(
+        with(&|run| drop(run.files.insert(extra.clone(), Some(Vec::new())))),
+        format!("the output {extra} is not recorded")
+    );
+
+    let record = run.files["results.json"]
+        .clone()
+        .expect("the record is a file");
+    let record = String::from_utf8(record).expect("the record is text");
+    let port: u16 = after(&record, "\"port\": ", ',').parse().expect("a port");
+    let other = if port == u16::MAX { port - 1 } else { port + 1 };
+    let seconds = after(&record, "\"seconds\": ", ',');
+    let date = after(&record, "\"date\": \"", '"');
+    let (held, moved) = (format!("\"port\": {port}"), format!("127.0.0.1:{port}"));
+    let unequal = |held: u16, commanded: u16, logged: u16| {
+        format!(
+            "results.json: {safety}: the port Some({held}) is not the endpoint of the command, \
+             Some({commanded}), and of the log, Some({logged})"
+        )
+    };
+    assert_eq!(
+        rewritten("results.json", &held, &format!("\"port\": {other}")),
+        unequal(other, port, port)
+    );
+    assert_eq!(
+        rewritten("results.json", &moved, &format!("127.0.0.1:{other}")),
+        unequal(port, other, port)
+    );
+    let log = "capture-safety/quint.log";
+    assert_eq!(
+        rewritten(
+            log,
+            &format!("arg={moved}\n"),
+            &format!("arg=127.0.0.1:{other}\n")
+        ),
+        unequal(port, port, other)
+    );
+    assert_eq!(
+        rewritten(log, &format!("arg={moved}\n"), "arg=127.0.0.1:0\n"),
+        format!("{log}: \"127.0.0.1:0\" is no endpoint of a localhost port")
+    );
+    assert_eq!(
+        rewritten("results.json", &held, "\"port\": 0"),
+        format!("results.json: {safety}: 0 is no port")
+    );
+    let timed = format!("\"seconds\": {seconds}");
+    assert_eq!(
+        rewritten("results.json", &timed, "\"seconds\": -1.5"),
+        format!("results.json: {safety}: -1.5 is no duration")
+    );
+    let unprinted = rewritten("results.json", &timed, "\"seconds\": 86400.25");
+    let sentence =
+        format!("results.json: {safety}: the seconds 86400.25 are not those of the PASS line, ");
+    assert!(unprinted.starts_with(&sentence), "{unprinted}");
+    let printed = with(&|run| {
+        let line = format!("PASS {safety} ({seconds}s)");
+        assert!(run.stdout.contains(&line), "{}", run.stdout);
+        run.stdout = run
+            .stdout
+            .replace(&line, &format!("PASS {safety} (86400.25s)"));
+    });
+    assert!(
+        printed.ends_with("are not those of the PASS line, Some(86400.25)"),
+        "{printed}"
+    );
+    assert_eq!(
+        rewritten("results.json", date, "2026-12-08 23:00:00"),
+        "results.json: the date \"2026-12-08 23:00:00\" is no UTC time of the script's form"
+    );
+}
+
+/// The control arms of the three absences a passing row shows, each on a start that leaves what
+/// the comparison refuses: a process that works in the state directory, an entry in `tmp`, and a
+/// start of `python3`, which the tool makes for a case of a family outside `RUN_TABLE`.
+#[test]
+fn a_start_that_leaves_a_process_an_entry_or_a_python_start_is_seen() {
+    let family = named("capture");
+    let document = parsed(family);
+    let corpus = checked(family, &document).expect("the document is the family's corpus");
+    let state = State::new(&corpus);
+    let row = &corpus.rows[0];
+    assert_eq!(state.lingering(Duration::ZERO), Ok(None));
+    let mut sleeper = Command::new("/usr/bin/sleep")
+        .arg("30")
+        .current_dir(state.dir.join("tmp"))
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("sleep starts");
+    let found = state.lingering(Duration::ZERO);
+    sleeper.kill().expect("the sleeper is killed");
+    sleeper.wait().expect("the sleeper is reaped");
+    let found = found
+        .expect("the processes list")
+        .expect("the sleeper is found");
+    assert!(
+        found.starts_with(&format!("process {} in ", sleeper.id())),
+        "{found}"
+    );
+    assert_eq!(state.lingering(Duration::from_secs(5)), Ok(None));
+
+    let left = state.dir.join("tmp/left");
+    fs::write(&left, "").expect("the entry is made");
+    let littered = state.start(row).expect("the row starts");
+    assert_eq!(littered.stray, ["tmp/left"]);
+    assert_eq!(
+        state.compared(row, &littered),
+        Err("the run left tmp/left in the state directory".into())
+    );
+    fs::remove_file(&left).expect("the entry is removed");
+    let clean = state.start(row).expect("the row starts");
+    assert_eq!(state.compared(row, &clean), Ok(()));
+    assert!(!clean.python);
+
+    let session = changed(&document, |_, rows| {
+        edited(rows, row.label, "cases", |cases| {
+            *cases = Value::Array(vec![Value::String("typecheck".into())]);
+        });
+    });
+    let rows = array(object(&session).unwrap(), "rows").unwrap();
+    let bridged = corpus::Row::read(&rows[0]).expect("the row reads");
+    assert!(!RUN_TABLE.contains(&"session"));
+    let run = state.start(&bridged).expect("the row starts");
+    assert!(run.python, "{}", run.stderr);
+}
+
+#[test]
+fn a_scratch_path_with_the_word_error_or_a_colon_is_refused() {
+    assert_eq!(usable("/work/target/tmp/quint-starts-abcdefgh"), Ok(()));
+    assert_eq!(usable("/work/terror/errors"), Ok(()));
+    for path in ["/work/error/tmp", "/work/build-Error.reports/tmp"] {
+        assert_eq!(
+            usable(path),
+            Err(format!(
+                "{path}: the scratch path holds the word error, which fails every typecheck's log"
+            ))
+        );
+    }
+    assert_eq!(
+        usable("/work/a:b"),
+        Err("/work/a:b: the scratch path holds a colon, which splits the search path".into())
+    );
+}
+
+#[test]
+fn a_record_spells_the_state_path_as_a_json_string_and_the_marker_replaces_that_spelling() {
+    let state = "/work/\u{e9}t\u{e9}/a\"b\\c";
+    let record = Value::String(format!("{state}/out/case/tlc.json").as_str().into());
+    let written = json::indented_in_order(&record);
+    assert_eq!(
+        written,
+        r#""/work/\u00e9t\u00e9/a\"b\\c/out/case/tlc.json""#
+    );
+    assert_eq!(unescaped(&written, state), r#""{state}/out/case/tlc.json""#);
+    let plain = "/work/target/tmp/quint-starts-abcdefgh";
+    let record = format!("\"{plain}/out/case/tlc.json\"");
+    assert_eq!(unescaped(&record, plain), r#""{state}/out/case/tlc.json""#);
+}
+
+/// A scratch directory of one case, which its drop removes.
+struct Kept(std::path::PathBuf);
+
+impl Kept {
+    fn new(prefix: &str) -> Self {
+        let root = scratch_root()
+            .canonicalize()
+            .expect("the scratch root resolves");
+        Kept(fresh(&root, prefix))
+    }
+
+    fn entries(&self) -> usize {
+        fs::read_dir(&self.0).expect("the directory lists").count()
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn board() -> (&'static Family, Value) {
+    let family = named("board");
+    (family, parsed(family))
+}
+
+/// The control arm starts a plain `git init` under a template directory whose `pre-commit` hook
+/// fails, and the new repository holds the hook. The state's tree, made under the same template
+/// directory, holds no hook and takes its commit, which a row's record then names.
+#[test]
+fn the_tree_s_git_setup_copies_no_template_and_runs_no_hook() {
+    let (family, document) = board();
+    let corpus = checked(family, &document).expect("the document is the family's corpus");
+    let scratch = Kept::new("quint-starts-template-");
+    let template = scratch.0.join("template");
+    fs::create_dir_all(template.join("hooks")).expect("the template is made");
+    let hook = template.join("hooks/pre-commit");
+    executable(&hook, "#!/bin/sh\nexit 1\n");
+    let mode = fs::metadata(&hook)
+        .expect("the hook is made")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111);
+    let plain = scratch.0.join("plain");
+    let mut init = Command::new("git");
+    init.args(["init", "-q"])
+        .arg(&plain)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &scratch.0)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TEMPLATE_DIR", &template)
+        .stdin(Stdio::null());
+    let done = bounded(init, Duration::from_secs(120));
+    assert!(done.status.success(), "{done:?}");
+    assert!(plain.join(".git/hooks/pre-commit").is_file());
+
+    let state = State::under(&scratch.0, &corpus, Some(&template));
+    let hooks = state.dir.join("tree/.git/hooks/pre-commit");
+    let absent = fs::symlink_metadata(&hooks).map_err(|error| error.kind());
+    assert_eq!(absent.err(), Some(std::io::ErrorKind::NotFound));
+    assert_eq!(replay(&corpus, &state, Some("board-typecheck")), Ok(1));
+}
+
+/// The state owns its directory from the directory's making: a setup that panics leaves none
+/// under its parent, and the control arm's setup leaves one until the state drops.
+#[test]
+fn a_setup_that_panics_removes_the_state_directory() {
+    let (family, document) = board();
+    let corpus = checked(family, &document).expect("the document is the family's corpus");
+    let parent = Kept::new("quint-starts-parent-");
+    let broken = Corpus {
+        family: "no/such",
+        model: corpus.model,
+        quint: corpus.quint,
+        java: corpus.java,
+        launcher: corpus.launcher,
+        rows: Vec::new(),
+    };
+    let setup = std::panic::AssertUnwindSafe(|| State::under(&parent.0, &broken, None));
+    let panicked = std::panic::catch_unwind(setup);
+    assert!(panicked.is_err());
+    assert_eq!(parent.entries(), 0);
+    let state = State::under(&parent.0, &corpus, None);
+    assert_eq!(parent.entries(), 1);
+    drop(state);
+    assert_eq!(parent.entries(), 0);
 }
