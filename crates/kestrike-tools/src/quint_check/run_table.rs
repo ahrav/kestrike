@@ -4,7 +4,8 @@
 
 /// Each family of the run table, in name order.
 pub const RUN_TABLE: &[&str] = &[
-    "burst", "episode", "gate", "grace", "identity", "lookup", "parked",
+    "burst", "episode", "gate", "grace", "identity", "lookup", "parked", "reclaim", "register",
+    "settle", "watchdog",
 ];
 
 #[cfg(target_os = "linux")]
