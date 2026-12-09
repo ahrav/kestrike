@@ -177,6 +177,7 @@ line=cargo
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
 printf '%s\n' "${CARGO_TARGET_DIR-unset}" >> "$STUB_LOG.target"
+printf '%s\n' "${KESTRIKE_TOOLS_IMAGE-unset}" >> "$STUB_LOG.image"
 if [ ! -e Cargo.lock ]; then lock=absent
 elif cmp -s Cargo.lock "$STUB_TOP/Cargo.lock"; then lock=checkout
 else lock=own; fi
@@ -650,6 +651,7 @@ impl Fixture {
             ".where",
             ".release",
             ".target",
+            ".image",
             ".build",
             ".args",
             ".cwd",
