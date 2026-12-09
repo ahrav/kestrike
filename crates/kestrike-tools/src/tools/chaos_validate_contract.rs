@@ -343,8 +343,10 @@ fn block_size() -> usize {
 /// if `emit` returns an error. Where [`closed_at_start`] holds for descriptor 0, `run` marks the
 /// null device the runtime opened there close-on-exec, so a Git child starts without the
 /// descriptor, as under the script; where the mark fails, `run` ends as for SIGXFSZ. Where
-/// [`of_environment`] returns an error, `run` names the codeset in one line on standard error and ends the
-/// same way.
+/// [`of_environment`] returns an error for a codeset Python has no codec for, `run` writes the
+/// interpreter's fatal error on standard error and returns 1, as the script's interpreter ends;
+/// for another codeset it names the codeset in one line on standard error and ends as for
+/// SIGXFSZ.
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
     use std::os::fd::AsFd as _;
@@ -370,6 +372,10 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
         Ok(None) => {}
         Err(unknown) => {
+            if let Some(lines) = unknown.startup() {
+                let _ = emit(io::stderr().as_fd(), &lines);
+                return crate::chaos_contract::locale::Unknown::EXIT;
+            }
             let line = format!(
                 "{NAME}: the validator holds no codec for the locale's codeset {}\n",
                 unknown.0

@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, integer};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, integer};
 use crate::chaos_contract::checker::given;
 use crate::chaos_contract::locale::{self, Handler};
 use crate::chaos_contract::project::claim;
@@ -443,38 +443,47 @@ fn rendered(checker: &Checker) -> Result<Text, Refusal> {
     claim(&Text::from(source), checker.doc(), checker.summaries())
 }
 
-/// `read` reports an [`EXCLUSIVE`] conflict at the second option. An ambiguous option anywhere
-/// before `--` delegates the full command line to `reader.parse`. Otherwise, earlier help takes
+/// `read` reports an [`EXCLUSIVE`] conflict at the second option. `args` holds each argument as
+/// the codec of the locale decodes it; `words` holds the UTF-8 form when `to_os()` succeeds and
+/// the original `OsString` when `to_os()` returns `None`. An ambiguous option anywhere
+/// before `--` delegates the full command line to `reader.parse_decoded`. Otherwise, earlier help takes
 /// precedence, as does an earlier refusal for which `late` returns `false`. The second option's
 /// own missing value or ignored explicit argument also takes precedence.
-fn read(reader: &Reader, args: &[OsString], late: impl Fn(&str) -> bool) -> Parsed {
-    let options = args.iter().take_while(|arg| arg.as_bytes() != b"--");
-    let ambiguous = options.clone().any(|arg| reader.reads(arg).is_err());
-    let Some((at, second, first)) = conflict(args).filter(|_| !ambiguous) else {
-        return reader.parse(args);
+fn read(
+    reader: &Reader,
+    args: &[Text],
+    words: &[OsString],
+    late: impl Fn(&Text) -> bool,
+) -> Parsed<Values<Text>, Text> {
+    let options = args.iter().take_while(|arg| **arg != "--");
+    let ambiguous = options
+        .clone()
+        .any(|arg| reader.reads_decoded(arg).is_err());
+    let Some((at, second, first)) = conflict(words).filter(|_| !ambiguous) else {
+        return reader.parse_decoded(args);
     };
-    match reader.parse(&args[..at]) {
+    match reader.parse_decoded(&args[..at]) {
         Parsed::Help(text) => return Parsed::Help(text),
         Parsed::Refused { code, text } if !late(&text) => {
             return Parsed::Refused { code, text };
         }
         Parsed::Refused { .. } | Parsed::Run(_) => {}
     }
-    let attached = args[at].as_bytes().contains(&b'=');
+    let attached = words[at].as_bytes().contains(&b'=');
     let follows = args
         .get(at.saturating_add(1))
-        .is_some_and(|next| reader.reads(next) == Ok(Reads::Value));
+        .is_some_and(|next| reader.reads_decoded(next) == Ok(Reads::Value));
     let own = if second == "--claim" {
         attached
     } else {
         !attached && !follows
     };
     if own {
-        return reader.parse(args);
+        return reader.parse_decoded(args);
     }
-    reader.refuse(format!(
+    reader.refuse_decoded(&Text::from(format!(
         "argument {second}: not allowed with argument {first}"
-    ))
+    )))
 }
 
 /// For ignored explicit arguments to `-h/--help` and `--claim`, `quoted` replaces only non-ASCII
@@ -592,23 +601,23 @@ fn started(
     let help = help(&usage, width);
     let reader = Reader::new(prog, &usage, &help, Prefixes::Select, &OPTIONS);
     let lead = format!("{usage}\n{prog}: error: ");
-    let late = |text: &str| {
+    let late = |text: &Text| {
+        let text = text.to_string();
         text.strip_prefix(lead.as_str()).is_some_and(|message| {
             message.starts_with("the following arguments are required")
                 || message.starts_with("unrecognized arguments")
         })
     };
-    // The reader expects UTF-8 with `surrogateescape`, so it receives each argument as the UTF-8
-    // form of the text `locale::argument` decodes it to; where `to_os()` returns `None`,
-    // `started` passes the original argument.
+    // The reader takes each argument as the text `locale::argument` decodes it to and returns
+    // each value as its text. `conflict` and `indexes` read option names, which are ASCII, in the
+    // UTF-8 form of that text; where `to_os()` returns `None`, they read the original argument.
     let decoded: Vec<Text> = args.iter().map(|arg| locale::argument(arg)).collect();
     let bridged: Vec<OsString> = decoded
         .iter()
         .zip(args)
         .map(|(text, arg)| text.to_os().unwrap_or_else(|| arg.clone()))
         .collect();
-    let args = bridged.as_slice();
-    let values = match read(&reader, args, late) {
+    let values = match read(&reader, &decoded, &bridged, late) {
         Parsed::Help(text) => {
             let shown = if standard.closed() {
                 standard.say(text.as_bytes(), 0)
@@ -618,46 +627,24 @@ fn started(
             return shown.unwrap_or_else(|refusal| standard.refuse(&refusal));
         }
         Parsed::Refused { code, text } => {
-            let message = text.strip_prefix(lead.as_str());
+            let message = text.to_str().map(|plain| plain.strip_prefix(lead.as_str()));
             let text = match message {
-                Some("argument -h/--help: ignored explicit argument ''\n") if indexes(args) => {
+                Some(Some("argument -h/--help: ignored explicit argument ''\n"))
+                    if indexes(&bridged) =>
+                {
                     let refusal =
                         Refusal::failed(Text::from("IndexError: string index out of range"));
                     return standard.refuse(&refusal);
                 }
-                Some(message) => format!("{lead}{}", quoted(message)),
-                None => text,
+                Some(Some(message)) => Text::from(format!("{lead}{}", quoted(message))),
+                _ => text,
             };
             return refused(standard, &format!("{usage}\n"), &text, code);
         }
         Parsed::Run(values) => values,
     };
-    // A value the reader returns is a whole argument or the part of a `--name=value` argument
-    // behind its first `=`. `spelled` prefers the first whole-argument match, even if an
-    // attached match appears earlier. For an attached match, it returns only the decoded suffix
-    // after the first `=`. Two escaped bytes that spell a UTF-8 sequence so stay two escapes.
-    // `spelled` decodes unmatched values as UTF-8.
-    let spelled = |value: &OsStr| -> Text {
-        let attached = |word: &OsString| {
-            let word = word.as_bytes();
-            let at = word.iter().position(|&byte| byte == b'=');
-            word.starts_with(b"--")
-                && at.is_some_and(|at| word[at.saturating_add(1)..] == *value.as_bytes())
-        };
-        let whole = bridged.iter().position(|word| word.as_os_str() == value);
-        match (whole, bridged.iter().position(attached)) {
-            (Some(at), _) => decoded[at].clone(),
-            (None, Some(at)) => decoded[at].partition(b'=').1,
-            (None, None) => Text::from_os(value),
-        }
-    };
-    let text_of = |name: &str| values.get(name).map(spelled);
-    let option = |name: &str| {
-        values
-            .get(name)
-            .filter(|value| value.as_bytes() != b"--")
-            .map(spelled)
-    };
+    let text_of = |name: &str| values.get(name).cloned();
+    let option = |name: &str| values.get(name).filter(|value| **value != "--").cloned();
     let args = Arguments {
         ledger: text_of("ledger"),
         root: option("--root"),
@@ -680,15 +667,14 @@ fn started(
 /// passes all of `text` to `standard.print`. The script's reader writes the usage and the error
 /// through `sys.stderr` in two writes. Where standard error is `None` it writes the usage through
 /// `sys.stdout` and the error raises [`ABSENT`], which the script prints as its own refusal.
-fn refused(standard: &mut Standard<'_>, usage: &str, text: &str, code: u8) -> u8 {
-    let text = Text::from(text);
-    match standard.tell(&text, code) {
+fn refused(standard: &mut Standard<'_>, usage: &str, text: &Text, code: u8) -> u8 {
+    match standard.tell(text, code) {
         Ok(code) => code,
         Err(absent) if text.starts_with(&Text::from(usage)) => {
             let raised = standard.put(usage.as_bytes()).err().unwrap_or(absent);
             standard.refuse(&raised)
         }
-        Err(_) => standard.print(&text, code),
+        Err(_) => standard.print(text, code),
     }
 }
 

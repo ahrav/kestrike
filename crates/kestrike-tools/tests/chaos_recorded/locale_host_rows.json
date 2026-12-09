@@ -1,5 +1,5 @@
 {
- "command": "python3 -I -B <tool> <args>, a copy of the row's script under the tool's name; arguments, environment values and outputs are the hexadecimal digits of their bytes; under the mode startup the thread's sixteen digits read as zeros",
+ "command": "python3 -I -B <tool> <args>, a copy of the row's script under the tool's name; arguments, environment values and outputs are the hexadecimal digits of their bytes; under the mode startup the thread's sixteen digits read as zeros; a row whose top is checkout ran the script in a checkout of the commit",
  "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
  "freeze": "887fde3f5bdb42f8e726d58b29cb51acb2c1e090",
  "python": "3.9.25",
@@ -2604,6 +2604,69 @@
    "stderr": "75736167653a206368616f732d72756e2d7363656e6172696f205b2d685d205b2d2d636f6e74726f6c204445464543545d205b2d2d6172636869766520415243484956455d0a20202020202020202020202020202020202020202020202020205b2d2d63616d706169676e2043414d504149474e5d205b2d2d726f6f747320524f4f54535d0a20202020202020202020202020202020202020202020202020205b2d2d6367726f75702d726f6f74204347524f55505f524f4f545d205b2d2d6472792d72756e5d0a20202020202020202020202020202020202020202020202020207363656e6172696f2072756e2d69640a6368616f732d72756e2d7363656e6172696f3a206572726f723a20756e7265636f676e697a656420617267756d656e74733a202d2d62c3a9202d2d635c75646361385c75646361360a",
    "stdout": "",
    "tool": "chaos-run-scenario"
+  },
+  {
+   "args": [
+    "6b732d75706c6f61642d6e6f2d6661756c74",
+    "703134302d756e656e636f6461626c65",
+    "2d2d61726368697665",
+    "2f8078",
+    "2d2d63616d706169676e",
+    "2f63",
+    "2d2d726f6f7473",
+    "2f72"
+   ],
+   "environment": {},
+   "exit": 2,
+   "id": "harness-archive-zh_CN.gbk",
+   "locale": "zh_CN.gbk",
+   "mode": "plain",
+   "stderr": "72756e5f7363656e6172696f3a20746865206861726e657373206661696c65643a20556e69636f6465456e636f64654572726f723a202767626b2720636f6465632063616e277420656e636f64652063686172616374657220275c75323061632720696e20706f736974696f6e20313a20696c6c6567616c206d756c7469627974652073657175656e63650a",
+   "stdout": "",
+   "tool": "chaos-run-scenario",
+   "top": "checkout"
+  },
+  {
+   "args": [
+    "6b732d75706c6f61642d6e6f2d6661756c74",
+    "703134302d756e656e636f6461626c65",
+    "2d2d61726368697665",
+    "2f8078",
+    "2d2d63616d706169676e",
+    "2f63",
+    "2d2d726f6f7473",
+    "2f72"
+   ],
+   "environment": {},
+   "exit": 2,
+   "id": "harness-archive-en_US.iso88591",
+   "locale": "en_US.iso88591",
+   "mode": "plain",
+   "stderr": "72756e5f7363656e6172696f3a202fc2807820686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
+   "stdout": "",
+   "tool": "chaos-run-scenario",
+   "top": "checkout"
+  },
+  {
+   "args": [
+    "6b732d75706c6f61642d6e6f2d6661756c74",
+    "703134302d756e656e636f6461626c65",
+    "2d2d61726368697665",
+    "2f8078",
+    "2d2d63616d706169676e",
+    "2f63",
+    "2d2d726f6f7473",
+    "2f72"
+   ],
+   "environment": {},
+   "exit": 2,
+   "id": "harness-archive-C",
+   "locale": "C",
+   "mode": "plain",
+   "stderr": "72756e5f7363656e6172696f3a202f5c75646338307820686f6c6473206e6f206275696c64207265636f72643a202d2d61726368697665206e616d657320776861742063616d706169676e2073696d20617263686976652077726f74650a",
+   "stdout": "",
+   "tool": "chaos-run-scenario",
+   "top": "checkout"
   }
  ],
  "scripts": {
