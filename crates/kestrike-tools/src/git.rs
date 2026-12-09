@@ -143,8 +143,7 @@ pub(crate) fn without_pathspec_modes(mut environ: Environ) -> Environ {
 ///
 /// Under an ignored SIGCHLD or `SA_NOCLDWAIT`, where the library starts the command through
 /// `posix_spawn`, the start is made and a wait on the child then fails with `ECHILD`, which a
-/// caller reports as its own error; a caller with a rule of its own for that state applies it
-/// ahead of the start.
+/// caller can propagate. [`communicated`] represents `ECHILD` with `status` set to `None`.
 ///
 /// On a target other than Linux the standard library starts the command of `prepared` and
 /// searches the child's `PATH`. Where this process holds `PATH` once with the child's value, or
@@ -476,7 +475,7 @@ pub(crate) enum Uncommunicated {
 
 /// `communicated` collects the standard output and the standard error of `child`, each to its
 /// end where it is piped, then waits for the child, as `Popen.communicate` does under
-/// `subprocess.run`. It polls both pipes with no timeout and reads a ready pipe once, up to
+/// `subprocess.run`. It closes a piped standard input unwritten first. It polls both pipes with no timeout and reads a ready pipe once, up to
 /// 32,768 bytes, into a buffer it grows by a fallible reservation. The caller is the one waiter of
 /// `child`.
 ///
@@ -524,6 +523,7 @@ fn communicated_by(
     mut child: Child,
     reserve: &mut dyn FnMut(&mut Vec<u8>, usize) -> bool,
 ) -> Result<Communicated, Uncommunicated> {
+    drop(child.stdin.take());
     let (stdout, stderr) = match collected(&mut child, reserve) {
         Ok(held) => held,
         Err(failed) => {
@@ -608,14 +608,85 @@ fn took(
 }
 
 /// `stopped` ends `child` as `subprocess.run` ends a child whose `communicate` raised: where a
+/// look finds the child running, it sends SIGKILL to the child and waits for it. It opens a
+/// process descriptor on the child's id ahead of the look and sends the signal through it: a look
+/// that finds the child running behind the open shows that the descriptor names the child, also
+/// where SIGCHLD is ignored and the kernel reaps the child at its end. A look or a wait that
+/// fails with `ECHILD` and an open or a kill that fails with `ESRCH` end the stop: the kernel
+/// holds no such child. The caller is the one waiter of `child`.
+///
+/// # Errors
+///
+/// `stopped` propagates PID conversion errors and `try_wait` errors other than `ECHILD`. Only
+/// `Ok(None)` from `try_wait` exposes a `pidfd_open` error other than `ESRCH`. `stopped`
+/// propagates signal errors other than `ESRCH` and wait errors other than `ECHILD`.
+#[cfg(target_os = "linux")]
+fn stopped(child: &mut Child) -> io::Result<()> {
+    use std::os::fd::FromRawFd as _;
+
+    let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
+    let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+    // SAFETY: `pidfd_open` takes a process id and a flag word by value and touches no memory of
+    // the caller.
+    let opened = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_open,
+            libc::c_long::from(pid),
+            libc::c_long::from(0_i32),
+        )
+    };
+    let held = match libc::c_int::try_from(opened) {
+        // SAFETY: `opened` is the descriptor `pidfd_open` just returned, and `held` alone owns it.
+        Ok(opened) if opened >= 0 => Ok(unsafe { OwnedFd::from_raw_fd(opened) }),
+        _ => Err(io::Error::last_os_error()),
+    };
+    match child.try_wait() {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => {}
+        Err(error) if gone(&error, libc::ECHILD) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let held = match held {
+        Ok(held) => held,
+        Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal's number, a null `siginfo_t`
+    // pointer and a flag word, and reads no memory through the null pointer.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            libc::c_long::from(held.as_raw_fd()),
+            libc::c_long::from(libc::SIGKILL),
+            std::ptr::null::<libc::siginfo_t>(),
+            libc::c_long::from(0_i32),
+        )
+    };
+    if sent != 0 {
+        let error = io::Error::last_os_error();
+        return if gone(&error, libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(error)
+        };
+    }
+    match child.wait() {
+        Ok(_) => Ok(()),
+        Err(error) if gone(&error, libc::ECHILD) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// `stopped` ends `child` as `subprocess.run` ends a child whose `communicate` raised: where a
 /// look finds the child running, it sends SIGKILL to the child's process id and waits for it. A
 /// look or a wait that fails with `ECHILD` and a kill that fails with `ESRCH` end the stop: the
-/// kernel holds no such child. The caller is the one waiter of `child`, so the id names the child
-/// while the look finds it running.
+/// kernel holds no such child. The caller is the one waiter of `child`, so under the default
+/// action of SIGCHLD the id names the child while the look finds it running.
 ///
 /// # Errors
 ///
 /// `stopped` returns every other error of the look, the kill and the wait.
+#[cfg(not(target_os = "linux"))]
 fn stopped(child: &mut Child) -> io::Result<()> {
     let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
     match child.try_wait() {

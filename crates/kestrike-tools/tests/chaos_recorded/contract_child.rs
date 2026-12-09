@@ -123,7 +123,8 @@ fn finished(mut child: Child, label: &str) -> (String, String, Option<i32>) {
 }
 
 /// The stand-in `git` publishes its process id, ignores SIGPIPE, floods standard output through
-/// `yes` and then sleeps 30 seconds, so it outlives the closing of its pipes. Under the frozen
+/// `yes` and then sleeps 90 seconds, past [`LIMIT`], so it outlives the closing of its pipes and
+/// a tool that waited for its end would run past the limit. Under the frozen
 /// script the stand-in is gone when the script has ended: `subprocess.run` kills it and waits for
 /// it at the `MemoryError`.
 #[test]
@@ -132,7 +133,7 @@ fn a_git_child_whose_output_no_buffer_holds_is_killed_and_reaped_at_the_memory_e
     let bin = scratch.0.join("bin");
     fs::create_dir(&bin).expect("the stand-in's directory is made");
     let flood = "#!/bin/sh\necho $$ > \"$0.new\" && mv \"$0.new\" \"$0.pid\"\ntrap '' PIPE\nyes\n\
-                 sleep 30\n";
+                 sleep 90\n";
     executable(&bin.join("git"), flood);
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
