@@ -9,11 +9,9 @@ use super::workflow::{
 };
 use super::{EVENTS, assert_in, assert_not_in, before, find_all, matched, number, sorted};
 
-const SAME_REPOSITORY: &str = "    if: >-\n      github.event_name != 'pull_request' ||\n      \
-                               github.event.pull_request.head.repo.full_name == github.repository";
-const HEAVY_EVENTS: &str = "    if: >-\n      github.event_name == 'schedule' ||\n      \
-                            github.event_name == 'workflow_dispatch'";
-const DISABLED_BARRIERS: &str = "    if: >-\n      false && (github.event_name != 'pull_request' ||\n      \
+const HEAVY_EVENTS: &str =
+    "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'";
+const DISABLED_BARRIERS: &str = "false && (github.event_name != 'pull_request' || \
                                  github.event.pull_request.head.repo.full_name == github.repository)";
 
 /// An empty results map makes the verifier report every expected result and refuse the run.
@@ -65,12 +63,12 @@ fn the_event_matrix_selects_fast_jobs_always_and_heavy_jobs_on_schedule_and_disp
                 "pull_request",
                 "comment-policy",
                 "success",
-                Some(SAME_REPOSITORY),
+                Some(OWN_REPOSITORY),
             ),
             ("pull_request", "loom", "skipped", Some(HEAVY_EVENTS)),
             ("push", "barriers", "skipped", Some(DISABLED_BARRIERS)),
             ("push", "kani", "skipped", Some(HEAVY_EVENTS)),
-            ("schedule", "rc11", "success", Some(SAME_REPOSITORY)),
+            ("schedule", "rc11", "success", Some(OWN_REPOSITORY)),
             ("schedule", "loom", "success", Some(HEAVY_EVENTS)),
             ("workflow_dispatch", "fuzz", "success", Some(HEAVY_EVENTS)),
         ] {
@@ -83,8 +81,8 @@ fn the_event_matrix_selects_fast_jobs_always_and_heavy_jobs_on_schedule_and_disp
                 "{event}: {job}"
             );
             assert_eq!(
-                find_all(r"(?m)^(    if: .+(?:\n      \S[^\n]*)*)$", jobs.get(job)),
-                condition.as_slice(),
+                job_condition(jobs.get(job)),
+                Ok(condition.map(str::to_owned)),
                 "{event}: {job} job condition"
             );
         }
@@ -118,9 +116,10 @@ fn gate_uses_all_named_dependencies_and_preserves_quarantine_exclusion() {
         ),
         "rust-gate needs each verifier job exactly once"
     );
-    assert_eq!(
-        find_all(r"(?m)^    if: (.+)$", gate),
-        ["always() && (github.event_name != 'pull_request' || !cancelled())"]
+    assert_job_if(
+        gate,
+        "always() && (github.event_name != 'pull_request' || !cancelled())",
+        "rust-gate",
     );
     assert_in("RESULTS: ${{ toJSON(needs) }}", gate);
     assert_in("EVENT_ACTION: ${{ github.event.action }}", gate);
@@ -591,18 +590,37 @@ fn fast_dependencies_precede_heavy_lanes() {
     hardware_deadline_covers_close(hardware);
 }
 
-const PENDING_EVENTS: &str = "    if: >-\n      false &&\n      \
-                              (github.event_name == 'schedule' ||\n      \
-                              github.event_name == 'workflow_dispatch')";
-const HARDWARE_GATE_EVENTS: &str = "    if: >-\n      (github.event.workflow_run.event == 'schedule' ||\n      \
-                                    github.event.workflow_run.event == 'workflow_dispatch') &&\n      \
+const PENDING_EVENTS: &str =
+    "false && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')";
+const HARDWARE_GATE_EVENTS: &str = "(github.event.workflow_run.event == 'schedule' || \
+                                    github.event.workflow_run.event == 'workflow_dispatch') && \
                                     github.event.workflow_run.conclusion != 'cancelled'";
+
+fn job_condition(body: &str) -> Result<Option<String>, String> {
+    Ok(job_keys(body)?.find("if").map(str::to_owned))
+}
+
+#[test]
+fn a_continuation_of_a_job_s_condition_is_read_at_any_depth_and_behind_an_empty_line() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let loom = jobs.get("loom");
+    let last = "      github.event_name == 'workflow_dispatch'\n";
+    let heavy = job_condition(loom).expect("the job reads");
+    for behind in ["        && false\n", "\n      && false\n"] {
+        let never = planted(loom, last, &format!("{last}{behind}"));
+        assert_ne!(job_condition(&never), Ok(heavy.clone()), "{behind:?}");
+    }
+    let gate = jobs.get("rust-gate");
+    let plain = "    if: always() && (github.event_name != 'pull_request' || !cancelled())\n";
+    let never = planted(gate, plain, &format!("{plain}      && false\n"));
+    assert_ne!(job_condition(&never), job_condition(gate));
+}
 
 #[track_caller]
 fn assert_job_if(body: &str, condition: &str, name: &str) {
     assert_eq!(
-        find_all(r"(?m)^(    if: .+(?:\n      \S[^\n]*)*)$", body),
-        [condition],
+        job_condition(body),
+        Ok(Some(condition.to_owned())),
         "{name} job condition"
     );
 }
