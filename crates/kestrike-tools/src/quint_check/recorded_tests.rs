@@ -470,7 +470,8 @@ fn module_blob(name: &str, path: &str, top: &Path) -> Result<String, String> {
         return keyops_source_blob(top, path);
     }
     if RUN_TABLE.contains(&name) {
-        return Ok(super::sweep_tests::frozen_blob(path).to_owned());
+        let frozen = super::sweep_tests::frozen_blob(path);
+        return super::sweep_tests::live_blob(path, frozen).map(str::to_owned);
     }
     fs::read(top.join(path))
         .map(|bytes| blob_id::<sha1::Sha1>(&bytes))
