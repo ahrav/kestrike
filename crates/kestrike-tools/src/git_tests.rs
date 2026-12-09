@@ -1616,8 +1616,29 @@ mod drain {
 mod communicate {
     use std::io;
     use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    use crate::git::{Uncommunicated, communicated, communicated_by};
+    #[cfg(target_os = "linux")]
+    use crate::git::{Identity, awaited, ended, identified, stopped};
+    use crate::git::{Uncommunicated, communicated, communicated_by, unkept};
+    use crate::heap::limited;
+
+    /// The variable [`the_stop_cases_pass_where_sigchld_is_ignored`] sets for the cases it
+    /// starts.
+    const IGNORED: &str = "KESTRIKE_GIT_STOP_IGNORED";
+
+    /// A stand-in that ignores SIGPIPE and SIGTERM and sleeps 30 seconds, so pipe closure leaves
+    /// it running and SIGKILL can end it early.
+    #[cfg(target_os = "linux")]
+    const SLEEPER: &str = "trap '' PIPE TERM; exec sleep 30";
+
+    fn kernel_reaps() -> bool {
+        let reaps = unkept().expect("the action of SIGCHLD reads");
+        if std::env::var_os(IGNORED).is_some() {
+            assert!(reaps, "the case was started to run with SIGCHLD ignored");
+        }
+        reaps
+    }
 
     fn shell(script: &str) -> Child {
         Command::new("/bin/sh")
@@ -1656,13 +1677,14 @@ mod communicate {
     /// so pipe closure leaves the loop running and SIGKILL can end it early.
     #[test]
     fn a_refused_reservation_kills_and_reaps_the_child() {
+        kernel_reaps();
         let script = "trap '' PIPE TERM; i=0; while [ $i -lt 3000 ]; do echo line; sleep 0.01; \
                       i=$((i+1)); done 2>/dev/null";
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         let child = shell(script);
         let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
         let mut asked = 0;
-        let refused = communicated_by(child, &mut |_, _| {
+        let refused = communicated_by(child, &mut |_| {
             asked += 1;
             false
         });
@@ -1672,7 +1694,138 @@ mod communicate {
         );
         assert_eq!(asked, 1);
         assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
-        assert!(began.elapsed() < std::time::Duration::from_secs(10));
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A child that prints `out` and exits 3 takes four reservations: the buffer of the one
+    /// read, its place in the list of standard output's buffers, and the joined copy of each
+    /// stream. `communicated_by` requests the first two reservations before waiting for the
+    /// child and the last two afterward.
+    #[test]
+    fn a_refusal_at_each_reservation_in_turn_is_the_memory_failure_with_the_child_reaped() {
+        for refused in 1..=4 {
+            let child = shell("printf out; exit 3");
+            let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+            let mut asked = 0;
+            let read = communicated_by(child, &mut |reservation| {
+                asked += 1;
+                asked != refused && reservation().is_ok()
+            });
+            assert!(
+                matches!(read, Err(Uncommunicated::Memory)),
+                "{refused}: {read:?}"
+            );
+            assert_eq!(asked, refused);
+            assert_eq!(waited(pid), Some(libc::ECHILD), "{refused}: reaped");
+        }
+        let mut asked = 0;
+        let read = communicated_by(shell("printf out; exit 3"), &mut |reservation| {
+            asked += 1;
+            reservation().is_ok()
+        })
+        .expect("the output");
+        assert_eq!(asked, 4);
+        assert_eq!(read.status.and_then(|status| status.code()), Some(3));
+        assert_eq!(read.stdout, b"out");
+    }
+
+    /// Under the thread's limit of 64 bytes the test executable's allocator refuses the buffer
+    /// of the first read, which takes the 4,096 bytes the stand-in writes by one `write` call.
+    /// Ignoring SIGPIPE and SIGTERM prevents either signal from ending the 30-second sleeper
+    /// within the test's 10-second bound.
+    #[test]
+    fn the_allocator_s_refusal_of_a_read_s_buffer_kills_and_reaps_the_child() {
+        let began = Instant::now();
+        let child = shell("trap '' PIPE TERM; head -c 4096 /dev/zero; exec sleep 30");
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        let refused = limited(64, || communicated(child));
+        assert!(
+            matches!(refused, Err(Uncommunicated::Memory)),
+            "{refused:?}"
+        );
+        assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Under the thread's limit of 40,000 bytes the allocator grants the buffer of each read, at
+    /// most 32,768 bytes, and refuses the joined copy of 300,000 bytes, which `communicated`
+    /// asks for behind its wait for the child.
+    #[test]
+    fn the_allocator_s_refusal_of_the_joined_copy_comes_behind_the_wait() {
+        let child = shell("head -c 300000 /dev/zero; exit 3");
+        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        let refused = limited(40_000, || communicated(child));
+        assert!(
+            matches!(refused, Err(Uncommunicated::Memory)),
+            "{refused:?}"
+        );
+        assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+    }
+
+    /// The case reaps the third child itself, so the open of `identified` finds no such process.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_child_that_runs_or_has_ended_is_held_and_one_the_case_reaped_is_gone() {
+        let began = Instant::now();
+        let mut running = shell(SLEEPER);
+        let pid = libc::pid_t::try_from(running.id()).expect("a process id fits pid_t");
+        let held = identified(&running);
+        assert!(matches!(held, Identity::Held(_)));
+        stopped(&mut running, &held).expect("the stop through the descriptor");
+        assert_eq!(waited(pid), Some(libc::ECHILD), "the child is reaped");
+        assert!(began.elapsed() < Duration::from_secs(10));
+
+        let mut over = shell("exit 3");
+        let held = identified(&over);
+        assert!(matches!(held, Identity::Held(_)));
+        let status = ended(&mut over, &held).expect("the wait");
+        assert_eq!(status.and_then(|status| status.code()), Some(3));
+
+        let mut reaped = shell("exit 3");
+        let pid = libc::pid_t::try_from(reaped.id()).expect("a process id fits pid_t");
+        let mut status: libc::c_int = 0;
+        // SAFETY: `status` is a live, writable `c_int` for the whole `waitpid` call.
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
+        let gone = identified(&reaped);
+        assert!(matches!(gone, Identity::Gone));
+        assert_eq!(ended(&mut reaped, &gone).expect("no wait"), None);
+        stopped(&mut reaped, &gone).expect("no signal");
+    }
+
+    /// The case holds a process descriptor of its own on the stand-in and asks `waitid` through
+    /// it whether the stand-in is still a child of this process.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_stop_by_id_kills_a_child_the_kernel_keeps_and_leaves_one_the_kernel_reaps() {
+        let reaps = kernel_reaps();
+        let began = Instant::now();
+        let mut child = shell(SLEEPER);
+        let held = identified(&child);
+        let Identity::Held(descriptor) = &held else {
+            panic!("the stand-in has a process descriptor");
+        };
+        stopped(&mut child, &Identity::Unheld).expect("the stop by id returns");
+        if reaps {
+            awaited(descriptor, libc::WNOHANG).expect("the stand-in still runs");
+            stopped(&mut child, &held).expect("the stop through the descriptor");
+        }
+        let left = awaited(descriptor, libc::WNOHANG).map_err(|error| error.raw_os_error());
+        assert_eq!(left, Err(Some(libc::ECHILD)), "the stand-in is reaped");
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// `env --ignore-signal=CHLD` starts each case alone in a test executable that ignores
+    /// SIGCHLD, where the kernel reaps a child at its exit, with [`IGNORED`] set.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_stop_cases_pass_where_sigchld_is_ignored() {
+        let set = format!("{IGNORED}=1");
+        for name in [
+            "a_refused_reservation_kills_and_reaps_the_child",
+            "a_stop_by_id_kills_a_child_the_kernel_keeps_and_leaves_one_the_kernel_reaps",
+        ] {
+            crate::restart::passes_under(module_path!(), name, &["--ignore-signal=CHLD", &set]);
+        }
     }
 
     /// The case reaps the child itself first, so the wait of `communicated` fails with `ECHILD`,
