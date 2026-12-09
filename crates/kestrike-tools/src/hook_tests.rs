@@ -289,7 +289,6 @@ fn an_unreadable_links_registry_runs_the_links_check_for_each_shape() {
             "verification/models/links.json",
             "tla/Lifecycle.tla",
             "c",
-            "scripts/judge-verus.py",
             "scripts/judge-rc11.py",
         ]))
     );

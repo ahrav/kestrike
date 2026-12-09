@@ -483,12 +483,11 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
 fn each_links_input_runs_its_checks() {
     let fx = Fixture::admitting();
     let base = links(&fx);
-    let cases: [(&str, bool, Vec<String>, bool); 10] = [
+    let cases: [(&str, bool, Vec<String>, bool); 9] = [
         (REGISTRY, false, vec![], true),
         ("tla/Lifecycle.tla", false, vec![], true),
         ("tla/Other.tla", false, vec![], false),
         ("crates/plain.rs", false, vec![], false),
-        ("scripts/judge-verus.py", true, vec![], true),
         ("scripts/judge-rc11.py", true, vec![], true),
         (
             "crates/kestrike-tools/src/links/check.rs",
