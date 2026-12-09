@@ -87,6 +87,7 @@ fn planned(
 ) -> Vec<Vec<String>> {
     let mut names: Vec<_> = names.into_iter().collect();
     names.sort_unstable();
+    names.dedup();
     let budget = integer(member(member(declaration, "batch_budget"), profile));
     let weights = pairs(declaration).get("weights").map(pairs);
     let mut batches: Vec<Vec<String>> = Vec::new();
@@ -112,6 +113,21 @@ fn planned(
             .expect("the harness fits the batch");
     }
     batches
+}
+
+#[test]
+fn a_repeated_pr_name_leaves_the_batch_plan_unchanged() {
+    let declaration = parsed(&checkout("verification/kani/expected.json"));
+    let names: Vec<_> = items(member(&declaration, "pr"))
+        .iter()
+        .map(string)
+        .collect();
+    let mut repeated = names.clone();
+    repeated.push(names.first().expect("PR declares a harness").clone());
+    assert_eq!(
+        planned(&declaration, names, "pr"),
+        planned(&declaration, repeated, "pr")
+    );
 }
 
 pub(super) struct BatchLane {
