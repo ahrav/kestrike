@@ -21,31 +21,23 @@ const SHAPES: [(&str, &str); 9] = [
     ("fis", "stop-experiment"),
 ];
 
-const LAUNCHES: [(&str, &str); 5] = [
+const LAUNCHES: [(&str, &str); 3] = [
     ("src/fis_controller/aws.rs", "child"),
-    ("src/fis_controller/judge.rs", "judge"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/hardware_host/launch.rs", "git_revision_until"),
-    ("src/hardware_host/registry.rs", "registry_rows"),
 ];
 
-const STARTS: [(&str, &str, &str); 10] = [
+const STARTS: [(&str, &str, &str); 8] = [
     ("src/fis_controller/aws.rs", "call", "child"),
     ("src/fis_controller/aws.rs", "call", "output"),
     ("src/fis_controller/aws.rs", "started_by", "child"),
     ("src/fis_controller/aws.rs", "started_by", "spawn"),
-    ("src/fis_controller/judge.rs", "judge", "output"),
     ("src/fis_controller/lane_case.rs", "start", "spawn"),
     ("src/fis_controller/lane_case.rs", "start", "spawn_holding"),
     (
         "src/hardware_host/launch.rs",
         "git_revision_until",
         "spawned",
-    ),
-    (
-        "src/hardware_host/registry.rs",
-        "registry_rows",
-        "output_within",
     ),
     ("src/hardware_host/reservation.rs", "spawn_holding", "spawn"),
 ];
@@ -794,8 +786,9 @@ const WHOLE: [&str; 11] = [
     "text",
 ];
 
-const ITEMS: [(&str, &str); 33] = [
+const ITEMS: [(&str, &str); 39] = [
     ("fixtures", "close"),
+    ("fixtures", "drained"),
     ("git", "spawned"),
     ("host_stop", "DELIVERED"),
     ("host_stop", "Delivered"),
@@ -827,6 +820,11 @@ const ITEMS: [(&str, &str); 33] = [
     ("ownership", "self"),
     ("ownership", "status"),
     ("plants", "files"),
+    ("selector", "Error"),
+    ("selector", "Registry"),
+    ("selector", "load_inventory"),
+    ("selector", "load_registry"),
+    ("selector", "self"),
     ("stream", "Unbuffered"),
 ];
 
@@ -1103,17 +1101,13 @@ fn the_controller_s_source_sends_only_describes_and_fis_calls() {
             },
         ),
         (
-            "a second registry child",
+            "a registry child",
             "src/hardware_host/registry.rs",
-            "    let input = json::text(profiles);\n",
-            "    let _ = output_within(python, &args, root, environ, None, limit);\n",
+            "    let mut rows = Object::new();\n",
+            "    let _ = std::process::Command::new(\"python3\").spawn();\n",
             Change {
-                launch: Some(("src/hardware_host/registry.rs", "registry_rows")),
-                start: Some((
-                    "src/hardware_host/registry.rs",
-                    "registry_rows",
-                    "output_within",
-                )),
+                launch: Some(("src/hardware_host/registry.rs", "rows_through")),
+                start: Some(("src/hardware_host/registry.rs", "rows_through", "spawn")),
                 ..Change::default()
             },
         ),

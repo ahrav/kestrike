@@ -49,8 +49,10 @@
 //! qualifier is `S` or contains a fragment. The matcher of a `macro_rules!` arm matches input tokens,
 //! so [`read`] excludes fragment-built matcher paths from every constant's mentions. A
 //! constant with no mention
-//! takes its op from the pin the caller gives for the file and the constant's name, and is unread
-//! without one; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
+//! takes its op from the pins the caller gives for the file. It reads the op of a pin whose name
+//! [`same_name`] reads as the constant's where every pin of the file whose name may be the
+//! constant's, as written or behind a leading `r#`, has that op, and is unread
+//! otherwise; [`EXTERNAL`] holds the catalog's pins. A constant counts as one only where `const NAME: Ordering =` and its initializer's
 //! `Ordering::` path start on one line at the file's top or directly in a brace group, outside the body
 //! of every repetition; otherwise [`read`] counts that path as an ordinary ordering site.
 //!
@@ -1450,22 +1452,16 @@ impl<'t> Table<'t> {
     /// for every constant. A `macro_rules!` matcher consumes input tokens, so `mention_ops` skips
     /// paths that fragments build in the matcher.
     fn mention_ops(&self, name: &str) -> BTreeSet<Op> {
-        let form = ascii_form(name);
         (1..self.len())
             .filter(|&colons| {
                 self.sign(colons) == Some("::") && self.adjacent(colons - 1, colons + 1)
             })
             .filter_map(|colons| {
                 let fragment = self.sign(colons + 1) == Some("$");
-                let same = self.ident(colons + 1).map(|mention| {
-                    mention == name
-                        || match (ascii_form(mention), &form) {
-                            (Some(mention), Some(form)) => mention == *form,
-                            (None, None) => true,
-                            _ => false,
-                        }
-                });
-                if !fragment && same != Some(true) {
+                let same = self
+                    .ident(colons + 1)
+                    .map_or(Some(false), |mention| same_name(mention, name));
+                if !fragment && same == Some(false) {
                     return None;
                 }
                 let group = self.entry(colons)?.group();
@@ -1478,9 +1474,8 @@ impl<'t> Table<'t> {
                     _ if fragment && !members.dollar(at + 1) => None,
                     (false, false) => None,
                     (false, true) if !fragment => {
-                        let ascii = form.is_some() || self.ident(colons + 1) == Some(name);
-                        let op = self.call_op(colons - 1).ok().filter(|_| ascii);
-                        Some(op.unwrap_or(Op::Unread))
+                        let op = self.call_op(colons - 1).ok();
+                        Some(op.filter(|_| same == Some(true)).unwrap_or(Op::Unread))
                     }
                     _ => (!matched()).then_some(Op::Unread),
                 }
@@ -1857,7 +1852,14 @@ fn macros(table: Table<'_>) -> Macros<'_> {
     found
 }
 
-fn same_macro(name: &str, other: &str) -> Option<bool> {
+/// Whether `name` and `other` are one identifier for the compiler, which compares identifiers by
+/// their NFC form. `Some(true)`: the names are spelled alike, or are equal ASCII names once
+/// U+212A, whose NFC form is `K`, reads as `K` in both. `None`: the names differ and each holds
+/// another character outside ASCII, so their NFC forms may be equal. `Some(false)`: every other
+/// pair. A strength constant's mentions, its pin and a forwarder's invocations compare names here.
+/// For example, `same_name("\u{c9}K", "\u{c9}\u{212a}")` returns `None` even though both names
+/// normalize to `\u{c9}K`.
+fn same_name(name: &str, other: &str) -> Option<bool> {
     if name == other {
         return Some(true);
     }
@@ -1900,7 +1902,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
     for name in passed.iter().filter(|&&name| {
         !owners
             .keys()
-            .any(|&(owner, _)| same_macro(owner, name) != Some(false))
+            .any(|&(owner, _)| same_name(owner, name) != Some(false))
     }) {
         defects.push(format!(
             "{name}! receives std::sync::atomic::fence and holds no $fence call"
@@ -1912,7 +1914,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
             .iter()
             .map(|invocation| invocation.name)
             .chain(passed.iter().copied())
-            .filter(|&other| same_macro(name, other).is_none())
+            .filter(|&other| same_name(name, other).is_none())
             .collect();
         if !apart.is_empty() {
             defects.extend(apart.iter().map(|other| {
@@ -1925,7 +1927,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
         }
         let invoked: Vec<&Macro<'_>> = invocations
             .iter()
-            .filter(|invocation| same_macro(invocation.name, name) == Some(true))
+            .filter(|invocation| same_name(invocation.name, name) == Some(true))
             .collect();
         let nested = |invocation: &&Macro<'_>| {
             let mut around = invocation.holder;
@@ -1945,7 +1947,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
         let passing = fences
             .forwards
             .iter()
-            .filter(|&forward| same_macro(forward, name) == Some(true))
+            .filter(|&forward| same_name(forward, name) == Some(true))
             .count();
         if invoked.is_empty() || passing != invoked.len() {
             defects.push(format!(
@@ -2041,14 +2043,21 @@ fn ordered_sites<'t>(
             Some(name) => {
                 let ops = table.mention_ops(name);
                 match ops.len() {
-                    0 => pins
-                        .iter()
-                        .find(|&&(file, constant, _)| {
-                            file == path
-                                && (constant == name
-                                    || ascii_form(name).is_some_and(|form| form == constant))
-                        })
-                        .map_or(Op::Unread, |&(_, _, op)| op),
+                    0 => {
+                        let named = || {
+                            pins.iter().filter(|&&(file, constant, _)| {
+                                let bare = constant.strip_prefix("r#").unwrap_or(constant);
+                                file == path && same_name(name, bare) != Some(false)
+                            })
+                        };
+                        // The op comes from a pin written as the identifier; a pin written with
+                        // `r#` only joins the agreement of `named`.
+                        named()
+                            .find(|&&(_, constant, _)| same_name(name, constant) == Some(true))
+                            .map(|&(_, _, op)| op)
+                            .filter(|&op| named().all(|&(_, _, other)| other == op))
+                            .unwrap_or(Op::Unread)
+                    }
                     1 => ops.into_iter().next().expect("one op"),
                     _ => Op::Unread,
                 }
@@ -2186,8 +2195,9 @@ fn dropped_line(source: &str, tokens: &Tokens) -> Option<Range<usize>> {
 }
 
 /// The reading of the scoped file at `path`, the path relative to the checkout's top, whose text is
-/// `text`. A strength constant with no `S::NAME` mention takes its op from the pin in `pins` for `path`
-/// and its name.
+/// `text`. A strength constant with no `S::NAME` mention reads the op of a pin in `pins` for `path`
+/// that names it, where every pin for `path` that names it or may name it has that op, and is
+/// unread otherwise.
 pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
     let analysis = analyzed(text);
     let view = View {

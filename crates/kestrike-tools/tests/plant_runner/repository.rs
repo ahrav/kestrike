@@ -87,7 +87,7 @@ pub fn replaced(name: &str, value: &str) -> String {
     record(&members)
 }
 
-fn host_path() -> OsString {
+pub fn host_path() -> OsString {
     std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"))
 }
 

@@ -593,7 +593,7 @@ fn found_in(row: &Row, mut scratch: Scratch) -> Found {
         &scratch.place(row.measurement),
     );
     match outcome {
-        Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written))),
+        Ok(written) => Found::Envelope(scratch.mark_json(&envelope_text(&written).unwrap())),
         Err(Refusal::Sentence(sentence)) => Found::Sentence(scratch.mark(&sentence)),
         Err(Refusal::Fault(fault)) => Found::Fault(scratch.mark_fault(fault)),
     }
@@ -1403,6 +1403,61 @@ const ENVELOPE: [&str; 10] = [
 ];
 const ENVELOPED_ASAN: [&str; 2] = ["sanitizer", "runtime"];
 const ENVELOPED_QEMU: [&str; 5] = ["artifact", "host", "inputs", "executable", "initrd"];
+
+#[test]
+fn the_verifier_credits_the_fields_the_writer_fills() {
+    let source = include_str!("../../../../scripts/verify-receipts.py");
+    let table = |name| {
+        let named = source
+            .lines()
+            .filter(|s| s.split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some(name));
+        assert_eq!(named.count(), 1, "{name} must have one literal definition");
+        let prefix = format!("\n{name} = {{");
+        let (_, definition) = source.split_once(&prefix).expect(name);
+        let (body, _) = definition.split_once("\n}").expect(name);
+        let fields = format!("{{{body}\n}}")
+            .replace('(', "[")
+            .replace(')', "]")
+            .replace(": None", ": null");
+        let trailing = regex::Regex::new(r",\s*}").unwrap();
+        json::parse_unique(&trailing.replace_all(&fields, "}")).expect(name)
+    };
+    let keys = |record: &Value| -> Vec<String> {
+        object(record, "field table")
+            .iter()
+            .map(|(k, _)| utf8(k).to_owned())
+            .collect()
+    };
+    let mut common = keys(&table("ENVELOPE"));
+    common.sort_unstable();
+    let mut expected = ENVELOPE;
+    expected.sort_unstable();
+    assert_eq!(common, expected);
+    let domains = table("ENVELOPED");
+    let mut names = keys(&domains);
+    names.sort_unstable();
+    let mut expected = super::super::DEADLINES.map(|(domain, _)| domain.name());
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    for (domain, fields) in [
+        ("asan", ENVELOPED_ASAN.as_slice()),
+        ("qemu", ENVELOPED_QEMU.as_slice()),
+    ] {
+        let mut found = keys(member(&domains, &[domain]));
+        found.sort_unstable();
+        let mut expected = fields.to_vec();
+        expected.sort_unstable();
+        assert_eq!(found, expected, "{domain}");
+    }
+    let artifact = list(member(&domains, &["qemu", "artifact"]), "artifact fields");
+    assert_eq!(
+        artifact
+            .iter()
+            .map(|v| utf8(text(v, "field")))
+            .collect::<Vec<_>>(),
+        super::super::records::ARTIFACT_FIELDS
+    );
+}
 
 fn sorted(value: &Value) -> String {
     json::text_sorted(value)

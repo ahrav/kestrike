@@ -1,6 +1,6 @@
 //! [`Custody::hold`] sends SIGSTOP to the group of a [`Leader`] and walks the process table it is
-//! given until no member runs or the limit has passed. SIGSTOP is the one signal this module sends,
-//! and it goes to the group of a child that its caller holds unreaped as the leader of a group of its
+//! given until no member runs or the limit has passed. Each signal goes to the group of a child
+//! that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
 //! and take. [`group_running`] and the census of [`Custody::mark_custody`] read an absent or
 //! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
@@ -79,9 +79,10 @@ impl<'a> Leader<'a> {
 pub enum StopError {
     /// `Leader::new` refuses the child with this sentence.
     Refused(String),
-    /// The kernel refused SIGSTOP with an error other than `ESRCH`.
-    Signal(io::Error),
-    /// The process table path is empty, listing the table failed, or a record holds invalid UTF-8 or a
+    /// The kernel refused the group signal with an error other than `ESRCH`.
+    Signal(i32, io::Error),
+    /// The process table path is empty, listing the table failed, or a record holds invalid UTF-8 behind
+    /// its command or a
     /// malformed integer field.
     Processes(CustodyError),
     /// A reading of the monotonic clock failed.
@@ -98,7 +99,15 @@ impl fmt::Display for StopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(sentence) => write!(f, "{sentence}"),
-            Self::Signal(error) => write!(f, "SIGSTOP to the case's process group failed: {error}"),
+            Self::Signal(signal, error) => {
+                match *signal {
+                    libc::SIGSTOP => f.write_str("SIGSTOP"),
+                    libc::SIGTERM => f.write_str("SIGTERM"),
+                    libc::SIGKILL => f.write_str("SIGKILL"),
+                    n => write!(f, "signal {n}"),
+                }?;
+                write!(f, " to the case's process group failed: {error}")
+            }
             Self::Processes(error) => write!(f, "{error}"),
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Interrupted(signal) => write!(f, "the stop proof's sleep ended by {signal}"),
@@ -126,7 +135,8 @@ pub enum Marked {
 /// fields or more behind the command and the third is `pgid`. The scan checks the state in the
 /// member's own `stat` and in readable task records under `<pid>/task/`. If the task listing fails,
 /// the member's own `stat` still determines whether it runs. `pgid` and the returned PIDs use the PID
-/// namespace of `proc`.
+/// namespace of `proc`. A member for which [`dumping`] returns `Some` counts its `S` and `I` tasks as
+/// at rest too.
 ///
 /// # Errors
 ///
@@ -135,19 +145,103 @@ pub enum Marked {
 /// field or a running member's name as an integer fails.
 pub fn group_running(pgid: u32, proc: &Path) -> Result<Vec<Integer>, CustodyError> {
     let pgid = Integer::from(u64::from(pgid));
+    let root = process_root(proc)?;
     let mut running = Vec::new();
-    for (text, entry, fields) in group(&process_root(proc)?, &pgid)? {
+    for (text, entry, fields) in group(&root, &pgid)? {
+        let at_rest = match pid(&text)?.to_string().parse() {
+            Ok(member) if dumping(member, &root)?.is_some() => "TtZXSI",
+            _ => "TtZX",
+        };
         let tasks = tasks(&entry)?;
         let runs = std::iter::once(&fields)
             .chain(tasks.iter().flatten())
             .filter_map(|task| task.first())
-            .any(|state| !stopped_state(state));
+            .any(|state| !state.to_str().is_some_and(|state| at_rest.contains(state)));
         if runs {
             running.push(pid(&text)?);
         }
     }
     running.sort();
     Ok(running)
+}
+
+/// `dumping` returns `None` for `pid` under `proc` unless a `status` line splits into exactly
+/// `CoreDumping:` and `1`; otherwise it returns the low seven bits of field 52 of the `stat`
+/// record, or `0` if field 52 is missing.
+///
+/// # Errors
+///
+/// `dumping` propagates [`stat_fields`] errors and returns [`CustodyError::Number`] if field 52 does
+/// not parse as a signed 64-bit integer.
+pub fn dumping(pid: u32, proc: &Path) -> Result<Option<i64>, CustodyError> {
+    let entry = proc.join(pid.to_string());
+    let status = super::read(&entry.join("status")).unwrap_or_default();
+    let marked = status
+        .splitlines()
+        .iter()
+        .any(|line| line.split() == [Text::from("CoreDumping:"), Text::from("1")]);
+    if !marked {
+        return Ok(None);
+    }
+    let Some(fields) = stat_fields(&entry.join("stat"))?.filter(|fields| fields.len() >= 50) else {
+        return Ok(Some(0));
+    };
+    let status = number(&fields[49])?;
+    let status: i64 = status
+        .to_string()
+        .parse()
+        .map_err(|_| CustodyError::Number(fields[49].clone()))?;
+    Ok(Some(status & 0x7F))
+}
+
+/// `group_dumping` returns the PIDs of members of `pgid` that [`group_census`] lists and for which
+/// [`dumping`] returns `Some`, by ascending pid.
+///
+/// # Errors
+///
+/// `group_dumping` propagates errors from `process_root`, [`group_census`] and [`dumping`].
+pub fn group_dumping(pgid: u32, proc: &Path) -> Result<Vec<Integer>, CustodyError> {
+    let root = process_root(proc)?;
+    let mut dumped = Vec::new();
+    for (member, _) in group_census(&root, &Integer::from(u64::from(pgid)))? {
+        if let Ok(number) = member.to_string().parse()
+            && dumping(number, &root)?.is_some()
+        {
+            dumped.push(member);
+        }
+    }
+    dumped.sort();
+    Ok(dumped)
+}
+
+/// `stop_proved` formats a case record's `stopped` line: a nonempty `running` names the members that
+/// still ran [`STOP_SECONDS`] after SIGSTOP; otherwise the line names `before` as the next step and
+/// lists a nonempty `dumped` as the members the proof left out.
+pub fn stop_proved(running: &[Integer], dumped: &[Integer], before: &str) -> Text {
+    let listed = |pids: &[Integer]| {
+        python::repr(&Value::Array(
+            pids.iter().cloned().map(Value::Integer).collect(),
+        ))
+    };
+    if !running.is_empty() {
+        let seconds = repr_float(STOP_SECONDS);
+        return text!(
+            "members ",
+            listed(running),
+            " still running ",
+            seconds,
+            " s after SIGSTOP"
+        );
+    }
+    if !dumped.is_empty() {
+        return text!(
+            "every member but ",
+            listed(dumped),
+            ", whose core the kernel still dumps, stopped before ",
+            before
+        );
+    }
+    text!("every member stopped before ", before)
 }
 
 /// `stopped` calls [`group_running`] until a walk finds no running member or the elapsed monotonic
@@ -192,7 +286,8 @@ pub fn stopped(
 ///
 /// 1. A pass lists `proc` once and reads the `stat` record of each listed entry whose name reads as a
 ///    PID. The pass skips records that return `ENOENT` or `ESRCH`. For every other error, a failed
-///    listing of `proc` and a record containing invalid UTF-8 or a non-integer group field among
+///    listing of `proc` and a record containing invalid UTF-8 behind its command or a non-integer group
+///    field among
 ///    them, the pass keeps only the first error and continues. An entry whose group field equals the
 ///    leader's
 ///    PID lives where its name reads as another PID, in any state, or where its name reads as the
@@ -214,7 +309,8 @@ pub fn stopped(
 ///
 /// `group_alive` returns [`CustodyError::Processes`] immediately if `proc` is empty. If neither pass
 /// finds a living member, it returns the first error a pass kept: [`CustodyError::Processes`] for a
-/// failed listing or read, [`CustodyError::Undecodable`] for a record containing invalid UTF-8 and
+/// failed listing or read, [`CustodyError::Undecodable`] for a record containing invalid UTF-8 behind
+/// its command and
 /// [`CustodyError::Number`] for a non-integer group field.
 pub fn group_alive(leader: &Leader<'_>, proc: &Path) -> Result<bool, CustodyError> {
     let root = process_root(proc)?;
@@ -323,12 +419,6 @@ fn tasks(entry: &Path) -> Result<Vec<Option<Vec<Text>>>, CustodyError> {
         .collect()
 }
 
-/// `stopped_state` returns true when the state is a substring of `TtZX` (`T` stopped, `t` stopped by
-/// a tracer, `Z` a zombie, `X` dead).
-fn stopped_state(state: &Text) -> bool {
-    state.to_str().is_some_and(|state| "TtZX".contains(state))
-}
-
 /// The custody directory, the process table and the boot identity's path that [`Custody::hold`] and
 /// [`Custody::mark_custody`] read, and the `episode`, `profile` and `role` that each marker records.
 #[derive(Debug)]
@@ -369,7 +459,8 @@ impl Custody {
     /// after SIGSTOP` or `every member stopped before custody was reported`. Where [`group_alive`]
     /// returns `Ok(true)`, `hold` sets `custody` according to whether `running` is nonempty, to
     /// `unknown: members <list> of process group <pgid> still ran after SIGSTOP; the group is left for
-    /// an operator` or `held: process group <pgid> stopped until an operator contains it`. `hold` calls
+    /// an operator` or `held: process group <pgid> stopped until an operator contains it`, where a
+    /// member [`group_dumping`] lists turns `held` into `unknown` with a part that names the dump. `hold` calls
     /// [`Custody::mark_custody`] to attempt the marker write, then reads `custody` back from `entry`
     /// into `held`. On `Ok(false)`, `hold` returns before setting `custody`.
     ///
@@ -391,31 +482,43 @@ impl Custody {
     ) -> Result<(), StopError> {
         let pgid = leader.pid();
         process_root(&self.proc).map_err(StopError::Processes)?;
-        stop(leader)?;
+        send(leader, libc::SIGSTOP)?;
         let limit = Duration::from_secs_f64(STOP_SECONDS);
         let running = stopped(pgid, limit, &self.proc, clocks)?;
+        let dumped = group_dumping(pgid, &self.proc).map_err(StopError::Processes)?;
         let pids = running.iter().cloned().map(Value::Integer).collect();
         let members = python::repr(&Value::Array(pids));
         if entry.get("stopped").is_none() {
-            let line = if running.is_empty() {
-                Text::from("every member stopped before custody was reported")
-            } else {
-                let seconds = repr_float(STOP_SECONDS);
-                text!(
-                    "members ",
-                    &members,
-                    " still running ",
-                    &seconds,
-                    " s after SIGSTOP"
-                )
-            };
+            let line = stop_proved(&running, &dumped, "custody was reported");
             entry.insert("stopped", Value::String(line));
         }
         if !group_alive(leader, &self.proc).map_err(StopError::Processes)? {
             return Ok(());
         }
         let group = Integer::from(u64::from(pgid));
-        let custody = if running.is_empty() {
+        let mut unknown = Vec::new();
+        if !running.is_empty() {
+            unknown.push(text!(
+                "members ",
+                &members,
+                " of process group ",
+                &group,
+                " still ran after SIGSTOP"
+            ));
+        }
+        if !dumped.is_empty() {
+            let dumped = python::repr(&Value::Array(
+                dumped.into_iter().map(Value::Integer).collect(),
+            ));
+            unknown.push(text!(
+                "the kernel still dumps the core of members ",
+                dumped,
+                " of process group ",
+                &group,
+                ", which keep their memory until the dump ends"
+            ));
+        }
+        let custody = if unknown.is_empty() {
             text!(
                 "held: process group ",
                 &group,
@@ -423,11 +526,9 @@ impl Custody {
             )
         } else {
             text!(
-                "unknown: members ",
-                &members,
-                " of process group ",
-                &group,
-                " still ran after SIGSTOP; the group is left for an operator"
+                "unknown: ",
+                Text::join("; ", &unknown),
+                "; the group is left for an operator"
             )
         };
         entry.insert("custody", Value::String(custody));
@@ -459,7 +560,7 @@ impl Custody {
     /// entry lacks `id`: behind a successful census and before any write, or behind a process-table
     /// listing failure when `custody` is `Some` and the entry holds no `custody`. It returns
     /// [`StopError::Processes`] for an empty process table path, and where the census meets a record
-    /// of invalid UTF-8 or an integer field that reads as no integer, before any write. `Entry` behind
+    /// of invalid UTF-8 after its command or a malformed integer field, before any write. `Entry` behind
     /// a failed write leaves the custody directory as the write left it, with `<pgid>.json` possibly
     /// cut short.
     pub fn mark_custody(
@@ -559,22 +660,24 @@ impl Custody {
     }
 }
 
-fn stop(leader: &Leader<'_>) -> Result<(), StopError> {
+/// The caller is the leader's sole waiter. It keeps the group ID reserved through delivery of
+/// SIGSTOP, SIGTERM or SIGKILL. A missing group has already ended.
+pub(crate) fn send(leader: &Leader<'_>, signal: i32) -> Result<(), StopError> {
     // SAFETY: `killpg` reads its two integer arguments alone. `leader.pgid` is the pid of the child
     // `leader` borrows, which `Leader::new` admitted as its group's leader. The caller, as the child's
     // one waiter, holds it unreaped while the borrow stands, so `leader.pgid` stays reserved and names
     // that group or, once every member ended, no group.
-    if unsafe { libc::killpg(leader.pgid, libc::SIGSTOP) } == 0 {
+    if unsafe { libc::killpg(leader.pgid, signal) } == 0 {
         return Ok(());
     }
-    refused(io::Error::last_os_error())
+    refused(signal, io::Error::last_os_error())
 }
 
-fn refused(error: io::Error) -> Result<(), StopError> {
+fn refused(signal: i32, error: io::Error) -> Result<(), StopError> {
     if error.raw_os_error() == Some(libc::ESRCH) {
         Ok(())
     } else {
-        Err(StopError::Signal(error))
+        Err(StopError::Signal(signal, error))
     }
 }
 

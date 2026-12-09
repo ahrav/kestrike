@@ -1,9 +1,10 @@
 //! Files of the state directory: published by an exclusive create and a rename, read through one descriptor.
 
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 use super::binding::Files;
 
@@ -18,6 +19,9 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 }
 
 /// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
+/// It reports success only where the entry at `dir/name` after the rename has the device and inode of the file
+/// it wrote. On a device or inode mismatch, `publish` returns an error and leaves the target entry in place.
+/// Callers use `replaced` to distinguish that mismatch from other `publish` errors.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
     if let Ok(meta) = fs::symlink_metadata(&target)
@@ -28,11 +32,66 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             format!("{} is no regular file", target.display()),
         ));
     }
-    Files::write_bytes(&target, bytes).inspect_err(|_| {
+    let written = Files::write_kept(&target, bytes).inspect_err(|_| {
         let mut staged = target.clone().into_os_string();
         staged.push(".tmp");
         let _ = fs::remove_file(staged);
-    })
+    })?;
+    installed(&target, &written)
+}
+
+/// `installed` returns `Ok` where the entry at `path` has the device and inode of `written`, and an error of kind
+/// `Other` that names `path` on a device or inode mismatch. `installed` propagates metadata lookup errors.
+pub(crate) fn installed(path: &Path, written: &fs::File) -> io::Result<()> {
+    let (entry, file) = (fs::symlink_metadata(path)?, written.metadata()?);
+    if (entry.dev(), entry.ino()) != (file.dev(), file.ino()) {
+        return Err(io::Error::other(Replaced(path.to_owned())));
+    }
+    Ok(())
+}
+
+/// `Replaced` is the payload of `installed`'s mismatch error, so `replaced` tells that error from every other
+/// error of kind `Other`.
+#[derive(Debug)]
+struct Replaced(PathBuf);
+
+impl fmt::Display for Replaced {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.0.display();
+        write!(text, "{path} is another entry than the file written")
+    }
+}
+
+impl std::error::Error for Replaced {}
+
+/// `replaced` returns true for the device or inode mismatch reported by `installed`.
+pub(crate) fn replaced(error: &io::Error) -> bool {
+    (error.get_ref()).is_some_and(|payload| payload.is::<Replaced>())
+}
+
+fn holds(
+    dir: &Path,
+    name: &str,
+    limit: usize,
+    own: impl FnOnce(&[u8]) -> bool,
+) -> io::Result<bool> {
+    let path = dir.join(name);
+    let unread =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display()));
+    match read_bounded(dir, name, limit).map_err(unread)? {
+        None => Ok(false),
+        Some(held) if own(&held) => Ok(true),
+        Some(_) => Err(io::Error::other(Replaced(path))),
+    }
+}
+
+/// The read by `holds` and the unlink by `remove` are separate steps, so an entry that replaces `dir/name`
+/// between them is unlinked.
+pub(crate) fn remove_written(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    match holds(dir, name, bytes.len(), |held| held == bytes)? {
+        true => remove(dir, name),
+        false => sync_directory(dir),
+    }
 }
 
 pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {

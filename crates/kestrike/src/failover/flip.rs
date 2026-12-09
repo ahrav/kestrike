@@ -23,7 +23,7 @@
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
 
 use super::records::{
-    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, Reach, ShardRecord, TenureBinding,
+    ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, Reach, ShardRecord, TenureBinding, VolumeId,
     VolumeRecord, VolumeState,
 };
 use super::retire::Target;
@@ -36,6 +36,10 @@ pub enum FlipRefusal {
     NoSpare,
     /// `g + 1` is `2^32 - 1` or above, a generation no session activates; the shard admits no further generation.
     GenerationExhausted,
+    /// A [`Reach::Shared`] shard changes generation by flipping to its spare.
+    Shared,
+    /// Each volume serves at most one shard generation (`RetiredVolumeNeverReturns`).
+    Active,
 }
 
 /// The record a flip of `read` writes: the next generation, the spare as the active volume, the spare host as the
@@ -48,9 +52,7 @@ pub enum FlipRefusal {
 pub fn flipped(read: &ShardRecord) -> Result<ShardRecord, FlipRefusal> {
     let spare = read.spare.filter(|spare| spare.0 != read.active);
     let (active, owner) = spare.ok_or(FlipRefusal::NoSpare)?;
-    let generation = ShardGeneration::new(read.generation.get() + 1)
-        .filter(|next| next.get() < u64::from(u32::MAX))
-        .ok_or(FlipRefusal::GenerationExhausted)?;
+    let generation = next_generation(read).ok_or(FlipRefusal::GenerationExhausted)?;
     Ok(ShardRecord {
         generation,
         active,
@@ -63,6 +65,64 @@ pub fn flipped(read: &ShardRecord) -> Result<ShardRecord, FlipRefusal> {
         standby: None,
         ..*read
     })
+}
+
+/// `superseded` returns the next single-reach generation with `volume` as the active volume, `host` as the owner
+/// and `attempts = 0`. `superseded` sets `cut` to `0` and `ancestry` to `Ancestry::default()`, and clears `spare`,
+/// `checkpoint`, `standby`, `label`, and `binding`. The shard, `B`, `C_page`, the namespace and the reach carry
+/// over from `read`.
+///
+/// # Errors
+///
+/// [`FlipRefusal::Shared`], then [`FlipRefusal::Active`], then [`FlipRefusal::GenerationExhausted`].
+pub fn superseded(
+    read: &ShardRecord,
+    volume: VolumeId,
+    host: Host,
+) -> Result<ShardRecord, FlipRefusal> {
+    if read.reach == Reach::Shared {
+        return Err(FlipRefusal::Shared);
+    }
+    if volume == read.active {
+        return Err(FlipRefusal::Active);
+    }
+    let generation = next_generation(read).ok_or(FlipRefusal::GenerationExhausted)?;
+    let next = ShardRecord {
+        generation,
+        active: volume,
+        owner: host,
+        attempts: 0,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        standby: None,
+        label: None,
+        binding: None,
+        ..*read
+    };
+    #[cfg(test)]
+    let next = planted_over(read, next);
+    Ok(next)
+}
+
+#[cfg(test)]
+fn planted_over(read: &ShardRecord, next: ShardRecord) -> ShardRecord {
+    use crate::failover::loss::tests::{Plant, planted};
+    let kept = |plant| planted(plant).then_some(read);
+    ShardRecord {
+        checkpoint: kept(Plant::KeepsCheckpoint).map_or(next.checkpoint, |read| read.checkpoint),
+        pages: next
+            .pages
+            .saturating_add(u16::from(planted(Plant::ChangesPages))),
+        label: kept(Plant::KeepsLabel).map_or(next.label, |read| read.label),
+        ..next
+    }
+}
+
+/// `next_generation` returns `Some` when `read.generation.get() + 1 <= 2^32 - 2` and `None` otherwise.
+pub(crate) fn next_generation(read: &ShardRecord) -> Option<ShardGeneration> {
+    ShardGeneration::new(read.generation.get() + 1).filter(|next| next.get() < u64::from(u32::MAX))
 }
 
 /// On refusal, [`bumped`], [`taken_over`], [`transferred`] and [`designated`] return `TenureRefusal` before the store
