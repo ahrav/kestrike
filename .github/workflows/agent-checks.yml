@@ -66,7 +66,6 @@ jobs:
           python3 scripts/run-receipt-selftests.py
           python3 scripts/test-judge-rc11.py
           bash scripts/tool.sh weaken-orderings check
-          python3 scripts/test-judge-quint.py
           python3 scripts/test-hit-gate.py
           bash scripts/tool.sh measurement-frame check --base "$MEASUREMENT_BASE"
           bash scripts/tool.sh sizing-worksheet check
@@ -1135,16 +1134,16 @@ jobs:
             }}-${{ github.run_attempt }}
           path: ${{ steps.prepare.outputs.path }}/shards
           merge-multiple: false
-      - name: Judge all Quint shards
-        run: python3 scripts/judge-quint.py judge --evidence "$EVIDENCE"
-      - name: Summary
-        if: always() && steps.checkout.outcome == 'success'
-        run: bash scripts/rust-lane.sh summary quint
       - name: Pinned toolchain
         if: always() && steps.checkout.outcome == 'success'
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
+      - name: Judge all Quint shards
+        run: bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE"
+      - name: Summary
+        if: always() && steps.checkout.outcome == 'success'
+        run: bash scripts/rust-lane.sh summary quint
       - name: Obligation receipt and credit
         if: always() && steps.checkout.outcome == 'success'
         run: >-
@@ -1275,6 +1274,13 @@ jobs:
           pattern: >-
             evidence-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: lanes
+      - name: Pinned toolchain
+        if: >-
+          always() && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
       # A scheduled or a dispatched run selects the lane `tlc`, and the
       # aggregate starts the tool `judge-tlc` for that lane's receipt. The
       # step installs the toolchain and builds the tool on those two events.
@@ -1298,13 +1304,6 @@ jobs:
           --revision "$GITHUB_SHA"
           --run "$GITHUB_RUN_ID"
           --run-attempt "$GITHUB_RUN_ATTEMPT"
-      - name: Pinned toolchain
-        if: >-
-          always() && (github.event_name != 'pull_request' ||
-          github.event.pull_request.head.repo.full_name == github.repository)
-        run: >-
-          exec timeout --kill-after=30s 5m
-          rustup toolchain install "$STABLE" --profile minimal
       - name: The Verus trust inventory matches its sources
         if: >-
           always() && (github.event_name != 'pull_request' ||

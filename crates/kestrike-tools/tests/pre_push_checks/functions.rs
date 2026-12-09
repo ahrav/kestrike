@@ -966,3 +966,25 @@ fn the_quint_runner_s_library_and_script_select_the_admission() {
         [Check::SelectTests, Check::Admit]
     );
 }
+
+/// A path at or under the Quint judge's library directory selects the test selection and the receipt
+/// admission beside the links check; a file whose name only starts like that directory selects the
+/// links check alone.
+#[test]
+fn the_quint_judge_s_library_selects_the_admission() {
+    for path in [
+        "crates/kestrike-tools/src/judge_quint",
+        "crates/kestrike-tools/src/judge_quint/command.rs",
+        "crates/kestrike-tools/src/judge_quint/registry_recorded.json",
+    ] {
+        assert_eq!(
+            selected(path, Held::default()),
+            [Check::SelectTests, Check::Admit, Check::Links],
+            "{path}"
+        );
+    }
+    assert_eq!(
+        selected("crates/kestrike-tools/src/judge_quint.rs", Held::default()),
+        [Check::Links]
+    );
+}

@@ -1649,73 +1649,14 @@ fn a_catalog_and_a_declaration_with_carriage_returns_are_selected_as_with_line_f
     }
 }
 
-fn bound_by_the_quint_identity(top: &Path) -> Option<Vec<String>> {
-    let read = |path: &str| match fs::read_to_string(top.join(path)) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => panic!("{path}: {error}"),
-    };
-    let quint = read("scripts/judge-quint.py")?;
-    let listed = |text: &str, opening: &str| -> Vec<String> {
-        let lines: Vec<&str> = text
-            .lines()
-            .filter(|line| line.starts_with(opening))
-            .collect();
-        assert_eq!(lines.len(), 1, "{opening}");
-        let names = lines[0].split('"').skip(1).step_by(2);
-        names.map(str::to_owned).collect()
-    };
-    assert_eq!(
-        quint
-            .matches("*(str(root) for root in WRITER)], capture_output=True")
-            .count(),
-        1
-    );
-    let manifests = quint
-        .lines()
-        .filter(|line| line.starts_with("    return [*sorted([*MODELS.glob("))
-        .filter_map(|line| line.split_once("*(ROOT / name for name in ("))
-        .map(|(_, rest)| rest.split_once(')').map_or(rest, |(names, _)| names))
-        .collect::<Vec<&str>>();
-    assert_eq!(
-        manifests.len(),
-        1,
-        "the Quint judge lists the three manifests"
-    );
-    let mut bound = listed(&quint, "WRITER = tuple(ROOT / name for name in (");
-    bound.extend(
-        manifests[0]
-            .split('"')
-            .skip(1)
-            .step_by(2)
-            .map(str::to_owned),
-    );
-    Some(bound)
-}
-
 #[test]
 fn the_quint_identity_binds_each_file_the_launcher_builds_the_tool_from() {
-    let Some(bound) = bound_by_the_quint_identity(&top()) else {
-        return;
-    };
+    let bound: Vec<&str> = crate::judge_quint::WRITER
+        .iter()
+        .chain(crate::kani::MANIFESTS.iter())
+        .copied()
+        .collect();
     for path in JUDGING {
-        assert!(bound.iter().any(|name| name == path), "{path}: {bound:?}");
+        assert!(bound.contains(&path), "{path}: {bound:?}");
     }
-}
-
-#[test]
-#[should_panic(expected = "the Quint judge lists the three manifests")]
-fn a_quint_judge_whose_listing_names_no_manifests_fails_the_parity_case() {
-    let scratch = Scratch::new("parity");
-    fs::create_dir(scratch.0.join("scripts")).expect("the directory is made");
-    let quint =
-        fs::read_to_string(top().join("scripts/judge-quint.py")).expect("the Quint judge is read");
-    let listing = "*(ROOT / name for name in (\"Cargo.toml\", \"crates/kestrike/Cargo.toml\", \"crates/spdk-sys/Cargo.toml\")), ";
-    assert_eq!(quint.matches(listing).count(), 1);
-    fs::write(
-        scratch.0.join("scripts/judge-quint.py"),
-        quint.replace(listing, ""),
-    )
-    .expect("the Quint judge is written");
-    bound_by_the_quint_identity(&scratch.0);
 }
