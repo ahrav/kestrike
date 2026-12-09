@@ -404,13 +404,12 @@ its self-test is deleted. The file leaves with the last of those loaders. The Ka
 that made the tool `judge-kani` the one implementation of the Kani judge.
 The `quint` lane starts `quint-check`, and the Quint judge credits results recorded under that command.
 `RUN_TABLE` of `crates/kestrike-tools/src/quint_check/run_table.rs` selects which families run in Rust.
-With a nonempty table, the tool parses the arguments, selects cases in runner order and writes one
-`results.json`. An explicit selection of native cases needs no interpreter. Other selections start the
-interpreter to list legacy names. Each selected legacy case runs in an interpreter child with the caller's
-progress streams. Its private reply gives the case result or failure to the Rust recorder. Rust reports
-argument faults in its own usage format. An empty table sends the invocation to the bridge unchanged.
+The tool parses the arguments, selects cases in runner order from the Rust library and writes one
+`results.json`; a selected case whose family `RUN_TABLE` leaves out ends the run with
+`quint-check: error: <case>: family <family> is in no row of the run table` and exit 2, ahead of the
+output directory. Rust reports argument faults in its own usage format.
 `quint/check.py` and the modules it loads stay until every family runs natively. The last change deletes
-the scripts and the bridge together.
+the scripts.
 `RUN_TABLE` holds allowance, board, burst, capture, claims, episode, gate, grace, identity, lookup and
 parked. For burst, gate, grace and lookup, the cases of
 `crates/kestrike-tools/tests/quint_replay/mod.rs` start `bash scripts/tool.sh quint-check` on each row of
@@ -482,14 +481,14 @@ a row holds a longer trace to its refusal, and for watermark a second row holds 
 selector from the case's form, and the replay refuses a row that holds others.
 The command `bash scripts/tool.sh quint-check cases` prints one JSON array of every case in the runner's order,
 each an object of the fields of the script's `Case` in their order with null for an unset field, then the case's
-input texts `inputs` and a join case's projection module `module`: a family of
-the run table from the Rust library, every other case from one start of the script's `cases()` by `made` of
-`crates/kestrike-tools/src/quint_check/bridge.rs`; a case the script refuses ends it with the script's
-sentence and exit 2.
-The cases of `crates/kestrike-tools/tests/quint_check.rs` compare the tool and the committed runner under
-`sh` stand-ins for Quint and Java. The selection test supplies its own run table and checks the
-native and bridge cases in runner order. `crates/kestrike-tools/tests/quint_cases.rs` holds the listing
-of `quint-check cases` equal to the script's `cases()`. The tests that start Python leave with the script.
+input texts `inputs` and a join case's projection module `module`, every case from the Rust library; a
+case whose family the run table leaves out ends it with the same line as the run and exit 2, and a case
+the library refuses ends it with the library's sentence and exit 2.
+The cases of `crates/kestrike-tools/tests/quint_check.rs` compare the tool's runs of `typecheck` under
+`sh` stand-ins for Quint and Java with `crates/kestrike-tools/tests/quint_check_recorded.json`, the
+recorded runs of the committed runner. `crates/kestrike-tools/tests/quint_cases.rs` holds the listing
+of `quint-check cases` to `crates/kestrike-tools/src/quint_check/sweep_listing_recorded.json`, the frozen
+listing, case by case by name and by the SHA-256 of its JSON text.
 `scripts/reproduce-test.py` stays, loaded by no tracked file, and holds no command: every starter of
 the reproducer's command starts the tool `reproduce-test`.
 Its self-test left `main`
