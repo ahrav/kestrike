@@ -16,7 +16,7 @@ use crate::chaos_contract::checker::given;
 use crate::chaos_contract::locale;
 use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::Refusal;
-use crate::chaos_contract::tools::{judge_tool, library};
+use crate::chaos_contract::tools::{judge_files, judge_tool};
 use crate::chaos_contract::values::{
     Parameters, Table, as_dict, as_list, get, inside, is_string, names, number, one_of, row_id,
     text,
@@ -68,13 +68,16 @@ fn is_file(path: &Path) -> Result<bool, Refusal> {
 }
 
 impl Checker {
-    /// Under `--root`, `judge` considers the first command word found when it names a non-tool
-    /// script that resolves to a regular file under the root, or when it names a judge tool and
-    /// [`crate::judges::tree_digest`] gives a digest of the tool's library from the root's files.
+    /// Under `--root`, `judge` takes the first word of the command as a judge tool's name or as
+    /// a path. A judge tool's name stands for the files of [`judge_files`]: `judge` appends the
+    /// first of them that fails the regular-file check under the root, in parentheses, to the
+    /// detail of `missing-judge-script`. If the first word is not a judge tool's name, `judge`
+    /// treats that word as a repository-relative path: an invalid path produces `bad-judge-path`,
+    /// and a valid path that fails the regular-file check produces `missing-judge-script`.
     ///
     /// # Errors
     ///
-    /// `judge` returns a [`Refusal`] where [`ownership::is_file`] returns an error for the script.
+    /// `judge` returns the [`Refusal`] of [`is_file`] for the script or for a file of the library.
     pub fn judge(&mut self, row: Option<&Text>, command: &Value) -> Result<(), Refusal> {
         let words = match command {
             Value::String(command) => command.split(),
@@ -88,30 +91,41 @@ impl Checker {
             );
             return Ok(());
         };
-        let tool = library(script).filter(|_| judge_tool(script));
-        if tool.is_none() && !inside(&Value::String(script.clone())) {
+        let tool = judge_tool(script);
+        if !tool && !inside(&Value::String(script.clone())) {
             let detail = text!(
                 repr_3_9(&Value::String(script.clone())),
                 " must be a path inside the repository with no `..`"
             );
             self.add(row, "bad-judge-path", detail);
         } else if given(&self.args.root).is_some() {
-            let found = match (tool, self.root.as_ref()) {
-                (Some(library), Some(root)) => crate::judges::tree_digest(library, root).is_ok(),
-                (None, Some(root)) => match locale::encode(script).ok() {
-                    Some(script) => {
-                        is_file(&root.join(OsString::from_vec(pure_os(script.as_bytes()))))?
+            let mut detail = text!(script, " does not exist under --root");
+            let missing = match (tool, self.root.as_ref()) {
+                (true, root) => {
+                    let mut absent = None;
+                    for file in judge_files() {
+                        let stands = match root {
+                            Some(root) => is_file(&root.join(file.to_os().unwrap_or_default()))?,
+                            None => false,
+                        };
+                        if !stands {
+                            absent = Some(file);
+                            break;
+                        }
                     }
-                    None => false,
+                    absent.map(|file| detail = text!(detail, " (", file, ")"))
+                }
+                (false, Some(root)) => match locale::encode(script).ok() {
+                    Some(script) => {
+                        let script = OsString::from_vec(pure_os(script.as_bytes()));
+                        (!is_file(&root.join(script))?).then_some(())
+                    }
+                    None => Some(()),
                 },
-                (_, None) => false,
+                (false, None) => Some(()),
             };
-            if !found {
-                self.add(
-                    row,
-                    "missing-judge-script",
-                    text!(script, " does not exist under --root"),
-                );
+            if missing.is_some() {
+                self.add(row, "missing-judge-script", detail);
             }
         }
         let other = rest.iter().find(|word| {

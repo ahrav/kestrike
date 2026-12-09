@@ -127,3 +127,64 @@ fn claim_refuses_a_section_that_is_no_list_and_an_id_that_is_a_list() {
          type: 'list'"
     );
 }
+
+/// The frozen script gives the line of `s` for a path outside `frozen_paths` (Python 3.9.25). A
+/// judge tool's name stands for the files of the judges' library, which the six entries of
+/// `tops` cover.
+#[test]
+fn project_names_the_first_file_of_the_judges_library_outside_frozen_paths() {
+    let ledger = r#"{"invariants": [{"id": "a", "judge": "chaos-judge-invariant a"}],
+                     "scenarios": [{"id": "s", "judge": "judges/s.py s"}]}"#;
+    let scratch = Scratch::new("chaos-contract-project");
+    let path = scratch.0.join("project.yaml");
+    let tops = [
+        ".cargo/",
+        ".github/",
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/",
+        "scripts/",
+    ];
+    let unfrozen = |frozen: &[&str]| {
+        let entries: String = frozen
+            .iter()
+            .map(|entry| format!("  - {entry}\n"))
+            .collect();
+        std::fs::write(&path, format!("frozen_paths:\n{entries}")).expect("the project file");
+        let args = Arguments {
+            project: Some(Text::from(path.to_str().expect("a UTF-8 path"))),
+            ..Arguments::default()
+        };
+        let mut checker = Checker::new(object(ledger), args);
+        checker.project().expect("the project file reads");
+        let lines = checker.findings().iter().map(Text::to_string);
+        lines
+            .filter(|line| line.contains(": judge-not-frozen: "))
+            .collect::<Vec<_>>()
+    };
+    let script = "s: judge-not-frozen: judges/s.py is outside frozen_paths, so a campaign could \
+                  edit its own judge";
+    let tool = |file: &str| {
+        format!(
+            "a: judge-not-frozen: chaos-judge-invariant is outside frozen_paths, so a campaign \
+             could edit its own judge ({file})"
+        )
+    };
+    assert_eq!(unfrozen(&tops), [script]);
+    assert_eq!(unfrozen(&[&tops[..], &["judges/"]].concat()), [""; 0]);
+    let without_lock: Vec<&str> = tops
+        .into_iter()
+        .filter(|top| *top != "Cargo.lock")
+        .collect();
+    assert_eq!(
+        unfrozen(&without_lock),
+        [tool("Cargo.lock"), script.to_owned()]
+    );
+    let first = crate::chaos_contract::tools::judge_files()
+        .next()
+        .expect("a file");
+    assert_eq!(
+        unfrozen(&["chaos/"]),
+        [tool(&first.to_string()), script.to_owned()]
+    );
+}

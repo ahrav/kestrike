@@ -10,6 +10,8 @@
 //! names the judge tools in the tree of a validator's row whose `judges` member says `tools`.
 //! `contract_host` starts the validator's tool under the locale, on the chain of links, on the
 //! nonblocking pipe and on the terminal that each of its rows names.
+//! `contract_child` starts the validator's tool under an address space limit and under an ignored
+//! SIGCHLD.
 //! A case reads the checkout and writes under a scratch directory of its own.
 //!
 //! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
@@ -17,6 +19,7 @@
 
 mod command;
 mod contract;
+mod contract_child;
 mod contract_host;
 mod harness;
 mod judges;

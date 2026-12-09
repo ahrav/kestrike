@@ -689,14 +689,17 @@ pub fn read_text(path: &Text) -> Result<Text, Refusal> {
 /// `subprocess.run` leaves it; the validator's tool root marks a descriptor 0 the runtime opened
 /// for a process that started without one close-on-exec, so the child then starts without it.
 /// `git` waits indefinitely for the child to exit. Exit 0 gives the
-/// standard output bytes; every other end, a signal included, gives
+/// standard output bytes, and so does a child whose wait fails with `ECHILD`, as under an ignored
+/// SIGCHLD, which the script's `subprocess` reads as exit 0; every other end, a signal included, gives
 /// the first line of the stripped standard error, decoded with replacement characters and cut to 200
 /// code points, or `git gave no reason`.
 ///
 /// # Errors
 ///
-/// `git` returns the `decided nothing` refusal for a root or an argument with a NUL and for a child that
-/// `git::git_spawned` fails to start or whose output `wait_with_output` fails to collect.
+/// `git` returns the `decided nothing` refusal for a root or an argument with a NUL, for a child that
+/// `git::git_spawned` fails to start and for an I/O error of [`git::communicated`]. Where a buffer
+/// for the child's output cannot grow, `git::communicated` kills and reaps the child, and `git`
+/// returns the `MemoryError` refusal.
 pub fn git(
     environ: &Environ,
     root: &Path,
@@ -715,10 +718,13 @@ pub fn git(
             .stderr(Stdio::piped());
         Ok(())
     });
-    let output = started
-        .and_then(std::process::Child::wait_with_output)
-        .map_err(|error| Refusal::raised_by(&system(&error, Some(&Text::from("git")))))?;
-    if !output.status.success() {
+    let failed = |error| Refusal::raised_by(&system(&error, Some(&Text::from("git"))));
+    let output = match git::communicated(started.map_err(failed)?) {
+        Ok(output) => output,
+        Err(git::Uncommunicated::Memory) => return Err(Refusal::raised_by(&exhausted())),
+        Err(git::Uncommunicated::Io(error)) => return Err(failed(error)),
+    };
+    if output.status.is_some_and(|status| !status.success()) {
         let said = Text::from(String::from_utf8_lossy(&output.stderr).into_owned()).strip();
         let reason = match said.splitlines().first() {
             Some(first) => Text::from_code_points(first.code_points().take(200))
