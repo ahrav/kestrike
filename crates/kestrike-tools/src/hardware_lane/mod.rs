@@ -41,7 +41,7 @@ mod profile;
 mod record;
 #[cfg(test)]
 #[path = "recorded_tests.rs"]
-mod recorded;
+pub(crate) mod recorded;
 mod shape;
 
 pub use arguments::{PLATFORM_NAMED_BY, episode_name, finite_seconds, platform_refusal};

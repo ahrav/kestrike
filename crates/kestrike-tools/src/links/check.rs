@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use super::anchor::{Across, anchor, resolved_under};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
-use super::{Definitions, Failed, Failure, Links, Started, start};
 use crate::text::{Text, text};
+use crate::tla_check::{Case, completes, definitions, identifiers};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -15,54 +14,14 @@ pub enum Outcome {
     Refused(Vec<Text>),
     /// The one line that ends the check, in place of every refusal gathered before it.
     Ended(Text),
-    /// `stop` returned `true` before the start, before a request to the child, or while a cited
-    /// file that the check reads itself was under a write lease.
+    /// `stop` returned `true` after the registry's read, before a library step, before the read of a
+    /// cited Rust file, or during a cited file's write-lease wait.
     Stopped,
 }
 
 pub(super) enum End {
     Line(Text),
     Stopped,
-}
-
-pub(super) struct Asker<'a> {
-    links: Links,
-    stop: &'a mut dyn FnMut() -> bool,
-}
-
-impl Asker<'_> {
-    /// `stopped` polls `stop` once during a write-lease wait.
-    pub(super) fn stopped(&mut self) -> bool {
-        (self.stop)()
-    }
-    pub(super) fn ask<T>(
-        &mut self,
-        call: impl FnOnce(&mut Links) -> Result<T, Failure>,
-    ) -> Result<T, End> {
-        if (self.stop)() {
-            return Err(End::Stopped);
-        }
-        call(&mut self.links).map_err(|failure| End::Line(child_failed(&failure)))
-    }
-}
-
-fn child_failed(failure: &Failure) -> Text {
-    text!("the check stopped: ", failure.0)
-}
-
-pub(super) fn raised(class: &Text, text: &Text) -> Text {
-    text!("the check stopped on ", class, ": ", text)
-}
-
-pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
-    text!(
-        "the check stopped on TypeError: ",
-        what,
-        " of ",
-        file,
-        " gives a ",
-        class
-    )
 }
 
 /// `root` is absolute with every link resolved, holds no `..` part, and starts with one slash or
@@ -74,46 +33,37 @@ pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
 /// at a symlink cycle. A row's anchor passes when its tree-relative path is in normal form and
 /// resolves to a regular file under `root`, its quote matches exactly once in that file, and its
 /// digest, if present, equals the digest of the Rust item the quote opens. For `.rs` files, `check`
-/// counts a match when its span contains a non-whitespace character in the judge's masked text.
-/// The judge blanks each comment, each string and character literal behind its opening quote, and
-/// each raw literal behind its `r`; a `b` or `c` prefix stays. In every other file, `check` counts
-/// each occurrence of the quote.
+/// counts a match when its span contains a non-whitespace character in the masked text:
+/// [`crate::rust_text::code_text`] blanks each comment, and [`crate::rust_text::masked_literals`]
+/// blanks each string and character literal behind its opening quote, and each raw literal behind
+/// its `r`; a `b` or `c` prefix stays. In every other file, `check` counts each occurrence of the
+/// quote.
+///
+/// `check` combines coverage from `cases` whose expected exit status is zero.
+///
+/// `check` asks `stop` once after the registry's read, once ahead of each of a model's three
+/// library steps, once ahead of the read of each cited Rust file, and at each retry of a cited
+/// file's write-lease wait. `check` runs in the caller's process.
 #[must_use]
-pub fn check(
-    root: &Path,
-    env: &[(OsString, OsString)],
-    errors: OwnedFd,
-    stop: &mut dyn FnMut() -> bool,
-) -> Outcome {
+pub fn check(root: &Path, cases: &[Case], stop: &mut dyn FnMut() -> bool) -> Outcome {
     let registry = match registry::read(root) {
         Ok(registry) => registry,
         Err(line) => return Outcome::Ended(line),
     };
-    if stop() {
-        return Outcome::Stopped;
-    }
-    let links = match start(root, env, errors) {
-        Ok(Started::Loaded(links)) => links,
-        Ok(Started::Refused { file, error }) => {
-            return Outcome::Ended(text!(file, " cannot be loaded: ", error));
-        }
-        Ok(Started::Unrendered { class, text, .. }) => {
-            return Outcome::Ended(raised(&class, &text));
-        }
-        Err(failure) => return Outcome::Ended(child_failed(&failure)),
-    };
-    let mut asker = Asker { links, stop };
-    let judged = judge(root, &registry, &mut asker);
-    let closed = asker.links.close();
-    match (judged, closed) {
-        (Err(End::Stopped), _) => Outcome::Stopped,
-        (Err(End::Line(line)), _) => Outcome::Ended(line),
-        (Ok(_), Err(failure)) => Outcome::Ended(child_failed(&failure)),
-        (Ok(refusals), Ok(())) => Outcome::Refused(refusals),
+    match judge(root, &registry, cases, stop) {
+        Err(End::Stopped) => Outcome::Stopped,
+        Err(End::Line(line)) => Outcome::Ended(line),
+        Ok(refusals) => Outcome::Refused(refusals),
     }
 }
 
-fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<Text>, End> {
+fn judge(
+    root: &Path,
+    registry: &Registry,
+    cases: &[Case],
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<Vec<Text>, End> {
+    live(stop)?;
     let mut refusals = Vec::new();
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
@@ -131,10 +81,11 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
         // this read out of the tree.
         let read = registry::utf8(&root.join(&file));
         let model_text = match read {
-            Ok(read) => Text::from(read),
+            Ok(read) => read,
             Err(reason) => return Err(End::Line(text!(path, " cannot be read: ", reason))),
         };
-        let Some((body, defined)) = actions(asker, &model_text)? else {
+        live(stop)?;
+        let Some((body, defined)) = actions(&model_text)? else {
             refusals.push(text!(path, ": the model defines no Next"));
             continue;
         };
@@ -145,7 +96,8 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
             ));
             continue;
         };
-        let (defined, unnamed) = named(asker, &body, &defined)?;
+        live(stop)?;
+        let (defined, unnamed) = named(&body, &defined);
         for piece in unnamed {
             refusals.push(text!(
                 path,
@@ -154,7 +106,8 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
                 " of Next names no definition or takes a step of its own"
             ));
         }
-        let covered = coverage(asker, &name)?;
+        live(stop)?;
+        let covered = coverage(&name, cases)?;
         for action in defined.difference(&covered) {
             refusals.push(text!(
                 path,
@@ -225,7 +178,7 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
         }
         for (number, held) in row.anchors.iter().flatten().enumerate() {
             let label = text!(label, " anchor ", number);
-            refusals.extend(anchor(asker, &mut across, root, &label, held)?);
+            refusals.extend(anchor(stop, &mut across, root, &label, held)?);
         }
     }
     for (model, actions) in &known {
@@ -239,6 +192,10 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
     Ok(refusals)
 }
 
+pub(super) fn live(stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
+    if stop() { Err(End::Stopped) } else { Ok(()) }
+}
+
 fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     let (head, name) = path.rpartition(b'/');
     if head != "tla" || name.is_empty() || name == "." {
@@ -250,92 +207,62 @@ fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);
 
-fn actions(asker: &mut Asker<'_>, text: &Text) -> Result<Option<NextBody>, End> {
-    match asker.ask(|links| links.definitions(text))? {
-        Ok(Definitions { next: None, .. }) => Ok(None),
-        Ok(Definitions {
-            names,
-            next: Some(body),
-        }) => {
-            let mut defined: BTreeSet<Text> = names.into_iter().collect();
-            defined.remove(&Text::from("Next"));
-            Ok(Some((next::unquoted(&next::points(&body)), defined)))
-        }
-        Err(Failed::Exception { text, .. } | Failed::Exit { text, .. }) => Err(End::Line(text!(
+fn actions(module: &str) -> Result<Option<NextBody>, End> {
+    let parsed = definitions(module).map_err(|error| {
+        End::Line(text!(
             "the definition reader of tla/check.py refuses the model: ",
-            text
-        ))),
-        Err(Failed::Rendering { class, text } | Failed::Reading { class, text }) => {
-            Err(End::Line(raised(&class, &text)))
-        }
-        Err(Failed::Type { class }) => Err(End::Line(typed("definitions", "tla/check.py", &class))),
-    }
+            error.to_string()
+        ))
+    })?;
+    Ok(parsed.get("Next").map(|body| {
+        let defined = parsed
+            .ordered()
+            .iter()
+            .filter(|d| d.name != "Next")
+            .map(|d| Text::from(d.name.as_str()))
+            .collect();
+        (
+            next::unquoted(&next::points(&Text::from(body.body.as_str()))),
+            defined,
+        )
+    }))
 }
 
-/// `named` relies on `identifiers` returning one list per text in request order: each `true`
-/// entry in `asked` consumes one list, and `body` consumes the last.
-fn named(
-    asker: &mut Asker<'_>,
-    body: &[u32],
-    defined: &BTreeSet<Text>,
-) -> Result<(BTreeSet<Text>, Vec<Text>), End> {
-    let pieces: Vec<(&[u32], bool)> = next::disjuncts(body)
+fn named(body: &[u32], defined: &BTreeSet<Text>) -> (BTreeSet<Text>, Vec<Text>) {
+    let known = |name: &str| defined.contains(&Text::from(name));
+    let unnamed = next::disjuncts(body)
         .into_iter()
         .filter(|piece| next::structured(piece))
-        .map(|piece| (piece, !next::steps(piece)))
+        .filter(|piece| {
+            next::steps(piece)
+                || !identifiers(next::text_of(piece).to_str().expect("a Unicode model")).any(known)
+        })
+        .map(next::collapsed)
         .collect();
-    let mut texts: Vec<Text> = pieces
-        .iter()
-        .filter(|(_, asked)| *asked)
-        .map(|(piece, _)| next::text_of(piece))
+    let body = next::text_of(body);
+    let named = identifiers(body.to_str().expect("a Unicode model"))
+        .filter(|name| known(name))
+        .map(Text::from)
         .collect();
-    texts.push(next::text_of(body));
-    let lists = match asker.ask(|links| links.identifiers(&texts))? {
-        Ok(lists) => lists,
-        Err(Failed::Type { class }) => {
-            return Err(End::Line(typed(
-                "findall of IDENTIFIER",
-                "tla/check.py",
-                &class,
-            )));
-        }
-        Err(
-            Failed::Exception { class, text }
-            | Failed::Exit { class, text }
-            | Failed::Rendering { class, text }
-            | Failed::Reading { class, text },
-        ) => return Err(End::Line(raised(&class, &text))),
-    };
-    let mut lists = lists.into_iter();
-    let mut taken = || {
-        lists
-            .next()
-            .expect("the child answers one list for each text")
-    };
-    let mut unnamed = Vec::new();
-    for (piece, asked) in pieces {
-        let names = asked && taken().iter().any(|name| defined.contains(name));
-        if !names {
-            unnamed.push(next::collapsed(piece));
-        }
-    }
-    let named = taken()
-        .into_iter()
-        .filter(|name| defined.contains(name))
-        .collect();
-    Ok((named, unnamed))
+    (named, unnamed)
 }
 
-fn coverage(asker: &mut Asker<'_>, name: &Text) -> Result<BTreeSet<Text>, End> {
-    match asker.ask(|links| links.cases(name))? {
-        Ok(rows) => Ok(rows.into_iter().flatten().flatten().collect()),
-        Err(Failed::Exception { text, .. } | Failed::Exit { text, .. }) => Err(End::Line(text!(
-            "tla/check.py cannot list its cases: ",
-            text
-        ))),
-        Err(Failed::Rendering { class, text } | Failed::Reading { class, text }) => {
-            Err(End::Line(raised(&class, &text)))
+fn coverage(name: &Text, cases: &[Case]) -> Result<BTreeSet<Text>, End> {
+    let mut covered = BTreeSet::new();
+    for case in cases.iter().filter(|case| *name == case.target.as_str()) {
+        let completes = completes(case).map_err(|error| {
+            End::Line(text!(
+                "tla/check.py cannot list its cases: ",
+                error.to_string()
+            ))
+        })?;
+        if completes {
+            covered.extend(
+                case.coverage
+                    .iter()
+                    .map(|action| Text::from(action.as_str())),
+            );
         }
-        Err(Failed::Type { class }) => Err(End::Line(typed("cases", "tla/check.py", &class))),
     }
+    Ok(covered)
 }
