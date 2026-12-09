@@ -230,7 +230,7 @@ fn install_cargo(root: &Path, name: &str, script: &str, command: &mut Command) {
         .env("QUINT_REPLAY_CASE", name);
 }
 
-fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
+fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome {
     let directory = scratch(text(member(record, "quint")));
     let root = &directory.0;
     executable(&root.join("bin/git"), text(member(record, "git")));
@@ -254,7 +254,7 @@ fn run(record: &Object, row: &Object, selected: &[&str]) -> Outcome {
         );
     }
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
-    let mut cmd = tool(&tree());
+    let mut cmd = tool(top);
     let mut path = root.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
     cmd.arg("--quint")
@@ -422,6 +422,17 @@ pub(crate) fn check_with(
     refusals: &[Refusal<'_>],
     document: &str,
 ) {
+    check_at(&tree(), family, count, sources, refusals, document);
+}
+
+fn check_at(
+    top: &Path,
+    family: &str,
+    count: usize,
+    sources: Sources<'_>,
+    refusals: &[Refusal<'_>],
+    document: &str,
+) {
     assert!(source_path(sources.module_path, "py"));
     assert!(source_path(sources.model_path, "qnt"));
     let ids: BTreeSet<_> = refusals.iter().map(|rule| rule.id).collect();
@@ -503,7 +514,7 @@ pub(crate) fn check_with(
                 "{id}: recorded exit, stderr or exception differs from the pinned refusal"
             );
         }
-        (row, run(record, row, &selected))
+        (row, run(top, record, row, &selected))
     });
     let expected = count
         .checked_add(refusals.len())
@@ -538,6 +549,43 @@ fn verify_executions<'a>(
         ));
     }
     Ok(())
+}
+
+#[test]
+fn a_family_replay_reads_its_supplied_checkout() {
+    let checkout = tree();
+    let scratch = scratch("#!/bin/sh\nexit 99\n");
+    let selected = scratch.0.join("checkout");
+    fs::create_dir_all(selected.join("quint")).unwrap();
+    for entry in fs::read_dir(checkout.join("quint")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|ext| ext == "qnt") {
+            fs::copy(entry.path(), selected.join("quint").join(entry.file_name())).unwrap();
+        }
+    }
+    let mut model = fs::read(checkout.join("quint/fill.qnt")).unwrap();
+    model.extend_from_slice(b"\n// supplied checkout\n");
+    fs::write(selected.join("quint/fill.qnt"), &model).unwrap();
+    let error = std::panic::catch_unwind(|| {
+        check_at(
+            &selected,
+            "fill",
+            24,
+            Sources {
+                module_path: "quint/fill_check.py",
+                module_blob: "e705e6baaf41f2e6004aa75fce3b9218d76b4e93",
+                model_path: "quint/fill.qnt",
+                model_blob: "c34dfe2c2d9c2d000fbf6f27a7b180e40bf96a70",
+            },
+            REFUSALS,
+            include_str!("quint_fill_cli_recorded.json"),
+        );
+    })
+    .expect_err("the supplied model differs from its recording");
+    assert_eq!(
+        error.downcast_ref::<String>().map(String::as_str),
+        Some("fill run-fill-typecheck: results.json, stderr \"\"")
+    );
 }
 
 #[test]
