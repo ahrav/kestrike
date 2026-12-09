@@ -419,9 +419,11 @@ For report, saturation, watermark and window, the cases of
 `crates/kestrike-tools/tests/quint_replay_report/mod.rs` hold the tool the same way to the rows of
 `crates/kestrike-tools/tests/quint_replay_report/<family>_run_recorded.json`, in the same row format. Each
 document holds one start for each case of its family, one start that names every case, and the refusing
-starts of the forms the family declares: 29 for report and for window, 24 for saturation and 34 for
+starts of the forms the family declares: 32 for report and for window, 27 for saturation and 37 for
 watermark. Saturation's mutants and one mutant of watermark declare the length of their violation's trace:
 a row holds a longer trace to its refusal, and for watermark a second row holds a shorter one.
+`crates/kestrike-tools/tests/quint_replay_report/probes.rs` writes each row's report, child status and
+selector from the case's form, and the replay refuses a row that holds others.
 The command `bash scripts/tool.sh quint-check cases` prints one JSON array of every case in the runner's order,
 each an object of the fields of the script's `Case` in their order with null for an unset field, then the case's
 input texts `inputs` and a join case's projection module `module`: a family of
@@ -702,6 +704,13 @@ creation, episode, identity, parked, report, saturation, watermark and window, w
 recorded again with the recorder that the body of [pull request 2187](https://github.com/ahrav/kestrike/pull/2187)
 gives, which records the input texts of `creation-replay` as `null`; a change of the witness lines of `quint/report.qnt`
 refreshes the names recording too.
+A family of `RUN_TABLE` is held otherwise. Its `<family>_recorded.json` and its `<family>_run_recorded.json` name
+the blob of `quint/<family>_check.py`, the cases compare that blob with the frozen blob of
+`crates/kestrike-tools/src/quint_check/sweep_recorded.json`, and `the_recording_binds_every_frozen_script` of
+`crates/kestrike-tools/src/quint_check/sweep_tests.rs` holds the file to the same blob while it stands. An edit of
+such a module fails those cases, and a new recording does not repair it: the module and both recordings stay as
+recorded until the module leaves with `quint/check.py`. An edit of the family's model still needs no new recording,
+since the replay's tree holds the model as recorded.
 
 The fill and put writers take their shared recipes from their family declarations in
 `crates/kestrike-tools/src/quint_check/fill.rs` and `crates/kestrike-tools/src/quint_check/put.rs`.

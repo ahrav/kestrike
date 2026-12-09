@@ -986,17 +986,20 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     for file in models {
         fs::copy(tree().join(file), quint.join(file)).unwrap();
     }
+    let listed: Vec<_> = fs::read_dir(&quint)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|file| Path::new(file).extension() != Some(OsStr::new("qnt")))
+        .collect();
+    assert_eq!(listed, Vec::<OsString>::new());
     for (name, document, rows) in documents {
         assert!(RUN_TABLE.contains(&name), "{name}");
         let module = format!("quint/{name}_check.py");
-        let listed: Vec<_> = fs::read_dir(&quint)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|file| Path::new(file).extension() != Some(OsStr::new("qnt")))
-            .collect();
-        assert_eq!(listed, Vec::<OsString>::new(), "{name}");
-        let passed = compare(document, name, &dir.0).unwrap();
-        assert_eq!((passed.rows, passed.same), (rows, true), "{name}");
+        assert_eq!(
+            compare(document, name, &dir.0).unwrap().rows,
+            rows,
+            "{name}"
+        );
         let frozen = super::sweep_tests::frozen_blob(&module);
         let pairs = blobs(document).unwrap();
         let (_, recorded) = pairs.iter().find(|(path, _)| *path == module).unwrap();
@@ -1009,6 +1012,12 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
+        let model = quint.join(format!("{name}.qnt"));
+        let mut edited = fs::OpenOptions::new().append(true).open(&model).unwrap();
+        edited.write_all(b"\n").unwrap();
+        drop(edited);
+        let drifted = compare(document, name, &dir.0).unwrap();
+        assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
     }
 }
 
