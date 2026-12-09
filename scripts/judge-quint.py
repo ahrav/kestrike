@@ -231,12 +231,12 @@ def resolved(path):
 
 def model_files():
     """Return the files a judgment binds: every `.qnt` model and `.py` script directly under `quint/`, the manifests of the workspace, `kestrike` and `spdk-sys`, and every file Git tracks under `kestrike`, `spdk-sys` and each path of `WRITER`: the tools crate, its launcher, lock file, Cargo configuration and workflow, and the replay build's path dev-dependencies `kept-threads` and `unit-test-attribute`. An untracked file and a registry crate stand outside the list."""
-    kani = load("judge_kani", ROOT / "scripts/judge-kani.py")
     try:
-        sources = kani.compiled_sources(WRITER)
-    except kani.Refusal as error:
-        raise Refusal(TOOL_FAILURE, str(error)) from error
-    return [*sorted([*MODELS.glob("*.qnt"), *MODELS.glob("*.py")]), *sources]
+        names = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", str(ROOT / "crates/kestrike"), str(ROOT / "crates/spdk-sys"), *(str(root) for root in WRITER)], capture_output=True, check=True).stdout.decode().split("\0")
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as error:
+        what = "lists a compiled path that is not UTF-8" if isinstance(error, UnicodeDecodeError) else "cannot list the compiled packages"
+        raise Refusal(TOOL_FAILURE, f"git ls-files {what}: {error}") from error
+    return [*sorted([*MODELS.glob("*.qnt"), *MODELS.glob("*.py")]), *(ROOT / name for name in ("Cargo.toml", "crates/kestrike/Cargo.toml", "crates/spdk-sys/Cargo.toml")), *sorted(ROOT / name for name in names if name)]
 
 
 def model_digests():
