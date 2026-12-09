@@ -11,6 +11,7 @@ use regex::Regex;
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, integer};
 use crate::chaos_contract::checker::given;
+use crate::chaos_contract::locale::{self, Handler};
 use crate::chaos_contract::project::claim;
 use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::{Refusal, load, read_text, resolved, text_of};
@@ -141,7 +142,7 @@ fn spaces(count: i64) -> String {
 /// the columns are those of `terminal`, or 80 for `None`.
 fn width(environ: &Environ, terminal: Option<u16>) -> i64 {
     let columns = get(environ, "COLUMNS")
-        .and_then(|value| integer(&Text::from_os(value)).ok())
+        .and_then(|value| integer(&locale::decode(value)).ok())
         .map(|columns| columns.to_string())
         .filter(|digits| !digits.starts_with('-') && digits.bytes().any(|digit| digit != b'0'))
         .map_or_else(
@@ -388,8 +389,7 @@ fn installed(name: &OsStr) -> bool {
 /// `settled` is Python 3.9's choice for standard output under the locale `name`: `true`, the
 /// `surrogateescape` handler, with no name, with `C`, `POSIX`, `C.UTF-8`, `C.utf8` or `UTF-8`, and
 /// with a name the host has no locale for, under which Python stays in the C locale; `false`, the
-/// strict handler, for every other installed name. An installed locale of another codeset than
-/// UTF-8 also changes Python's output encoding, and this validator writes UTF-8 under it.
+/// strict handler, for every other installed name.
 fn settled(name: Option<&OsStr>, installed: impl Fn(&OsStr) -> bool) -> bool {
     name.is_none_or(|name| {
         let known = ["C", "POSIX", "C.UTF-8", "C.utf8", "UTF-8"];
@@ -408,58 +408,25 @@ fn escapes(environ: &Environ) -> bool {
     settled(locale.map(OsString::as_os_str), installed)
 }
 
-/// `encoded` gives `claim` as UTF-8. With `escapes`, each surrogate that belongs to the leading
-/// U+DC80 to U+DCFF prefix of a surrogate run contributes its low byte. Under an installed locale
-/// of another codeset than UTF-8, Python writes that codeset's bytes, and `encoded` writes UTF-8.
-///
-/// # Errors
-///
-/// At the first unencodable surrogate, `encoded` reports the inclusive range from that
-/// surrogate through the end of its run.
-fn encoded(claim: &Text, escapes: bool) -> Result<Vec<u8>, Refusal> {
-    if let Some(plain) = claim.to_str() {
-        return Ok(plain.as_bytes().to_vec());
+/// `handler` is the handler of `sys.stdout` under the locale of `environ`.
+fn handler(environ: &Environ) -> Handler {
+    if escapes(environ) {
+        Handler::Escape
+    } else {
+        Handler::Strict
     }
-    let codes: Vec<u32> = claim.code_points().collect();
-    let surrogate = |code: u32| (0xD800..=0xDFFF).contains(&code);
-    let mut bytes = Vec::with_capacity(codes.len());
-    let mut at = 0;
-    while let Some(&code) = codes.get(at) {
-        if let Some(scalar) = char::from_u32(code) {
-            bytes.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
-            at += 1;
-            continue;
-        }
-        let run = codes[at..].iter().take_while(|code| surrogate(**code));
-        let end = at.saturating_add(run.count());
-        while escapes && at < end && (0xDC80..=0xDCFF).contains(&codes[at]) {
-            bytes.push(u8::try_from(codes[at] - 0xDC00).unwrap_or(u8::MAX));
-            at += 1;
-        }
-        if at < end {
-            let last = end.saturating_sub(1);
-            let place = if at == last {
-                format!("character '\\u{:04x}' in position {at}", codes[at])
-            } else {
-                format!("characters in position {at}-{last}")
-            };
-            return Err(Refusal::failed(Text::from(format!(
-                "UnicodeEncodeError: 'utf-8' codec can't encode {place}: surrogates not allowed"
-            ))));
-        }
-    }
-    Ok(bytes)
 }
 
-fn unencodable(path: &Text) -> Refusal {
-    python_text::unencodable(path).map_or_else(
-        || Refusal::failed(Text::from("UnicodeEncodeError: surrogates not allowed")),
-        |raised| Refusal::raised_by(&raised),
-    )
+/// # Errors
+///
+/// `encoded` returns a `decided nothing` refusal when [`locale::encode`] raises
+/// `UnicodeEncodeError`.
+fn encoded(path: &Text) -> Result<OsString, Refusal> {
+    locale::encode(path).map_err(|raised| Refusal::raised_by(&raised))
 }
 
 fn inside_root(root: &Path, path: &Text) -> Result<bool, Refusal> {
-    let name = path.to_os().ok_or_else(|| unencodable(path))?;
+    let name = encoded(path)?;
     let found = resolved(Path::new(&name))?;
     Ok(found != root && found.starts_with(root))
 }
@@ -601,7 +568,7 @@ pub fn run_with(
     terminal: Option<u16>,
     streams: Streams<'_>,
 ) -> u8 {
-    let mut standard = Standard::new(streams);
+    let mut standard = Standard::new(streams).handled(handler(environ));
     let code = started(prog, args, environ, terminal, &mut standard);
     standard.finish(code)
 }
@@ -625,6 +592,14 @@ fn started(
                 || message.starts_with("unrecognized arguments")
         })
     };
+    // The reader expects UTF-8 with `surrogateescape`. When `to_os()` succeeds, the reader
+    // receives the UTF-8 form of the text the process's codec decodes the argument to; where it
+    // returns `None`, `started` passes the original argument.
+    let args: Vec<OsString> = args
+        .iter()
+        .map(|arg| locale::decode(arg).to_os().unwrap_or_else(|| arg.clone()))
+        .collect();
+    let args = args.as_slice();
     let values = match read(&reader, args, late) {
         Parsed::Help(text) => {
             let shown = if standard.closed() {
@@ -679,13 +654,14 @@ fn started(
 /// through `sys.stderr` in two writes. Where standard error is `None` it writes the usage through
 /// `sys.stdout` and the error raises [`ABSENT`], which the script prints as its own refusal.
 fn refused(standard: &mut Standard<'_>, usage: &str, text: &str, code: u8) -> u8 {
-    match standard.say(text.as_bytes(), code) {
+    let text = Text::from(text);
+    match standard.tell(&text, code) {
         Ok(code) => code,
-        Err(absent) if text.starts_with(usage) => {
+        Err(absent) if text.starts_with(&Text::from(usage)) => {
             let raised = standard.put(usage.as_bytes()).err().unwrap_or(absent);
             standard.refuse(&raised)
         }
-        Err(_) => standard.print(text.as_bytes(), code),
+        Err(_) => standard.print(&text, code),
     }
 }
 
@@ -724,7 +700,7 @@ fn checked(
         );
     }
     if let Some(receipts) = given(&args.receipts) {
-        let directory = match receipts.to_os() {
+        let directory = match locale::encode(receipts).ok() {
             Some(name) => ownership::is_dir(Path::new(OsStr::from_bytes(&pure_os(
                 name.as_bytes(),
             ))))
@@ -741,7 +717,7 @@ fn checked(
         }
     }
     if let Some(root) = given(&args.root) {
-        let name = root.to_os().ok_or_else(|| unencodable(root))?;
+        let name = encoded(root)?;
         let root = resolved(Path::new(&name))?;
         for (label, path) in [("the ledger", &args.ledger), ("--project", &args.project)] {
             if let Some(path) = given(path)
@@ -778,10 +754,11 @@ fn checked(
             .iter()
             .map(|line| format!("{line}\n"))
             .collect();
+        let lines = Text::from(lines);
         let code = if shows_claim {
-            standard.say(lines.as_bytes(), 1)?
+            standard.tell(&lines, 1)?
         } else {
-            standard.put(lines.as_bytes()).map(|()| 1)?
+            standard.write(&lines).map(|()| 1)?
         };
         return Ok(code);
     }
@@ -790,7 +767,7 @@ fn checked(
             return Err(Refusal::failed(Text::from(ABSENT)));
         }
         let rendered = rendered(&checker)?;
-        standard.put(&encoded(&rendered, escapes(environ))?)?;
+        standard.write(&rendered)?;
     }
     Ok(0)
 }

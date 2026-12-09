@@ -13,8 +13,9 @@ use std::process::Stdio;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
+use crate::chaos_contract::locale;
 use crate::chaos_contract::python_json::raised;
-use crate::chaos_contract::python_text::{self, Raised, system, undecodable, unencodable};
+use crate::chaos_contract::python_text::{self, Raised, system, undecodable};
 use crate::chaos_judges::core::{nesting, row_digest};
 use crate::environ::Environ;
 use crate::git;
@@ -124,7 +125,7 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
     }
     paths::resolve_naming(path).map_err(|(error, link)| {
         if error.raw_os_error().is_some() {
-            let link = link.map(|link| Text::from_os(OsStr::from_bytes(&link)));
+            let link = link.map(|link| locale::decode(OsStr::from_bytes(&link)));
             return Refusal::raised_by(&system(&error, link.as_ref()));
         }
         let looped = error
@@ -132,7 +133,7 @@ pub(super) fn resolved(path: &Path) -> Result<PathBuf, Refusal> {
             .is_some_and(|inner| inner.is::<paths::Loop>());
         match link {
             Some(end) if looped => {
-                let end = Value::String(Text::from_os(OsStr::from_bytes(&end)));
+                let end = Value::String(locale::decode(OsStr::from_bytes(&end)));
                 let words = text!("Symlink loop from ", repr_3_9(&end));
                 Refusal::raised_by(&Raised::new("RuntimeError", words))
             }
@@ -173,15 +174,12 @@ fn pure(path: &OsStr) -> PathBuf {
 /// pure path for a failed open and for a directory, and `MemoryError` for a read whose
 /// reservation fails. A `read` that the system fails with `ENOMEM` is a system's error.
 pub(super) fn bytes_of(path: &Text) -> Result<Vec<u8>, Raised> {
-    let Some(name) = path.to_os() else {
-        let fallback = || Raised::new("UnicodeEncodeError", "surrogates not allowed");
-        return Err(unencodable(path).unwrap_or_else(fallback));
-    };
+    let name = locale::encode(path)?;
     if name.as_bytes().contains(&0) {
         return Err(python_text::embedded_nul());
     }
     let name = pure(&name);
-    let shown = Text::from_os(name.as_os_str());
+    let shown = locale::decode(name.as_os_str());
     let named = |error: io::Error| system(&error, Some(&shown));
     let mut file = File::open(&name).map_err(named)?;
     if file.metadata().map_err(named)?.is_dir() {
@@ -502,7 +500,7 @@ impl Files {
         if !status.is_file() {
             return Ok(None);
         }
-        let data = match bytes_of(&Text::from_os(name.as_os_str())).map_err(unread) {
+        let data = match bytes_of(&locale::decode(name.as_os_str())).map_err(unread) {
             Ok(data) => data,
             Err(Ok(refusal)) => return Err(refusal),
             Err(Err(_)) => return Ok(None),

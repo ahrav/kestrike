@@ -13,6 +13,7 @@ use regex::Regex;
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
+use crate::chaos_contract::locale;
 use crate::chaos_contract::python_text;
 use crate::chaos_contract::reads::Refusal;
 use crate::chaos_contract::tools::{judge_tool, library};
@@ -97,7 +98,7 @@ impl Checker {
         } else if given(&self.args.root).is_some() {
             let found = match (tool, self.root.as_ref()) {
                 (Some(library), Some(root)) => crate::judges::tree_digest(library, root).is_ok(),
-                (None, Some(root)) => match script.to_os() {
+                (None, Some(root)) => match locale::encode(script).ok() {
                     Some(script) => {
                         is_file(&root.join(OsString::from_vec(pure_os(script.as_bytes()))))?
                     }

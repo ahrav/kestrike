@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::chaos_contract::Checker;
 use crate::chaos_contract::checker::given;
+use crate::chaos_contract::locale;
 use crate::chaos_contract::reads::{Refusal, read_text, resolved};
 use crate::chaos_contract::tools::{judge_tool, kept};
 use crate::chaos_contract::values::{
@@ -145,9 +146,9 @@ impl Checker {
             let detail = text!(relative, " must be listed under frozen_paths");
             self.add(Some(&label), "project-not-frozen", detail);
         }
-        let name = given.to_os().unwrap_or_default();
+        let name = locale::encode(&given).unwrap_or_default();
         let policy = join(&parent_os(name.as_bytes()), b"approval-policy.md");
-        let policy = self.relative(&Text::from_os(OsStr::from_bytes(&policy)))?;
+        let policy = self.relative(&locale::decode(OsStr::from_bytes(&policy)))?;
         if !policy.is_empty() && !under(&policy, &frozen) {
             let detail = text!(policy, " must be listed under frozen_paths");
             self.add(Some(&label), "policy-not-frozen", detail);
@@ -167,7 +168,8 @@ impl Checker {
             return Ok(Text::new());
         }
         let nul = |bytes: &[u8]| bytes.contains(&0);
-        let Some(name) = path.to_os().filter(|name| !nul(name.as_bytes())) else {
+        let encoded = locale::encode(path).ok();
+        let Some(name) = encoded.filter(|name| !nul(name.as_bytes())) else {
             return Ok(Text::new());
         };
         let found = resolved(Path::new(&name))?;
@@ -181,7 +183,7 @@ impl Checker {
         let base = resolved(root)?;
         Ok(match found.strip_prefix(&base) {
             Ok(rest) if rest.as_os_str().is_empty() => Text::from("."),
-            Ok(rest) => Text::from_os(rest.as_os_str()),
+            Ok(rest) => locale::decode(rest.as_os_str()),
             Err(_) => Text::new(),
         })
     }

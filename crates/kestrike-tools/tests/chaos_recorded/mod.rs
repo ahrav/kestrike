@@ -5,7 +5,8 @@
 //! `chaos_harness::reach::probe` and `chaos_harness::run::run_scenario` on the same inputs and
 //! compare. `command` starts the built tools through the launcher on the rows of the command files,
 //! and `terminal` starts the validator's tool with standard output on a pseudoterminal of each
-//! width its rows name.
+//! width its rows name. `contract_host` starts the validator's tool under the locale of each of
+//! its rows.
 //! A case reads the checkout and writes under a scratch directory of its own.
 //!
 //! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
@@ -13,6 +14,7 @@
 
 mod command;
 mod contract;
+mod contract_host;
 mod harness;
 mod judges;
 mod provenance;

@@ -7,6 +7,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+use crate::chaos_contract::locale;
 use crate::json::Text;
 use crate::paths::pure_os;
 use crate::python_errors::{os_error_class, os_error_text, unicode_decode_text};
@@ -65,7 +66,7 @@ pub fn system(error: &io::Error, name: Option<&Text>) -> Raised {
 /// Python's `pathlib` gives the path it hands a system call.
 pub fn system_at(error: &io::Error, path: &Path) -> Raised {
     let pure = pure_os(path.as_os_str().as_bytes());
-    system(error, Some(&Text::from_os(OsStr::from_bytes(&pure))))
+    system(error, Some(&locale::decode(OsStr::from_bytes(&pure))))
 }
 
 /// `undecodable` gives the `UnicodeDecodeError` of a strict UTF-8 decoding of `data`.
@@ -84,28 +85,8 @@ pub fn embedded_nul() -> Raised {
     Raised::new("ValueError", "embedded null byte")
 }
 
-/// `unencodable` gives the `UnicodeEncodeError` of UTF-8 with `surrogateescape` for a `name` that
-/// holds a surrogate outside U+DC80 to U+DCFF. The error names the code points from the first such
-/// surrogate to the end of its run of surrogates.
+/// `unencodable` gives the `UnicodeEncodeError` of [`locale::encode`] for a `name` the process's
+/// codec rejects, and `None` when encoding succeeds.
 pub fn unencodable(name: &Text) -> Option<Raised> {
-    let codes: Vec<u32> = name.code_points().collect();
-    let surrogate = |code: u32| (0xD800..=0xDFFF).contains(&code);
-    let at = codes
-        .iter()
-        .position(|code| surrogate(*code) && !(0xDC80..=0xDCFF).contains(code))?;
-    let end = (at..codes.len())
-        .find(|&next| !surrogate(codes[next]))
-        .unwrap_or(codes.len());
-    let words = if end - at == 1 {
-        format!(
-            "'utf-8' codec can't encode character '\\u{:04x}' in position {at}: surrogates not allowed",
-            codes[at]
-        )
-    } else {
-        format!(
-            "'utf-8' codec can't encode characters in position {at}-{}: surrogates not allowed",
-            end - 1
-        )
-    };
-    Some(Raised::new("UnicodeEncodeError", words))
+    locale::encode(name).err()
 }
