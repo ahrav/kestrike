@@ -80,14 +80,18 @@ fn the_aggregate_s_child_words_start_under_the_child_tool_alone() {
         std::env::temp_dir().join(format!("verify-receipts-child-{}", std::process::id()));
     let missing = scratch.join("absent-lane");
     let missing = missing.to_str().expect("the scratch path is UTF-8");
-    let words = ["read-artifact", missing, "r1"];
+    let words = ["read-artifact", missing, "r1", "unselected", "classify"];
     let (code, out, err) = started("verify-receipts", &words);
     assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
     assert!(
         err.ends_with("error: argument command: invalid choice: 'read-artifact' (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')\n"),
         "{err}"
     );
-    let (_, out, err) = started("verify-receipts-child", &words);
+    let (code, out, err) = started("verify-receipts-child", &words);
     assert_eq!(out.lines().count(), 1, "{out}{err}");
-    assert!(out.starts_with('{'), "{out}{err}");
+    assert!(
+        code == Some(0)
+            && out.starts_with(r#"{"value": {"refused": "lane evidence 'absent-lane' "#),
+        "{out}{err}"
+    );
 }

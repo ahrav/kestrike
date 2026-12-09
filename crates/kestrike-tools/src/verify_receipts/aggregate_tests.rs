@@ -11,13 +11,15 @@ use super::{AGGREGATE, Children, Verdict, aggregate};
 use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::domains::{Domain, LaneKey};
+use crate::verify_receipts::ingest::Reading;
 use crate::verify_receipts::shapes::Expected;
 use crate::verify_receipts::shared::Crash;
 use crate::verify_receipts::starts::Limit;
 
 /// Children that read `receipt.json` of an artifact as its document's receipt, and answer a
 /// judgment with `refusals`. Each call advances the clock by `step`, and each reading of the
-/// clock first advances it by the next of `pauses`.
+/// clock first advances it by the next of `pauses`. An artifact that holds a file `scan` is a
+/// selected barrier lane's: a read that does not judge answers it as a scan.
 struct Planted {
     now: Duration,
     step: Duration,
@@ -25,6 +27,7 @@ struct Planted {
     pauses: Vec<Duration>,
     refusals: &'static str,
     reads: Vec<(String, u32)>,
+    readings: Vec<(String, Reading)>,
     judged: Vec<(String, u32)>,
 }
 
@@ -37,6 +40,7 @@ impl Planted {
             pauses: Vec::new(),
             refusals: "[]",
             reads: Vec::new(),
+            readings: Vec::new(),
             judged: Vec::new(),
         }
     }
@@ -63,10 +67,14 @@ impl Children for Planted {
         self.now
     }
 
-    fn read(&mut self, evidence: &Path, limit: Limit) -> Result<Value, Crash> {
+    fn read(&mut self, evidence: &Path, reading: Reading, limit: Limit) -> Result<Value, Crash> {
         self.reads.push((name(evidence), limit.seconds()));
+        self.readings.push((name(evidence), reading));
         self.advance();
         let planted = |file: &str| fs::read_to_string(evidence.join(file)).ok();
+        if planted("scan").is_some() && !reading.judge {
+            return Ok(json::parse(r#"{"scan": true}"#).unwrap());
+        }
         if let Some(reason) = planted("crash") {
             return Err(Crash::new(Text::from(reason)));
         }
@@ -689,4 +697,310 @@ fn an_entry_whose_status_cannot_be_read_is_a_fault() {
             "{fault}"
         );
     }
+}
+
+fn pending(verdict: &Verdict) -> Vec<&str> {
+    verdict
+        .lanes
+        .iter()
+        .filter(|entry| entry.pending)
+        .map(|entry| entry.lane.to_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn an_unselected_barrier_artifact_left_unread_is_the_lane_barriers_in_place_of_its_pending_entry() {
+    let neither = r#"{"refused": "the barrier lane's artifact holds no report.json and no receipt.json", "barrier": true}"#;
+    let unselected = domains(&[("campaigns", None, None, None)]);
+    let complete = receipt("campaigns", None, NAMES, 2);
+    // The mark and the name each make a refused artifact the barrier lane's; the first such
+    // artifact in the order of the reads gives the lane its reason.
+    for (artifacts, wanted) in [
+        (
+            &[("evidence-barriers-77-2", "document", neither)][..],
+            "evidence-barriers-77-2: the barrier lane's artifact holds no report.json and no receipt.json",
+        ),
+        (
+            &[(
+                "evidence-other-77-2",
+                "document",
+                r#"{"refused": "the receipt's executions is bool, not int", "barrier": true}"#,
+            )],
+            "evidence-other-77-2: the receipt's executions is bool, not int",
+        ),
+        (
+            &[(
+                "evidence-barriers-77-2",
+                "crash",
+                "reading evidence-barriers-77-2 ran past 300 s",
+            )],
+            "evidence-barriers-77-2: reading evidence-barriers-77-2 ran past 300 s",
+        ),
+        (
+            &[
+                ("evidence-barriers-77-2", "document", neither),
+                (
+                    "evidence-a-77-2",
+                    "document",
+                    r#"{"refused": "first", "barrier": true}"#,
+                ),
+            ],
+            "evidence-a-77-2: first",
+        ),
+    ] {
+        let scratch = Scratch::new("aggregate");
+        let lanes = &scratch.0;
+        plant(
+            lanes,
+            "evidence-campaigns-77-2",
+            &[("receipt.json", &complete)],
+        );
+        for (artifact, file, text) in artifacts {
+            plant(lanes, artifact, &[(file, text)]);
+        }
+        let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+        assert_eq!(
+            reason(&verdict, "barriers"),
+            format!(
+                "an artifact for barriers, which the schedule event does not select, is left unread: {wanted}"
+            )
+        );
+        assert!(!verdict.complete, "{wanted}");
+        assert_eq!(
+            pending(&verdict),
+            ["isa-aarch64", "tag-compare-x86-64", "tag-compare-aarch64"]
+        );
+        let barriers: Vec<_> = verdict
+            .lanes
+            .iter()
+            .filter(|entry| entry.lane == "barriers")
+            .collect();
+        assert_eq!(barriers.len(), 1);
+        assert!(barriers[0].held.is_none() && !barriers[0].advisory);
+        let report = verdict.report("schedule").unwrap();
+        let records: Vec<String> = report
+            .refusals
+            .iter()
+            .map(|refusal| json::line(&refusal.record))
+            .collect();
+        assert_eq!(records, [r#""barriers""#]);
+        // Under an event that selects the lane the artifact is the lane's own unread one, and
+        // the pending entry stands beside the lane's.
+        let selected = domains(&[
+            ("campaigns", None, None, None),
+            ("barriers", None, None, None),
+        ]);
+        let verdict = judged(lanes, &selected, &mut Planted::new()).unwrap();
+        let own = reason(&verdict, "barriers");
+        if artifacts
+            .iter()
+            .any(|(artifact, _, _)| artifact.starts_with("evidence-barriers-"))
+        {
+            assert!(
+                own.starts_with("the lane's artifact evidence-barriers-77-2 is left unread: "),
+                "{own}"
+            );
+        } else {
+            assert!(own.starts_with("no receipt: "), "{own}");
+        }
+        assert_eq!(pending(&verdict).len(), 4);
+    }
+    // A refused artifact under no mark and another name is no lane's: the barrier lane stays
+    // pending and the aggregate complete.
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    plant(
+        lanes,
+        "evidence-campaigns-77-2",
+        &[("receipt.json", &complete)],
+    );
+    for document in [
+        r#"{"refused": "the tree holds a link"}"#,
+        r#"{"refused": "the receipt names no job", "barrier": false}"#,
+    ] {
+        plant(lanes, "evidence-other-77-2", &[("document", document)]);
+        let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+        assert!(verdict.complete, "{document}");
+        assert_eq!(pending(&verdict).len(), 4, "{document}");
+        let judged: Vec<&str> = verdict
+            .lanes
+            .iter()
+            .filter(|entry| !entry.pending)
+            .map(|entry| entry.lane.to_str().unwrap())
+            .collect();
+        assert_eq!(judged, ["campaigns"], "{document}");
+    }
+    // A barrier receipt decides the lane ahead of an unread barrier artifact.
+    plant(lanes, "evidence-barriers-b-77-2", &[("document", neither)]);
+    plant(
+        lanes,
+        "evidence-barriers-77-2",
+        &[("receipt.json", &receipt("barriers", None, NAMES, 2))],
+    );
+    let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "a receipt for barriers, which the schedule event does not select"
+    );
+    assert_eq!(pending(&verdict).len(), 3);
+}
+
+#[test]
+fn an_unselected_barrier_artifact_reached_with_no_time_left_is_the_lane_barriers() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    for artifact in ["evidence-a-77-2", "evidence-b-77-2"] {
+        plant(lanes, artifact, &[]);
+    }
+    plant(lanes, "evidence-barriers-77-2", &[]);
+    let unselected = domains(&[("campaigns", None, None, None)]);
+    let mut children = Planted::new();
+    children.step = Duration::from_secs(300);
+    let verdict = judged(lanes, &unselected, &mut children).unwrap();
+    assert_eq!(children.reads.len(), 2);
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "an artifact for barriers, which the schedule event does not select, is left unread: evidence-barriers-77-2: the aggregate's 600 s ran out before the artifact was read"
+    );
+    assert!(!pending(&verdict).contains(&"barriers"));
+}
+
+#[test]
+fn a_selected_barrier_scan_is_read_once_more_with_the_judgment_behind_every_other_artifact() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let earlier = |job: &str| {
+        receipt(job, None, NAMES, 2).replace(
+            r#""GITHUB_RUN_ATTEMPT": "2""#,
+            r#""GITHUB_RUN_ATTEMPT": "1""#,
+        )
+    };
+    let scanned = receipt("barriers", None, NAMES, 2);
+    plant(
+        lanes,
+        "evidence-barriers-77-1",
+        &[("scan", ""), ("receipt.json", &earlier("barriers"))],
+    );
+    plant(
+        lanes,
+        "evidence-barriers-77-2",
+        &[("scan", ""), ("receipt.json", &scanned)],
+    );
+    plant(
+        lanes,
+        "evidence-campaigns-77-2",
+        &[("receipt.json", &receipt("campaigns", None, NAMES, 2))],
+    );
+    plant(lanes, "evidence-other-77-2", &[("receipt.json", &scanned)]);
+    plant(
+        lanes,
+        "evidence-zeta-77-1",
+        &[("receipt.json", &earlier("search"))],
+    );
+    let selected = domains(&[
+        ("barriers", None, None, None),
+        ("campaigns", None, None, None),
+    ]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    let readings: Vec<(&str, bool)> = children
+        .readings
+        .iter()
+        .map(|(name, reading)| {
+            assert!(reading.selected, "{name}");
+            (name.as_str(), reading.judge)
+        })
+        .collect();
+    assert_eq!(
+        readings,
+        [
+            ("evidence-barriers-77-1", false),
+            ("evidence-barriers-77-2", false),
+            ("evidence-campaigns-77-2", false),
+            ("evidence-other-77-2", false),
+            ("evidence-zeta-77-1", false),
+            ("evidence-barriers-77-1", true),
+            ("evidence-barriers-77-2", true),
+        ]
+    );
+    // The lane's receipts stand in the order of the reads that gave them, and the receipts of
+    // another attempt in the order of their artifacts' names.
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "2 receipts: ['evidence-other-77-2', 'evidence-barriers-77-2']"
+    );
+    assert_eq!(
+        verdict.other,
+        [
+            ("evidence-barriers-77-1".into(), "1".into()),
+            ("evidence-zeta-77-1".into(), "1".into())
+        ]
+    );
+    // Under an event that leaves the lane out every artifact is read once, as unselected.
+    let unselected = domains(&[("campaigns", None, None, None)]);
+    let mut children = Planted::new();
+    fs::remove_file(lanes.join("evidence-barriers-77-1/scan")).unwrap();
+    fs::remove_file(lanes.join("evidence-barriers-77-2/scan")).unwrap();
+    judged(lanes, &unselected, &mut children).unwrap();
+    assert_eq!(children.readings.len(), 5);
+    assert!(
+        children
+            .readings
+            .iter()
+            .all(|(_, reading)| !reading.selected && !reading.judge)
+    );
+}
+
+#[test]
+fn a_second_read_shares_the_aggregates_time_and_a_scan_it_answers_is_no_document() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let selected = domains(&[("barriers", None, None, None)]);
+    // A child that answers every read as a scan is read twice and refused.
+    plant(
+        lanes,
+        "evidence-barriers-77-2",
+        &[("document", r#"{"scan": true}"#)],
+    );
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(children.reads.len(), 2);
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "the lane's artifact evidence-barriers-77-2 is left unread: reading evidence-barriers-77-2 returned no artifact document"
+    );
+    // The second read takes the time the first reads left, and none where they left none.
+    fs::remove_file(lanes.join("evidence-barriers-77-2/document")).unwrap();
+    plant(
+        lanes,
+        "evidence-barriers-77-2",
+        &[
+            ("scan", ""),
+            ("receipt.json", &receipt("barriers", None, NAMES, 2)),
+        ],
+    );
+    plant(lanes, "evidence-campaigns-77-2", &[]);
+    let mut children = Planted::new();
+    children.step = Duration::from_secs(250);
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(
+        children.reads,
+        [
+            ("evidence-barriers-77-2".to_owned(), 300),
+            ("evidence-campaigns-77-2".to_owned(), 300),
+            ("evidence-barriers-77-2".to_owned(), 100)
+        ]
+    );
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "the lane's artifact evidence-barriers-77-2 is left unread: reading evidence-barriers-77-2 ran past 100 s"
+    );
+    let mut children = Planted::new();
+    children.step = Duration::from_secs(300);
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(children.reads.len(), 2);
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "the lane's artifact evidence-barriers-77-2 is left unread: the aggregate's 600 s ran out before the artifact was read"
+    );
 }

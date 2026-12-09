@@ -19,7 +19,7 @@ use super::contained::{child_document, child_value, ran_past, returned_more};
 use super::credit::Refused;
 use super::evidence::named;
 use super::fault::Fault;
-use super::ingest::ingest;
+use super::ingest::{Reading, ingest};
 use super::rejudge::{Expectation, LaneJudges, recredit};
 use super::shapes::Expected;
 use super::shared::{Crash, read_json};
@@ -30,7 +30,7 @@ use crate::tools::verify_receipts_child::NAME as CHILD_TOOL;
 use crate::{python, selector};
 
 /// The internal word of the child that reads one artifact: `read-artifact <evidence>
-/// <revision>`.
+/// <revision> <selected> <judge>`, the last two the words of [`Reading::words`].
 pub const READ: &str = "read-artifact";
 
 /// The internal word of the child that judges one lane again: `judge-lane <evidence>
@@ -135,10 +135,11 @@ impl Children for Started<'_> {
         self.began.elapsed()
     }
 
-    fn read(&mut self, evidence: &Path, limit: Limit) -> Result<Value, Crash> {
+    fn read(&mut self, evidence: &Path, reading: Reading, limit: Limit) -> Result<Value, Crash> {
         let what = text!("reading ", name_of(evidence));
         let path = Text::from_os(evidence.as_os_str());
-        let words = [&Text::from(READ), &path, self.revision];
+        let [selected, judge] = reading.words().map(Text::from);
+        let words = [&Text::from(READ), &path, self.revision, &selected, &judge];
         self.started(&what, &words, limit)
     }
 
@@ -219,9 +220,17 @@ fn judged(
     };
     let evidence = words.get(1).map(Path::new).unwrap_or(Path::new(""));
     if word == READ {
-        takes(3)?;
+        takes(5)?;
+        let [selected, judge] = [&texts[3], &texts[4]].map(|word| word.to_str());
+        let reading = selected
+            .zip(judge)
+            .and_then(|(selected, judge)| Reading::of(selected, judge))
+            .ok_or_else(|| {
+                let reason = format!("the word {word} names no reading of an artifact");
+                Fault::new("ValueError", reason)
+            })?;
         let callers = |names: &[Text]| callers_gaps(starts, evidence, names);
-        return ingest(top, evidence, &texts[2], &callers);
+        return ingest(top, evidence, &texts[2], reading, &callers);
     }
     takes(6)?;
     let saved = read_json(&named(evidence, "receipt.json"))?;

@@ -112,7 +112,7 @@ const CHILDREN: &str = include_str!("aggregate_children_recorded.json");
 fn aggregate_rows_with_an_artifact_replay_through_the_command_line() {
     assert_eq!(
         replayed(&CommandLine, "aggregate", &document(CHILDREN)),
-        Ok(11)
+        Ok(22)
     );
 }
 
@@ -135,7 +135,7 @@ fn the_runner_plants_no_member_through_a_symbolic_link() {
 fn the_command_line_rows_replay_in_a_directory_whose_name_a_report_escapes() {
     escaping(&CommandLine, "admit", ADMIT, 67);
     escaping(&CommandLine, "credit", CREDIT, 70);
-    escaping(&CommandLine, "aggregate", CHILDREN, 11);
+    escaping(&CommandLine, "aggregate", CHILDREN, 22);
 }
 
 /// The fixture's Git commands read the environment of the process that starts them, so each run

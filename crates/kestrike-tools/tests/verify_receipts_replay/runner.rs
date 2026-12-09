@@ -33,8 +33,16 @@ pub(super) trait Seam {
     ) -> (u8, Vec<u8>, Vec<u8>);
 }
 
-/// The Git blob of the script every recorded file names.
-pub(super) const SCRIPT: &str = "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64";
+/// `script` is the Git blob of the script that the recorded files of `command` name: one blob
+/// for `aggregate`, whose rules for a barrier lane the event leaves out that blob holds, and
+/// one for the four other commands.
+pub(super) fn script(command: &str) -> &'static str {
+    match command {
+        "aggregate" => "19d8c302f538deab192d7d60ac96c3bc90c9bcc5",
+        _ => "8e81b51a9c3a48c9a7abb0d99cc8cbbcd1fcef64",
+    }
+}
+
 pub(super) const PYTHON: &str = "3.9.25";
 /// The search path of every recorded run of the script.
 const SEARCH: &str = "/usr/bin:/bin";
@@ -592,7 +600,12 @@ fn ran(
 pub(super) fn replayed(seam: &dyn Seam, command: &str, document: &Value) -> Result<usize, String> {
     let document = members(document, "the document")?;
     let header = members(member(document, "recorded", "the document")?, "the header")?;
-    for (name, pinned) in [("command", command), ("script", SCRIPT), ("python", PYTHON)] {
+    let pins = [
+        ("command", command),
+        ("script", script(command)),
+        ("python", PYTHON),
+    ];
+    for (name, pinned) in pins {
         let found = header.get(name).map(json::line).unwrap_or_default();
         if found != format!("\"{pinned}\"") {
             return Err(format!(
@@ -799,7 +812,10 @@ pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
     });
     assert_eq!(
         refused(other_script),
-        format!("wrong provenance: script is \"{blob}\", not {SCRIPT:?}")
+        format!(
+            "wrong provenance: script is \"{blob}\", not {:?}",
+            script(command)
+        )
     );
     let other_python =
         tampered(&|document| header(document).insert("python", Value::String("3.12.1".into())));
@@ -812,7 +828,7 @@ pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
     });
     assert_eq!(
         refused(unnamed),
-        format!("wrong provenance: script is , not {SCRIPT:?}")
+        format!("wrong provenance: script is , not {:?}", script(command))
     );
     assert_eq!(
         replayed(seam, "another", &document(recorded)).unwrap_err(),
