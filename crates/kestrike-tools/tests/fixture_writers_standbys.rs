@@ -60,6 +60,40 @@ fn write(quint: &OsStr, output: &Path, jobs: &str) -> std::process::Output {
     )
 }
 
+#[test]
+fn empty_path_refuses_a_bare_quint_even_when_the_working_directory_has_it() {
+    let scratch = Scratch::new();
+    let output = scratch.0.join("out");
+    write_script(
+        &scratch.0.join("q"),
+        "#!/bin/sh\necho ran-local-q >&2\nexit 7\n",
+    );
+    let refused = std::process::Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+        .arg(top())
+        .args([
+            TOOL,
+            "--quint",
+            "q",
+            "--jobs",
+            "1",
+            "--timeout",
+            "5",
+            "--output",
+        ])
+        .arg(&output)
+        .current_dir(&scratch.0)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        refused.stderr,
+        b"standbys_fixtures: q: no executable of that name on PATH\n"
+    );
+    assert!(!output.try_exists().unwrap());
+}
+
 const STAND_IN: &str = r#"#!/bin/sh
 set -eu
 root=$(dirname "$0")
