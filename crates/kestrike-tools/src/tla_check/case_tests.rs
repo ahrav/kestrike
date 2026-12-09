@@ -768,3 +768,71 @@ fn each_declared_case_passes_checked() {
         );
     }
 }
+
+#[test]
+fn the_recovery_registry_and_the_catalog_hold_what_the_guide_states() {
+    let registered: Vec<Case> = cases()
+        .into_iter()
+        .filter(|case| case.tier == "pr")
+        .collect();
+    let stay_out: Vec<(&str, &Settings)> = registered
+        .iter()
+        .filter(|case| killing(case).unwrap().as_deref() == Some("ExcludedStayOut"))
+        .map(|case| (case.name.as_str(), &case.settings))
+        .collect();
+    let none = Settings::new();
+    assert_eq!(
+        stay_out,
+        [
+            ("crash-clears-exclusions", &none),
+            ("exclude-keeps-binding", &none)
+        ]
+    );
+    let successor: Vec<&str> = registered
+        .iter()
+        .filter(|case| case.mutation.is_some() && case.invariant.as_deref() == Some("XBeforeV"))
+        .map(|case| case.name.as_str())
+        .collect();
+    assert_eq!(successor, ["successor-before-exclusion"]);
+    let catalog = fs::read_to_string(top().join("verification/obligations.json")).unwrap();
+    let catalog = json::parse_unique(&catalog).unwrap();
+    let Value::Array(records) = member(object_of(&catalog), "records") else {
+        panic!("the catalog's records are a list");
+    };
+    let record = |id: &str| {
+        records
+            .iter()
+            .map(object_of)
+            .find(|record| text_of(member(record, "id")) == id)
+            .unwrap_or_else(|| panic!("the catalog holds {id}"))
+    };
+    let controls: Vec<String> = stay_out
+        .iter()
+        .map(|(name, _)| format!(r#"{{"test": "{name}", "violation": "ExcludedStayOut"}}"#))
+        .collect();
+    assert_eq!(
+        json::line(member(record("exclusions-survive-the-crash"), "controls")),
+        format!("[{}]", controls.join(", "))
+    );
+    let excluded = [
+        "recovery-replacement",
+        "NoVisibleSuccessor",
+        "successor-before-exclusion",
+    ];
+    for record in records.iter().map(object_of) {
+        let Value::Array(tests) = member(record, "tests") else {
+            panic!("a record's tests are a list");
+        };
+        let Value::Array(controls) = member(record, "controls") else {
+            panic!("a record's controls are a list");
+        };
+        let cited = tests.iter().chain(
+            controls
+                .iter()
+                .map(|control| member(object_of(control), "test")),
+        );
+        for test in cited {
+            assert!(!excluded.contains(&text_of(test)), "{}", json::line(test));
+        }
+    }
+}
