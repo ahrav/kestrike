@@ -1034,6 +1034,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "fmt",
             "check",
             "clippy",
+            "tool",
             "build-worker",
             "build-net",
             "build-failover",
@@ -1051,7 +1052,9 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     let selection = r#""\$\{STABLE_CARGO\[@\]\}" test --locked --workspace"#;
     let build_and_list = [
         r"\n  step clippy [^\n]*\n(?:  #[^\n]*\n)*",
-        r"  built=\(python3 scripts/peak-rss\.py run ",
+        r"  step tool deadline \d+m env PEAK_RSS_RECORD=/dev/null bash scripts/tool\.sh peak-rss run true\n",
+        r"(?:  #[^\n]*\n)*",
+        r"  built=\(bash scripts/tool\.sh peak-rss run ",
         selection,
         r" --no-run\)\n",
         r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
