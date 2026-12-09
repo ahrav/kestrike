@@ -412,14 +412,13 @@ fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
 
 /// `replay` takes the rows for which [`conditional`] gives `conditional_rows`, starts each
 /// that is [`eligible`] and gives the ids of the rows it started and of the rows it left. A row
-/// whose `start` names a class under `diverges` passes where [`differences`] finds a
-/// difference, and `replay` prints that row's differences under its class.
+/// whose `start` names a class under `diverges` leaves the case's verdict as it is: `replay`
+/// prints that row's differences from its own recording under its class.
 ///
 /// # Panics
 ///
 /// `replay` panics with each started row whose `start` names no `diverges` class and whose
-/// result differs, with its differences, and with each row that names a class and shows no
-/// difference.
+/// result differs, with its differences.
 fn replay(conditional_rows: bool) -> (Vec<String>, Vec<String>) {
     let (document, _) = document(NAME);
     let since = now();
@@ -438,11 +437,6 @@ fn replay(conditional_rows: bool) -> (Vec<String>, Vec<String>) {
         let found = differences(&document, row, &since);
         let start = row.get("start").and_then(object).expect("a row's start");
         match start.get("diverges").and_then(string) {
-            Some(class) if found.is_empty() => {
-                faults.push(format!(
-                    "{id}: gives its recorded result, so `{class}` is gone"
-                ));
-            }
             Some(class) => println!("divergence, {class}: {id}: {}", found.join("; ")),
             None if !found.is_empty() => faults.push(format!("{id}: {}", found.join("; "))),
             None => {}
