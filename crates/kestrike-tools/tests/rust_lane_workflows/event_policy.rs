@@ -154,7 +154,8 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
     let checkout = later
         .iter()
         .position(|step| {
-            step.names().next() == Some("uses") && step.get("uses").starts_with("actions/checkout@")
+            step.find("uses")
+                .is_some_and(|uses| uses.starts_with("actions/checkout@"))
         })
         .ok_or("no checkout follows the refusal")?;
     let results = later[checkout + 1..]
@@ -285,6 +286,61 @@ fn a_step_behind_the_refusal_that_runs_on_a_fork_is_refused() {
     );
 }
 
+fn heavy_jobs(scheduled: &Object, pending: &Object, push: &Object) -> Result<Vec<String>, String> {
+    let skipped = Value::String("skipped".into());
+    let success = Value::String("success".into());
+    let mut heavy = Vec::new();
+    for (name, state) in scheduled.iter() {
+        let name = name.to_str().expect("job name is UTF-8");
+        if pending.get(name).is_some() || push.get(name) != Some(&skipped) {
+            continue;
+        }
+        if state != &success {
+            return Err(format!(
+                "{name} is skipped on a push and is not pending, and the schedule expects {state:?}"
+            ));
+        }
+        heavy.push(name.to_owned());
+    }
+    Ok(heavy)
+}
+
+#[test]
+fn a_job_skipped_on_a_push_and_on_the_schedule_that_is_not_pending_is_refused() {
+    let results = |rows: &[(&str, &str)]| {
+        let mut results = Object::new();
+        for (name, state) in rows {
+            results.insert(*name, Value::String((*state).into()));
+        }
+        results
+    };
+    let push = results(&[
+        ("fast", "success"),
+        ("heavy", "skipped"),
+        ("held", "skipped"),
+    ]);
+    let pending = results(&[("held", "skipped")]);
+    let scheduled = results(&[
+        ("fast", "success"),
+        ("heavy", "success"),
+        ("held", "skipped"),
+    ]);
+    assert_eq!(
+        heavy_jobs(&scheduled, &pending, &push),
+        Ok(vec!["heavy".to_owned()])
+    );
+    let dropped = results(&[
+        ("fast", "success"),
+        ("heavy", "skipped"),
+        ("held", "skipped"),
+    ]);
+    let refused = heavy_jobs(&dropped, &pending, &push).expect_err("the schedule skips heavy");
+    assert!(
+        refused.starts_with("heavy is skipped on a push"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn fast_dependencies_precede_heavy_lanes() {
     let hardware_workflow = read(HARDWARE_WORKFLOW);
@@ -312,27 +368,27 @@ fn fast_dependencies_precede_heavy_lanes() {
     }
     let (scheduled, pending) = expected_results("schedule");
     let (push, _) = expected_results("push");
-    let skipped = Value::String("skipped".into());
-    for (name, _) in scheduled.iter() {
+    for (name, _) in pending.iter() {
         let name = name.to_str().expect("job name is UTF-8");
-        if pending.get(name).is_some() {
-            let body = jobs.get(name);
-            if name == "barriers" {
-                assert_job_if(body, DISABLED_BARRIERS, name);
-                assert_eq!(find_all(r"(?m)^    needs: (.+)$", body), [early]);
-            } else {
-                assert_job_if(body, PENDING_EVENTS, name);
-                assert_eq!(find_all(r"(?m)^    needs: (.+)$", body), [after_workspace]);
-            }
-        } else if push.get(name) == Some(&skipped) {
-            let body = jobs.get(runner(name));
-            assert_job_if(body, HEAVY_EVENTS, name);
-            let needs = find_all(r"(?m)^    needs: (.+)$", body);
-            assert!(
-                matches!(needs.as_slice(), ["workspace" | "[preflight, workspace]"]),
-                "{name} follows workspace: {needs:?}"
-            );
+        let body = jobs.get(name);
+        if name == "barriers" {
+            assert_job_if(body, DISABLED_BARRIERS, name);
+            assert_eq!(find_all(r"(?m)^    needs: (.+)$", body), [early]);
+        } else {
+            assert_job_if(body, PENDING_EVENTS, name);
+            assert_eq!(find_all(r"(?m)^    needs: (.+)$", body), [after_workspace]);
         }
+    }
+    let heavy = heavy_jobs(&scheduled, &pending, &push).expect("the schedule runs each heavy job");
+    assert!(heavy.iter().any(|name| name == "loom"), "{heavy:?}");
+    for name in &heavy {
+        let body = jobs.get(runner(name));
+        assert_job_if(body, HEAVY_EVENTS, name);
+        let needs = find_all(r"(?m)^    needs: (.+)$", body);
+        assert!(
+            matches!(needs.as_slice(), ["workspace" | "[preflight, workspace]"]),
+            "{name} follows workspace: {needs:?}"
+        );
     }
     for name in ["quarantine", "fis-controller"] {
         assert_job_if(jobs.get(name), HEAVY_EVENTS, name);
