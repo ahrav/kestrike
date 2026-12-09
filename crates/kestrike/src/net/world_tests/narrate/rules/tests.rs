@@ -178,8 +178,9 @@ fn blank_comments(text: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-/// `passed` returns inclusive byte ranges for the literals, lifetimes, and
-/// line comments that [`skip`] passes in `text`, in source order.
+/// `passed` returns inclusive byte ranges for the string literals,
+/// character literals and line comments that [`skip`] passes in `text`, in
+/// source order.
 fn passed(text: &str) -> Vec<(usize, usize)> {
     let (mut out, mut at) = (Vec::new(), 0);
     while at < text.len() {
@@ -394,8 +395,8 @@ fn skip(text: &[u8], at: usize) -> usize {
 /// `raw_end` returns the closing delimiter's final byte offset for a
 /// complete raw string starting at `at` in `text`, and `None` otherwise.
 fn raw_end(text: &[u8], at: usize) -> Option<usize> {
-    let identifier = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80;
-    if at > 0 && identifier(text[at - 1]) {
+    let word_byte = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80;
+    if at > 0 && word_byte(text[at - 1]) {
         return None;
     }
     let r = at + usize::from(text[at] == b'b');
@@ -1385,6 +1386,24 @@ fn a_raw_string_is_one_literal() {
         (r##"f(r#"a ")" b"#, c)"##, vec![(2, 13)], 17),
         (r##"[br#"a"b"#, 0]"##, vec![(1, 9)], 13),
         (r#"(bar"\"", "z")"#, vec![(4, 7), (10, 12)], 13),
+    ] {
+        assert_eq!(passed(text), literals, "{text}");
+        let open = text.find(['(', '[', '{']).unwrap();
+        assert_eq!(close(text, open), closed, "{text}");
+    }
+}
+
+/// A raw string closes at the first quote that its full count of `#` marks
+/// follows, so an inner quote with fewer marks stays inside it. `skip`
+/// treats the `r#` prefix of a raw identifier as ordinary bytes. For an
+/// unterminated `r#"` opener, `skip` treats `r#` as ordinary bytes and the
+/// quote as the start of an ordinary string.
+#[test]
+fn a_raw_string_needs_its_full_closing_marks() {
+    for (text, literals, closed) in [
+        (r###"f(r##"a "#)" b"##, c)"###, vec![(2, 16)], 20),
+        (r##"(r#gen, r#"x"#)"##, vec![(8, 13)], 14),
+        (r#"(r#"a", "b")"#, vec![(3, 5), (8, 10)], 11),
     ] {
         assert_eq!(passed(text), literals, "{text}");
         let open = text.find(['(', '[', '{']).unwrap();
