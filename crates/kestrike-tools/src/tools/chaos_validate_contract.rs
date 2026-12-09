@@ -5,7 +5,8 @@
 //! descriptor that was closed at startup denotes an unavailable validator stream, as the
 //! script's interpreter holds `None` for it. On Linux, `record` identifies standard descriptors
 //! closed at startup; on other targets, each standard descriptor reads as open. `run` sets the
-//! validator's codec before the first contract check. On Linux, `codec` reads the codeset of the
+//! validator's codec before the first contract check. On Linux, `locale::of_environment` reads the
+//! codeset of the
 //! locale the environment names; on other targets, and where the environment names no installed
 //! locale or names `C` or `POSIX`, the codec stays UTF-8.
 
@@ -15,7 +16,7 @@ use std::ffi::CStr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use crate::chaos_contract::locale::Codec;
+use crate::chaos_contract::locale::of_environment;
 
 pub const NAME: &str = "chaos-validate-contract";
 
@@ -291,65 +292,11 @@ fn block_size() -> usize {
         .unwrap_or(crate::chaos_contract::streams::CHUNK)
 }
 
-/// `codeset` gives `nl_langinfo(CODESET)` of the locale `name`, and `None` where `newlocale`
-/// builds no locale for `name`. The query leaves the process's own locale as it is.
-#[cfg(target_os = "linux")]
-fn codeset(name: &std::ffi::OsStr) -> Option<String> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    let name = std::ffi::CString::new(name.as_bytes()).ok()?;
-    // SAFETY: `newlocale` reads the NUL-terminated `name`, which lives through the call, and
-    // takes a null base. `nl_langinfo_l` returns a NUL-terminated string the locale object owns,
-    // and `codeset` copies the string before calling `freelocale` once.
-    unsafe {
-        let locale = libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut());
-        if locale.is_null() {
-            return None;
-        }
-        let found = libc::nl_langinfo_l(libc::CODESET, locale);
-        let codeset = (!found.is_null()).then(|| {
-            std::ffi::CStr::from_ptr(found)
-                .to_string_lossy()
-                .into_owned()
-        });
-        libc::freelocale(locale);
-        codeset
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn codeset(_name: &std::ffi::OsStr) -> Option<String> {
-    None
-}
-
-/// `codec` gives the codec of the locale that `LC_ALL`, `LC_CTYPE` or `LANG` names, the first of
-/// them that is set and nonempty, and `None`, which leaves UTF-8, where none is, where the name is
-/// `C` or `POSIX` and where [`codeset`] gives `None`.
-///
-/// # Errors
-///
-/// `codec` returns the [`Unknown`] of [`Codec::named`].
-///
-/// [`Unknown`]: crate::chaos_contract::locale::Unknown
-/// [`Codec::named`]: crate::chaos_contract::locale::Codec::named
-fn codec() -> Result<Option<Codec>, crate::chaos_contract::locale::Unknown> {
-    let name = ["LC_ALL", "LC_CTYPE", "LANG"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .find(|value| !value.is_empty());
-    match name.filter(|name| name != "C" && name != "POSIX") {
-        Some(name) => codeset(&name)
-            .map(|codeset| Codec::named(&codeset))
-            .transpose(),
-        None => Ok(None),
-    }
-}
-
 /// Where SIGXFSZ cannot be caught, `run` writes one line on standard error and returns 2, or 120
 /// if `emit` returns an error. Where [`closed_at_start`] holds for descriptor 0, `run` marks the
 /// null device the runtime opened there close-on-exec, so a Git child starts without the
 /// descriptor, as under the script; where the mark fails, `run` ends as for SIGXFSZ. Where
-/// [`codec`] returns an error, `run` names the codeset in one line on standard error and ends the
+/// [`of_environment`] returns an error, `run` names the codeset in one line on standard error and ends the
 /// same way.
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
@@ -372,7 +319,7 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         let line = format!("{NAME}: descriptor 0 cannot be marked close-on-exec: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
-    match codec() {
+    match of_environment() {
         Ok(Some(codec)) => crate::chaos_contract::locale::set(codec),
         Ok(None) => {}
         Err(unknown) => {

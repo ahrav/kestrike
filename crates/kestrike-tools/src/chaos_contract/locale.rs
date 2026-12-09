@@ -678,6 +678,53 @@ impl Codec {
     }
 }
 
+/// `codeset` gives `nl_langinfo(CODESET)` of the locale `name`, and `None` where `newlocale`
+/// builds no locale for `name`. The query leaves the process's own locale as it is.
+#[cfg(target_os = "linux")]
+fn codeset(name: &OsStr) -> Option<String> {
+    let name = CString::new(name.as_bytes()).ok()?;
+    // SAFETY: `newlocale` reads the NUL-terminated `name`, which lives through the call, and
+    // takes a null base. `nl_langinfo_l` returns a NUL-terminated string the locale object owns,
+    // and `codeset` copies the string before calling `freelocale` once.
+    unsafe {
+        let locale = libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut());
+        if locale.is_null() {
+            return None;
+        }
+        let found = libc::nl_langinfo_l(libc::CODESET, locale);
+        let codeset =
+            (!found.is_null()).then(|| CStr::from_ptr(found).to_string_lossy().into_owned());
+        libc::freelocale(locale);
+        codeset
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn codeset(_name: &OsStr) -> Option<String> {
+    None
+}
+
+/// `of_environment` gives the codec of the locale that `LC_ALL`, `LC_CTYPE` or `LANG` names in
+/// this process's environment, the first of them that is set and nonempty, and `None`, which
+/// leaves UTF-8, where none is, where the name is `C` or `POSIX` and where [`codeset`] gives
+/// `None`. A tool root calls it once and passes the codec to [`set`].
+///
+/// # Errors
+///
+/// `of_environment` returns the [`Unknown`] of [`Codec::named`].
+pub fn of_environment() -> Result<Option<Codec>, Unknown> {
+    let name = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|value| !value.is_empty());
+    match name.filter(|name| name != "C" && name != "POSIX") {
+        Some(name) => codeset(&name)
+            .map(|codeset| Codec::named(&codeset))
+            .transpose(),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 #[path = "locale_tests.rs"]
 mod tests;

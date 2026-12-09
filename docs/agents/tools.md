@@ -827,20 +827,11 @@ build read, and two builds of one set can differ. A build the launcher did not s
 executable or a `cargo run`, compiles in the same digest under whatever profile, flags and toolchain
 built it.
 
+The files of the set that a port's routine steps edit are `crates/kestrike-tools/src/lib.rs`,
+`crates/kestrike-tools/Cargo.toml`, the workspace's `Cargo.toml` and `Cargo.lock`. A change to any
+file of the set changes both chaos digests, so each receipt that names a chaos tool's digest reads
+stale until its run is judged again, and after the freeze the change is an edit under `frozen_paths`,
 which waits for the owner as `chaos/approval-policy.md` says.
-
-The chaos tools run on Linux, and each replay row of `crates/kestrike-tools/tests/chaos_recorded/`
-holds on Linux alone. On another target, `chaos-run-scenario` writes
-`chaos-run-scenario: the harness runs on Linux alone` and `chaos-reach-probe` writes
-`chaos-reach-probe: the probe runs on Linux alone`, each on standard error with exit 2, and
-`chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` with exit 1.
-The six judge tools list an evidence directory on Linux, macOS, iOS and FreeBSD, and on any other
-target each refuses every evidence directory. `chaos-validate-contract` starts on every target; off
-Linux it reads each standard descriptor as open at its start, where on Linux it finds a descriptor
-that was closed and routes the stream's lines as the script's interpreter does, and it keeps UTF-8
-for names, arguments and output whatever the locale, where on Linux it takes the codec of the
-locale's codeset. A verdict, a receipt or a claim that enters the contract comes from a run on
-Linux.
 
 A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
@@ -861,6 +852,22 @@ trims from a watched path, so the watch line would name another file: the messag
 asks for a rename. The tool `gameday-judge` is named
 by the SHA-256 of its running image under `owning_judges_sha256`, a form these digests leave as it
 stands.
+
+The chaos tools run on Linux, and each replay row of `crates/kestrike-tools/tests/chaos_recorded/`
+holds on Linux alone; a verdict, a receipt or a claim that enters the contract comes from a run on
+Linux. The harness and the fence probe (`chaos-run-scenario`, `chaos-reach-probe`) run on Linux
+alone: on another target each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
+(`chaos-run-scenario: the harness runs on Linux alone`,
+`chaos-reach-probe: the probe runs on Linux alone`), and their cases, the recorded whole runs
+included, are compiled for Linux alone. The read of which standard streams stood closed at the start
+(`closed_at_start`) is the Linux read, so no other target is covered for it.
+`chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
+error and exits 1 on another target. The six judge tools list an evidence directory on Linux,
+macOS, iOS and FreeBSD, and on any other target each refuses every evidence directory.
+`chaos-validate-contract` starts on every target. Off Linux it reads each standard descriptor as
+open at its start, where on Linux it finds a descriptor that was closed and routes the stream's
+lines as the script's interpreter does, and it keeps UTF-8 for names, arguments and output whatever
+the locale, where on Linux it takes the codec of the locale's codeset.
 
 ## The bounded start
 
