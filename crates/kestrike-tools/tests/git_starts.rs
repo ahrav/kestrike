@@ -64,6 +64,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
+    (
+        "src/hit_gate/replay_support.rs",
+        "every_recorded_seam_row_is_used",
+    ),
     ("src/host_stop/launch.rs", "command"),
     (
         "src/quint_check/bridge.rs",
