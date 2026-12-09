@@ -10,7 +10,9 @@ pub const RUN_TABLE: &[&str] = &[
     "capture",
     "claims",
     "coverage",
+    "custody",
     "episode",
+    "escrow",
     "extent",
     "fill",
     "gate",
@@ -19,6 +21,8 @@ pub const RUN_TABLE: &[&str] = &[
     "join",
     "keyops",
     "lookup",
+    "marklog",
+    "mempool",
     "mint",
     "overlap",
     "parked",
@@ -29,10 +33,14 @@ pub const RUN_TABLE: &[&str] = &[
     "read",
     "reclaim",
     "register",
+    "report",
+    "saturation",
     "settle",
     "tenure",
     "visit",
     "watchdog",
+    "watermark",
+    "window",
 ];
 
 #[cfg(target_os = "linux")]
