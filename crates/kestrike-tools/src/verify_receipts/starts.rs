@@ -3,6 +3,9 @@
 //! tool's name and its words. The supervisor runs the tool in a session of its own under the
 //! limit's seconds and passes on at most the limit's bytes of the tool's standard output.
 //!
+//! The supervisor leads a process group of its own, so a signal sent to this process's group
+//! reaches this process and leaves the supervisor to stop the tool.
+//!
 //! The supervisor's standard input is a pipe whose write end this process alone holds, and
 //! through which it writes nothing, from the start until both of the supervisor's streams are
 //! read to their end and the supervisor is reaped, its state is unknown, or [`Starts::run`]
@@ -18,7 +21,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::num::NonZeroU32;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -124,7 +127,8 @@ impl Starts {
 
     /// `run` launches the supervisor for `tool` with `words` under `limit`, reads both supervisor
     /// output streams to EOF, reaps the supervisor and returns the tool's end. The supervisor
-    /// inherits this process's working directory and its environment, changed by `environment`.
+    /// leads a new process group and inherits this process's working directory and its
+    /// environment, changed by `environment`.
     /// The calling thread must be the only waiter that can reap the supervisor until `run`
     /// returns.
     ///
@@ -175,6 +179,7 @@ impl Starts {
             .arg(limit.bytes.to_string())
             .args(["--", tool])
             .args(words)
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

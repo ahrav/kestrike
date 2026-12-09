@@ -4,7 +4,7 @@
 //! keep their dispositions.
 
 use std::fs::{self, File};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -326,8 +326,9 @@ impl Role {
         Self::placed(scratch, mode, supervisor, &temporary)
     }
 
-    /// `placed` starts the role in `scratch` as its working directory with `temporary` as its
-    /// `TMPDIR`, a new directory that the role reaches by that path from `scratch`.
+    /// `placed` starts the role as the leader of a new process group, in `scratch` as its
+    /// working directory with `temporary` as its `TMPDIR`, a new directory that the role reaches
+    /// by that path from `scratch`.
     fn placed(scratch: Scratch, mode: &str, supervisor: &str, temporary: &Path) -> Self {
         fs::write(scratch.0.join("supervisor"), supervisor).expect("the script is written");
         let temporaries = scratch.0.join(temporary);
@@ -337,6 +338,7 @@ impl Role {
         command
             .args(role_args())
             .current_dir(&scratch.0)
+            .process_group(0)
             .env(ROLE, &scratch.0)
             .env(MODE, mode)
             .env("TMPDIR", temporary)
@@ -374,6 +376,18 @@ impl Role {
             unsafe { libc::kill(id, signal) },
             0,
             "the role takes {signal}"
+        );
+    }
+
+    /// `signal_group` sends `signal` to every process of the group the role leads.
+    fn signal_group(&self, signal: i32) {
+        let id = libc::pid_t::try_from(self.child.id()).expect("an id fits");
+        // SAFETY: `kill` takes two integers. The role is this process's unreaped child and leads
+        // its group, so `-id` names that group.
+        assert_eq!(
+            unsafe { libc::kill(-id, signal) },
+            0,
+            "the role's group takes {signal}"
         );
     }
 
@@ -449,6 +463,20 @@ fn a_killed_verifier_leaves_no_tool_behind_its_supervisor() {
     let mut role = Role::start("inside", SUPERVISES);
     role.until("supervisor.ready");
     role.signal(libc::SIGKILL);
+    assert_eq!(role.ended().signal(), Some(libc::SIGKILL));
+    assert_eq!(role.until("supervisor.closed"), "closed\n");
+    assert!(left(&role.until("supervisor.tool")), "the tool runs on");
+}
+
+/// The tool leads a session of its own and the verifier's whole process group takes SIGKILL.
+/// The supervisor leads a group of its own, so it outlives that kill, reads the end of its
+/// standard input and stops its tool.
+#[test]
+fn a_kill_of_the_verifier_s_group_leaves_the_supervisor_to_stop_its_tool() {
+    let supervises = SUPERVISES.replace("sleep 600", "setsid sleep 600");
+    let mut role = Role::start("inside", &supervises);
+    role.until("supervisor.ready");
+    role.signal_group(libc::SIGKILL);
     assert_eq!(role.ended().signal(), Some(libc::SIGKILL));
     assert_eq!(role.until("supervisor.closed"), "closed\n");
     assert!(left(&role.until("supervisor.tool")), "the tool runs on");
