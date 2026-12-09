@@ -9,6 +9,13 @@
 //! that the tool reaches under that other limit: the replay starts the tool under
 //! `tool_address_space` and compares its result with the row's own.
 //!
+//! A row whose `start` names both `tool_address_space` and `tool_integers` records the script's
+//! result for a `MemoryError` in the digest pass. The replay plants the list `tool_integers`
+//! names for the tool's start, as it plants `integers`. The tool holds the parsed list from the
+//! decision into the digest pass, where the system refuses the read of the next evidence file
+//! under `tool_address_space`. The replay compares the tool's result with the row's own: a
+//! traceback, its exit status and an absent receipt, which are the same for every evidence.
+//!
 //! The script's interpreter sets its character-type locale at its start, and the C library maps
 //! the host's locale archive for a locale it finds there. A row whose `start` names
 //! `locale_archive` holds a result that rests on that mapping: the recorder's archive has the
@@ -72,7 +79,7 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The count of the rows for which [`conditional`] gives `false`.
-const UNCONDITIONAL: usize = 44;
+const UNCONDITIONAL: usize = 48;
 
 /// The count of the rows for which [`conditional`] gives `true`.
 const CONDITIONAL: usize = 14;
@@ -87,13 +94,15 @@ fn unhex(digits: &str) -> Vec<u8> {
 }
 
 /// `planted` writes below the tree the files the row's `start` names under `named`, the
-/// list its `integers` names and the files of each round its `sources` names.
+/// list its `integers` or its `tool_integers` names and the files of each round its `sources`
+/// names.
 ///
 /// # Panics
 ///
 /// `planted` panics for a named file whose name is empty, is `.` or `..`, or holds a slash or
-/// a NUL byte, so each file stands in the directory its `in` names, and for a name of `sources`
-/// that fails `Tree::plain`, contains `/`, or lacks the literal `%06d`.
+/// a NUL byte, so each file stands in the directory its `in` names, for a name of `sources`
+/// that fails `Tree::plain`, contains `/`, or lacks the literal `%06d`, and for a `start` that
+/// names both `integers` and `tool_integers`.
 fn planted(tree: &Tree, row: &Object) {
     let start = row.get("start").and_then(object).expect("a row's start");
     for file in start.get("named").and_then(array).unwrap_or_default() {
@@ -110,7 +119,9 @@ fn planted(tree: &Tree, row: &Object) {
         made.write_all(&unhex(text_of(file, "hex")))
             .expect("a named file is written");
     }
-    if let Some(grown) = start.get("integers").and_then(object) {
+    let lists = [start.get("integers"), start.get("tool_integers")];
+    assert!(lists.iter().flatten().count() < 2, "a row plants one list");
+    if let Some(grown) = lists.into_iter().flatten().next().and_then(object) {
         let path = tree.below(text_of(grown, "path"));
         let old = fs::read(&path).expect("the grown document reads");
         let rest = old.strip_prefix(b"{").expect("the document is an object");
