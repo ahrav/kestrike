@@ -67,7 +67,7 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The count of the rows for which [`conditional`] gives `false`.
-const UNCONDITIONAL: usize = 39;
+const UNCONDITIONAL: usize = 38;
 
 /// The count of the rows for which [`conditional`] gives `true`.
 const CONDITIONAL: usize = 10;

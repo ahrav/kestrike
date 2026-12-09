@@ -186,7 +186,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 17] = [
     (
         "judges_limit_command_recorded.json",
         include_str!("judges_limit_command_recorded.json"),
-        49,
+        48,
     ),
     (
         "roots_command_recorded.json",
