@@ -358,4 +358,5 @@ class LaneCancellation(unittest.TestCase):
         self.assertGreater(run[0] * 60, max(case.deadline or check.CASE_SECONDS for case in check.cases()))
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     unittest.main()
