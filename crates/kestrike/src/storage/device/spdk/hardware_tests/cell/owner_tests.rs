@@ -8539,62 +8539,49 @@ fn a_cold_open_behind_a_refused_warm_load_revokes_the_authorization_ahead_of_its
     assert_eq!(state::read(dir, state::OWNER).unwrap(), Some(more.line()));
 }
 
-const DRAWN_INTO: &str = "KESTRIKE_CELL_TEST_DRAWN_INTO";
+const DRAW_WORKER: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::owner_tests::",
+    "a_clean_stop_in_a_worker_process_reports_the_nonce_it_draws",
+);
+const DRAWN: &str = "drawn nonce ";
 
 #[test]
-fn clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero() {
-    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
-    let case = concat!(
-        "storage::device::spdk::hardware_tests::cell::owner_tests::",
-        "clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero",
-    );
-    let quiet = super::binding::spawn_quiet();
-    if is_child(case) {
-        let into = std::env::var_os(DRAWN_INTO).unwrap();
-        report(&entered(case));
-        let scratch = Scratch::new();
-        let arena = shape().arena(TestPlatform::heap(4096));
-        let mut rig = Sim::new(&arena, shape().bytes);
-        let file = stopped_clean_in(&mut rig, scratch.path());
-        return std::fs::write(into, format!("{:032x}", file.nonce)).unwrap();
+fn a_clean_stop_in_a_worker_process_reports_the_nonce_it_draws() {
+    use crate::exact_child::{entered, is_child, report};
+    if !is_child(DRAW_WORKER) {
+        return;
     }
-    drop(quiet);
-    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let _quiet = super::binding::spawn_quiet();
+    report(&entered(DRAW_WORKER));
     let scratch = Scratch::new();
-    let drawn = ["first", "second"].map(|name| {
-        let into = scratch.path().join(name);
-        let child = ExactChild::spawn(case, &[(DRAWN_INTO, into.to_str().unwrap())]).unwrap();
-        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let (ended, told) = child.finish_observed(limit);
-        assert!(credited(case, &ended), "{name}: {ended:?}: {told:?}");
-        std::fs::read_to_string(into).unwrap()
-    });
-    assert_ne!(drawn[0], drawn[1]);
-    for nonce in &drawn {
-        assert_eq!(nonce.len(), 32, "{nonce}");
-        assert_ne!(u128::from_str_radix(nonce, 16), Ok(0), "{nonce}");
-    }
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let file = stopped_clean_in(&mut rig, scratch.path());
+    report(&format!("{DRAWN}{:032x}", file.nonce));
 }
 
 #[test]
-fn the_draw_case_compares_two_processes_where_its_runner_inherits_the_variable() {
-    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
-    let case = concat!(
-        "storage::device::spdk::hardware_tests::cell::owner_tests::",
-        "the_draw_case_compares_two_processes_where_its_runner_inherits_the_variable",
-    );
-    if is_child(case) {
-        report(&entered(case));
-        return clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero();
-    }
+fn clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero() {
+    use crate::exact_child::{ExactChild, Outcome, credited};
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let scratch = Scratch::new();
-    let inherited = scratch.path().join("inherited");
-    let child = ExactChild::spawn(case, &[(DRAWN_INTO, inherited.to_str().unwrap())]).unwrap();
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(150);
-    let (ended, told) = child.finish_observed(limit);
-    assert!(credited(case, &ended), "{ended:?}: {told:?}");
-    assert!(std::fs::symlink_metadata(&inherited).is_err());
+    let drawn = ["first", "second"].map(|name| {
+        let child = ExactChild::spawn(DRAW_WORKER, &[]).unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let (ended, told) = child.finish_observed(limit);
+        assert!(credited(DRAW_WORKER, &ended), "{name}: {ended:?}: {told:?}");
+        let Outcome::Completed { reports } = ended else {
+            unreachable!("a credited outcome is a completed run");
+        };
+        let mut nonces = reports.iter().filter_map(|line| line.strip_prefix(DRAWN));
+        let (nonce, more) = (nonces.next(), nonces.next());
+        let nonce = nonce.filter(|_| more.is_none());
+        let nonce = nonce.unwrap_or_else(|| panic!("{name}: one nonce line: {reports:?}"));
+        let digits = nonce.bytes().all(|digit| digit.is_ascii_hexdigit());
+        assert!(nonce.len() == 32 && digits, "{name}: {nonce}");
+        u128::from_str_radix(nonce, 16).unwrap_or_else(|error| panic!("{name}: {nonce}: {error}"))
+    });
+    assert!(drawn.iter().all(|&nonce| nonce != 0), "{drawn:x?}");
+    assert_ne!(drawn[0], drawn[1]);
 }
 
 #[test]
