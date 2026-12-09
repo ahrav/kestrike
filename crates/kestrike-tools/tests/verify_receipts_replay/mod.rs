@@ -133,7 +133,7 @@ fn the_runner_plants_no_member_through_a_symbolic_link() {
 
 #[test]
 fn the_command_line_rows_replay_in_a_directory_whose_name_a_report_escapes() {
-    escaping(&CommandLine, "admit", ADMIT, 51);
+    escaping(&CommandLine, "admit", ADMIT, 63);
     escaping(&CommandLine, "credit", CREDIT, 70);
     escaping(&CommandLine, "aggregate", CHILDREN, 11);
 }
