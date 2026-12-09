@@ -8,7 +8,7 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, hardware smoke checks, lane
+1. Comment policy, script contract tests, lane
    cancellation tests, and pinned stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
@@ -288,17 +288,6 @@ Pull requests and pushes to `main` run, in dependency order:
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
 
-Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
-runner's affinity mask. A CPU-time quota leaves that mask and the count as
-they are; `--workers` lowers the count. Each case may start child processes.
-A failed worker or interrupted pool fails the check. Hardware
-harness tests stay serial because their cancellation scenarios create
-independent process sessions. Pull requests and pushes run the hardware
-harness's mappings, host-fact, readiness, and stop-proof smoke checks; the
-full fault matrix runs on schedule and manual events and on changes to its
-scripts, inputs, or workflow. An unavailable or uncertain change comparison
-selects the full suite.
-
 ### A landing gate outside the workflow
 
 A gate that lands branches on `main` from outside this workflow takes its
@@ -393,7 +382,14 @@ names the missing prerequisite. Every gate summary reports them as pending with 
 lanes does not establish AArch64 barrier or ISA qualification.
 Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
-the native prerequisites and receipts have been validated. Before the
+the native prerequisites and receipts have been validated. Aggregation of a
+barrier receipt starts `bash scripts/tool.sh scan-barriers judge`, so the
+`rust-gate` job, which aggregates, needs the pinned stable toolchain before
+`barriers` moves to `FAST_JOBS`. The first judgment of a job builds the tools
+binary, so the build and the judge's start are first measured on that runner,
+cold and with the binary built by an earlier step, against aggregation's
+allowance for one artifact, its address-space limit for the forked reader and
+the job's `timeout-minutes`. Before the
 condition of `isa-aarch64` is restored, each step the job runs beside its
 lane is measured on the runner from a cold target directory at the job's
 Cargo job and test-thread counts, its peak memory is checked against the
@@ -852,8 +848,7 @@ when the step's test selection or the nightly pin changes.
   process with `quint/check.py` and the same operands, so the lane's
   deadline signals the script as before, and the judge credits a run
   recorded under that command alone; the first start of the launcher builds
-  the tool inside that deadline. Its self-tests
-  run in the fast tier. Schedule and dispatch split every declared case
+  the tool inside that deadline. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. Each job has a 360-minute deadline. The Quint judge credits
   one receipt only after rechecking both raw artifacts from that attempt.
@@ -1039,7 +1034,7 @@ when the step's test selection or the nightly pin changes.
   and `fuzz-smoke` builds it on a runner whose step ends at 12288 MiB, so the
   build keeps the count it had before the profile named one.
 - The tag comparison inspection lanes, `tag-compare-x86-64` and
-  `tag-compare-aarch64` (`scripts/scan-tag-compare.py`), stay pending
+  `tag-compare-aarch64` (`bash scripts/tool.sh scan-tag-compare`), stay pending
   (`if: false && ...` and `PENDING_JOBS`) until the security and build owner
   confirms the inspected artifact and procedure on the pull request. The
   inspected artifact is the library test executable of a release build at
@@ -1278,9 +1273,11 @@ added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 
 `.github/workflows/hardware.yml` starts when a scheduled or manual
 `agent-checks` run completes and runs at that revision only when its
-comment-policy, preflight and workspace succeeded. The comment-policy job runs
-the hardware harness self-tests, so live devices run only a revision whose
-fault matrix passed. All three jobs are outside the gate. The hardware job runs
+comment-policy, preflight and workspace succeeded. The workspace job's suite runs
+the tools crate's cases of the lane's library, under
+`crates/kestrike-tools/src/hardware_host/`,
+`crates/kestrike-tools/src/hardware_lane/` and
+`crates/kestrike-tools/src/hardware_run/`. The jobs of `hardware.yml` are outside the gate. The hardware job runs
 `scripts/hardware-lane.py sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
 `bash scripts/tool.sh fis-controller campaign` over the profiles
@@ -1295,6 +1292,29 @@ so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
 header of `scripts/hardware-lane.py`
 states its envelope, custody markers, exit codes, and operator procedure.
+
+Until the change that makes the tool `hardware-lane` startable lands,
+`scripts/hardware-lane.py` stands with no self-test, and no job runs its
+`run`, `sweep` or `judge` over stand-ins. In that span no landing changes the
+script or the `source.blob` member of
+`crates/kestrike-tools/src/hardware_run/inputs_recorded.json`.
+`hardware_run::entry::tests::the_recorded_document_names_the_blob_of_the_script`
+compares the tree's script with that member alone, so a change of both passes
+it with no run of the script, and the rule is one for review. Every other
+recorded document of the lane's library names the commit it was recorded at.
+One rule has no case in the span: the tool `recovery-packages` judging a
+receipt the lane wrote. Two rules of the gate that read product source stand
+as cases of the tools crate:
+`hardware_host::launch::tests::the_mappings_facts_read_the_keys_the_binder_writes`
+holds the mapping keys `nvme.bdf`, `eni.bdf`, `nvme.volume` and `eni.ipv4` of
+`crates/kestrike-tools/src/hardware_host/launch.rs` to the key lists of the
+binder's `crates/kestrike/src/bind/mappings.rs`, and
+`hardware_lane::manifest::tests::every_declared_case_keeps_stdout_for_the_libtest_witness`
+scans the module of each case the manifest declares for `print!` and
+`println!`, which keeps standard output for the libtest pass line; the script's
+own copy of the keys has no case. The FIS cases of
+`scripts/test-rust-lane.py` still call the script's `read_manifest` and
+`platform_refusal` through `bash scripts/rust-lane.sh fis`.
 
 The FIS controller's `episode` exits 0 for HELD, 1 for DISPROVEN or
 INCONCLUSIVE, 2 for INVALID or rejected input, 4 when the case left custody
@@ -1365,8 +1385,10 @@ coverage copy, and the process-kill case kills a device-holding child outside
 the lane's kill custody. They move to `runs` once their tenures recover
 authority and coverage through the restart path on the SPDK driver and that
 kill runs under the lane's kill custody;
-`Lane.test_each_r8gb_size_has_its_own_unsupported_aarch64_row_and_every_profile_a_disposition_there`
-pins the hold. A profile credits only on a row where
+`recovery_packages::packages::tests::new_each_row_of_check_and_gaps_gives_the_recorded_outcome`
+of the tools crate pins the two profiles' dispositions on every row, by its row `the committed manifest` of
+`crates/kestrike-tools/src/recovery_packages/packages_recorded.json`; it checks the manifest and runs no lane.
+A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. A hardware
@@ -4310,8 +4332,10 @@ pull request that cites a mutation report, follow
   checkout. It hands on every later component as named: a `..` step behind
   a named component, as in `EVIDENCE=sub/../name` or
   `EVIDENCE=../sub/../name`, stays in the path, and so does each `..` step
-  of an absolute value. The judges and scans write through
-  `scripts/hit-gate.py`'s `write_receipt`, which refuses a path that holds a
+  of an absolute value. The judges and the tag comparison write
+  through `scripts/hit-gate.py`'s `write_receipt` and the tool
+  `scan-barriers` through the `write_receipt` of
+  `crates/kestrike-tools/src/hit_gate/write.rs`; each refuses a path that holds a
   `..` step and a directory that is a link; a lane whose `EVIDENCE` it
   refuses fails at its first output through that writer, after its shell
   redirects have written into the directory. Give `EVIDENCE` no `..` step
@@ -4331,8 +4355,8 @@ pull request that cites a mutation report, follow
   list. `admit` checks each entry against its record and compares no base
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
-- A test that failed once in CI is run with `scripts/reproduce-test.py` before
-  the next merge that touches the same Cargo package. Cite the run's
+- A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
+  before the next merge that touches the same Cargo package. Cite the run's
   `artifact.json` path and result line in the PR. `not reproduced` covers
   single-test isolation only. Rebuild with the failing lane's compiler and
   environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
@@ -4348,8 +4372,8 @@ pull request that cites a mutation report, follow
   `RUSTFLAGS="--cfg protocol_contract"`, with `CARGO_TARGET_DIR` set to the
   workspace target directory with `-contract` appended, as
   `scripts/rust-lane.sh` runs it; for a loom lane, `--release`
-  with `RUSTFLAGS="--cfg loom"`, where `--release` makes
-  `scripts/reproduce-test.py` build at the lane's 16 codegen units
+  with `RUSTFLAGS="--cfg loom"`, where `--release` makes the tool
+  `reproduce-test` build at the lane's 16 codegen units
   (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) and record the count in
   `artifact.json`; for the ASan lane, the `NIGHTLY` pin,
   `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
@@ -4390,9 +4414,17 @@ pull request that cites a mutation report, follow
   `scripts/test-select-tests.py` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference; renewal is a reviewed registry edit citing the
+  first-failure reference. The recipe opens with
+  `bash scripts/tool.sh reproduce-test`, optionally behind exactly the
+  quarantine lane's three words
+  `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
+  a reviewed registry edit citing the
   still-open ticket. The validator reports a row lacking these, or expired, as
-  a `policy gap`; report it without blocking the pull request. The nightly
+  a `policy gap`, and checks of the recipe only that its text is nonempty;
+  report a gap without blocking the pull request. The quarantine lane checks
+  the recipe's opening words, its target and its id, and a recipe it cannot
+  use turns the lane red. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
 - The selection judge asks a host of either architecture for the same rows:

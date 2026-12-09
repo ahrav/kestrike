@@ -2218,12 +2218,12 @@ build_target_features() {
 
 # The AArch64 barrier scan: one library-test build under the workspace
 # profile with v0 symbol names, the barrier callers run by exact ID, then
-# scripts/scan-barriers.py checks each site in verification/barriers/expected.json
+# the tool scan-barriers checks each site in verification/barriers/expected.json
 # for sufficient fences in its linked function extent.
 barriers() {
   local exe code callers features
   summary "### Barrier scan limits"
-  python3 scripts/scan-barriers.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-barriers limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = aarch64 ] || fail "the barrier scan needs a native AArch64 host, not $(uname -m)"
   demangler
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=false
@@ -2237,7 +2237,7 @@ barriers() {
   deadline 40m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the library-test build exited $code"; }
-  exe=$(python3 scripts/scan-barriers.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-barriers select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/barriers/expected.json)
@@ -2247,12 +2247,12 @@ barriers() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the barrier callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-barriers.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-barriers identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
+  bash scripts/tool.sh scan-barriers scan --executable "$exe" --output "$EVIDENCE/report.json" \
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
     2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
@@ -2279,14 +2279,14 @@ PY
 # The tag comparison inspection on lane $1's native host: one library-test
 # build with the release profile at LIBRARY_TEST_UNITS codegen units, without
 # LTO and with v0 symbol names, the declared callers run
-# by exact ID, then scripts/scan-tag-compare.py decodes each site of
+# by exact ID, then the tool scan-tag-compare decodes each site of
 # verification/tag-compare/expected.json with the pinned LLVM objdump and
 # judges its dependency on the two tags; the judgment writes the receipt the
 # credit step reads.
 tag_compare() {
   local lane=$1 arch=${1#tag-compare-} exe code callers features objdump version
   summary "### Tag comparison inspection limits"
-  python3 scripts/scan-tag-compare.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-tag-compare limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = "${arch/x86-64/x86_64}" ] || fail "$lane inspects $arch code; this host is $(uname -m)"
   demangler
   objdump=$(command -v "llvm-objdump-${LLVM%%.*}") \
@@ -2305,7 +2305,7 @@ tag_compare() {
   deadline 50m "${STABLE_CARGO[@]}" test --locked --release -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the release library-test build exited $code"; }
-  exe=$(python3 scripts/scan-tag-compare.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-tag-compare select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/tag-compare/expected.json)
@@ -2315,12 +2315,12 @@ tag_compare() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the tag comparison callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-tag-compare.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-tag-compare identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-tag-compare.py scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
+  bash scripts/tool.sh scan-tag-compare scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
     --demangler "$DEMANGLER" 2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the inspection exited $code before writing report.json; see scan.txt"
   python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
@@ -2448,7 +2448,7 @@ quarantine() {
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
   python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, platform, shlex, subprocess, sys
+import importlib.util, json, os, platform, shlex, signal, subprocess, sys
 from datetime import date
 from pathlib import Path
 
@@ -2467,17 +2467,18 @@ def load(name, path):
     return module
 
 
-def recipe_args(recipe):
-    if recipe[:2] != ["python3", "scripts/reproduce-test.py"]:
+def recipe_key(recipe, env):
+    if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
         return None
+    out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
     try:
-        return reproduce.parser().parse_args(recipe[2:])
-    except SystemExit:
+        key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
+    except ValueError:
         return None
+    return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
 
 
 select = load("select_tests", "scripts/select-tests.py")
-reproduce = load("reproduce_test", "scripts/reproduce-test.py")
 try:
     registry = select.load_registry(select.REGISTRY, select.load_inventory(select.INVENTORY)["baseline"])
 except select.Refusal as refusal:
@@ -2518,21 +2519,20 @@ for row in rows:
     if recipe[:len(profile_prefix)] == profile_prefix:
         command = recipe[len(profile_prefix):]
         env = {**os.environ, **profile_env}
-    args = recipe_args(command)
-    if row["cfg"] != "ordinary" or args is None or reproduce.registry_key(args) != (row["target"], row["id"]):
-        say(f"- `{row['id']}`: not run; the recipe needs `python3 scripts/reproduce-test.py` with --package, "
+    if row["cfg"] != "ordinary" or (key := recipe_key(command, env)) is None or key["target"] != row["target"] or key["id"] != row["id"]:
+        say(f"- `{row['id']}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with --package, "
             f"--attempts, --test {row['id']} and the --target that selects {row['target']} "
             "(`lib` for a crate's library tests), optionally preceded by exactly "
             f"`{shlex.join(profile_prefix)}`")
         red.append(f"{row['id']}: unusable recipe")
         continue
     say(f"- `{row['id']}`: running `{shlex.join(recipe)}`; a lane timeout leaves this as the last line")
-    argv = [sys.executable, *command[1:], "--artifacts", str(evidence / "reproduce"),
+    argv = [*command, "--artifacts", str(evidence / "reproduce"),
             "--run-id", run_id, "--lane", "quarantine"]
-    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False)
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False, preexec_fn=lambda: [signal.signal(number, signal.SIG_DFL) for number in (signal.SIGINT, signal.SIGTERM)])
     with (evidence / "reproduce.log").open("a") as log:
         log.write(result.stdout + result.stderr)
-    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ")]
+    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ") and result.returncode != 127]
     where = Path(found[0]).relative_to(evidence) if found else "no artifact"
     output = result.stdout.strip().splitlines()
     verdict = output[-1] if output else f"exit {result.returncode}"
@@ -2548,7 +2548,7 @@ for row in rows:
         say(f"- `{row['id']}`: executable `{Path(record['executable']['path']).name}` sha256 "
             f"`{record['executable']['sha256'][:16]}`, {len(tried)} of {record.get('attempts_requested')} "
             f"attempts, last `{last}`")
-    if not reproduce.reported(result.returncode, verdict):
+    if not verdict.startswith(str(key["reported"].get(str(result.returncode), "\0"))):
         red.append(f"{row['id']}: {verdict} (exit {result.returncode})")
 for item in red:
     print(f"::error::{item}")
