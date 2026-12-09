@@ -933,6 +933,8 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("marklog", include_str!("marklog_recorded.json"), 33),
         ("mempool", include_str!("mempool_recorded.json"), 26),
     ];
+    let named = documents.iter().map(|(name, ..)| *name);
+    assert!(named.eq(RUN_TABLE.iter().copied()), "{RUN_TABLE:?}");
     let dir = Scratch::new("retired-module");
     let quint = dir.0.join("quint");
     fs::create_dir(&quint).unwrap();
