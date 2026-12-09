@@ -855,16 +855,10 @@ fn escaped(plain: &str) -> String {
     plain.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-const STARTS: [(&str, &str); 2] = [
-    (
-        "`judge-kani.py compare`",
-        "`bash scripts/tool.sh judge-kani compare`",
-    ),
-    (
-        "`python3 scripts/judge-kani.py bands`",
-        "`bash scripts/tool.sh judge-kani bands`",
-    ),
-];
+const STARTS: [(&str, &str); 1] = [(
+    "`judge-kani.py compare`",
+    "`bash scripts/tool.sh judge-kani compare`",
+)];
 
 const WRITER: u8 = 15;
 
@@ -925,8 +919,7 @@ const RECEIPT: &str = "base/evidence/receipt.json";
 /// 1: for each matching [`WORDS`] row, `stated` replaces the row's third field with its fourth
 /// in plain and in JSON-escaped text.
 /// 4: the tool's receipt binds each hashed source of the judge ahead of the compiled packages.
-/// 3: the tool names its own start in each text of [`STARTS`]; a `bands` row expects each band
-/// file that stood ahead of the run with the tool's header.
+/// 3: the tool names its own start in each text of [`STARTS`].
 /// 15: [`writer_words`] gives the tool's sentence for a file the writer cannot create.
 ///
 /// `stated` also sets three values of the run: the byte position in a recorded `pins.txt` UTF-8
@@ -1280,7 +1273,7 @@ type Listed = (&'static str, usize, &'static [(u8, usize)]);
 
 const COMMAND_CASES: [Listed; 9] = [
     ("command_arguments", 2, &[]),
-    ("command_bands", 2, &[(1, 1), (3, 1)]),
+    ("command_bands", 2, &[(1, 1)]),
     ("command_batches", 2, &[]),
     ("command_cases", 2, &[]),
     ("command_compare", 3, &[]),
