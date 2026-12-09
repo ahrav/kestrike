@@ -12,17 +12,17 @@ use regex::Regex;
 
 use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
-use super::records::records_of;
+use super::quint_cases::Runner;
+use super::records::{records_of, unlisted};
 use super::report::Refusal;
 use super::shapes::check_shape;
 use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
-use super::values::{member, members};
+use super::values::{holds, member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::Reader;
 use crate::json::{Integer, Object, Text, Value};
-use crate::quint_check::{DISPATCH, Expected, forms};
 use crate::selector::selection_of;
 use crate::text::text;
 use crate::{python, tla_check};
@@ -182,21 +182,6 @@ fn names(value: &Value) -> Result<HashSet<Text>, Fault> {
     Ok(names)
 }
 
-/// `unregistered` returns a `Crash` fault for a Quint case name whose first `-`-separated word
-/// names a family the Quint dispatch reports as unregistered, so the case's outcome stays unknown.
-fn unregistered(name: &str) -> Result<(), Fault> {
-    let family = name.split('-').next().unwrap_or(name);
-    let probe =
-        forms::typecheck(family).and_then(|probe| DISPATCH.family_checks(&probe).map(|_| ()));
-    match probe {
-        Err(refusal) if refusal.to_string().ends_with(" is not registered") => Err(Fault::new(
-            "Crash",
-            format!("quint/check.py cannot give the outcome of {name}: {refusal}"),
-        )),
-        _ => Ok(()),
-    }
-}
-
 fn text_of(value: Option<&Value>) -> Option<&Text> {
     match value {
         Some(Value::String(text)) => Some(text),
@@ -208,6 +193,7 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
 /// cases and each control's text once, since the checkout's sources stay unchanged for the call.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
+    quint: &'a Runner,
     inventory: &'a Value,
     fuzz: &'a [Text],
     qualified: &'a [Text],
@@ -219,16 +205,19 @@ pub(super) struct Catalog<'a> {
 }
 
 impl<'a> Catalog<'a> {
-    /// `new` constructs a `Catalog` for the declared `inventory`; `fuzz` names the lanes whose
-    /// records may name no test, and `qualified` the qualified test lanes.
+    /// `new` constructs a `Catalog` for the declared `inventory`; `quint` lists the Quint
+    /// runner's cases, `fuzz` names the lanes whose records may name no test, and `qualified`
+    /// the qualified test lanes.
     pub(super) fn new(
         top: &'a Path,
+        quint: &'a Runner,
         inventory: &'a Value,
         fuzz: &'a [Text],
         qualified: &'a [Text],
     ) -> Self {
         Self {
             top,
+            quint,
             inventory,
             fuzz,
             qualified,
@@ -379,22 +368,7 @@ impl<'a> Catalog<'a> {
                     .map(|case| (case.name, case.expected))
                     .collect()
             } else {
-                let cases = DISPATCH
-                    .cases(&self.top.join("quint"))
-                    .map_err(|refusal| Fault::new("Crash", refusal.to_string()))?;
-                cases
-                    .iter()
-                    .map(|case| {
-                        let fields = case.fields();
-                        let expected = match fields.expected {
-                            Expected::Ok => "ok",
-                            Expected::Violation => "violation",
-                        };
-                        let invariant = fields.invariant.as_deref().filter(|name| !name.is_empty());
-                        let property = invariant.or(fields.temporal.as_deref()).unwrap_or("None");
-                        (fields.name.clone(), format!("{expected} {property}"))
-                    })
-                    .collect()
+                self.quint.outcomes()?
             };
             self.runners.insert(job, cases);
         }
@@ -402,14 +376,14 @@ impl<'a> Catalog<'a> {
     }
 
     /// `control_text` returns the text a control's violation is judged against: a TLC or Quint
-    /// runner case's declared outcome, a tag comparison site's `flags`, or the attributes,
-    /// signature and body of the one `fn` the test's module path reaches in `krate`, `*` for any
-    /// crate. An unmatched name yields an empty string.
+    /// runner case's declared outcome, or the attributes, signature and body of the one `fn` the
+    /// test's module path reaches in `krate`, `*` for any crate. An unmatched name yields an
+    /// empty string. A tag comparison control is judged against its site's [`Self::flags`].
     ///
     /// # Errors
     ///
-    /// `control_text` returns `Crash` when Quint cannot list its cases and propagates declaration
-    /// read and module lookup faults.
+    /// `control_text` returns the fault of [`Runner::outcomes`] when the Quint runner's cases
+    /// cannot be listed and propagates declaration read and module lookup faults.
     pub(super) fn control_text(
         &mut self,
         test: &Text,
@@ -418,27 +392,10 @@ impl<'a> Catalog<'a> {
     ) -> Result<Text, Fault> {
         let name = test.to_str().unwrap_or_default();
         if let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) {
-            if let Some(text) = self.runner_cases(runner)?.get(name) {
-                return Ok(Text::from(text.clone()));
-            }
-            if runner == "quint" {
-                unregistered(name)?;
-            }
-            return Ok(Text::default());
-        }
-        if TAG_COMPARE.contains(&job) {
-            let declared = self.checker_declaration(job)?;
-            for site in super::values::items(member(declared, "sites")?, "sites")? {
-                if python::equal(member(site, "site")?, &Value::String(test.clone())) {
-                    let flags = members(site)?.get("flags").cloned();
-                    return Ok(match flags {
-                        Some(Value::String(flags)) => flags,
-                        Some(other) => Text::from(python::repr_3_9(&other)),
-                        None => Text::default(),
-                    });
-                }
-            }
-            return Ok(Text::default());
+            let text = self.runner_cases(runner)?.get(name);
+            return Ok(text
+                .map(|text| Text::from(text.clone()))
+                .unwrap_or_default());
         }
         let key = (
             name.to_owned(),
@@ -450,6 +407,20 @@ impl<'a> Catalog<'a> {
         let text = self.reader.control_text(name, OsStr::new(&key.1))?;
         self.texts.insert(key, text.clone());
         Ok(Text::from(text))
+    }
+
+    /// `flags` returns the `flags` of the first site named `test` in the declaration of the
+    /// tag comparison job `job`, and an empty text for a site without the member and for a name
+    /// that no site holds.
+    fn flags(&mut self, test: &Text, job: &str) -> Result<Value, Fault> {
+        let declared = self.checker_declaration(job)?;
+        for site in super::values::items(member(declared, "sites")?, "sites")? {
+            if python::equal(member(site, "site")?, &Value::String(test.clone())) {
+                let flags = members(site)?.get("flags").cloned();
+                return Ok(flags.unwrap_or_else(|| Value::String(Text::default())));
+            }
+        }
+        Ok(Value::String(Text::default()))
     }
 
     fn declares_test(&mut self, test: &Text, krate: &Text) -> Result<bool, Fault> {
@@ -532,7 +503,14 @@ impl Catalog<'_> {
             }
         }
         let mut marks = Marks::default();
-        for (index, record) in records_of(catalog)?.iter().enumerate() {
+        let records = records_of(catalog)?;
+        if let Some(problem) = check_shape(&Value::String(Text::default()), self.fuzz) {
+            for index in 0..unlisted(catalog) {
+                let named = Value::Integer(Integer::from(index));
+                refusals.push(refusal("malformed-record", named, problem));
+            }
+        }
+        for (index, record) in records.iter().enumerate() {
             if let Some(problem) = check_shape(record, self.fuzz) {
                 let named = match record {
                     Value::Object(record) => record.get("id").cloned().unwrap_or(Value::Null),
@@ -693,7 +671,12 @@ impl Catalog<'_> {
                 (*written != self.control_text(&test, word, &any)?)
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
             } else {
-                (!self.control_text(&test, word, krate)?.contains(written)).then(|| {
+                let stands = if TAG_COMPARE.contains(&word) {
+                    holds(&self.flags(&test, word)?, written)?
+                } else {
+                    self.control_text(&test, word, krate)?.contains(written)
+                };
+                (!stands).then(|| {
                     text!(
                         written.repr(),
                         " is absent from the attributes and body of ",

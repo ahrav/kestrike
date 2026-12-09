@@ -16,12 +16,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::serve;
-use crate::json;
 use crate::paths::tests::Scratch;
+use crate::{json, python};
 
 #[path = "../../tests/verify_receipts_replay/runner.rs"]
 mod runner;
-use runner::{Seam, control, document, refusing, replayed};
+use runner::{Seam, control, document, escaping, planting, refusing, replayed};
 
 /// The library's seam: [`serve`] in this process, on a scratch directory of the temporary
 /// directory.
@@ -87,4 +87,16 @@ fn an_altered_aggregate_verdict_fails_the_replay() {
 #[test]
 fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_runs_a_row() {
     refusing(&Library, "gate", GATE);
+}
+
+#[test]
+fn the_runner_plants_no_member_through_a_symbolic_link() {
+    planting(&Library, "gate", GATE);
+}
+
+#[test]
+fn the_rows_replay_in_a_directory_whose_name_a_report_escapes() {
+    escaping(&Library, "gate", GATE, 133);
+    escaping(&Library, "receipt", RECEIPT, 18);
+    escaping(&Library, "aggregate", AGGREGATE, 16);
 }

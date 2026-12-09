@@ -17,9 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
-    BINARY, Fixture, RECONCILE, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed, entries,
-    executable, finished, hunks, index_and_worktree, probed_root, records, spawn_with_input,
-    split_hunks, top,
+    BINARY, Fixture, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed, entries, executable,
+    finished, hunks, index_and_worktree, probed_root, records, spawn_with_input, split_hunks, top,
 };
 
 /// The override marker the cases plant. Splitting its literal keeps the scan from matching this
@@ -850,11 +849,10 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         ("obligations.json", &records()),
         ("test_cases.py", &cases()),
         ("flagged.txt", "flagged\n"),
-        ("scripts/judge-verus.py", &format!("{STUB}# env\n")),
-        (VALIDATOR, STUB),
+        (VALIDATOR, &format!("{STUB}# env\n")),
     ]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    let head = fx.commit(&[("crates/v.rs", "edited\n"), ("chaos/notes.md", "n\n")]);
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
     for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
         fs::write(fx.repo.join("flagged.txt"), text).expect("the file is written");
         fx.git(&["stash", "-q"]);
@@ -949,8 +947,8 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         (
             "a check fails",
             None,
-            &[("STUB_JUDGE_VERUS", "3")],
-            "pre-push: failed: python3 scripts/judge-verus.py reconcile",
+            &[("STUB_VALIDATE_CONTRACT", "3")],
+            "pre-push: failed: python3 -I chaos/tools/validate_contract.py",
         ),
     ];
     let refuse = |arm: &str, user_wide: Option<&Path>, env: &[(&str, &str)], text: &str| {
@@ -968,7 +966,7 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         assert_eq!(fx.git(&["--git-dir", &origin, "for-each-ref"]), "", "{arm}");
         assert_eq!(fx.worktrees(), 1, "{arm}");
         assert_eq!(fx.left(), Vec::<PathBuf>::new(), "{arm}");
-        assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK], "{arm}: {done}");
+        assert_eq!(fx.ran(), [CONTRACT_CHECK], "{arm}: {done}");
         let place = fs::read_to_string(fx.logged(".where")).expect("the check's place reads");
         let place = Path::new(place.lines().next().unwrap_or_default());
         let physical = fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves");

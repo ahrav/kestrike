@@ -147,6 +147,13 @@ fn judged(
 }
 
 pub(super) fn witness(top: &Path, test: &Value, job: Option<&Value>) -> Result<Witness, End> {
+    // A record's job keys the reader's lookup beside the test, so a list or an object ends the check.
+    if let Some(Value::Array(_) | Value::Object(_)) = job {
+        let job = job.map(crate::python::repr).unwrap_or_default();
+        return Err(End::Witness(format!(
+            "the record's job {job} is a list or an object"
+        )));
+    }
     if let Some(Value::String(job)) = job
         && UNREAD_JOBS.iter().any(|unread| job == unread)
     {

@@ -1,5 +1,5 @@
-//! Both functions read a lane or a row that the inventory's schema check has passed, and return
-//! [`Error::Fault`] for a member of another shape.
+//! `selection_of` and `members_of` read a lane or a row, and `unbuilt` a target's witnesses, that the
+//! inventory's schema check has passed; each returns [`Error::Fault`] for a member of another shape.
 
 use super::Error;
 use crate::json::Value;

@@ -53,7 +53,7 @@ pub enum End {
     WordEntry,
     /// A scanned list names a file whose source is unavailable.
     SiteSource(Text),
-    /// A name the scans match, or a witness test the reader takes, holds a surrogate.
+    /// A name the scans match holds a surrogate.
     NameEncoding,
     /// A writer's `via` is a number, a boolean, a list or an object.
     Via,

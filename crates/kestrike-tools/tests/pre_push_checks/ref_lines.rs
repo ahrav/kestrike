@@ -5,7 +5,11 @@
 
 use std::fs;
 
-use super::push::{BINARY, Fixture, RECONCILE, STUB, ZERO, finished, spawn_with_input, top};
+use super::chaos_checks::{CONTRACT_CHECK, contract_command};
+use super::push::{
+    BINARY, Fixture, RECONCILE_FAILED, RECONCILE_PASSED, STUB, VALIDATOR, VERUS_SOURCE, ZERO,
+    finished, spawn_with_input, top,
+};
 
 fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
     let mut command = fx.command(BINARY);
@@ -17,20 +21,13 @@ fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
 /// copy passes, and the worktree is removed.
 #[test]
 fn checks_run_on_the_pushed_commit_not_the_working_tree() {
-    let fx = Fixture::new();
-    let head = fx.commit(&[
-        ("crates/v.rs", "edited\n"),
-        ("scripts/judge-verus.py", "import sys\nsys.exit(4)\n"),
-    ]);
-    fs::write(fx.repo.join("scripts/judge-verus.py"), STUB).expect("the working copy is written");
-    let run = fx.push(&[(&head, &fx.base)]);
+    let fx = Fixture::checking();
+    let held = fx.commit(&[(VALIDATOR, "import sys\nsys.exit(4)\n")]);
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    fs::write(fx.repo.join(VALIDATOR), STUB).expect("the working copy is written");
+    let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(
-        run.failures(),
-        [format!("python3 scripts/{RECONCILE}")],
-        "{}",
-        run.stderr
-    );
+    assert_eq!(run.failures(), [contract_command()], "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
@@ -76,8 +73,8 @@ fn a_malformed_ref_line_fails() {
 /// commands and runs its checks.
 #[test]
 fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
-    let mut fx = Fixture::new();
-    let head = fx.commit(&[("crates/v.rs", "edited\n")]);
+    let mut fx = Fixture::checking();
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
     let trace = fx.temp.join("trace");
     fx.set("GIT_TRACE", trace.clone());
     let valid = Fixture::input(&[(&head, &fx.base)]);
@@ -100,7 +97,7 @@ fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
     let run = finished(fx.start(&valid));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(trace.exists(), "no Git command started");
-    assert_eq!(fx.ran(), [RECONCILE]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
     fx.unset("GIT_TRACE");
     assert_eq!(fx.worktrees(), 1);
 }
@@ -133,18 +130,35 @@ fn an_unreadable_origin_main_fails_the_push_with_a_git_error() {
 /// A source path outside ASCII that the inventory names selects reconciliation under the C locale and
 /// under an ISO-8859-1 locale where the host has one installed, since the locale plays no part in what the
 /// tool reads.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_non_ascii_verus_source_selects_reconciliation_under_a_non_utf8_locale() {
     let mut fx = Fixture::new();
     let source = "crates/caf\u{e9}.rs";
+    let digest = "73324e1ab1db72ee9eb4fdf1c90a586d67e00ab58330d1cbfea26ecd0a77fa4d";
     let base = fx.commit(&[
         (
             "verification/verus/inventory.json",
-            &format!("{{\"sources\": {{\"{source}\": \"d\"}}}}"),
+            &format!(
+                "{{\"sources\": {{\"{VERUS_SOURCE}\": \"{digest}\", \"{source}\": \"{digest}\"}}, \"rows\": \
+                 [{{\"item\": \"v\", \"class\": \"excluded\", \"source\": \"{VERUS_SOURCE}\"}}, {{\"item\": \
+                 \"c\", \"class\": \"excluded\", \"source\": \"{source}\"}}]}}"
+            ),
         ),
         (source, "v\n"),
     ]);
-    let head = fx.commit(&[(source, "edited\n")]);
+    let edited = "68f01b289aedcf28e96fce1f9444365e83b9bfc7e1bf32df20f1f15966835316";
+    let inventory = fs::read_to_string(fx.repo.join("verification/verus/inventory.json"))
+        .expect("the inventory reads")
+        .replace(
+            &format!("\"{source}\": \"{digest}\""),
+            &format!("\"{source}\": \"{edited}\""),
+        );
+    let matching = fx.commit(&[
+        ("verification/verus/inventory.json", &inventory),
+        (source, "edited\n"),
+    ]);
+    let head = fx.commit(&[(source, "stale\n")]);
     let installed = std::process::Command::new("locale")
         .arg("-a")
         .output()
@@ -156,8 +170,24 @@ fn a_non_ascii_verus_source_selects_reconciliation_under_a_non_utf8_locale() {
     for locale in std::iter::once("C").chain(latin) {
         fx.clear();
         fx.set("LC_ALL", locale);
-        let run = fx.push(&[(&head, &base)]);
+        let run = fx.push(&[(&matching, &base)]);
         assert_eq!(run.code, Some(0), "{locale}: {}", run.stderr);
-        assert_eq!(fx.ran(), ["judge-verus.py reconcile"], "{locale}");
+        assert!(run.reconciled(&matching), "{locale}: {}", run.stderr);
+        let passed = format!("{}{}", run.stdout, run.stderr);
+        assert!(passed.contains(RECONCILE_PASSED), "{locale}: {passed}");
+        fx.clear();
+        let run = fx.push(&[(&head, &matching)]);
+        assert_eq!(run.code, Some(1), "{locale}: {}", run.stderr);
+        assert!(fx.ran().is_empty(), "{locale}: {:?}", fx.ran());
+        assert!(run.reconciled(&head), "{locale}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(RECONCILE_FAILED),
+            "{locale}: {}",
+            run.stderr
+        );
+        let refusal = format!(
+            "judge-verus: inventory source {source} changed since its digest was reviewed\n"
+        );
+        assert!(run.stderr.contains(&refusal), "{locale}: {}", run.stderr);
     }
 }

@@ -9,13 +9,9 @@ use std::path::{Path, PathBuf};
 
 use kestrike_tools::git::{caller_environ, push_environ};
 
-use super::chaos_checks::CONTRACT_CHECK;
-use super::push::{BINARY, Fixture, RECONCILE, Run, executable, finished, spawn_with_input, which};
+use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN};
+use super::push::{BINARY, Fixture, Run, SELECTED, executable, finished, spawn_with_input, which};
 use crate::exec_support::raw;
-
-/// An edit of the Verus source and a file under `chaos/` select the reconciliation and the contract
-/// check, which the stand-in `python3` runs at a tip above the base of [`Fixture::checking`].
-const SELECTED: [(&str, &str); 2] = [("crates/v.rs", "edited\n"), ("chaos/notes.md", "n\n")];
 
 fn directory(fx: &Fixture, name: &str) -> PathBuf {
     let path = fx.temp.join(name);
@@ -107,6 +103,7 @@ fn push(fx: &Fixture, environ: &[(OsString, OsString)], head: &str, base: &str) 
 #[test]
 fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
     let fx = Fixture::checking();
+    let held = fx.base.clone();
     let head = fx.commit(&SELECTED);
     let (a, b) = (directory(&fx, "a"), directory(&fx, "b"));
     let git = which("git");
@@ -122,7 +119,7 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
             .map(|(_, value)| value.to_string_lossy().into_owned())
             .expect("the environment holds PATH");
         let line = |program: &str| format!("{program} a {first}");
-        let run = scan(&fx, &environ, &fx.base, &head);
+        let run = scan(&fx, &environ, &held, &head);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         let ran = which_log(&fx);
         assert!(
@@ -130,14 +127,14 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
             "{ran:?}"
         );
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
-        let run = push(&fx, &environ, &head, &fx.base);
+        let run = push(&fx, &environ, &head, &held);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         let ran = which_log(&fx);
         let (gits, checks): (Vec<&String>, Vec<&String>) =
             ran.iter().partition(|logged| **logged == line("git"));
         assert!(!gits.is_empty(), "{ran:?}");
         assert_eq!(checks, [&line("python3"), &line("python3")], "{ran:?}");
-        assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
+        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
     }
@@ -373,7 +370,7 @@ fn an_unlocked_check_reads_a_relative_path_entry_against_its_own_directory() {
         let run = push(&fx, &environ, &plain, &held);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(which_log(&fx), Vec::<String>::new());
-        assert_eq!(fx.ran(), [RECONCILE, CONTRACT_CHECK]);
+        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
         fx.clear();
     }
 }

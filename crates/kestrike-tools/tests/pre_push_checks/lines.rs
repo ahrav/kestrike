@@ -9,9 +9,8 @@ use super::push::{ADMISSION, ARGUMENTS};
 use super::repository::{Repository, STUB, ZERO, child, id};
 use super::sent::tracks_an_unrelated_root;
 
-/// `fixture` is the self-test's base: the receipt verifier's argument rules, the reconciliation script
-/// as a stub, a Verus inventory that names `crates/v.rs`, a plain Rust file and the test inventory,
-/// with `origin/main` at that commit.
+/// `fixture` is the self-test's base: the receipt verifier's argument rules, a Verus inventory that
+/// names `crates/v.rs`, a plain Rust file and the test inventory, with `origin/main` at that commit.
 pub fn fixture(name: &str) -> (Repository, String) {
     based(Repository::new(name))
 }

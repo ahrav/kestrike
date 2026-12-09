@@ -7,11 +7,21 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 use super::push::directory;
-use super::push::{ADMIT, Fixture, RECONCILE, STUB, ZERO};
+use super::push::{ADMIT, Fixture, STUB, ZERO};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
-const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+
+/// The contract check's command, as the hook announces it and lists it among a push's failures.
+pub fn contract_command() -> String {
+    format!("python3 -I chaos/tools/{CONTRACT_CHECK}")
+}
+/// A Rust source the judges' test reads: its change runs the test at a tip that holds [`JUDGES_TEST`].
+pub const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+/// The judges' test, which the hook starts as `python3 -I chaos/tests/test_judges.py`.
+pub const JUDGES_TEST: &str = "chaos/tests/test_judges.py";
+/// The line the stand-in logs for a start of [`JUDGES_TEST`].
+pub const JUDGES_RAN: &str = "test_judges.py";
 
 pub const RUN: &str =
     "{\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n";
@@ -598,15 +608,13 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 
 /// Without `origin/main`, each tip runs every check and the contract check and judges' test it holds.
 /// The receipt admission of each tip is one of those checks, and the tool's image refuses the
-/// fixture's tree, so the admissions are the push's failures.
+/// fixture's tree, so the admissions are the push's failures. The image reconciles each tip once.
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let fx = Fixture::admitting();
-    let every = [RECONCILE];
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
-    let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();
-    expected.extend([CONTRACT_CHECK.to_owned(), "test_judges.py".to_owned()]);
+    let mut expected = vec![CONTRACT_CHECK.to_owned(), "test_judges.py".to_owned()];
     for (removed, checks) in [
         ("chaos/tests/test_judges.py", [CONTRACT_CHECK]),
         ("chaos/ledger.json", ["test_judges.py"]),
@@ -615,7 +623,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         fx.git(&["rm", "-q", "--", removed]);
         fx.git(&["commit", "-q", "-m", "remove"]);
         tips.push(fx.git(&["rev-parse", "HEAD"]));
-        expected.extend(every.iter().chain(&checks).map(|line| (*line).to_owned()));
+        expected.extend(checks.iter().map(|line| (*line).to_owned()));
     }
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
@@ -624,6 +632,15 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     run.admitted(&[ADMIT; 3]);
     assert_eq!(run.failures(), [ADMIT; 3], "{}", run.stderr);
     assert_eq!(fx.ran(), expected);
+    for tip in &tips {
+        let line = super::push::reconcile_line(tip);
+        assert_eq!(
+            run.stderr.matches(&line).count(),
+            1,
+            "{tip}: {}",
+            run.stderr
+        );
+    }
 }
 
 /// The host stop controller's row runs with a sticky, world-writable `TMPDIR` because the row's worktree is under the checkout.

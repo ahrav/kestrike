@@ -19,8 +19,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::command::{CATALOG, INVENTORY, STREAM_FAILED, TOOL, answered, load_declared, written};
-use super::{Error, Registry, cited_tests};
+use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
+use super::input::read_plain;
+use super::samples::text_list;
+use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
 use crate::json::{self, Value};
@@ -120,14 +122,16 @@ fn problem_of(error: &Error) -> Text {
     }
 }
 
+/// `load` reads the committed inventory, registry and catalog through [`read_plain`], so a rule judges
+/// each file's bytes with its control sequences as they stand.
 fn load(top: &Path) -> Result<Loaded<'_>, Error> {
-    let (declared, registry) = load_declared(top)?;
+    let loaded = load_documents(top, read_plain)?;
     Ok(Loaded {
         top,
-        declared,
-        registry,
-        committed: document(&top.join(INVENTORY))?,
-        catalog: document(&top.join(CATALOG))?,
+        declared: loaded.declared,
+        registry: loaded.registry,
+        committed: loaded.committed,
+        catalog: loaded.catalog,
     })
 }
 
@@ -140,9 +144,31 @@ pub(super) fn fault(words: String) -> Error {
     Error::Fault(Text::from(words))
 }
 
-/// `source` returns an `Error::Fault` that names `path` where the read or the UTF-8 decoding fails.
+/// `source` rejects a symbolic link in the final component of `path`. It reads the file once in
+/// Python-style text mode: `\r\n` and `\r` become `\n`. It returns an `Error::Fault` that names `path`
+/// where the open fails, the opened entry is no regular file, it holds more than `READ_BYTES` bytes or it
+/// is no UTF-8.
 pub(super) fn source(path: &Path) -> Result<String, Error> {
-    fs::read_to_string(path).map_err(|error| fault(format!("{}: {error}", path.display())))
+    let unread = |words: String| fault(format!("{}: {words}", path.display()));
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|error| unread(error.to_string()))?;
+    let status = file.metadata().map_err(|error| unread(error.to_string()))?;
+    if !status.is_file() {
+        return Err(unread("no regular file".to_owned()));
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unread(error.to_string()))?;
+    if bytes.len() as u64 > READ_BYTES {
+        return Err(unread(format!("over {READ_BYTES} bytes")));
+    }
+    let text = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
+    Ok(crate::text::newlines(text))
 }
 
 /// `at` returns `Some(value)` for an empty `path` and `None` where a lookup meets a missing key or a
@@ -170,7 +196,20 @@ pub(super) fn string(value: &Value) -> Option<String> {
     }
 }
 
-fn rows<'a>(loaded: &'a Loaded) -> Vec<(&'a str, &'a str, &'a str, &'a Value)> {
+/// `shown` is a registry key's text, or, where it holds a lone surrogate, its `repr` less the two quotes:
+/// each surrogate stands as a `\u` escape, so a `::` segment that holds one differs from every source
+/// name.
+fn shown(text: &Text) -> String {
+    text.to_str().map_or_else(
+        || {
+            let quoted = text.repr();
+            quoted[1..quoted.len() - 1].to_owned()
+        },
+        str::to_owned,
+    )
+}
+
+fn rows<'a>(loaded: &'a Loaded) -> Vec<(String, String, String, &'a Value)> {
     loaded
         .registry
         .rows()
@@ -178,20 +217,15 @@ fn rows<'a>(loaded: &'a Loaded) -> Vec<(&'a str, &'a str, &'a str, &'a Value)> {
         .filter_map(|row| {
             let key = row.key();
             let cause = row.object().get("cause")?;
-            Some((
-                key.cfg.to_str()?,
-                key.target.to_str()?,
-                key.id.to_str()?,
-                cause,
-            ))
+            Some((shown(&key.cfg), shown(&key.target), shown(&key.id), cause))
         })
         .collect()
 }
 
-fn list_repr(items: &[String]) -> String {
+fn list_repr(items: &[impl Clone + Into<Text>]) -> String {
     let items = items
         .iter()
-        .map(|item| Value::String(Text::from(item.as_str())))
+        .map(|item| Value::String(item.clone().into()))
         .collect();
     python::repr(&Value::Array(items))
 }
@@ -280,23 +314,27 @@ fn excess(more: &Pairs, less: &Pairs) -> Vec<(String, Cause)> {
     found
 }
 
+/// `listed` returns the entries of `directory` with each entry's own type, a link read as a link.
+fn listed(directory: &Path) -> Result<Vec<(PathBuf, fs::FileType)>, Error> {
+    let unread = |error: std::io::Error| fault(format!("{}: {error}", directory.display()));
+    let mut found = Vec::new();
+    for entry in fs::read_dir(directory).map_err(unread)? {
+        let entry = entry.map_err(unread)?;
+        let kind = entry.file_type().map_err(unread)?;
+        found.push((entry.path(), kind));
+    }
+    Ok(found)
+}
+
 /// `sources` returns the `.rs` paths under `top/crates`, sorted, skipping each entry named `target`.
 fn sources(top: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut found = Vec::new();
     let mut pending = vec![top.join("crates")];
     while let Some(directory) = pending.pop() {
-        let entries = fs::read_dir(&directory)
-            .map_err(|error| fault(format!("{}: {error}", directory.display())))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|error| fault(format!("{}: {error}", directory.display())))?;
-            let path = entry.path();
-            if entry.file_name() == "target" {
+        for (path, kind) in listed(&directory)? {
+            if path.file_name().is_some_and(|name| name == "target") {
                 continue;
             }
-            let kind = entry
-                .file_type()
-                .map_err(|error| fault(format!("{}: {error}", path.display())))?;
             if kind.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
@@ -321,7 +359,12 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let (mut source_pairs, mut interpreted) = (Vec::new(), Vec::new());
     for path in sources(loaded.top)? {
         let text = source(&path)?;
-        source_pairs.extend(ignores(&IGNORE_ATTRIBUTE, &text));
+        if text.contains("#[ignore") {
+            source_pairs.extend(ignores(&IGNORE_ATTRIBUTE, &text));
+        }
+        if !text.contains("cfg_attr(") {
+            continue;
+        }
         let found = ignores(&MIRI_IGNORE_ATTRIBUTE, &text);
         if MIRI_IGNORE.find_iter(&text).count() != found.len() {
             let shown = path
@@ -364,7 +407,7 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     ] {
         let registered = counted(
             rows.iter()
-                .filter(|(row_cfg, ..)| cfgs.contains(row_cfg))
+                .filter(|(row_cfg, ..)| cfgs.contains(&row_cfg.as_str()))
                 .map(|(_, _, id, cause)| (last_segment(id), Cause::of(cause))),
         );
         for (name, cause) in excess(&registered, expected) {
@@ -408,17 +451,25 @@ fn miri_classes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         if row.key().cfg != "miri" {
             continue;
         }
-        let id = row.key().id.to_str().unwrap_or_default();
+        let id = shown(&row.key().id);
         let cause = row.object().get("cause").cloned();
-        match row_field(loaded, "ordinary", "kestrike", id, "class") {
+        let twin = |field: &str| {
+            let rows = loaded.registry.rows().iter();
+            rows.map(|other| (other.key(), other))
+                .find(|(key, _)| {
+                    key.cfg == "ordinary" && key.target == "kestrike" && key.id == row.key().id
+                })
+                .and_then(|(_, other)| other.object().get(field).cloned())
+        };
+        match twin("class") {
             Some(class) => {
-                let ordinary_cause = row_field(loaded, "ordinary", "kestrike", id, "cause");
+                let ordinary_cause = twin("cause");
                 if Some(Value::String(Text::from(row.class()))) != Some(class)
                     || cause != ordinary_cause
                 {
                     problems.push(text!(
                         "the miri row ",
-                        id,
+                        id.as_str(),
                         " takes another class or cause than its ordinary row"
                     ));
                 }
@@ -427,7 +478,7 @@ fn miri_classes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 let class = row.class();
                 problems.push(text!(
                     "the miri row ",
-                    id,
+                    id.as_str(),
                     " is ",
                     class,
                     ", not interpreter-exclusion or brittle-bound"
@@ -445,17 +496,20 @@ const PUT_SOURCES: [(&str, &str); 2] = [
 ];
 
 pub(super) fn put_census_problems(
-    registry: &[(String, String, String, String)],
+    registry: &[(String, Text, String, String)],
     sources: &[(&str, String)],
 ) -> Vec<String> {
-    let mut rows: Vec<&(String, String, String, String)> = registry
+    let mut rows: Vec<&(String, Text, String, String)> = registry
         .iter()
         .filter(|(cfg, id, ..)| {
-            cfg == "ordinary" && sources.iter().any(|(module, _)| id.starts_with(module))
+            cfg == "ordinary"
+                && sources
+                    .iter()
+                    .any(|(module, _)| id.starts_with(&(*module).into()))
         })
         .collect();
     rows.sort_by(|left, right| left.1.cmp(&right.1));
-    let registered: Vec<String> = rows.iter().map(|row| row.1.clone()).collect();
+    let registered: Vec<Text> = rows.iter().map(|row| row.1.clone()).collect();
     let (mut problems, mut source) = (Vec::new(), Vec::new());
     for (module, text) in sources {
         let found = ignores(&IGNORE_ATTRIBUTE, text);
@@ -464,7 +518,11 @@ pub(super) fn put_census_problems(
                 "{module} carries an ignore attribute without cause text on a test fn"
             ));
         }
-        source.extend(found.into_iter().map(|(name, _)| format!("{module}{name}")));
+        source.extend(
+            found
+                .into_iter()
+                .map(|(name, _)| Text::from(format!("{module}{name}"))),
+        );
     }
     source.sort();
     if registered != source {
@@ -485,7 +543,7 @@ pub(super) fn put_census_problems(
 }
 
 fn put_census(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let registry: Vec<(String, String, String, String)> = loaded
+    let registry: Vec<(String, Text, String, String)> = loaded
         .registry
         .rows()
         .iter()
@@ -494,7 +552,7 @@ fn put_census(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             let part = |text: &Text| text.to_str().unwrap_or_default().to_owned();
             (
                 part(&key.cfg),
-                part(&key.id),
+                key.id.clone(),
                 row.class().to_owned(),
                 part(&key.target),
             )
@@ -625,10 +683,10 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
-fn records(loaded: &Loaded) -> Vec<Value> {
+fn records<'a>(loaded: &'a Loaded) -> &'a [Value] {
     match at(&loaded.catalog, &["records"]) {
-        Some(Value::Array(records)) => records.clone(),
-        _ => Vec::new(),
+        Some(Value::Array(records)) => records,
+        _ => &[],
     }
 }
 
@@ -636,39 +694,36 @@ fn torn_row_record(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let case = "cycles::torn_row_units_expose_no_entry_on_seeds_1_8_and_11";
     let record = "warm-cycles-expose-no-entry-of-a-torn-row-unit";
     let mut problems = Vec::new();
+    let one = strings_value(&[case]);
     let rows = match at(&loaded.declared, &["qualified", "long-run", "rows"]) {
-        Some(Value::Array(rows)) => rows.clone(),
-        _ => Vec::new(),
+        Some(Value::Array(rows)) => rows.as_slice(),
+        _ => &[],
     };
     let row = rows
         .iter()
         .find(|row| at(row, &["id"]).and_then(string).as_deref() == Some("torn-row-units"));
-    if row.is_none_or(|row| names(row, &["tests"]) != [case]) {
+    if row.is_none_or(|row| !same(at(row, &["tests"]), &one)) {
         problems.push(text!(
             "the row torn-row-units of the lane long-run holds other tests than ",
             case
         ));
     }
-    let naming: Vec<(Option<String>, Option<String>, Vec<String>)> = records(loaded)
+    let naming: Vec<&Value> = records(loaded)
         .iter()
         .filter(|item| {
             names(item, &["tests"]).iter().any(|test| test == case)
                 || at(item, &["id"]).and_then(string).as_deref() == Some(record)
         })
-        .map(|item| {
-            (
-                at(item, &["id"]).and_then(string),
-                at(item, &["job"]).and_then(string),
-                names(item, &["tests"]),
-            )
-        })
         .collect();
-    let wanted = vec![(
-        Some(record.to_owned()),
-        Some("long-run".to_owned()),
-        vec![case.to_owned()],
-    )];
-    if naming != wanted {
+    let alone = match naming.as_slice() {
+        [item] => {
+            at(item, &["id"]).and_then(string).as_deref() == Some(record)
+                && at(item, &["job"]).and_then(string).as_deref() == Some("long-run")
+                && same(at(item, &["tests"]), &one)
+        }
+        _ => false,
+    };
+    if !alone {
         problems.push(text!(
             "the catalog's records that name ",
             case,
@@ -698,13 +753,8 @@ fn names_of(top: &Path, krate: &str) -> Result<BTreeSet<String>, Error> {
     let mut names = BTreeSet::new();
     let mut pending = vec![root.clone()];
     while let Some(directory) = pending.pop() {
-        let entries = fs::read_dir(&directory)
-            .map_err(|error| fault(format!("{}: {error}", directory.display())))?;
-        for entry in entries {
-            let path = entry
-                .map_err(|error| fault(format!("{}: {error}", directory.display())))?
-                .path();
-            if path.is_dir() {
+        for (path, kind) in listed(&directory)? {
+            if kind.is_dir() {
                 pending.push(path);
                 continue;
             }
@@ -757,9 +807,9 @@ fn loom_keys(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         if !held.contains_key(&krate) {
             held.insert(krate.clone(), names_of(loaded.top, &krate)?);
         }
-        let key = format!("::{module}::");
-        for test in names(declared, &["tests"]) {
-            if !format!("::{test}").contains(&key) {
+        let key = Text::from(format!("::{module}::"));
+        for test in text_list(at(declared, &["tests"])) {
+            if !text!("::", test).contains(&key) {
                 problems.push(text!(
                     "loom module ",
                     module,
@@ -828,8 +878,9 @@ fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
 }
 
 /// `regular_bytes` opens `path` once with `O_NOFOLLOW` and reads it whole where the opened entry is a
-/// regular file. It returns `Ok(None)` for `NotFound`, `ELOOP` or an opened entry that is no regular
-/// file, and `Err` for other I/O failures.
+/// regular file. It returns `Ok(None)` for `NotFound`, `ENOTDIR`, `ELOOP`, an opened entry that is no
+/// regular file, or a failed open where `symlink_metadata` shows an entry that is no regular file, such
+/// as a socket; it returns `Err` for other I/O failures.
 fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     let unread = |error: std::io::Error| fault(format!("{}: {error}", path.display()));
     let opened = fs::File::options()
@@ -840,8 +891,11 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
         Ok(file) => file,
         Err(error)
             if error.kind() == std::io::ErrorKind::NotFound
-                || error.raw_os_error() == Some(libc::ELOOP) =>
+                || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) =>
         {
+            return Ok(None);
+        }
+        Err(_) if fs::symlink_metadata(path).is_ok_and(|status| !status.is_file()) => {
             return Ok(None);
         }
         Err(error) => return Err(unread(error)),
@@ -854,20 +908,29 @@ fn regular_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(bytes))
 }
 
-fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+/// `measure_tick` joins the two parts of `MEASURE_NAME` at runtime, so `holders` matches only files
+/// that contain the complete variable name.
+const MEASURE_NAME: [&str; 2] = ["KESTRIKE_MEASURE_", "INSTALL_RUN"];
+
+/// `holders` returns each tracked regular file under `top` whose bytes hold `name`.
+fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
+    let finder = regex::bytes::Regex::new(&regex::escape(name))
+        .map_err(|error| fault(format!("{name}: {error}")))?;
     let mut found = BTreeSet::new();
-    for path in tracked(loaded.top)? {
-        let Some(bytes) = regular_bytes(&loaded.top.join(&path))? else {
+    for path in tracked(top)? {
+        let Some(bytes) = regular_bytes(&top.join(&path))? else {
             continue;
         };
-        if bytes
-            .windows(name.len())
-            .any(|window| window == name.as_bytes())
-        {
+        if finder.is_match(&bytes) {
             found.insert(path.to_string_lossy().into_owned());
         }
     }
+    Ok(found)
+}
+
+fn measure_tick(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let name = MEASURE_NAME.concat();
+    let found = holders(loaded.top, &name)?;
     let holding: Vec<String> = loaded
         .registry
         .rows()
@@ -917,8 +980,17 @@ fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let text = source(&loaded.top.join("crates/kestrike/src/worker.rs"))?;
     let required = ["ordinary", "kestrike", "required", "sim_worker"];
     let mut problems = Vec::new();
-    for module in names(&loaded.declared, &[&required[..], &["modules"]].concat()) {
-        if !text.contains(&format!("\"{module}::")) {
+    if !matches!(at(&loaded.declared, &required), Some(Value::Object(_))) {
+        problems.push(Text::from(
+            "the ordinary kestrike entry requires no sim_worker witnesses",
+        ));
+    }
+    for module in text_list(at(
+        &loaded.declared,
+        &[&required[..], &["modules"]].concat(),
+    )) {
+        let spelled = module.to_str();
+        if !spelled.is_some_and(|module| text.contains(&format!("\"{module}::"))) {
             problems.push(text!(
                 "the required worker module ",
                 module,
@@ -926,8 +998,9 @@ fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             ));
         }
     }
-    for test in names(&loaded.declared, &[&required[..], &["tests"]].concat()) {
-        if !text.contains(&format!("\"{test}\"")) {
+    for test in text_list(at(&loaded.declared, &[&required[..], &["tests"]].concat())) {
+        let spelled = test.to_str();
+        if !spelled.is_some_and(|test| text.contains(&format!("\"{test}\""))) {
             problems.push(text!(
                 "the required worker test ",
                 test,
@@ -1132,10 +1205,13 @@ const NATIVE_JUDGES: [&str; 4] = [
 ];
 
 fn native_chain_judges(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let required: Vec<String> = names(&loaded.declared, &["asan", "required", "kestrike", "tests"])
-        .into_iter()
-        .filter(|name| name.starts_with("native::chain_tests::"))
-        .collect();
+    let required: Vec<Text> = text_list(at(
+        &loaded.declared,
+        &["asan", "required", "kestrike", "tests"],
+    ))
+    .into_iter()
+    .filter(|name| name.starts_with(&Text::from("native::chain_tests::")))
+    .collect();
     let mut problems = Vec::new();
     if required != NATIVE_JUDGES {
         problems.push(text!(
@@ -1147,6 +1223,14 @@ fn native_chain_judges(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let real = source(&loaded.top.join(REAL))?;
     let judges = source(&loaded.top.join("crates/kestrike/src/native/chain_tests.rs"))?;
     for name in &required {
+        let Some(name) = name.to_str() else {
+            problems.push(text!(
+                "the native-chain judge ",
+                name,
+                " has no UTF-8 spelling"
+            ));
+            continue;
+        };
         let text = if name.starts_with(REAL_PREFIX) {
             &real
         } else {
@@ -1155,7 +1239,7 @@ fn native_chain_judges(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         if !text.contains(&format!("#[test]\nfn {}()", last_segment(name))) {
             problems.push(text!(
                 "the native-chain judge ",
-                name.as_str(),
+                name,
                 " stands as no test fn in its source"
             ));
         }
@@ -1224,12 +1308,11 @@ fn net_library(top: &Path) -> Result<Option<BTreeSet<String>>, Error> {
     Ok(Some(library))
 }
 
-fn cited(loaded: &Loaded) -> BTreeSet<String> {
+fn cited(loaded: &Loaded) -> BTreeSet<Text> {
     records(loaded)
         .iter()
         .filter(|record| at(record, &["job"]).and_then(string).as_deref() == Some("workspace"))
         .flat_map(cited_tests)
-        .filter_map(|test| test.to_str().map(str::to_owned))
         .collect()
 }
 
@@ -1245,10 +1328,13 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "the net modules that stay in the library's target leave out net::client",
         ));
     }
-    let moved: Vec<String> = cited(loaded)
+    let moved: Vec<Text> = cited(loaded)
         .into_iter()
         .filter(|test| {
-            test.starts_with("net::") && !library.iter().any(|prefix| test.starts_with(prefix))
+            test.starts_with(&Text::from("net::"))
+                && !library
+                    .iter()
+                    .any(|prefix| test.starts_with(&Text::from(prefix.as_str())))
         })
         .collect();
     if moved.is_empty() {
@@ -1256,14 +1342,14 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "no test of net_unit is cited by a record of the workspace job",
         ));
     }
-    let declared = names(
+    let declared = text_list(at(
         &loaded.committed,
         &["ordinary", "kestrike", "required", "net_unit", "tests"],
-    );
+    ));
     for test in moved.iter().filter(|test| !declared.contains(test)) {
         problems.push(text!(
             "the cited test ",
-            test.as_str(),
+            test,
             " of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
         ));
     }
@@ -1274,13 +1360,8 @@ fn failover_files(directory: &Path) -> Result<Vec<String>, Error> {
     let mut own = Vec::new();
     let mut pending = vec![directory.to_path_buf()];
     while let Some(at_directory) = pending.pop() {
-        let entries = fs::read_dir(&at_directory)
-            .map_err(|error| fault(format!("{}: {error}", at_directory.display())))?;
-        for entry in entries {
-            let path = entry
-                .map_err(|error| fault(format!("{}: {error}", at_directory.display())))?
-                .path();
-            if path.is_dir() {
+        for (path, kind) in listed(&at_directory)? {
+            if kind.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "rs")
                 && path != directory.join("mod.rs")
@@ -1331,28 +1412,39 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             list_repr(&expected)
         ));
     }
-    let library: Vec<&str> = FAILOVER_LIBRARY.iter().map(|(_, prefix)| *prefix).collect();
-    let in_library = |test: &str| library.iter().any(|prefix| test.starts_with(prefix));
-    let mut named: BTreeSet<String> = rows(loaded)
-        .into_iter()
-        .filter(|(cfg, target, ..)| *cfg == "ordinary" && *target == "kestrike")
-        .map(|(_, _, id, _)| id.to_owned())
+    let library: Vec<Text> = FAILOVER_LIBRARY
+        .iter()
+        .map(|(_, prefix)| Text::from(*prefix))
+        .collect();
+    let in_library = |test: &Text| library.iter().any(|prefix| test.starts_with(prefix));
+    let mut named: BTreeSet<Text> = loaded
+        .registry
+        .rows()
+        .iter()
+        .map(|row| row.key())
+        .filter(|key| key.cfg == "ordinary" && key.target == "kestrike")
+        .map(|key| key.id.clone())
         .collect();
     for (_, lane) in entries(&loaded.committed, &["qualified"]) {
         if at(lane, &["target"]).and_then(string).as_deref() == Some("kestrike")
             && let Some(Value::Array(lane_rows)) = at(lane, &["rows"])
         {
-            named.extend(lane_rows.iter().flat_map(|row| names(row, &["tests"])));
+            named.extend(
+                lane_rows
+                    .iter()
+                    .flat_map(|row| text_list(at(row, &["tests"]))),
+            );
         }
     }
-    let named: Vec<String> = named
+    let failover = Text::from("failover::");
+    let named: Vec<Text> = named
         .into_iter()
-        .filter(|test| test.starts_with("failover::"))
+        .filter(|test| test.starts_with(&failover))
         .collect();
     for test in named.iter().filter(|test| !in_library(test)) {
         problems.push(text!(
             "the test ",
-            test.as_str(),
+            test,
             " of failover that a lane runs in the library's target by name builds in failover_unit"
         ));
     }
@@ -1366,37 +1458,37 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         }
     }
     let cited = cited(loaded);
-    let moved: Vec<&String> = cited
+    let moved: Vec<&Text> = cited
         .iter()
-        .filter(|test| test.starts_with("failover::") && !in_library(test))
+        .filter(|test| test.starts_with(&failover) && !in_library(test))
         .collect();
     if moved.is_empty() {
         problems.push(Text::from(
             "no test of failover_unit is cited by a record of the workspace job",
         ));
     }
-    let declared = names(
+    let declared = text_list(at(
         &loaded.committed,
         &["ordinary", "kestrike", "required", "failover_unit", "tests"],
-    );
+    ));
     for test in moved.iter().filter(|test| !declared.contains(test)) {
         problems.push(text!(
             "the cited test ",
-            test.as_str(),
+            test,
             " of failover_unit is missing from failover_unit's tests in scripts/test-inventory.json"
         ));
     }
     for test in &declared {
-        if !test.starts_with("failover::") || in_library(test) {
+        if !test.starts_with(&failover) || in_library(test) {
             problems.push(text!(
                 "failover_unit's tests in scripts/test-inventory.json name ",
-                test.as_str(),
+                test,
                 ", which the target does not build"
             ));
         } else if !cited.contains(test) {
             problems.push(text!(
                 "failover_unit's tests in scripts/test-inventory.json hold ",
-                test.as_str(),
+                test,
                 ", which no record of the workspace job cites"
             ));
         }
@@ -1427,37 +1519,59 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     };
     let store = loaded.top.join("verification/plants");
     let mut records = Vec::new();
-    let entries =
-        fs::read_dir(&store).map_err(|error| fault(format!("{}: {error}", store.display())))?;
-    for entry in entries {
-        let path = entry
-            .map_err(|error| fault(format!("{}: {error}", store.display())))?
-            .path()
-            .join("plant.json");
-        if path.is_file() {
-            records.push(path);
+    let mut problems = Vec::new();
+    for (directory, _) in listed(&store)? {
+        let path = directory.join("plant.json");
+        match fs::symlink_metadata(&path) {
+            Ok(_) => records.push(path),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(libc::ENOTDIR) => {}
+            Err(error) => problems.push(text!(
+                "the plant record ",
+                path.display().to_string(),
+                " cannot be read: ",
+                error.to_string()
+            )),
         }
     }
     records.sort();
-    let mut problems = Vec::new();
     if records.is_empty() {
         problems.push(Text::from("verification/plants holds no plant record"));
+    }
+    if builds_in("net::put_tests::a_put") != Some("net_unit") {
+        problems.push(Text::from(
+            "net::put_tests builds in another target than net_unit by crates/kestrike/src/net/mod.rs",
+        ));
     }
     let (mut kinds, mut net) = (BTreeSet::new(), false);
     for path in &records {
         let plant = document(path)?;
-        let proof = at(&plant, &["proof"]).and_then(string).unwrap_or_default();
-        let target = at(&plant, &["target"]).and_then(string);
+        let name = path
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let (Value::Object(_), Some(proof)) = (&plant, at(&plant, &["proof"]).and_then(string))
+        else {
+            problems.push(text!("the plant ", name, " holds no proof"));
+            continue;
+        };
+        let target = match at(&plant, &["target"]) {
+            None | Some(Value::Null) => None,
+            Some(value) => match string(value) {
+                Some(target) => Some(target),
+                None => {
+                    problems.push(text!("the plant ", name, " names a target that is no text"));
+                    continue;
+                }
+            },
+        };
         let builds = builds_in(&proof);
         kinds.insert(builds);
         net |= proof.starts_with("net::");
         if target.as_deref() != builds {
-            let name = path
-                .parent()
-                .and_then(Path::file_name)
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
             problems.push(text!(
                 "the plant ",
                 name,

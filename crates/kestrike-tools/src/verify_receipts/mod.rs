@@ -47,11 +47,14 @@ mod lane;
 #[cfg(target_os = "linux")]
 mod lane_evidence;
 mod lane_listings;
+#[cfg(target_os = "linux")]
 mod models;
 mod module_walk;
 #[cfg(target_os = "linux")]
 mod peak;
 mod policy;
+#[cfg(target_os = "linux")]
+mod quint_cases;
 mod ratchet;
 #[cfg(target_os = "linux")]
 mod receipt;
@@ -124,7 +127,6 @@ pub use lane::{
 #[cfg(target_os = "linux")]
 pub use lane_evidence::lane_evidence;
 pub use lane_listings::{LaneJudge, libtest_roots};
-pub use models::{Models, model_gap};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 #[cfg(target_os = "linux")]
 pub use peak::peak_gap;
@@ -190,7 +192,7 @@ mod items_tests;
 mod lane_listings_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod lane_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod models_tests;
 #[cfg(test)]
 mod module_walk_tests;
@@ -198,6 +200,8 @@ mod module_walk_tests;
 mod peak_tests;
 #[cfg(test)]
 mod policy_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod quint_cases_tests;
 #[cfg(test)]
 mod ratchet_tests;
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! keep their dispositions.
 
 use std::fs::{self, File};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -59,7 +59,8 @@ fn census(starts: &Starts) -> Result<(Vec<String>, String), String> {
 fn started(scratch: &Path) -> (Vec<String>, PathBuf) {
     let words = fs::read_to_string(scratch.join("supervisor.words")).expect("the words");
     let words: Vec<String> = words.lines().map(str::to_owned).collect();
-    let staged = Path::new(&words[9])
+    let inventory = words[9].strip_prefix("--inventory=").expect("the option");
+    let staged = Path::new(inventory)
         .parent()
         .expect("a directory")
         .to_owned();
@@ -76,13 +77,14 @@ fn absent(path: &Path) -> bool {
 #[test]
 fn the_census_starts_the_classifier_under_its_limits_on_two_staged_files_it_removes() {
     let scratch = Scratch::new("census-start");
-    let copies = "cp \"${10}\" \"$0.catalog\"; cp \"${12}\" \"$0.inventory\"\n";
+    let copies =
+        "cp \"${9#--catalog=}\" \"$0.catalog\"; cp \"${10#--inventory=}\" \"$0.inventory\"\n";
     let document = "echo '{\"refusals\": [], \"reported\": [\"kernel\"]}'\n";
     let starts = stand_in(&scratch, &format!("{WORDS}{copies}{document}"));
     assert_eq!(census(&starts), Ok((vec![], "[\"kernel\"]".to_owned())));
     let (words, staged) = started(&scratch.0);
-    let file = |name: &str| staged.join(name).display().to_string();
-    let (catalog, inventory) = (file("catalog.json"), file("inventory.json"));
+    let word = |option: &str| format!("--{option}={}", staged.join(option).display());
+    let (catalog, inventory) = (word("catalog") + ".json", word("inventory") + ".json");
     let expected = [
         "bounded-start",
         "--seconds",
@@ -92,9 +94,7 @@ fn the_census_starts_the_classifier_under_its_limits_on_two_staged_files_it_remo
         "--",
         "classify-atomics",
         "check",
-        "--catalog",
         catalog.as_str(),
-        "--inventory",
         inventory.as_str(),
     ];
     assert_eq!(words, expected);
@@ -106,6 +106,51 @@ fn the_census_starts_the_classifier_under_its_limits_on_two_staged_files_it_remo
     assert_eq!(copy("supervisor.catalog"), "{\"records\": []}");
     assert_eq!(copy("supervisor.inventory"), "{\"baseline\": 3}");
     assert!(absent(&staged), "{} stands", staged.display());
+}
+
+/// The temporary directory is the relative path `-tmp`, so each staged file's path begins with
+/// a hyphen. The census hands the classifier each path inside its option's own word, and the
+/// classifier's reader takes both words as the options' values: it goes on to read its census
+/// file, where a path in a word of its own reads as an option and ends the command at its usage.
+#[test]
+fn a_staged_path_that_begins_with_a_hyphen_reaches_the_classifier_as_its_option_s_value() {
+    let scratch = Scratch::new("census-hyphen");
+    let top = scratch.0.clone();
+    let mut role = Role::placed(
+        scratch,
+        "hyphen",
+        &format!("{WORDS}{EMPTY}"),
+        Path::new("-tmp"),
+    );
+    let status = role.ended();
+    assert!(status.success(), "{status:?}\n{}", role.shown());
+    assert_eq!(role.result()[0], "Ok(([], \"[]\"))");
+    let words = role.read("supervisor.words").expect("the words");
+    let words: Vec<&str> = words.lines().collect();
+    assert_eq!(words.len(), 10, "{words:?}");
+    let staged = |word: &str, option: &str, file: &str| {
+        let path = word
+            .strip_prefix(option)
+            .unwrap_or_else(|| panic!("{word}"));
+        let name = path.strip_prefix("-tmp/classify-atomics-");
+        assert!(name.is_some_and(|name| name.ends_with(file)), "{word}");
+    };
+    staged(words[8], "--catalog=", "/catalog.json");
+    staged(words[9], "--inventory=", "/inventory.json");
+    let args: Vec<std::ffi::OsString> = words[7..].iter().map(Into::into).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = crate::classify_atomics::command(&top, &args, &mut out, &mut err);
+    let census = top.join("verification/atomics/census.json");
+    let out = String::from_utf8(out).expect("a document");
+    assert_eq!((code, err.as_slice()), (2, &b""[..]), "{out}");
+    assert!(
+        out.starts_with(&format!(
+            "{{\"command\": \"check\", \"error\": \"{}: ",
+            census.display()
+        )),
+        "{out}"
+    );
+    assert_eq!(role.temporaries(), Vec::<String>::new());
 }
 
 /// `census` reports refusals for exit 1 with a nonempty `refusals` list. A mismatched exit and
@@ -266,30 +311,46 @@ const APPEARS: Duration = Duration::from_secs(60);
 const ENDS: Duration = Duration::from_secs(90);
 
 /// A started role with its scratch directory, which holds the stand-in `supervisor`, the
-/// role's temporary directory `tmp` and both of its streams in `log`. The drop kills and reaps
-/// a role that still runs.
+/// role's temporary directory and both of its streams in `log`. The drop kills and reaps a role
+/// that still runs.
 struct Role {
     scratch: Scratch,
+    temporaries: PathBuf,
     child: Child,
 }
 
 impl Role {
     fn start(mode: &str, supervisor: &str) -> Self {
         let scratch = Scratch::new("census-role");
+        let temporary = scratch.0.join("tmp");
+        Self::placed(scratch, mode, supervisor, &temporary)
+    }
+
+    /// `placed` starts the role as the leader of a new process group, in `scratch` as its
+    /// working directory with `temporary` as its `TMPDIR`, a new directory that the role reaches
+    /// by that path from `scratch`.
+    fn placed(scratch: Scratch, mode: &str, supervisor: &str, temporary: &Path) -> Self {
         fs::write(scratch.0.join("supervisor"), supervisor).expect("the script is written");
-        fs::create_dir(scratch.0.join("tmp")).expect("the directory is made");
+        let temporaries = scratch.0.join(temporary);
+        fs::create_dir(&temporaries).expect("the directory is made");
         let log = File::create(scratch.0.join("log")).expect("the log opens");
         let mut command = Command::new(std::env::current_exe().expect("the test executable"));
         command
             .args(role_args())
+            .current_dir(&scratch.0)
+            .process_group(0)
             .env(ROLE, &scratch.0)
             .env(MODE, mode)
-            .env("TMPDIR", scratch.0.join("tmp"))
+            .env("TMPDIR", temporary)
             .stdin(Stdio::null())
             .stdout(log.try_clone().expect("the log is shared"))
             .stderr(log);
         let child = command.spawn().expect("the role starts");
-        Self { scratch, child }
+        Self {
+            scratch,
+            temporaries,
+            child,
+        }
     }
 
     fn read(&self, name: &str) -> Option<String> {
@@ -318,6 +379,18 @@ impl Role {
         );
     }
 
+    /// `signal_group` sends `signal` to every process of the group the role leads.
+    fn signal_group(&self, signal: i32) {
+        let id = libc::pid_t::try_from(self.child.id()).expect("an id fits");
+        // SAFETY: `kill` takes two integers. The role is this process's unreaped child and leads
+        // its group, so `-id` names that group.
+        assert_eq!(
+            unsafe { libc::kill(-id, signal) },
+            0,
+            "the role's group takes {signal}"
+        );
+    }
+
     fn running(&mut self) -> bool {
         self.child.try_wait().expect("the role polls").is_none()
     }
@@ -333,7 +406,7 @@ impl Role {
     }
 
     fn temporaries(&self) -> Vec<String> {
-        names_in(&self.scratch.0.join("tmp"))
+        names_in(&self.temporaries)
     }
 
     fn shown(&self) -> String {
@@ -395,6 +468,20 @@ fn a_killed_verifier_leaves_no_tool_behind_its_supervisor() {
     assert!(left(&role.until("supervisor.tool")), "the tool runs on");
 }
 
+/// The tool leads a session of its own and the verifier's whole process group takes SIGKILL.
+/// The supervisor leads a group of its own, so it outlives that kill, reads the end of its
+/// standard input and stops its tool.
+#[test]
+fn a_kill_of_the_verifier_s_group_leaves_the_supervisor_to_stop_its_tool() {
+    let supervises = SUPERVISES.replace("sleep 600", "setsid sleep 600");
+    let mut role = Role::start("inside", &supervises);
+    role.until("supervisor.ready");
+    role.signal_group(libc::SIGKILL);
+    assert_eq!(role.ended().signal(), Some(libc::SIGKILL));
+    assert_eq!(role.until("supervisor.closed"), "closed\n");
+    assert!(left(&role.until("supervisor.tool")), "the tool runs on");
+}
+
 /// The supervisor exits while a process it started holds both of its streams open. The
 /// verifier reaps the supervisor and keeps reading. On SIGTERM, the verifier removes the staged
 /// directory and terminates with SIGTERM while the descendant holds both streams open.
@@ -446,7 +533,7 @@ fn the_census_restores_a_handler_with_its_flags_and_mask_and_hands_it_the_signal
     let result = role.result();
     let crash = &result[0];
     assert!(
-        crash.starts_with("Err(\"Crash: classify-atomics check --catalog ")
+        crash.starts_with("Err(\"Crash: classify-atomics check --catalog=")
             && crash.ends_with(" was interrupted by signal 1\")"),
         "{crash}"
     );
@@ -487,7 +574,7 @@ fn a_census_under_an_auto_reaping_sigchld_is_refused_before_any_start() {
         assert!(status.success(), "{mode}: {status:?}\n{}", role.shown());
         let crash = &role.result()[0];
         assert!(
-            crash.starts_with("Err(\"Crash: classify-atomics check --catalog ")
+            crash.starts_with("Err(\"Crash: classify-atomics check --catalog=")
                 && crash.ends_with(&format!(" {reason}\")")),
             "{mode}: {crash}"
         );

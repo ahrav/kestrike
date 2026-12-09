@@ -17,12 +17,14 @@ use crate::verify_receipts::shared::Crash;
 use crate::verify_receipts::starts::Limit;
 
 /// Children that read `receipt.json` of an artifact as its document's receipt, and answer a
-/// judgment with `refusals`. Each call advances the clock by `step`. An artifact that holds a
-/// file `scan` is a selected barrier lane's: a read that does not judge answers it as a scan.
+/// judgment with `refusals`. Each call advances the clock by `step`, and each reading of the
+/// clock first advances it by the next of `pauses`. An artifact that holds a file `scan` is a
+/// selected barrier lane's: a read that does not judge answers it as a scan.
 struct Planted {
     now: Duration,
     step: Duration,
     steps: Vec<Duration>,
+    pauses: Vec<Duration>,
     refusals: &'static str,
     reads: Vec<(String, u32)>,
     readings: Vec<(String, Reading)>,
@@ -35,6 +37,7 @@ impl Planted {
             now: Duration::ZERO,
             step: Duration::ZERO,
             steps: Vec::new(),
+            pauses: Vec::new(),
             refusals: "[]",
             reads: Vec::new(),
             readings: Vec::new(),
@@ -58,6 +61,9 @@ fn name(path: &Path) -> String {
 
 impl Children for Planted {
     fn elapsed(&mut self) -> Duration {
+        if !self.pauses.is_empty() {
+            self.now += self.pauses.remove(0);
+        }
         self.now
     }
 
@@ -482,6 +488,47 @@ fn the_reads_and_the_judgments_share_the_aggregates_time() {
         "credit refused: ['unbound-input']"
     );
     assert_eq!(AGGREGATE, Duration::from_secs(600));
+}
+
+/// The aggregate pauses for 400 s between two readings of its clock ahead of a child that then
+/// runs for 250 s and ends 50 s past the aggregate's 600 s. The child's share starts at the
+/// reading that set its limit, so a read that ends there leaves its artifact unread and a
+/// judgment that ends there refuses the lane's credit.
+#[test]
+fn a_pause_ahead_of_a_child_counts_against_the_childs_share() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    plant(
+        lanes,
+        "evidence-campaigns-77-2",
+        &[("receipt.json", &receipt("campaigns", None, NAMES, 2))],
+    );
+    let domains = domains(&[("campaigns", None, None, None)]);
+    let (still, pause) = (Duration::ZERO, Duration::from_secs(400));
+    let mut children = Planted::new();
+    children.step = Duration::from_secs(250);
+    children.pauses = vec![still, still, pause];
+    let verdict = judged(lanes, &domains, &mut children).unwrap();
+    assert_eq!(
+        children.reads,
+        [("evidence-campaigns-77-2".to_owned(), 300)]
+    );
+    assert_eq!(
+        reason(&verdict, "campaigns"),
+        "the lane's artifact evidence-campaigns-77-2 is left unread: reading evidence-campaigns-77-2 ran past 300 s"
+    );
+    let mut children = Planted::new();
+    children.steps = vec![still, Duration::from_secs(250)];
+    children.pauses = vec![still, still, still, still, pause];
+    let verdict = judged(lanes, &domains, &mut children).unwrap();
+    assert_eq!(
+        children.judged,
+        [("evidence-campaigns-77-2".to_owned(), 300)]
+    );
+    assert_eq!(
+        reason(&verdict, "campaigns"),
+        "credit refused: ['unbound-input']"
+    );
 }
 
 #[test]

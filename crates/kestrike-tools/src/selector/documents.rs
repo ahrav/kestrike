@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::command::{
     CATALOG, INVENTORY, REGISTRY, STREAM_FAILED, answered, day_of, load_declared, local_day,
-    parse_judged_args, stopped, summaries_value, verdict, written,
+    parse_args, stopped, summaries_value, verdict, written,
 };
 use super::{Error, libtest_lane, load_inventory, parse_summaries, policy_gaps, read, read_stream};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any};
@@ -207,7 +207,7 @@ fn harness(top: &Path, values: &Values) -> Result<Value, Error> {
 fn judged(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mut words = vec![OsString::from("run")];
     words.extend_from_slice(args);
-    let args = match answered(parse_judged_args(&words), out, err) {
+    let args = match answered(parse_args(&words), out, err) {
         Ok(args) => args,
         Err(exit) => return exit,
     };

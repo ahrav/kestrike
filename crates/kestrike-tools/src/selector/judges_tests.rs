@@ -892,3 +892,32 @@ fn each_scoped_and_each_interpreter_cfg_names_an_entry_of_the_committed_inventor
         );
     }
 }
+
+const HEAD: &str = "{\"commit\": \"9b4b27093594c736dec9849eda09630fd5558b7d\", \
+    \"interpreter\": \"CPython 3.9.25\", \"architecture\": \"aarch64\", \
+    \"command\": [\"python3\", \"-I\", \"-B\", \"-c\", \"<program>\", \
+    \"9b4b27093594c736dec9849eda09630fd5558b7d\"], \
+    \"loaded\": [{\"path\": \"scripts/select-tests.py\", \
+    \"blob\": \"84629a5c5fe63e1706d18a49f043febe83d628e3\"}, \
+    {\"path\": \"scripts/test-inventory.json\", \
+    \"blob\": \"b584529387e636d55aaaa4bd55920a80e2777327\"}, \
+    {\"path\": \"scripts/test-registry.json\", \
+    \"blob\": \"ebb4c627ebae623cd59336bcc70fc7532ed17f5a\"}, \
+    {\"path\": \"verification/obligations.json\", \
+    \"blob\": \"681bb4b3a4fdf4e0118c9a423050664ba70c7b17\"}], \
+    \"program\": \"c2428b159de3e2107dc547d1ae4bcd42427899418de67d8f91766aa9a6a184ce\"}";
+
+#[test]
+fn the_head_pins_the_commit_the_interpreter_the_machine_each_blob_and_the_program() {
+    use sha2::{Digest, Sha256};
+    let Value::Object(head) = at(&RECORDED, "recorded") else {
+        panic!("the head is a map");
+    };
+    let program = Sha256::digest(str_of(at(at(&RECORDED, "recorded"), "program")).as_bytes());
+    let mut pinned = head.clone();
+    pinned.insert(
+        "program",
+        Value::String(Text::from(crate::python::hex(&program))),
+    );
+    assert_eq!(json::line(&Value::Object(pinned)), HEAD);
+}

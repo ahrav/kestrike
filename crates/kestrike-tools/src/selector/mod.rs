@@ -8,7 +8,11 @@
 //!
 //! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
 //! [`load_inventory`] reads the inventory's, the registry's and the catalog's files through [`read`].
-//! Each other function computes its result from its arguments alone.
+//! [`run`] and [`serve`] read the checkout under the supplied root, standard input for `summaries`
+//! without `--output`, the clock for a default `--today`, and, for `check`, the output of
+//! `git ls-files`; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
+//! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
+//! result from its arguments alone.
 
 mod check;
 mod command;
@@ -57,6 +61,7 @@ pub use rows::{
     FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
     libtest_lane, test_outputs,
 };
+#[cfg(target_os = "linux")]
 pub(crate) use summaries::STARTED;
 pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,

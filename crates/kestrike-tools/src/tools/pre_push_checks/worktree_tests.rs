@@ -618,11 +618,13 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             matches!(
                 row.check,
                 Check::SelectTests
+                    | Check::Admit
                     | Check::HostStop
                     | Check::Gameday
                     | Check::Suite
                     | Check::TlaCheck
                     | Check::Replay
+                    | Check::Reconcile
                     | Check::Links
                     | Check::LinksSelfTest
             ),
@@ -630,6 +632,12 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
             row.check
         );
     }
+    let line = unrunnable(Check::Admit, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the admission runs on Linux alone, so this host does not run it; run bash scripts/tool.sh \
+         verify-receipts admit on a Linux host before the push"
+    );
     let line = unrunnable(Check::HostStop, false).expect("the row is skipped off Linux");
     assert!(line.contains("run on Linux alone"), "{line}");
     assert!(line.contains("the workspace job runs them"), "{line}");
@@ -649,6 +657,11 @@ fn off_linux_each_linux_only_row_is_skipped_with_its_line() {
     assert_eq!(
         line,
         "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them"
+    );
+    let line = unrunnable(Check::Reconcile, false).expect("the row is skipped off Linux");
+    assert_eq!(
+        line,
+        "the Verus reconciliation runs on Linux alone, so this host does not run it"
     );
     let line = unrunnable(Check::Replay, false).expect("the row is skipped off Linux");
     assert_eq!(

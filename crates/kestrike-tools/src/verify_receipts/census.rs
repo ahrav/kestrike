@@ -73,8 +73,9 @@ fn refusals_match(document: &Object, code: u8) -> bool {
 }
 
 /// `staged` writes `catalog` and `inventory` as JSON into the new files `catalog.json` and
-/// `inventory.json` of `directory` and starts `classify-atomics check --catalog FILE --inventory
-/// FILE` through `starts` under [`CENSUS`].
+/// `inventory.json` of `directory` and starts `classify-atomics check --catalog=FILE
+/// --inventory=FILE` through `starts` under [`CENSUS`]. Each path stands in its option's own
+/// word, so the classifier reads a path that begins with `-` as the option's value.
 fn staged(
     starts: &Starts,
     directory: &Path,
@@ -91,8 +92,9 @@ fn staged(
             .map_err(|error| Fault::system(&path, &error))?;
         file.write_all(json::line(value).as_bytes())
             .map_err(|error| Fault::system(&path, &error))?;
-        words.push(OsString::from(format!("--{name}")));
-        words.push(path.into_os_string());
+        let mut word = OsString::from(format!("--{name}="));
+        word.push(path);
+        words.push(word);
     }
     Ok(starts.run(TOOL, &words, CENSUS, &[])?)
 }

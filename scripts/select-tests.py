@@ -1416,4 +1416,4 @@ def verdict(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit("select-tests.py: start bash scripts/tool.sh select-tests")
+    sys.exit(print("select-tests.py: start bash scripts/tool.sh select-tests", file=sys.stderr) or 2)

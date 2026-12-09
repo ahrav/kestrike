@@ -87,10 +87,10 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Reconcile,
-        argv: &["python3", "scripts/judge-verus.py", "reconcile"],
+        argv: &["bash", "scripts/tool.sh", "judge-verus", "reconcile"],
         held: None,
         tools_target: false,
-        image: false,
+        image: true,
     },
     Row {
         check: Check::Links,
@@ -251,14 +251,13 @@ pub(super) const LINKS_REGISTRY: &str = "verification/models/links.json";
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`QUINT_CHECK_PREFIX`] and
 /// [`VERIFIER_PREFIXES`].
-const SELECTION_INPUTS: [&str; 11] = [
+const SELECTION_INPUTS: [&str; 10] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
     "scripts/select-tests.py",
     "verification/obligations.json",
     "verification/control-less.json",
     ".github/workflows/agent-checks.yml",
-    "scripts/scan-tag-compare.py",
     "verification/atomics/census.json",
     "tla/check.py",
     "quint/check.py",
@@ -274,10 +273,15 @@ const CENSUS_DIRS: [&str; 2] = [
     "crates/kestrike-tools/src/control_text/",
 ];
 
-const CENSUS_READS: [&str; 3] = [
+/// The files outside [`CENSUS_DIRS`] that the census reads or starts through: the classifier's tool
+/// root, the two readers of Rust source, and the supervisor `bounded-start` with its tool root,
+/// through which the admission starts the classifier.
+const CENSUS_READS: [&str; 5] = [
     "crates/kestrike-tools/src/tools/classify_atomics.rs",
     "crates/kestrike-tools/src/production_text.rs",
     "crates/kestrike-tools/src/rust_text.rs",
+    "crates/kestrike-tools/src/bounded_start.rs",
+    "crates/kestrike-tools/src/tools/bounded_start.rs",
 ];
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";
@@ -394,9 +398,10 @@ const HOST_STOP_READS: [&str; 3] = [
     "crates/kestrike/src/failover/standbys.rs",
 ];
 
-/// The directories of the suite tool and of its cases, a change at or under which runs the cases at any
-/// tip.
-const SUITE_OWN: [&str; 2] = [
+/// A change at or under the suite tool's directory, its cases' directory, or the selector library that
+/// judges the suite's run runs the suite's cases at any tip.
+const SUITE_OWN: [&str; 3] = [
+    SELECTOR_PREFIX,
     "crates/kestrike-tools/src/tools/suite_with_selection/",
     "crates/kestrike-tools/tests/suite_with_selection/",
 ];

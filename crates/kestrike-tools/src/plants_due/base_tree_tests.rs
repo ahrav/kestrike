@@ -406,3 +406,43 @@ fn a_listed_blob_that_git_cannot_give_ends_the_extraction() {
     );
     assert!(names(&planted.before()).is_empty());
 }
+
+/// The repository holds a replacement ref for the commit's library tree and one for the blob that
+/// tree lists. A listing that followed the first would place the other tree's entry, and a blob
+/// read that followed the second would place the other blob's bytes.
+#[test]
+fn a_replacement_ref_changes_neither_the_listing_nor_a_blob_of_the_extraction() {
+    let planted = Planted::new();
+    let (own, other) = (planted.blob(b"own\n"), planted.blob(b"other\n"));
+    let commit = planted.commit(&[(FILE, b"kept", &own)]);
+    let library = planted.tree(&[(FILE, b"kept", &own)]);
+    let swapped = planted.tree(&[(FILE, b"swapped", &other)]);
+    planted.git(&["replace", &library, &swapped], b"");
+    planted.git(&["replace", &own, &other], b"");
+    let extracted = materialize(&planted.top(), &commit, &planted.before());
+    assert_eq!(extracted, Ok(()));
+    assert_eq!(names(&planted.placed("crates/kestrike")), ["kept"]);
+    assert_eq!(planted.read("crates/kestrike/kept"), b"own\n");
+}
+
+/// Git holds no object for the first commit id, so `git ls-tree` fails and the extraction has no
+/// base tree to judge by. The control arm lists a commit whose tree holds no `crates/kestrike`:
+/// Git prints an empty listing with exit 0, which is an empty base.
+#[test]
+fn a_listing_that_git_refuses_ends_the_extraction_and_an_empty_listing_is_an_empty_base() {
+    let planted = Planted::new();
+    let refused = materialize(&planted.top(), &"0".repeat(40), &planted.before())
+        .expect_err("the listing of a commit Git does not hold is refused");
+    assert!(
+        refused.starts_with("git ls-tree -r -z --full-tree 0000"),
+        "{refused}"
+    );
+    assert!(names(&planted.before()).is_empty());
+    let blob = planted.blob(b"elsewhere\n");
+    let root = planted.tree(&[(FILE, b"elsewhere", &blob)]);
+    let message = ["commit-tree", &root, "-m", "a tree without the library"];
+    let commit = planted.git(&message, b"");
+    let extracted = materialize(&planted.top(), &commit, &planted.before());
+    assert_eq!(extracted, Ok(()));
+    assert!(names(&planted.before()).is_empty());
+}

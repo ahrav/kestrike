@@ -78,7 +78,7 @@ pub const OWNING: OwningKeys = OwningKeys {
         ("sizing-worksheet", "sizing_worksheet"),
         ("verify-receipts", "verify_receipts"),
     ],
-    scripts: ["hardware-lane.py", "reproduce-test.py"],
+    scripts: ["reproduce-test.py", "select-tests.py"],
     tool: gameday_judge::NAME,
 };
 
@@ -416,8 +416,7 @@ fn judged(
     let mut constants = Constants::new();
     let command = [OsString::from(LAUNCHER[0]), root.join(LAUNCHER[1]).into()];
     let target = root.join("target");
-    let (python, limit) = (sources.python().to_owned(), sources.limit());
-    let registry = |profiles: &Value| registry_rows(&python, &environ, limit, root, profiles);
+    let registry = |profiles: &Value| registry_rows(root, profiles).map(drop);
     let adapters = Adapters::new(
         &committed,
         &profile_lane,

@@ -117,6 +117,7 @@ pub struct Case {
     pub(super) id: Text,
     pub(super) deadline: f64,
     pub(super) grace: f64,
+    pub(super) grace_shown: String,
     pub(super) closes_on_sigterm: bool,
     pub(super) restoration: Value,
 }
@@ -158,6 +159,10 @@ impl Case {
             id: id.clone(),
             deadline,
             grace,
+            grace_shown: case
+                .get("grace")
+                .map(crate::python::repr)
+                .unwrap_or_default(),
             closes_on_sigterm: *closes_on_sigterm,
             restoration: restoration.clone(),
         })
@@ -250,6 +255,9 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) guarded: Option<u32>,
     pub(super) claim: Vec<u8>,
     pub(super) id: u64,
+    pub(super) relayed: Vec<(PathBuf, u64)>,
+    pub(super) gate: std::sync::Arc<super::controller::Gate>,
+    pub(super) marks: super::controller::Marks,
 }
 
 impl<C: Clocks> Drop for Lane<'_, C> {
@@ -335,6 +343,13 @@ impl<'a, C: Clocks> Lane<'a, C> {
             }
             claimed.push(claim.clone());
         }
+        let marks = super::controller::Marks {
+            directory: directory.clone(),
+            boot: host.boot.to_owned(),
+            episode: Text::from_os(&role.episode),
+            profile: role.profile.clone(),
+            role: role.name.clone(),
+        };
         let custody = Custody::new(
             &directory,
             table,
@@ -365,6 +380,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
             guarded: None,
             claim,
             id: LANES.fetch_add(1, Ordering::Relaxed),
+            relayed: Vec::new(),
+            gate: std::sync::Arc::default(),
+            marks,
         })
     }
 

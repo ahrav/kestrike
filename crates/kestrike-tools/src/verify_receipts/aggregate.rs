@@ -173,6 +173,33 @@ fn allowed(left: Duration) -> Duration {
     left.min(Duration::from_secs(u64::from(REJUDGE.seconds())))
 }
 
+/// A child's share of the aggregate's time, taken from one reading of the clock: the reading,
+/// the child's bound and the time past the reading by which the child has ended.
+struct Share {
+    began: Duration,
+    limit: Limit,
+    allowed: Duration,
+}
+
+impl Share {
+    /// `of` reads the clock once and returns the share of a child that starts now in an
+    /// aggregate that ends at `ends`, or `None` where no time is left.
+    fn of(children: &mut dyn Children, ends: Duration) -> Option<Self> {
+        let began = children.elapsed();
+        let left = ends.saturating_sub(began);
+        Some(Self {
+            began,
+            limit: limit_of(left)?,
+            allowed: allowed(left),
+        })
+    }
+
+    /// `passed` holds where the clock now reads past the share's end.
+    fn passed(&self, children: &mut dyn Children) -> bool {
+        children.elapsed().saturating_sub(self.began) > self.allowed
+    }
+}
+
 /// `late` is the reason of a child for `what` that ended past `allowed`, its share of the
 /// aggregate's time, with the share in seconds rounded half to even.
 fn late(what: &Text, allowed: Duration) -> Text {
@@ -311,18 +338,14 @@ pub fn aggregate(
         .collect();
     while let Some((evidence, judge)) = queue.pop_front() {
         let name = name_of(&evidence);
-        let left = ends.saturating_sub(children.elapsed());
-        let Some(limit) = limit_of(left) else {
+        let Some(share) = Share::of(children, ends) else {
             refused.push((name, ran_out("the artifact was read")));
             continue;
         };
         let what = text!("reading ", name);
-        let began = children.elapsed();
         let reading = Reading { selected, judge };
-        let read = match children.read(&evidence, reading, limit) {
-            _ if children.elapsed().saturating_sub(began) > allowed(left) => {
-                Artifact::unmarked(late(&what, allowed(left)))
-            }
+        let read = match children.read(&evidence, reading, share.limit) {
+            _ if share.passed(children) => Artifact::unmarked(late(&what, share.allowed)),
             Ok(document) => Artifact::of(&what, document),
             Err(crash) => Artifact::unmarked(crash.sentence().clone()),
         };
@@ -523,13 +546,11 @@ fn rejudged(
     evidence: &Path,
 ) -> Vec<Text> {
     let unbound = || vec![Text::from("unbound-input")];
-    let left = ends.saturating_sub(children.elapsed());
-    let Some(limit) = limit_of(left) else {
+    let Some(share) = Share::of(children, ends) else {
         return unbound();
     };
-    let began = children.elapsed();
-    let judged = children.judge(receipt, evidence, limit);
-    if children.elapsed().saturating_sub(began) > allowed(left) {
+    let judged = children.judge(receipt, evidence, share.limit);
+    if share.passed(children) {
         return unbound();
     }
     judged

@@ -5,7 +5,8 @@ use kestrike_tools::text::Text;
 
 use super::lines::{fixture, line};
 use super::push::{
-    ADMISSION, ADMIT, ARGUMENTS, Fixture, RECONCILE, Run, ZERO, executable, fresh, top, which,
+    ADMISSION, ADMIT, ARGUMENTS, Fixture, Run, VERUS_PACKAGE, ZERO, executable, fresh,
+    reconcile_line, top, which,
 };
 use super::repository::{child, id};
 use super::sent::tracks_an_unrelated_root;
@@ -115,8 +116,10 @@ fn admit_names_no_base_without_origin_main_a_shared_history_or_a_script_that_tak
     tracks_an_unrelated_root(|args| fx.git(args));
     admits(&fx.push(&[(&first, &untaught)]), &[ADMIT]);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
-    admits(&fx.push(&[(&first, ZERO)]), &[ADMIT]);
-    assert_eq!(fx.ran(), [RECONCILE]);
+    let run = fx.push(&[(&first, ZERO)]);
+    admits(&run, &[ADMIT]);
+    assert!(run.reconciled(&first), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
 fn placed(run: &Run, tip: &str, base: &str) -> bool {
@@ -126,7 +129,7 @@ fn placed(run: &Run, tip: &str, base: &str) -> bool {
     };
     let selection = announced("bash scripts/tool.sh select-tests check");
     let admission = announced(&words(base));
-    let reconciliation = announced(&format!("python3 scripts/{RECONCILE}"));
+    let reconciliation = run.stderr.find(&reconcile_line(tip));
     selection.is_some() && selection < admission && admission < reconciliation
 }
 
@@ -136,18 +139,20 @@ fn admit_with_a_base_keeps_its_place_between_selection_and_reconciliation() {
     let head = fx.commit(&[
         (ADMISSION, &taught()),
         ("scripts/test-inventory.json", "{}"),
-        ("crates/v.rs", "edited\n"),
+        (VERUS_PACKAGE, "// edited\n"),
     ]);
     let based = words(&fx.base);
     let run = fx.push(&[(&head, &fx.base)]);
     admits(&run, &[&based]);
     assert!(placed(&run, &head, &fx.base), "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE]);
+    assert!(run.reconciled(&head), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     fx.clear();
     let run = fx.push(&[(&head, &fx.base), (&head, ZERO)]);
     admits(&run, &[&based]);
     assert!(placed(&run, &head, &fx.base), "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE]);
+    assert!(run.reconciled(&head), "{}", run.stderr);
+    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
 /// `image` is the argument vector of a child of the process `parent` whose third word is `tool`, as

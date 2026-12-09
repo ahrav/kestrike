@@ -4,6 +4,7 @@
 use std::fs;
 
 use super::catalog::{Catalog, workflow_jobs};
+use super::quint_cases_tests::listing;
 use crate::json::{self, Integer, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -93,7 +94,8 @@ fn judged(catalog: &str) -> Vec<(String, String, String)> {
     .unwrap();
     let inventory = json::parse(INVENTORY).unwrap();
     let jobs = workflow_jobs(WORKFLOW).unwrap();
-    let mut judge = Catalog::new(&top.0, &inventory, &[], &[]);
+    let quint = listing(&top, "[]");
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
     let refusals = judge
         .refusals(&json::parse(catalog).unwrap(), &jobs)
         .unwrap();

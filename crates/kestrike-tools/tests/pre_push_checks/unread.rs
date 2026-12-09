@@ -13,8 +13,8 @@ use kestrike_tools::hook::{Check, Failure, Plan};
 use super::admit_base::{taught, words};
 use super::lines::{fixture, line};
 use super::push::{
-    ADMISSION, ADMIT, ARGUMENTS, Fixture, LINKS_REGISTRY, RECONCILE, STUB, ZERO, directory,
-    finished, spawn_with_input,
+    ADMISSION, ADMIT, ARGUMENTS, Fixture, LINKS_REGISTRY, STUB, ZERO, directory, finished,
+    spawn_with_input,
 };
 use super::repository::{Repository, child, id};
 use super::sent::tracks_an_unrelated_root;
@@ -471,7 +471,8 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     run.admitted(&[ADMIT]);
     assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
-    assert_eq!(fx.ran(), [RECONCILE, "test_judges.py"]);
+    assert_eq!(fx.ran(), ["test_judges.py"]);
+    assert!(run.reconciled(&head), "{}", run.stderr);
     let [tree, away] = gone("verification");
     let refused = sentence(fx.command("git"), &listing(&head, REGISTRY));
     fx.clear();

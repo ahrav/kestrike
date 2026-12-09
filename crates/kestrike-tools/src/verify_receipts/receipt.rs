@@ -16,7 +16,7 @@ use super::fault::Fault;
 use super::fuzz::{count, fuzz_completion};
 use super::lane_evidence::{SELECTED, lane_evidence};
 use super::shared::{READ_LIMIT, dict_of, positive, read_json, same_json};
-use super::values::{listed, member};
+use super::values::{holds, listed, member};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::{newlines, text};
 use crate::{ownership, python, selector};
@@ -256,20 +256,7 @@ fn integer(text: &str) -> Result<Integer, Fault> {
 /// `names_cancel` holds where `reason`, a report's reason that is true by Python's truth, holds
 /// [`CANCELLED`]: as part of a text, as an item of a list or as a name of an object.
 fn names_cancel(reason: &Value) -> Result<bool, Fault> {
-    match reason {
-        Value::String(text) => Ok(text.contains(&Text::from(CANCELLED))),
-        Value::Array(items) => Ok(items
-            .iter()
-            .any(|item| matches!(item, Value::String(text) if *text == CANCELLED))),
-        Value::Object(members) => Ok(members.get(CANCELLED).is_some()),
-        other => Err(Fault::new(
-            "TypeError",
-            format!(
-                "argument of type '{}' is not iterable",
-                python::type_name(other)
-            ),
-        )),
-    }
+    holds(reason, &Text::from(CANCELLED))
 }
 
 /// `test_completion` returns the completion of a lane whose run a selection judge or a checker

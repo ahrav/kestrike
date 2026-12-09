@@ -108,16 +108,12 @@ fn owned(paths: &[&str]) -> Result<Vec<String>, String> {
 }
 
 #[test]
-fn a_tag_comparison_lane_binds_its_declaration_and_the_two_scan_scripts_with_no_start() {
+fn a_tag_comparison_lane_binds_its_declaration_alone_with_no_start() {
     let checkout = Checkout::new("inputs-tags", "");
     for job in ["tag-compare-x86-64", "tag-compare-aarch64"] {
         assert_eq!(
             checkout.inputs(job),
-            owned(&[
-                "verification/tag-compare/expected.json",
-                "scripts/scan-tag-compare.py",
-                "scripts/scan-barriers.py",
-            ])
+            owned(&["verification/tag-compare/expected.json"])
         );
     }
     assert_eq!(checkout.started(), "");
