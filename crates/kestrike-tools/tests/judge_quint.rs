@@ -411,13 +411,26 @@ fn a_runner_that_fails_to_load_is_a_refusal_of_exit_2_and_a_runner_that_loads_is
     }
 }
 
+/// The checkout holds the committed models: the tool lists the cases of the run table's families
+/// from the models under `quint/`, so a runner that loads is judged with its constants where
+/// those models stand.
 #[test]
 fn a_runner_that_fails_to_load_is_judged_into_a_report_of_code_2_and_its_receipt() {
     let scratch = Scratch::new();
     for directory in ["quint", "verification/quint", "loads", "fails"] {
         fs::create_dir_all(scratch.0.join(directory)).expect("the directory is made");
     }
-    fs::write(scratch.0.join("quint/session.qnt"), "module session {}\n").expect("a model");
+    let mut models = 0;
+    for entry in fs::read_dir(tree().join("quint")).expect("the models list") {
+        let entry = entry.expect("the models list");
+        let name = entry.file_name();
+        let model = name.to_str().is_some_and(|name| name.ends_with(".qnt"));
+        if model && entry.file_type().expect("the entry's kind reads").is_file() {
+            fs::copy(entry.path(), scratch.0.join("quint").join(&name)).expect("a model copies");
+            models += 1;
+        }
+    }
+    assert!(models > 1, "the checkout holds {models} models");
     fs::copy(
         tree().join("verification/quint/expected.json"),
         scratch.0.join("verification/quint/expected.json"),
