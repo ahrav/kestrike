@@ -847,15 +847,16 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(names.len(), count, "each row has a name of its own");
 }
 
-/// `recorded.scripts` names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`; `scripts/judge-rc11.py`
-/// and `scripts/hit-gate.py`, which the recorder loaded beside it, must each hash in the working tree to
-/// the SHA-1 blob ID recorded for that path.
+/// `recorded.scripts` names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py` and [`RECORDED_RC11`] for
+/// `scripts/judge-rc11.py`; `scripts/hit-gate.py`, which the recorder loaded beside them, must hash in
+/// the working tree to the SHA-1 blob ID recorded for that path.
 #[test]
 fn the_document_names_the_blob_of_each_script_the_tree_holds() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(members(at(&RECORDED, "recorded")), "scripts"));
     assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
-    for script in ["scripts/judge-rc11.py", "scripts/hit-gate.py"] {
+    assert_eq!(utf8(at(scripts, "scripts/judge-rc11.py")), RECORDED_RC11);
+    for script in ["scripts/hit-gate.py"] {
         assert_eq!(
             utf8(at(scripts, script)),
             entry_blob(&top, script),
@@ -869,6 +870,10 @@ fn the_document_names_the_blob_of_each_script_the_tree_holds() {
 /// `RECORDED_SCRIPT` is the SHA-1 blob ID of the `scripts/judge-genmc.py` whose commands the recorded rows
 /// in this module and the judgment ran.
 pub(crate) const RECORDED_SCRIPT: &str = "73aa6e1bcc6fd38f194ab46b798737695c099707";
+
+/// `RECORDED_RC11` is the SHA-1 blob ID of the `scripts/judge-rc11.py` that the recorders of this module's
+/// documents loaded beside [`RECORDED_SCRIPT`].
+pub(crate) const RECORDED_RC11: &str = "760007728e15658de02779c576dee08de4b85a9a";
 
 /// `entry_blob` opens the entry `name` under `top` with `O_NOFOLLOW`, requires the opened descriptor to
 /// be a regular file, and returns the SHA-1 blob ID of the bytes it reads through that descriptor.

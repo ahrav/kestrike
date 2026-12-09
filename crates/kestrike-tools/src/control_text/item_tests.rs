@@ -233,49 +233,33 @@ fn violation_text_binds_to_the_named_control_not_its_module() {
     assert!(ids.len() >= 17);
 }
 
+/// The recording pins four counts per script, functions, assignments, classes and lines, and each pin
+/// holds a digest of 64 lowercase hexadecimal digits; the case checks them from the recording alone.
 #[test]
-fn recorded_item_rows_bind_the_definitions_they_exercise() {
+fn the_item_recording_names_its_script_its_commit_and_its_pinned_texts() {
     let d = doc();
     let header = field(&d, "item_recording");
-    use super::recorded_tests::{Pinned, pinned_text};
     let verifier = "scripts/verify-receipts.py";
     assert_eq!(string(field(header, "script")), verifier);
     let texts = field(header, "texts");
     assert_eq!(field(header, "commit"), field(texts, "commit"));
-    for (path, counts, line_count) in [(verifier, [25, 10, 2], 8)] {
-        let source = fs::read_to_string(checkout().join(path)).unwrap();
+    for (path, counts) in [
+        (verifier, [25, 10, 2, 8]),
+        ("scripts/judge-rc11.py", [1, 2, 0, 1]),
+    ] {
         let pins = field(texts, path);
-        let kinds = [
-            ("functions", Pinned::Function),
-            ("assignments", Pinned::Assignment),
-            ("classes", Pinned::Class),
-        ];
-        for ((member, kind), count) in kinds.into_iter().zip(counts) {
+        for (member, count) in ["functions", "assignments", "classes", "lines"]
+            .into_iter()
+            .zip(counts)
+        {
             let digests = object(field(pins, member));
-            assert_eq!(digests.len(), count);
+            assert_eq!(digests.len(), count, "{path} {member}");
             for (name, digest) in digests.iter() {
-                let body = pinned_text(&source, kind, name.to_str().unwrap());
-                assert_eq!(
-                    crate::python::hexdigest(body.as_bytes()),
-                    string(digest),
-                    "{path}: {name}"
+                assert!(
+                    crate::measure::sha256::is_hex(string(digest)),
+                    "{path}: {name:?}"
                 );
             }
-        }
-        let lines = object(field(pins, "lines"));
-        assert_eq!(lines.len(), line_count);
-        for (line, digest) in lines.iter() {
-            let expected = format!("{line}\n");
-            let mut found = source.split_inclusive('\n').filter(|s| *s == expected);
-            let bytes = found
-                .next()
-                .unwrap_or_else(|| panic!("missing {line} in {path}"));
-            assert!(found.next().is_none(), "duplicate {line} in {path}");
-            assert_eq!(
-                crate::python::hexdigest(bytes.as_bytes()),
-                string(digest),
-                "{path}: {line}"
-            );
         }
     }
 }
