@@ -506,9 +506,8 @@ type Pieces = Vec<Vec<u8>>;
 ///
 /// `communicated` retries interrupted polls. If any other poll error, read error, or
 /// reservation failure occurs while reading the pipes, `communicated` calls [`stopped`] and
-/// returns that failure, or the error of [`stopped`]. [`stopped`] kills and reaps the child,
-/// except under [`Identity::Unheld`] with SIGCHLD ignored or `SA_NOCLDWAIT` set, where it sends
-/// no signal and the child can outlive the call. `communicated` returns the error of the wait
+/// returns that failure if [`stopped`] succeeds, or the cleanup error if [`stopped`] fails.
+/// `communicated` returns the error of the wait
 /// other than `ECHILD`, and [`Uncommunicated::Memory`] for a joined copy the allocator refuses
 /// behind the wait, where the child is reaped already.
 pub(crate) fn communicated(child: Child) -> Result<Communicated, Uncommunicated> {
@@ -800,57 +799,125 @@ fn ended(child: &mut Child, identity: &Identity) -> io::Result<Option<ExitStatus
 /// `Held::Ended`, `stopped` calls [`ended`] and propagates any reaping error. If cleanup yields
 /// no reaping error, `stopped` returns the send error. Under [`Identity::Gone`], `stopped`
 /// returns `Ok(())` immediately.
-/// Under [`Identity::Unheld`], `stopped` calls [`unkept`] first. It returns `Ok(())` if `unkept`
-/// returns `true`: the kernel reaps the child at its exit and can give its id to another
-/// process, so signaling that id could kill the other process. A still-running child continues
-/// with its pipes closed until it exits and the kernel reaps it. Otherwise `stopped` calls
-/// `child.try_wait()`. Where `child.try_wait()` returns `Ok(None)`, the child runs and keeps its
-/// id until a wait of the caller reaps it, so `stopped` sends SIGKILL to that id and reaps the
-/// child by [`ended`]. The caller must be the sole waiter for `child` and keep the SIGCHLD
-/// disposition stable throughout cleanup.
+/// Under [`Identity::Unheld`], `stopped` calls [`kept`] first, so that from then on the kernel
+/// keeps an ended child for a wait whatever the action of SIGCHLD was, then [`stopped_by_id`],
+/// which kills a running child by its id and reaps it, and then [`restored`], which puts the
+/// replaced action back. While the default action stands, another child of this process that
+/// ends stays for a wait of the process. The caller must be the sole waiter for `child`.
 ///
 /// # Errors
 ///
-/// `stopped` returns the error of [`unkept`], of `child.try_wait()` other than `ECHILD`, of the
-/// signal other than `ESRCH`, and of [`ended`].
+/// `stopped` returns the error of [`kept`], of [`stopped_by_id`] and of [`restored`], in that
+/// order, of the signal through a descriptor other than `ESRCH`, and of [`ended`].
 fn stopped(child: &mut Child, identity: &Identity) -> io::Result<()> {
-    let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
     match identity {
         #[cfg(target_os = "linux")]
-        Identity::Held(descriptor) => match awaited(descriptor, libc::WNOHANG)? {
-            Held::Gone => return Ok(()),
-            Held::Ended(_) => {}
-            Held::Running => match crate::process::killed_through(descriptor) {
-                Ok(()) => {}
-                Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
-                Err(error) => {
-                    if matches!(awaited(descriptor, libc::WNOHANG), Ok(Held::Ended(_))) {
-                        ended(child, identity)?;
-                    }
-                    return Err(error);
-                }
-            },
-        },
+        Identity::Held(descriptor) => stopped_through(child, identity, descriptor),
         #[cfg(target_os = "linux")]
-        Identity::Gone => return Ok(()),
+        Identity::Gone => Ok(()),
         Identity::Unheld => {
-            if unkept()? {
-                return Ok(());
-            }
-            match child.try_wait() {
-                Ok(Some(_)) => return Ok(()),
-                Ok(None) => {}
-                Err(error) if gone(&error, libc::ECHILD) => return Ok(()),
-                Err(error) => return Err(error),
-            }
-            match child.kill() {
-                Ok(()) => {}
-                Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
-                Err(error) => return Err(error),
-            }
+            let replaced = kept()?;
+            let stop = stopped_by_id(child);
+            stop.and(restored(replaced))
         }
     }
+}
+
+/// `stopped_through` is [`stopped`] under [`Identity::Held`], with `descriptor` as the
+/// descriptor `identity` holds.
+#[cfg(target_os = "linux")]
+fn stopped_through(child: &mut Child, identity: &Identity, descriptor: &OwnedFd) -> io::Result<()> {
+    let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
+    match awaited(descriptor, libc::WNOHANG)? {
+        Held::Gone => return Ok(()),
+        Held::Ended(_) => {}
+        Held::Running => match crate::process::killed_through(descriptor) {
+            Ok(()) => {}
+            Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+            Err(error) => {
+                if matches!(awaited(descriptor, libc::WNOHANG), Ok(Held::Ended(_))) {
+                    ended(child, identity)?;
+                }
+                return Err(error);
+            }
+        },
+    }
     ended(child, identity).map(drop)
+}
+
+/// `stopped_by_id` stops `child` by its process id. The caller calls [`kept`] first, so the
+/// kernel keeps an ended child for a wait. Where `child.try_wait()` returns `Ok(None)`, the
+/// PID still identifies `child` when `child.kill()` attempts SIGKILL. On success,
+/// `stopped_by_id` calls [`ended`]; on `ESRCH`, it returns `Ok(())`. `child.try_wait()` reaps
+/// a child that exited after [`kept`] and returns `ECHILD` for a child the kernel already
+/// reaped.
+///
+/// # Errors
+///
+/// `stopped_by_id` returns the error of `child.try_wait()` other than `ECHILD`, of the signal
+/// other than `ESRCH`, and of [`ended`].
+fn stopped_by_id(child: &mut Child) -> io::Result<()> {
+    let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
+    match child.try_wait() {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => {}
+        Err(error) if gone(&error, libc::ECHILD) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match child.kill() {
+        Ok(()) => {}
+        Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    ended(child, &Identity::Unheld).map(drop)
+}
+
+/// `kept` installs `SIG_DFL` for SIGCHLD when [`unkept`] returns `true` and returns the action
+/// it replaced; otherwise it preserves the existing action and returns `None`. Under
+/// `SIG_DFL` the kernel keeps an ended child of this process for a wait. The caller passes the
+/// result to [`restored`].
+///
+/// # Errors
+///
+/// `kept` returns the error of [`unkept`] and of `sigaction`.
+fn kept() -> io::Result<Option<libc::sigaction>> {
+    if !unkept()? {
+        return Ok(None);
+    }
+    // SAFETY: all-zero bytes are a valid `sigaction`, whose handler is `SIG_DFL`.
+    let mut default: libc::sigaction = unsafe { std::mem::zeroed() };
+    default.sa_sigaction = libc::SIG_DFL;
+    let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: `sigemptyset` writes the mask of `default`, a live local. `sigaction` reads
+    // `default`, whose `SIG_DFL` handler selects the kernel's default disposition, and writes
+    // the replaced action into `found`, writable storage for one `sigaction`.
+    let set = unsafe {
+        libc::sigemptyset(&raw mut default.sa_mask);
+        libc::sigaction(libc::SIGCHLD, &raw const default, found.as_mut_ptr())
+    };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful call filled `found`.
+    Ok(Some(unsafe { found.assume_init() }))
+}
+
+/// `restored` installs the action of SIGCHLD that [`kept`] replaced, and does nothing for
+/// `None`.
+///
+/// # Errors
+///
+/// `restored` returns the error of `sigaction`.
+fn restored(replaced: Option<libc::sigaction>) -> io::Result<()> {
+    let Some(action) = replaced else {
+        return Ok(());
+    };
+    // SAFETY: `action` is the action a call of `sigaction` reported for SIGCHLD in this
+    // process, so installing it again restores a handler the process already ran under.
+    if unsafe { libc::sigaction(libc::SIGCHLD, &raw const action, std::ptr::null_mut()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `collected` drops the standard input handle of `child`, reads its standard output on a thread of
