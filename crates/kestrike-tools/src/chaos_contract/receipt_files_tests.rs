@@ -85,6 +85,27 @@ fn a_receipt_that_fails_to_read_is_refused_with_python_words() {
         refusal(b"{\"key\": }"),
         "JSONDecodeError: Expecting value: line 1 column 9 (char 8)"
     );
+    let called = "RecursionError: maximum recursion depth exceeded while calling a Python object";
+    let arrays = |open: usize, tail: &str| format!("{}{tail}", "[".repeat(open)).into_bytes();
+    assert_eq!(
+        refusal(&arrays(988, "1 2")),
+        "JSONDecodeError: Expecting ',' delimiter: line 1 column 991 (char 990)"
+    );
+    assert_eq!(refusal(&arrays(989, "1 2")), called);
+    assert_eq!(
+        refusal(&arrays(990, "1 2")),
+        "RecursionError: maximum recursion depth exceeded"
+    );
+    assert_eq!(refusal(&arrays(991, "1 2")), called);
+    assert_eq!(refusal(&arrays(991, "NaN")), called);
+    assert_eq!(
+        refusal(&arrays(991, "[NaN")),
+        "RecursionError: maximum recursion depth exceeded while decoding a JSON array from a \
+         unicode string"
+    );
+    let fits = format!("{}NaN{}", "[".repeat(990), "]".repeat(990));
+    std::fs::write(&file, fits).expect("a receipt");
+    assert!(checker(&receipts).read_receipts().is_ok());
 }
 
 #[test]

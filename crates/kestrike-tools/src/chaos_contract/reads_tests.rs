@@ -462,6 +462,22 @@ fn a_blob_reads_a_byte_outside_utf_8_as_its_surrogate() {
         "RecursionError"
     );
     assert!(read(&deep.as_bytes()[1..deep.len() - 1]).is_ok());
+    let class = |open: usize, tail: &str| {
+        let blob = format!("{}{tail}", "[".repeat(open));
+        read(blob.as_bytes()).expect_err("no JSON").class
+    };
+    assert_eq!(class(989, "1 2"), "JSONDecodeError");
+    for open in [990, 991, 992] {
+        assert_eq!(class(open, "1 2"), "RecursionError", "{open}");
+    }
+    let constant = |open: usize| format!("{}NaN{}", "[".repeat(open), "]".repeat(open));
+    assert_eq!(
+        read(constant(992).as_bytes())
+            .expect_err("a constant")
+            .class,
+        "RecursionError"
+    );
+    assert!(read(constant(991).as_bytes()).is_ok());
 }
 
 fn stand_in(scratch: &Scratch, body: &str) -> Environ {
