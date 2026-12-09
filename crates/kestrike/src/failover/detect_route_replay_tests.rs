@@ -702,7 +702,7 @@ fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
 
     const CASE: &str = "failover::detect_route_replay_tests::a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top";
     const STAND_IN: &[u8] =
-        b"#!/bin/sh\n{ pwd -P; printf '%s\\n' \"$@\"; } > \"$KESTRIKE_REPLAY_HANDOFF\"\n";
+        b"#!/bin/sh\nprintf '%s\\0' \"$(pwd -P)\" \"$@\" > \"$KESTRIKE_REPLAY_HANDOFF\"\n";
     if is_child(CASE) {
         let arguments = ["--family", "detect"];
         drop(ReplayScratch::tool(
@@ -712,8 +712,11 @@ fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
         ));
         return;
     }
-    let made = crate::scratch::own_dir(&std::env::temp_dir(), "replay-handoff", 0o700);
-    let place = std::path::absolute(&made).unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let beside = executable
+        .parent()
+        .expect("the test executable has a directory");
+    let place = crate::scratch::own_dir(beside, "replay-handoff", 0o700);
     let stand_in = place.join("stand-in");
     let record = place.join("record");
     {
@@ -727,7 +730,11 @@ fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
         file.write_all(STAND_IN).unwrap();
     }
     let here = std::env::current_dir().unwrap();
-    let mut relative = std::path::PathBuf::from("src/..");
+    let mut relative = std::path::PathBuf::new();
+    if let Some(name) = here.file_name() {
+        relative.push("..");
+        relative.push(name);
+    }
     for _ in here.components().skip(1) {
         relative.push("..");
     }
@@ -737,12 +744,20 @@ fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
     for named in [stand_in.as_path(), relative.as_path()] {
         let _ = std::fs::remove_file(&record);
         let env = [
-            ("KESTRIKE_REPLAY_TOOLS", named.to_str().unwrap()),
-            ("KESTRIKE_REPLAY_HANDOFF", record.to_str().unwrap()),
+            (
+                "KESTRIKE_REPLAY_TOOLS",
+                named.to_str().expect("the build directory's path is UTF-8"),
+            ),
+            (
+                "KESTRIKE_REPLAY_HANDOFF",
+                record
+                    .to_str()
+                    .expect("the build directory's path is UTF-8"),
+            ),
         ];
         let child = ExactChild::spawn(CASE, &env).expect("the child starts");
         let outcome = child.finish(Instant::now() + Duration::from_secs(30));
-        records.push((outcome, std::fs::read_to_string(&record)));
+        records.push((outcome, std::fs::read(&record)));
     }
     let _ = std::fs::remove_dir_all(&place);
     for (outcome, recorded) in records {
@@ -751,30 +766,50 @@ fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
     }
 }
 
-fn held(recorded: &str) {
-    let words: Vec<&str> = recorded.lines().collect();
+fn held(recorded: &[u8]) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let words: Vec<&OsStr> = recorded
+        .split(|byte| *byte == 0)
+        .map(OsStr::from_bytes)
+        .collect();
     let [
         directory,
         top,
-        "detect_route_fixtures",
-        "--family",
-        "detect",
-        "--quint",
-        "quint",
-        "--output",
+        tool,
+        family,
+        detect,
+        quint,
+        name,
+        flag,
         output,
+        end,
     ] = words[..]
     else {
         panic!("the stand-in's record: {words:?}");
     };
+    assert_eq!(
+        [tool, family, detect, quint, name, flag, end],
+        [
+            "detect_route_fixtures",
+            "--family",
+            "detect",
+            "--quint",
+            "quint",
+            "--output",
+            ""
+        ]
+        .map(OsStr::new)
+    );
     let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = std::fs::canonicalize(checkout).unwrap();
     assert_eq!(std::path::Path::new(directory), checkout);
     assert_eq!(std::path::Path::new(top), checkout);
     let output = std::path::Path::new(output);
     assert!(output.is_absolute(), "{}", output.display());
-    let name = output.file_name().unwrap().to_str().unwrap();
-    assert!(name.starts_with("handoff-replay-"), "{name}");
+    let leaf = output.file_name().unwrap().as_encoded_bytes();
+    assert!(leaf.starts_with(b"handoff-replay-"), "{}", output.display());
 }
 
 #[test]
