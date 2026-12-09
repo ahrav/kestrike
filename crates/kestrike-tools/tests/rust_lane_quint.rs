@@ -319,6 +319,8 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         ("named", &["quint", "1"]),
         ("slash", &["quint"]),
         ("dot", &["quint", "1"]),
+        ("other", &["quint"]),
+        ("nested", &["quint", "1"]),
     ] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
@@ -327,6 +329,7 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
             "tracked" => root.join("held"),
             "alias" => root.join("real/held"),
             "named" => root.join("verification"),
+            "other" => lane.path("other/held"),
             _ => lane.path("held"),
         };
         earlier(&held);
@@ -368,6 +371,28 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
                 let reason = format!("{lead} {} is a symbolic link\n", link.display());
                 (PathBuf::from(format!("{}/", link.display())), reason)
             }
+            "other" => {
+                let other = lane.path("other");
+                git(&lane, &other, &["init", "--quiet", "--template="]);
+                git(&lane, &other, &["add", "held/quint.argv"]);
+                let reason = format!(
+                    "{lead} Git tracks held/quint.argv under {}\n",
+                    held.display()
+                );
+                (held.clone(), reason)
+            }
+            "nested" => {
+                let inner = held.join("quint/inner");
+                directory(&inner, 0o700);
+                git(&lane, &inner, &["init", "--quiet", "--template="]);
+                let inner = fs::canonicalize(&inner).expect("the work tree resolves");
+                let reason = format!(
+                    "{lead} {} holds a Git work tree at {}\n",
+                    held.display(),
+                    inner.display()
+                );
+                (held.clone(), reason)
+            }
             _ => {
                 git(&lane, &root, &["add", "held/quint.argv"]);
                 let reason = format!(
@@ -377,14 +402,57 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
                 (held.clone(), reason)
             }
         };
+        let before = entries(&held);
         let mut command = quint(&lane, &root, words);
         command.env("EVIDENCE", &named);
         let step = lane.run(command);
         assert_eq!(step.code, Some(1), "{arm}: {}", shown(&step));
         assert_eq!(calls(&lane), "", "{arm}");
-        assert_eq!(read(&held.join("failure.txt")), reason, "{arm}");
+        assert_eq!(
+            (step.stdout.as_str(), step.stderr.as_str()),
+            ("", format!("::error::{reason}").as_str()),
+            "{arm}"
+        );
+        assert_eq!(lane.read("summary.md"), format!("- red: {reason}"), "{arm}");
+        assert_eq!(read(&held.join("failure.txt")), "earlier\n", "{arm}");
+        assert_eq!(entries(&held), before, "{arm}");
         kept(&held, arm);
     }
+}
+
+fn entries(directory: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
+        .map(|entry| entry.expect("the entry reads").file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_refused_evidence_directory_that_holds_the_step_summary_gains_no_file() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let held = root.join("held");
+    earlier(&held);
+    git(&lane, &root, &["add", "held/quint.argv"]);
+    let before = entries(&held);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("EVIDENCE", &held)
+        .env("GITHUB_STEP_SUMMARY", held.join("summary.md"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint run removes the earlier records under EVIDENCE, and Git tracks held/quint.argv under {}\n",
+            held.display()
+        )
+    );
+    assert_eq!(entries(&held), before);
+    assert!(absent(&lane.path("summary.md")));
+    kept(&held, "the summary stands inside");
 }
 
 #[test]
@@ -394,18 +462,20 @@ fn a_run_ends_at_tracked_records_whose_directory_name_ends_in_a_line_feed() {
     let held = root.join("held\n");
     earlier(&held);
     git(&lane, &root, &["add", "held\n/quint.argv"]);
+    let before = entries(&held);
     let mut command = quint(&lane, &root, &["quint", "1"]);
     command.env("EVIDENCE", &held);
     let step = lane.run(command);
     assert_eq!(step.code, Some(1), "{}", shown(&step));
     assert_eq!(calls(&lane), "");
     assert_eq!(
-        read(&held.join("failure.txt")),
+        step.stderr,
         format!(
-            "a Quint run removes the earlier records under EVIDENCE, and Git tracks \"held\\n/quint.argv\" under {}\n",
+            "::error::a Quint run removes the earlier records under EVIDENCE, and Git tracks \"held\\n/quint.argv\" under {}\n",
             held.display()
         )
     );
+    assert_eq!(entries(&held), before);
     kept(&held, "a name that ends in a line feed");
 }
 
