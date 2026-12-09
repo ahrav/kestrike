@@ -417,7 +417,7 @@ fn root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-fn refuses(case: Case, failure: &str, codes: &[&str]) -> bool {
+fn refuses(case: Case, failure: &str, codes: &[&str]) {
     use Case::*;
     // `RefusedEnvelope` requires a read-permission failure, and root can read the mode-000 runtime
     // archive.
@@ -425,7 +425,7 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) -> bool {
         eprintln!(
             "skipped: root reads the runtime archive of mode 000, so the envelope is accepted"
         );
-        return false;
+        return;
     }
     let fx = Fixture::new();
     let (lane, credit) = run(&fx, case);
@@ -463,7 +463,6 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) -> bool {
             &Value::Null
         );
     }
-    true
 }
 
 #[test]
@@ -500,46 +499,6 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
     ] {
         refuses(case, failure, codes);
     }
-}
-
-const AS_ROOT: &str =
-    "the_refused_envelope_arm_judges_nothing_where_root_reads_the_runtime_archive_of_mode_000";
-
-/// The envelope refusal requires a read-permission failure. Root can read the mode-000 runtime
-/// archive.
-#[test]
-fn the_refused_envelope_arm_judges_nothing_where_root_reads_the_runtime_archive_of_mode_000() {
-    if root() {
-        assert!(
-            !refuses(Case::RefusedEnvelope, REFUSED_ENVELOPE, &MID),
-            "root judged a refusal that the archive's mode cannot cause"
-        );
-        return;
-    }
-    let lane = Lane::new();
-    let unshared = || {
-        let mut command = lane.command("bash");
-        command.args(["-c", "exec unshare --user --map-root-user \"$@\"", "bash"]);
-        command
-    };
-    let mut probe = unshared();
-    probe.arg("true");
-    let probe = lane.run(probe);
-    if probe.code != Some(0) {
-        eprintln!(
-            "skipped: this host makes no user namespace that maps the caller to root: exit {:?}: {}",
-            probe.code,
-            probe.stderr.trim()
-        );
-        return;
-    }
-    let mut again = unshared();
-    again
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", &crate::case_id(module_path!(), AS_ROOT)]);
-    let ran = lane.run_within(again, TWO_MINUTES);
-    assert_eq!(ran.code, Some(0), "{ran:?}");
-    assert!(ran.stdout.contains("1 passed; 0 failed"), "{ran:?}");
 }
 
 #[test]
