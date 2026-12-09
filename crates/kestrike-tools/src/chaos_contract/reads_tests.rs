@@ -655,6 +655,10 @@ fn resolved_words_a_link_loop_as_python_s_resolve_does() {
 /// 990. A link whose target is the chain's first link nests one deeper than the chain.
 #[test]
 fn resolved_ends_a_chain_of_links_where_python_passes_its_recursion_limit() {
+    crate::paths::tests::on_main_thread_stack(chain_of_links);
+}
+
+fn chain_of_links() {
     let scratch = Scratch::new("chaos-contract-chain");
     let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
     fs::write(scratch.0.join("end"), "").expect("the chain's end");

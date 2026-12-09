@@ -7,15 +7,14 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::io::{self, Write};
-use std::process::{Child, Command, Output, Stdio};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 #[cfg(target_os = "linux")]
 use std::{
     fs::File,
-    io::Read,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     os::unix::process::ExitStatusExt,
-    process::ExitStatus,
 };
 
 use crate::environ::{Environ, first_of_each, remove, set};
@@ -456,6 +455,185 @@ pub(crate) fn fed(mut child: Child, input: &[u8]) -> io::Result<Output> {
         let written = writer.and_then(|handle| handle.join().expect("the writer thread returns"));
         written.and(output)
     })
+}
+
+#[derive(Debug)]
+pub(crate) struct Communicated {
+    /// `None` where the wait failed with `ECHILD`, as it does where SIGCHLD is ignored: Python's
+    /// `subprocess` reads such a child's exit as 0.
+    pub(crate) status: Option<ExitStatus>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Uncommunicated {
+    /// A poll, a read, the kill or a wait failed.
+    Io(io::Error),
+    /// A buffer could not grow by the bytes of a read, where Python raises `MemoryError`.
+    Memory,
+}
+
+/// `communicated` collects the standard output and the standard error of `child`, each to its
+/// end where it is piped, then waits for the child, as `Popen.communicate` does under
+/// `subprocess.run`. It polls both pipes with no timeout and reads a ready pipe once, up to
+/// 32,768 bytes, into a buffer it grows by a fallible reservation. The caller is the one waiter of
+/// `child`.
+///
+/// # Errors
+///
+/// Where a poll or a read fails or a reservation is refused, `communicated` stops and reaps the
+/// child by [`stopped`] and returns that failure, or the error of [`stopped`]. It returns the
+/// error of the wait other than `ECHILD`.
+pub(crate) fn communicated(child: Child) -> Result<Communicated, Uncommunicated> {
+    communicated_by(child, &mut room)
+}
+
+/// `room` grows `held` until it takes `count` more bytes and returns whether it does. Ahead of a
+/// growth it asks the C library's `malloc` for a block of the grown capacity, at least twice the
+/// present one, and frees the block. The global allocator of the chaos validator's binary ends
+/// the process at a refused allocation, the fallible reservations of `Vec` included; the refused
+/// `malloc` gives `false` here while the caller still holds its child.
+fn room(held: &mut Vec<u8>, count: usize) -> bool {
+    if held.capacity() - held.len() >= count {
+        return true;
+    }
+    let Some(least) = held.len().checked_add(count) else {
+        return false;
+    };
+    let grown = least.max(held.capacity().saturating_mul(2));
+    // SAFETY: `malloc` takes a size and returns null or a block of `grown` bytes, at least one,
+    // that `free` releases. The volatile write of the block's first byte keeps the pair of calls
+    // in an optimized build.
+    let fits = unsafe {
+        let block = libc::malloc(grown).cast::<u8>();
+        if block.is_null() {
+            false
+        } else {
+            block.write_volatile(0);
+            libc::free(block.cast());
+            true
+        }
+    };
+    fits && held.try_reserve_exact(grown - held.len()).is_ok()
+}
+
+/// `communicated_by` behaves like [`communicated`], using `reserve` to grow each buffer.
+/// `reserve` returns `true` when the buffer has room for the requested additional bytes.
+fn communicated_by(
+    mut child: Child,
+    reserve: &mut dyn FnMut(&mut Vec<u8>, usize) -> bool,
+) -> Result<Communicated, Uncommunicated> {
+    let (stdout, stderr) = match collected(&mut child, reserve) {
+        Ok(held) => held,
+        Err(failed) => {
+            stopped(&mut child).map_err(Uncommunicated::Io)?;
+            return Err(failed);
+        }
+    };
+    let status = match child.wait() {
+        Ok(status) => Some(status),
+        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => None,
+        Err(error) => return Err(Uncommunicated::Io(error)),
+    };
+    Ok(Communicated {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// `collected` takes both output pipes from `child` and reads each to its end.
+fn collected(
+    child: &mut Child,
+    reserve: &mut dyn FnMut(&mut Vec<u8>, usize) -> bool,
+) -> Result<(Vec<u8>, Vec<u8>), Uncommunicated> {
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut chunk = [0_u8; 1 << 15];
+    while out.is_some() || err.is_some() {
+        let mut fds = [
+            out.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            err.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+        ]
+        .map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: `fds` points to two initialized `pollfd` entries, which `poll` writes only for
+        // the call's duration; an entry with a negative descriptor takes no part.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(Uncommunicated::Io(error));
+        }
+        if let Some(pipe) = out.as_mut().filter(|_| fds[0].revents != 0)
+            && took(pipe, &mut chunk, &mut stdout, reserve)?
+        {
+            out = None;
+        }
+        if let Some(pipe) = err.as_mut().filter(|_| fds[1].revents != 0)
+            && took(pipe, &mut chunk, &mut stderr, reserve)?
+        {
+            err = None;
+        }
+    }
+    Ok((stdout, stderr))
+}
+
+/// `took` reads `pipe` once into `chunk` and appends the bytes to `held`. It returns `Ok(true)`
+/// at the pipe's end; a read that a signal interrupts takes no bytes.
+fn took(
+    pipe: &mut dyn Read,
+    chunk: &mut [u8],
+    held: &mut Vec<u8>,
+    reserve: &mut dyn FnMut(&mut Vec<u8>, usize) -> bool,
+) -> Result<bool, Uncommunicated> {
+    match pipe.read(chunk) {
+        Ok(0) => Ok(true),
+        Ok(count) => {
+            if !reserve(held, count) {
+                return Err(Uncommunicated::Memory);
+            }
+            held.extend_from_slice(&chunk[..count]);
+            Ok(false)
+        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+        Err(error) => Err(Uncommunicated::Io(error)),
+    }
+}
+
+/// `stopped` ends `child` as `subprocess.run` ends a child whose `communicate` raised: where a
+/// look finds the child running, it sends SIGKILL to the child's process id and waits for it. A
+/// look or a wait that fails with `ECHILD` and a kill that fails with `ESRCH` end the stop: the
+/// kernel holds no such child. The caller is the one waiter of `child`, so the id names the child
+/// while the look finds it running.
+///
+/// # Errors
+///
+/// `stopped` returns every other error of the look, the kill and the wait.
+fn stopped(child: &mut Child) -> io::Result<()> {
+    let gone = |error: &io::Error, code| error.raw_os_error() == Some(code);
+    match child.try_wait() {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => {}
+        Err(error) if gone(&error, libc::ECHILD) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match child.kill() {
+        Ok(()) => {}
+        Err(error) if gone(&error, libc::ESRCH) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match child.wait() {
+        Ok(_) => Ok(()),
+        Err(error) if gone(&error, libc::ECHILD) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// `drained` reads the standard output and the standard error of `child`, started with both piped,
