@@ -474,6 +474,7 @@ CHECKER_JOBS = {
 }
 CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for job in TAG_COMPARE})
 CHECKER_JUDGES = {name: ROOT / f"scripts/judge-{name}.py" for name in CHECKER_JOBS if name not in TAG_COMPARE and name != "quint"}
+QUINT_JUDGE = ("bash", str(ROOT / "scripts/tool.sh"))
 TLC_RUNNER = ROOT / "tla/check.py"
 PROFILED = ("genmc", "kani", "tlc")
 # The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
@@ -677,10 +678,11 @@ def quint_tool(*words, run=None):
     """Return the standard output of `judge-quint <words>`, started through `bounded-start` under `REJUDGE_SECONDS`
     and `RESULT_BYTES`, at its clean end: exit 0 with standard error empty. Every other end is a `Crash` that names
     the command, its exit and its standard error. With `run`, the tool reads that GitHub run and attempt from its
-    environment and no host run. The image `KESTRIKE_TOOLS_IMAGE` names starts in place of `scripts/tool.sh`, with
-    this checkout as its top level. `bounded-start` ends its tool once its standard input closes, so this process
-    holds that pipe's write end until `communicate` has read both streams to their end."""
-    command = [*([image, str(ROOT)] if (image := os.environ.get("KESTRIKE_TOOLS_IMAGE")) else ["bash", str(ROOT / "scripts/tool.sh")]), "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--", "judge-quint", *words]
+    environment and no host run. The image `KESTRIKE_TOOLS_IMAGE` names starts in place of `QUINT_JUDGE`, the
+    launcher of the checkout this file was loaded from, with `ROOT` as its top level. `bounded-start` ends its tool
+    once its standard input closes, so this process holds that pipe's write end until `communicate` has read both
+    streams to their end."""
+    command = [*([image, str(ROOT)] if (image := os.environ.get("KESTRIKE_TOOLS_IMAGE")) else QUINT_JUDGE), "bounded-start", "--seconds", str(REJUDGE_SECONDS), "--bytes", str(RESULT_BYTES), "--", "judge-quint", *words]
     environ = dict(os.environ) if run is None else {**{key: value for key, value in os.environ.items()
                                                         if key != "QUINT_HOST_RUN"}, **run}
     read, write = os.pipe()

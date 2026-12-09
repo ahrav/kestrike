@@ -415,8 +415,8 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
-            "name: Every selected lane credited its declared domain",
             "name: Pinned toolchain",
+            "name: Every selected lane credited its declared domain",
             "name: The Verus trust inventory matches its sources",
         ]
     );
@@ -429,7 +429,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             .all(|step| step.contains(guard)),
         "{steps:?}"
     );
-    let [install, reconcile] = [steps[6], steps[7]];
+    let [install, reconcile] = [steps[5], steps[7]];
     for step in [install, reconcile] {
         assert_in(
             &format!("\n        if: >-\n          {guard}\n        run:"),

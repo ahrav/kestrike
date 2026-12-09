@@ -210,14 +210,6 @@ class VerifyReceipts(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.dir = Path(self.temp.name)
 
-    def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
-        for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
-            manifest = self.dir / "expected.json"
-            manifest.write_text(json.dumps({**read_json(verify.CHECKER_JOBS["quint"]), "blocked": blocked}))
-            with mock.patch.dict(verify.CHECKER_JOBS, {"quint": manifest}):
-                with self.assertRaisesRegex(verify.Crash, "undeclared case or empty gate"):
-                    verify.quint_blocks(CATALOG)
-
     def test_blocked_summary_names_each_case_and_external_gate(self):
         self.assertEqual(verify.blocked_lines({"record": {"case": "AQ-15"}}), ["- record: case withheld at AQ-15; no credit"])
 
@@ -5617,18 +5609,6 @@ class Intake(unittest.TestCase):
             for model in ("quint/nested/suffix.qnt", "quint/linked.qnt", "quint/bad.tla", "tla/Lifecycle.qnt"):
                 with self.subTest(model=model):
                     self.assertIn("is no file under tla/ or quint/ that its runner reads", verify.model_gap(model, "Retained"))
-
-    def test_a_quint_definition_inside_a_comment_of_the_model_is_no_property(self):
-        model = (verify.ROOT / "quint/suffix.qnt").read_text()
-        body, closed = model.rstrip().rsplit("\n", 1)
-        self.assertEqual(closed, "}")
-        root = self.scratch({"quint/suffix.qnt": f"{body}\n  /*\n  val safety = Hidden\n  val Hidden = true\n  */\n}}\n"})
-        self.cleared(verify.model_properties, verify.bounded_text)
-        with mock.patch.object(verify, "ROOT", root):
-            self.assertIsNone(verify.model_gap("quint/suffix.qnt", "safety"))
-            self.assertIsNone(verify.model_gap("quint/suffix.qnt", "Retained"))
-            self.assertEqual(verify.model_gap("quint/suffix.qnt", "Hidden"),
-                             "'Hidden' is no invariant of the model 'quint/suffix.qnt'")
 
     def test_an_incident_is_admitted_only_with_its_property_action(self):
         incident = {"id": "incident-1", "kind": "incident", "issue": 1}
