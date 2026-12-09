@@ -1,13 +1,16 @@
 //! For each row of four `*_command_recorded.json` files, the replay starts the built tool that took
 //! the row's script's place as `bash scripts/tool.sh <tool> <the row's arguments>` from the top of
 //! the row's tree, the directory the script started in, and compares standard output, standard
-//! error, the exit status and every entry the start created, changed or removed below the tree.
+//! error, the exit status and the state of the tree after the start. The kind of each entry outside
+//! the top-level `.git`, each file's bytes and each link's target are the only entry properties the
+//! replay compares.
 //!
 //! The tree holds a copy of the checkout's `scripts/tool.sh`, a workflow file that pins a
 //! toolchain, and a link to the tools binary Cargo built for this test executable at the path the
 //! launcher starts. The copied launcher treats the tree as the checkout root. `rustup` and the
-//! toolchain's `cargo` and `rustc` are stand-ins in a directory beside the tree. The stand-ins'
-//! directory comes last on `PATH`. The launcher runs the binary Cargo built for the test. The
+//! toolchain's `cargo` and `rustc` are stand-ins in a directory beside the tree. The stand-in
+//! `rustup` stands alone in a directory that comes first on `PATH`, ahead of a `rustup` the host
+//! holds. The
 //! other variables are the recorder's and the row's.
 //!
 //! The replay compares tool output with the script's recorded output under three rules. The
@@ -125,12 +128,8 @@ fn placed(path: &Path, data: &[u8]) {
 }
 
 /// `launcher` puts the launcher, the workflow file and the link to the built binary into the tree
-/// and the stand-ins into `launch` beside it, and gives the stand-in `rustup`'s directory. For a
-/// row whose `tool` equals `HARNESS`, `launcher` scans `chaos/ledger.json` if the path names a
-/// readable regular file. Across the file, it replaces each `TOOLS` script path preceded by `"`
-/// and followed by a space with its tool name, preserving both delimiters. It writes the file only
-/// if the text changes.
-fn launcher(tree: &Tree, row: &Object) -> PathBuf {
+/// and the stand-ins into `launch` beside it, and gives the stand-in `rustup`'s directory.
+fn launcher(tree: &Tree) -> PathBuf {
     let root = &tree.root;
     for directory in ["scripts", ".github/workflows"] {
         made(&root.join(directory));
@@ -166,25 +165,46 @@ fn launcher(tree: &Tree, row: &Object) -> PathBuf {
     for name in ["cargo", "rustc"] {
         executable(&launch.join("toolchain").join(name), "#!/bin/sh\nexit 0\n");
     }
-    let ledger = root.join("chaos/ledger.json");
-    let regular = fs::symlink_metadata(&ledger).is_ok_and(|status| status.is_file());
-    if text_of(row, "tool") == HARNESS
-        && regular
-        && let Ok(text) = fs::read_to_string(&ledger)
-    {
-        let mut named = text.clone();
-        for (script, tool) in TOOLS {
-            named = named.replace(&format!("\"{script} "), &format!("\"{tool} "));
-        }
-        if named != text {
-            fs::write(&ledger, named).expect("the ledger names the judge tools");
-        }
-    }
     launch.join("bin")
 }
 
+/// `judges_named` writes the judge tools' names into the `judge` members of the tree's ledger. It
+/// replaces each of the six judge script paths of `TOOLS` where the text `"judge": "` stands
+/// directly ahead of it and a space behind it, and leaves every other byte. It writes the file only
+/// if the text changes. It processes only readable regular files containing UTF-8 text, returns
+/// where the tree holds no `chaos`, and panics where `chaos` is a link or another entry that is
+/// no directory, so the write stays inside the tree.
+fn judges_named(tree: &Tree) {
+    let folder = tree.root.join("chaos");
+    let ledger = folder.join("ledger.json");
+    let kind = |path: &Path| fs::symlink_metadata(path).map(|status| status.file_type());
+    match kind(&folder) {
+        Ok(kind) if kind.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        other => panic!("the tree's chaos is a directory: {other:?}"),
+    }
+    if !kind(&ledger).is_ok_and(|kind| kind.is_file()) {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(&ledger) else {
+        return;
+    };
+    let mut named = text.clone();
+    for (script, tool) in TOOLS {
+        if script.starts_with("chaos/judges/") {
+            named = named.replace(
+                &format!("\"judge\": \"{script} "),
+                &format!("\"judge\": \"{tool} "),
+            );
+        }
+    }
+    if named != text {
+        fs::write(&ledger, named).expect("the ledger names the judge tools");
+    }
+}
+
 /// `environment` gives the recorder's variables with the row's, a row's value taking the place of
-/// the recorder's under the same name, and `stand_ins` as the last directory of `PATH`.
+/// the recorder's under the same name, and `stand_ins` as the first directory of `PATH`.
 fn environment(tree: &Tree, row: &Object, stand_ins: &Path) -> Vec<(OsString, OsString)> {
     let own = row.get("env").and_then(object);
     let named = |name: &str| own.is_some_and(|own| own.get(name).is_some());
@@ -202,8 +222,10 @@ fn environment(tree: &Tree, row: &Object, stand_ins: &Path) -> Vec<(OsString, Os
     }
     let path = environ.iter_mut().find(|(name, _)| name == "PATH");
     let (_, path) = path.expect("the recorder or the row names a search path");
-    path.push(":");
-    path.push(stand_ins);
+    let mut first = OsString::from(stand_ins);
+    first.push(":");
+    first.push(&*path);
+    *path = first;
     environ
 }
 
@@ -331,7 +353,10 @@ fn adapter(since: &str) -> impl Fn(&Object, Part<'_>, String, &[u8]) -> Result<S
 
 fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
     let tree = Tree::build(document, row);
-    let stand_ins = launcher(&tree, row);
+    let stand_ins = launcher(&tree);
+    if text_of(row, "tool") == HARNESS {
+        judges_named(&tree);
+    }
     let before = snapshot(&tree.root);
     started(&tree, row, &stand_ins).differs(&tree, &before, row, &adapter(since))
 }
@@ -359,6 +384,27 @@ fn each_switched_tool_gives_each_recorded_command_row_through_the_launcher() {
         faults.len(),
         faults.join("\n")
     );
+}
+
+#[test]
+fn a_usage_block_of_other_words_is_no_other_wrapping_of_the_recorded_block() {
+    let (document, _) = document("contract_command_recorded.json");
+    let row = document
+        .rows()
+        .find(|row| text_of(row, "id") == "form-no-arguments")
+        .expect("the validator's file holds the row of an empty command line");
+    let recorded = text_of(row, "stderr");
+    assert!(recorded.starts_with("usage: validate_contract.py [-h] [--root ROOT]"));
+    let joined = recorded
+        .replace("validate_contract.py", tool_of(row))
+        .replace("\n                            ", " ");
+    assert_ne!(joined.lines().count(), recorded.lines().count());
+    assert_eq!(named(row, recorded, joined.as_bytes()), joined);
+    let other = joined.replace("[--build BUILD]", "[--built BUILD]");
+    assert_ne!(other, joined);
+    assert_ne!(named(row, recorded, other.as_bytes()), other);
+    let fewer = joined.replace(" [--build BUILD]", "");
+    assert_ne!(named(row, recorded, fewer.as_bytes()), fewer);
 }
 
 #[test]

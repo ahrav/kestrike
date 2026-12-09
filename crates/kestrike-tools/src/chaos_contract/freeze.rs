@@ -13,7 +13,7 @@ use crate::chaos_contract::python_text::{self, unencodable};
 use crate::chaos_contract::reads::{
     BLOB_DEPTH, FROZEN_DEPTH, Refusal, blob_document, git, load_under, memory,
 };
-use crate::chaos_contract::tools::{PACKAGE, digest_of, library};
+use crate::chaos_contract::tools::{PACKAGE, digest_line, library};
 use crate::chaos_contract::values::{as_dict, as_list, get, inside, row_id, rows_by_id, under};
 use crate::chaos_judges::core::row_digest;
 use crate::environ::Environ;
@@ -338,15 +338,7 @@ impl Checker {
         ];
         words.extend(entries.iter().map(OsString::as_os_str));
         let listing = git(environ, root, &words)?.unwrap_or_default();
-        let mut blobs: BTreeMap<Text, Listed> = BTreeMap::new();
-        for record in listing.split(|&byte| byte == 0) {
-            let record = Text::from_os(OsStr::from_bytes(record));
-            if !record.contains(&Text::from("\t")) {
-                continue;
-            }
-            let (path, mode, id) = listed(&record)?;
-            blobs.insert(path, Listed { mode, id });
-        }
+        let blobs = parsed(&listing)?;
         for entry in &paths {
             if !blobs
                 .keys()
@@ -446,7 +438,9 @@ impl Checker {
                                 let built = match builds.get(library) {
                                     Some(built) => built.clone(),
                                     None => {
-                                        let built = frozen_build(environ, root, &blobs, library)?;
+                                        let built = frozen_build(
+                                            environ, root, &commit_os, &blobs, library,
+                                        )?;
                                         builds.insert(library, built.clone());
                                         built
                                     }
@@ -505,25 +499,61 @@ impl Checker {
     }
 }
 
-/// `frozen_build` computes the build digest of `library` from the freeze's blobs. The hashed files
-/// are those [`listed_files`] selects from the freeze's own listing below the package's directory, a
-/// regular file being an entry whose mode starts with `100`. It gives `None` where the freeze holds
-/// no hashed file in the library's directory or no blob of one of the hashed files, and `null` where
-/// the listing holds an entry the build script stops at or a blob Git cannot read.
+/// `parsed` reads the records of an `ls-tree -r -z` listing into a map from each path to its mode
+/// and object id. It passes over a record that holds no tab, and a later record of a path takes
+/// the place of an earlier one.
+///
+/// # Errors
+///
+/// `parsed` propagates the refusal [`listed`] gives for a record of fewer than three words.
+fn parsed(listing: &[u8]) -> Result<BTreeMap<Text, Listed>, Refusal> {
+    let mut blobs = BTreeMap::new();
+    for record in listing.split(|&byte| byte == 0) {
+        let record = Text::from_os(OsStr::from_bytes(record));
+        if !record.contains(&Text::from("\t")) {
+            continue;
+        }
+        let (path, mode, id) = listed(&record)?;
+        blobs.insert(path, Listed { mode, id });
+    }
+    Ok(blobs)
+}
+
+/// `frozen_build` computes the build digest of `library` at the freeze `commit`. It lists the whole
+/// package at that commit, so the hashed files are those [`listed_files`] selects from the commit's
+/// own entries, a regular file being an entry whose mode starts with `100`. It reads each selected
+/// file's blob by the object id `blobs` holds for it, the listing under the frozen paths, and
+/// hashes it before it reads the next. It gives `None` where the commit holds no hashed file in
+/// the library's directory or `blobs` holds no entry of a selected file, and `null` where Git
+/// cannot list the package, the listing holds an entry the build script stops at or Git cannot
+/// read a blob.
 ///
 /// [`listed_files`]: crate::judges::listed_files
 fn frozen_build(
     environ: &Environ,
     root: &Path,
+    commit: &OsStr,
     blobs: &BTreeMap<Text, Listed>,
     library: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let files = match frozen_files(blobs, library) {
+    let words = [
+        OsStr::new("ls-tree"),
+        OsStr::new("-r"),
+        OsStr::new("-z"),
+        commit,
+        OsStr::new("--"),
+        OsStr::new(PACKAGE),
+    ];
+    let Ok(listing) = git(environ, root, &words)? else {
+        return Ok(Some(Value::Null));
+    };
+    let package = parsed(&listing)?;
+    let files = match frozen_files(&package, library) {
         Ok(files) => files,
         Err(error) if error.unhashed() => return Ok(None),
         Err(_) => return Ok(Some(Value::Null)),
     };
-    let mut read = BTreeMap::new();
+    let mut lines = String::new();
     for path in &files {
         let named = Text::from(format!("{PACKAGE}/{path}"));
         let Some(frozen) = blobs.get(&named) else {
@@ -532,25 +562,22 @@ fn frozen_build(
         let id = os(&frozen.id)?;
         let words = [OsStr::new("cat-file"), OsStr::new("blob"), id.as_os_str()];
         match git(environ, root, &words)? {
-            Ok(data) => read.insert(named.to_string(), data),
+            Ok(data) => lines.push_str(&digest_line(path, &data)),
             Err(_) => return Ok(Some(Value::Null)),
-        };
+        }
     }
-    let built = digest_of(&files, |path| read.remove(path));
-    Ok(Some(built.map_or(Value::Null, |built| {
-        Value::String(Text::from(built))
-    })))
+    Ok(Some(Value::String(Text::from(hexdigest(lines.as_bytes())))))
 }
 
-/// `frozen_files` gives the hashed paths of `library` in the freeze's listing `blobs`, relative to
-/// the package's directory.
+/// `frozen_files` gives the hashed paths of `library` in `package`, the listing of the whole
+/// package at the freeze commit, relative to the package's directory.
 fn frozen_files(
-    blobs: &BTreeMap<Text, Listed>,
+    package: &BTreeMap<Text, Listed>,
     library: &str,
 ) -> Result<Vec<String>, crate::judges::TreeError> {
-    let package = format!("{PACKAGE}/");
-    let tree = blobs.iter().filter_map(|(path, listed)| {
-        let below = path.as_bytes().strip_prefix(package.as_bytes())?;
+    let prefix = format!("{PACKAGE}/");
+    let tree = package.iter().filter_map(|(path, listed)| {
+        let below = path.as_bytes().strip_prefix(prefix.as_bytes())?;
         Some((below, listed.mode.as_bytes().starts_with(b"100")))
     });
     crate::judges::listed_files(library, tree)

@@ -4,8 +4,8 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::process::Command;
 
-use super::{Listed, digest_of, frozen_build, frozen_files, listed, walked};
-use crate::chaos_contract::tools::PACKAGE;
+use super::{Listed, frozen_build, frozen_files, listed, parsed, walked};
+use crate::chaos_contract::tools::{PACKAGE, digest_of};
 use crate::json::{Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -125,8 +125,40 @@ fn the_frozen_files_refuse_a_listing_the_build_script_stops_at() {
         shared.ends_with("the hashed file is no regular file"),
         "{shared}"
     );
+    let folder = refused(Text::from(format!("{PACKAGE}/build.rs/inner.rs")), "100644");
+    assert_eq!(
+        folder,
+        format!("{PACKAGE}/build.rs: the hashed file is no regular file")
+    );
     let spelled = refused(Text::from(format!("{home}/a\\b.rs")), "100644");
     assert!(spelled.contains("a hashed path is UTF-8"), "{spelled}");
+    for (at, mode) in [
+        ("src/chaos_replay", "120000"),
+        ("src/chaos_replay", "160000"),
+        ("src/chaos_judges", "120000"),
+        ("src", "120000"),
+        ("src/fixtures", "120000"),
+    ] {
+        let stood = refused(Text::from(format!("{PACKAGE}/{at}")), mode);
+        assert!(
+            stood.ends_with("a directory above a hashed file is a link or another entry"),
+            "{at}: {stood}"
+        );
+    }
+    let mut blobs = built(library);
+    blobs.retain(|path, _| {
+        !path
+            .to_string()
+            .starts_with(&format!("{PACKAGE}/src/chaos_replay/"))
+    });
+    let absent = frozen_files(&blobs, library).expect_err("a shared directory is absent");
+    assert!(!absent.unhashed(), "{absent}");
+    assert!(
+        absent
+            .to_string()
+            .starts_with(&format!("{PACKAGE}/src/chaos_replay: ")),
+        "{absent}"
+    );
     let bytes = [home.as_bytes(), b"/\xff.rs"].concat();
     let encoded = refused(Text::from_os(OsStr::from_bytes(&bytes)), "100644");
     assert!(encoded.contains("a hashed path is UTF-8"), "{encoded}");
@@ -160,22 +192,14 @@ fn git(root: &Path, words: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
-/// `committed` commits the tree under `root` and gives the commit's listing as `frozen_paths` reads
-/// it.
-fn committed(root: &Path) -> BTreeMap<Text, Listed> {
+/// `committed` and the freeze check use the same parser for Git tree listings.
+fn committed(root: &Path) -> (OsString, BTreeMap<Text, Listed>) {
     git(root, &["add", "-A"]);
     git(root, &["commit", "-q", "--allow-empty", "-m", "freeze"]);
+    let id = git(root, &["rev-parse", "HEAD"]);
+    let id = OsString::from(String::from_utf8_lossy(&id).trim().to_owned());
     let listing = git(root, &["ls-tree", "-r", "-z", "HEAD"]);
-    let mut blobs = BTreeMap::new();
-    for record in listing
-        .split(|&byte| byte == 0)
-        .filter(|one| !one.is_empty())
-    {
-        let (path, mode, id) =
-            listed(&Text::from_os(OsStr::from_bytes(record))).expect("a listing record");
-        blobs.insert(path, Listed { mode, id });
-    }
-    blobs
+    (id, parsed(&listing).expect("a listing of whole records"))
 }
 
 #[test]
@@ -194,13 +218,47 @@ fn a_frozen_build_is_the_digest_of_the_commit_s_own_hashed_files() {
     git(root, &["init", "-q", "-b", "main"]);
     let environ: crate::environ::Environ =
         vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
-    let frozen = |blobs: &BTreeMap<Text, Listed>| {
-        frozen_build(&environ, root, blobs, library).expect("git answers")
+    let frozen = |(commit, blobs): &(OsString, BTreeMap<Text, Listed>)| {
+        frozen_build(&environ, root, commit, blobs, library).expect("git answers")
     };
     let of = |digest: &str| Some(Value::String(Text::from(digest)));
     let read = |path: &str| std::fs::read(root.join(path)).ok();
     let build = crate::judges::digest(library).expect("the build hashes the harness");
-    assert_eq!(frozen(&committed(root)), of(build));
+    let first = committed(root);
+    assert_eq!(frozen(&first), of(build));
+    assert_eq!(
+        crate::judges::tree_digest(library, root).ok().as_deref(),
+        Some(build)
+    );
+
+    let own = files
+        .iter()
+        .find(|path| path.starts_with(&format!("src/{library}/")))
+        .expect("a hashed file of the library's directory");
+    let mut narrow = (first.0.clone(), BTreeMap::new());
+    for (path, listed) in &first.1 {
+        if *path != Text::from(format!("{PACKAGE}/{own}")) {
+            let (mode, id) = (listed.mode.clone(), listed.id.clone());
+            narrow.1.insert(path.clone(), Listed { mode, id });
+        }
+    }
+    assert_eq!(frozen(&narrow), None, "frozen paths that leave a file out");
+
+    std::fs::write(root.join(PACKAGE).join(own), b"changed in the checkout\n")
+        .expect("a hashed file changes in the checkout alone");
+    assert_ne!(digest_of(files, read).as_deref(), Some(build));
+    assert_eq!(frozen(&first), of(build), "the commit's blobs are hashed");
+    git(root, &["checkout", "-q", "--", "."]);
+
+    let link = root.join(PACKAGE).join(format!("src/{library}/linked.md"));
+    std::os::unix::fs::symlink("nowhere", &link).expect("a link in the library's directory");
+    assert_eq!(frozen(&committed(root)), Some(Value::Null));
+    std::fs::remove_file(&link).expect("the link leaves");
+    let mut unread = (first.0.clone(), BTreeMap::new());
+    for path in first.1.keys() {
+        unread.1.insert(path.clone(), entry("100644"));
+    }
+    assert_eq!(frozen(&unread), Some(Value::Null), "blobs Git cannot read");
 
     let added = format!("src/{library}/added_at_the_freeze.rs");
     std::fs::write(
@@ -220,11 +278,11 @@ fn a_frozen_build_is_the_digest_of_the_commit_s_own_hashed_files() {
     let widened = digest_of(&wider, read).expect("each file reads");
     assert_ne!(widened, build);
     assert_eq!(frozen(&committed(root)), of(&widened));
+    assert_eq!(
+        crate::judges::tree_digest(library, root).ok(),
+        Some(widened)
+    );
 
-    let own = files
-        .iter()
-        .find(|path| path.starts_with(&format!("src/{library}/")))
-        .expect("a hashed file of the library's directory");
     std::fs::remove_file(root.join(PACKAGE).join(own)).expect("the freeze lacks a hashed file");
     wider.retain(|path| path != own);
     let narrowed = digest_of(&wider, read).expect("each file reads");

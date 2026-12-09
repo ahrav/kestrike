@@ -601,10 +601,11 @@ pub fn run(
     run_on(prog, args, environ, None, out, err)
 }
 
-/// `run_on` uses `prog` in usage text and parser errors. It wraps usage text for the `COLUMNS`
-/// of `environ`, or for `terminal`, the columns of the terminal on standard output, where
-/// `COLUMNS` supplies no positive integer. It returns 0 after writing help to `out`, before
-/// reading the ledger, and for a
+/// `run_on` uses `prog` in usage text and parser errors. It wraps the usage and the help for the
+/// `COLUMNS` of `environ` where that is a positive integer. Otherwise it wraps them for `terminal`,
+/// the columns the terminal on standard output reports, used as given even where they are 0, as
+/// the script does under Python 3.9, and for 80 columns where `terminal` is `None`. It returns 0
+/// after writing help to `out`, before reading the ledger, and for a
 /// contract with zero findings, with the claim on `out` under `--claim`; 1 with the findings on
 /// `out`, or on `err` under `--claim`; 2 for a refused command line and for a refusal whose line
 /// opens with `validate_contract: ` on `err`; and 120 for a failed write to `err` and for a
