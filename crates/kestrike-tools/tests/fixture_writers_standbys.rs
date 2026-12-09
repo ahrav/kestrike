@@ -378,6 +378,13 @@ esac
 }
 #[test]
 fn the_standbys_fixture_declaration_refuses_the_recorded_binding_defects() {
+    use kestrike_tools::quint_check::DISPATCH;
+    let replay = DISPATCH
+        .cases(&top().join("quint"))
+        .unwrap()
+        .into_iter()
+        .find(|case| case.fields().name == "standbys-replay")
+        .unwrap();
     let declaration = standbys::declaration().unwrap();
     let rows = list(field(&RECORD, "binding_refusals"));
     let names = [
@@ -441,9 +448,7 @@ fn the_standbys_fixture_declaration_refuses_the_recorded_binding_defects() {
         if name == "extra" {
             fs::write(directory.join("unexpected.itf.json"), "{}\n").unwrap();
         }
-        let got = verify_fixtures(&directory, &source, declaration.key(), declaration.traces())
-            .unwrap_err()
-            .to_string();
+        let got = DISPATCH.inputs(&replay, &source).unwrap_err().to_string();
         let matches = |expected: &str| {
             if name == "malformed" {
                 expected
