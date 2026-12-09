@@ -170,6 +170,18 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
     {
         return Err("the verifier step does not run the gate".into());
     }
+    let always = format!("always() && ({OWN_REPOSITORY})");
+    for (index, step) in later.iter().enumerate() {
+        if !step
+            .find("if")
+            .is_some_and(|found| found == OWN_REPOSITORY || found == always)
+        {
+            return Err(format!(
+                "the step {} lacks the same-repository condition",
+                index + 2
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -242,6 +254,35 @@ fn a_conjunct_appended_to_the_refusal_s_or_the_verifier_s_condition_is_refused()
         );
         assert_eq!(fork_refusal(&never), Err(refusal.into()), "{behind:?}");
     }
+}
+
+#[test]
+fn a_step_behind_the_refusal_that_runs_on_a_fork_is_refused() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let gate = jobs.get("rust-gate");
+    let checkout = "      - uses: actions/checkout@";
+    for condition in ["        if: always()\n", ""] {
+        let early = planted(
+            gate,
+            checkout,
+            &format!(
+                "      - name: Early checkout\n{condition}        uses: actions/checkout@v4\n{checkout}"
+            ),
+        );
+        assert_eq!(
+            fork_refusal(&early),
+            Err("the step 2 lacks the same-repository condition".into()),
+            "{condition:?}"
+        );
+    }
+    let guard = "          always() && (github.event_name != 'pull_request' ||\n";
+    let (first, rest) = gate.split_once(guard).expect("the checkout is guarded");
+    let unguarded =
+        format!("{first}          always() || (github.event_name != 'pull_request' ||\n{rest}");
+    assert_eq!(
+        fork_refusal(&unguarded),
+        Err("the step 2 lacks the same-repository condition".into())
+    );
 }
 
 #[test]
