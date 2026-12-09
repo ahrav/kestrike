@@ -856,6 +856,42 @@ fn made_configurations_hold_the_setting_symmetry_and_search_rules() {
     );
 }
 
+#[test]
+fn made_configuration_refuses_the_recorded_directive_spellings() {
+    let case = Case::new("put", "Small.cfg", "Small", "Small.tla", &[]);
+    let base = "SPECIFICATION Spec\nINVARIANT Safe\nCONSTANTS\n    Frags = {0, 1}";
+    let derive = |suffix| {
+        super::from_text(&case, format!("{base}{suffix}")).map_err(|error| error.to_string())
+    };
+    assert_eq!(derive("\nSYMMETRY Perms\n"), Ok(format!("{base}\n")));
+    for suffix in [
+        "\n  SYMMETRY Perms\n",
+        "\nSYMMETRY\tPerms\n",
+        "\nSYMMETRY Perms",
+    ] {
+        assert_eq!(
+            derive(suffix),
+            Err(
+                "put: the configuration holds a SYMMETRY statement the case does not declare"
+                    .into()
+            ),
+            "{suffix:?}"
+        );
+    }
+    for (suffix, keyword) in [
+        ("\n  CONSTRAINTS Bound\n", "CONSTRAINTS"),
+        ("CONSTRAINT Bound\n", "CONSTRAINT"),
+    ] {
+        assert_eq!(
+            derive(suffix),
+            Err(format!(
+                "put: search pruning, a view or a deadlock override is not allowed: ['{keyword}']"
+            )),
+            "{suffix:?}"
+        );
+    }
+}
+
 /// The test treats a missing registry `properties` field as an empty list.
 #[test]
 fn each_generated_configuration_checks_the_registry_s_lists() {

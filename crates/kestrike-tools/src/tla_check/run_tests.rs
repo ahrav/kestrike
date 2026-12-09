@@ -145,6 +145,123 @@ fn each_recorded_run_matches_its_result_progress_and_retained_files() {
 }
 
 #[test]
+fn named_violation_runs_match_the_recorded_progress_and_logs() {
+    let trace = "Error: The behavior up to this point is:\nState 1: <Initial predicate>\n";
+    let lose = "State 2: <Lose(2) line 1, col 1 to line 1, col 2 of module Device>";
+    let decide = "State 3: <Decide(2) line 1, col 1 to line 1, col 2 of module Device>\n";
+    for (name, target, body, property, status, steps, progress, digest) in [
+        (
+            "duplicate-credit",
+            "Lifecycle",
+            "OData == x' = 1\nNext == OData\nPublishedComplete == x <= 1\n",
+            "Error: Invariant PublishedComplete is violated.",
+            12_u64,
+            "State 2: <OData line 1, col 1 to line 1, col 2 of module Lifecycle>\n".to_owned(),
+            "RUN  duplicate-credit\nPASS duplicate-credit (<seconds>s)\n",
+            Some("fc6ebdbe28f903945dc85e2060eb5652caad0b3f52fb165eb6f5c9f5278f89e0"),
+        ),
+        (
+            "DevNoRaceLoss",
+            "Device",
+            "Lose(n) == x' = n\nNext == Lose(2)\n",
+            "Error: Action property DevNoRaceLoss is violated.",
+            13,
+            format!("{lose}\r\n"),
+            "RUN  DevNoRaceLoss\nPASS DevNoRaceLoss (<seconds>s)\n",
+            Some("830bee7c92f42acc4c1a8d40e346dee9ee050c1f2b4e3146ee5996a7f91ba1e6"),
+        ),
+        (
+            "DevNoRaceLoss",
+            "Device",
+            "Lose(n) == x' = n\nNext == Lose(2)\n",
+            "Error: Action property DevNoRaceLoss is violated.",
+            13,
+            format!("{lose}\n{decide}"),
+            "RUN  DevNoRaceLoss\n",
+            None,
+        ),
+    ] {
+        let scratch = Scratch::new("tlc-run-named-trace");
+        let source = scratch.0.join("source");
+        let output = scratch.0.join("output");
+        directory(&source);
+        directory(&output);
+        let file = format!("{target}.tla");
+        let root = format!("{target}MC");
+        let model = format!(
+            "---- MODULE {target} ----\nVARIABLE x\nvars == <<x>>\nInit == x = 0\n{body}Spec == Init /\\ [][Next]_vars\n====\n"
+        );
+        let wrapper = format!("---- MODULE {root} ----\nEXTENDS {target}\n====\n");
+        new_file(&source.join(&file), model.as_bytes()).unwrap();
+        new_file(&source.join(format!("{root}.tla")), wrapper.as_bytes()).unwrap();
+        new_file(&source.join("Trace.cfg"), b"SPECIFICATION Spec\n").unwrap();
+        let mut case = Case::new(name, "Trace.cfg", &root, &file, &[]);
+        case.expected = property.into();
+        if name == "duplicate-credit" {
+            case.mutation = Some(("x' = 1".into(), "x' = 2".into()));
+        } else {
+            case.ends = vec!["Lose".into()];
+        }
+        let log = format!("{property}\n{trace}{steps}");
+        let program = format!(
+            "#!/bin/sh\ncase $5 in\n  tla2sany.SANY) printf 'SANY args: %s\\n' \"$*\"; printf 'Semantic processing of module {root}\\r\\n' ;;\n  tlc2.TLC) printf '%s' '{log}'; exit {status} ;;\n  *) exit 99 ;;\nesac\n"
+        );
+        let mut out = Vec::new();
+        let result = run_case(
+            &case,
+            &source,
+            &output,
+            Path::new("recording.jar"),
+            &Integer::from(1_u64),
+            &java(&scratch.0, &program),
+            &mut out,
+        );
+        let retained = output.join(name);
+        assert_eq!(
+            fs::read(retained.join("tlc.log")).unwrap(),
+            log.as_bytes(),
+            "{name}: retained TLC log"
+        );
+        let sany = format!(
+            "SANY args: -Xmx4g -XX:+UseParallelGC -cp recording.jar tla2sany.SANY {root}.tla\nSemantic processing of module {root}\n"
+        );
+        assert_eq!(
+            fs::read(retained.join("sany.log")).unwrap(),
+            sany.as_bytes(),
+            "{name}: retained SANY log"
+        );
+        let out: String = std::str::from_utf8(&out)
+            .unwrap()
+            .split_inclusive('\n')
+            .map(printed_line)
+            .collect();
+        assert_eq!(out, progress, "{name}: progress");
+        if let Some(digest) = digest {
+            let record = result.unwrap();
+            assert_eq!(record.get("case"), Some(&string(name)));
+            assert_eq!(record.get("expected"), Some(&string(property)));
+            assert_eq!(
+                record.get("returncode"),
+                Some(&Value::Integer(Integer::from(status)))
+            );
+            let logs = object_of(record.get("logs").unwrap());
+            assert_eq!(
+                logs.get("tlc.log"),
+                Some(&string(digest)),
+                "{name}: recorded TLC digest"
+            );
+        } else {
+            assert_eq!(
+                failure(&result.unwrap_err(), &output).get("sentence"),
+                Some(&string(
+                    "DevNoRaceLoss: the counterexample does not end with a step of ['Lose']; see <output>/DevNoRaceLoss/tlc.log"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
 fn a_violation_trace_must_take_the_mutated_action_and_end_as_declared() {
     for (mode, actions, status, trailer, bad_byte, refusal) in [
         ("both", &["Act"][..], 12_u64, "", false, None),

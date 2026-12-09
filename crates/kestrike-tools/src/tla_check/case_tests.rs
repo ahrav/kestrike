@@ -465,6 +465,48 @@ fn made_ends_names_precede_coverage_and_require_a_finite_trace() {
 }
 
 #[test]
+fn made_action_name_spellings_match_the_recorded_case_shape() {
+    let base = Case::new(
+        "successor-keeps-label",
+        "Small.cfg",
+        "Small",
+        "Small.tla",
+        &["Serve"],
+    );
+    let mut admitted = base.clone();
+    admitted.ends = super::owned(&["Serve", "Commit"]);
+    admitted.coverage = super::owned(&["Serve²"]);
+    assert_eq!(admitted.clone().checked().unwrap(), admitted);
+
+    for (ends, coverage, diagnostic) in [
+        (&["Se-rve"][..], &["Serve"][..], "ends ('Se-rve',)"),
+        (
+            &["Serve", "Com mit"],
+            &["Serve"],
+            "ends ('Serve', 'Com mit')",
+        ),
+        (&[], &["Serve", ""], "coverage ('Serve', '')"),
+        (&[], &["Serve\u{301}"], "coverage ('Serve\u{301}',)"),
+        (&[], &["Serve\n"], r"coverage ('Serve\n',)"),
+        (&[], &["Serve\u{378}"], r"coverage ('Serve\u0378',)"),
+        (&[], &["Serve\u{870}"], r"coverage ('Serve\u0870',)"),
+    ] {
+        let case = Case {
+            ends: super::owned(ends),
+            coverage: super::owned(coverage),
+            ..base.clone()
+        };
+        let diagnostic = recorded_support::unescaped(diagnostic, &['\u{378}', '\u{870}']);
+        let expected =
+            format!("successor-keeps-label: {diagnostic} is not a tuple of action names");
+        assert_eq!(
+            case.checked().map_err(|error| error.to_string()),
+            Err(expected)
+        );
+    }
+}
+
+#[test]
 fn each_declared_case_passes_checked() {
     for case in cases() {
         let name = case.name.clone();
