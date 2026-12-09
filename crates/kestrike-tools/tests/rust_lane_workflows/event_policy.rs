@@ -389,6 +389,25 @@ fn hardware_deadline_covers_close(hardware: &str) {
         hardware,
     );
     let kill_grace: f64 = deadline[1].parse().expect("hardware kill grace is numeric");
+    let supervisor = read("scripts/hardware-lane.py");
+    for (name, held) in [
+        ("CONTROLLER_SECONDS", CONTROLLER_SECONDS),
+        ("STOP_SECONDS", STOP_SECONDS),
+    ] {
+        let bound = find_all(&format!(r"(?m)^{name} = (\d+(?:\.\d+)?)$"), &supervisor);
+        let [declared] = bound.as_slice() else {
+            panic!("scripts/hardware-lane.py binds {name} once: {bound:?}");
+        };
+        let declared: f64 = declared
+            .parse()
+            .expect("the supervisor's window is numeric");
+        assert_eq!(
+            declared.to_bits(),
+            held.to_bits(),
+            "the lane's supervisor scripts/hardware-lane.py binds {name} to {declared} and the \
+             tools crate to {held}"
+        );
+    }
     let close_seconds = longest + STOP_SECONDS + CONTROLLER_SECONDS + 20.0;
     assert!(
         kill_grace >= close_seconds,
