@@ -4,7 +4,7 @@
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/readers_recorded.json",
   "blobs": {
-   "scripts/judge-quint.py": "e3587bee08aafa337d0784ca114dd9bfb4770ab1",
+   "scripts/judge-quint.py": "90b55a1217b978e9680f7418cb2143ded4e169dd",
    "scripts/hit-gate.py": "073e238128145665bdb8525794311a68aa962d65"
   }
  },

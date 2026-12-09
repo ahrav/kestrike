@@ -275,7 +275,27 @@ def runner():
 
 def runner_cases():
     """Return the runner's cases keyed by name; a name the runner declares more than once is drift."""
-    declared = list(runner().cases())
+    from types import SimpleNamespace
+
+    def reject_constant(token):
+        raise ValueError(f"{token} is not a JSON value")
+
+    fields = "name command settings invariant temporal extra expected lasso family recipe step trace depth after".split()
+    try:
+        text = subprocess.check_output(["bash", "scripts/tool.sh", "quint-check", "cases"], cwd=ROOT,
+                                       stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+        rows = json.loads(text.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
+        if not isinstance(rows, list):
+            raise ValueError("expected an array of cases")
+        declared = [SimpleNamespace(**{field: row[field] for field in fields},
+                                    mutations=[tuple(pair) for pair in row["mutations"]]) for row in rows]
+        if any(not isinstance(case.name, str) or not case.name for case in declared):
+            raise ValueError("expected a nonempty case name")
+    except subprocess.CalledProcessError as error:
+        reason = error.stderr.decode("utf-8", errors="replace").strip()
+        raise Refusal(TOOL_FAILURE, f"quint-check cases exited {error.returncode}: {reason}") from error
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError, RecursionError) as error:
+        raise Refusal(TOOL_FAILURE, f"quint-check cases: {error}") from error
     names = repeated(case.name for case in declared)
     if names:
         raise Refusal(TOOL_FAILURE, f"the runner declares {names} more than once")
