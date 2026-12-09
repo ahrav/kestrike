@@ -46,19 +46,24 @@ const TOOL: (&str, &str) = (
 );
 const QUESTION: &str = "crates/kestrike-tools/src/links/question.rs";
 const RELEASE: &str = "3.9.25";
-const ROWS: usize = 72;
+const ROWS: usize = 76;
 const REGISTRY_FILES: usize = 44;
 
 /// `STATED` names each row that records a declared difference, with its letter: `u` for the words
 /// behind `is not UTF-8: `, `o` for the words of an operating-system error, and `w` for a letter
-/// that Unicode assigned after version 13.0 directly ahead of a raw literal.
-const STATED: [(&str, &str); 6] = [
+/// or a number that Unicode assigned after version 13.0 directly ahead of a raw literal's prefix
+/// or of a raw identifier's `r#`.
+const STATED: [(&str, &str); 10] = [
     ("file-undecoded", "u"),
     ("file-unreadable", "o"),
     ("file-bytes-name-undecoded", "u"),
     ("file-undecoded-at-its-end", "u"),
     ("file-later-letter-raw-0", "w"),
     ("file-later-letter-raw-1", "w"),
+    ("file-later-digit-raw-0", "w"),
+    ("file-later-digit-raw-1", "w"),
+    ("file-later-letter-raw-name-0", "w"),
+    ("file-later-letter-raw-name-1", "w"),
 ];
 
 /// `RULES` names one refusing row for each rule of the check that reads a cited Rust file's text,
@@ -689,11 +694,11 @@ fn the_replay_refuses_a_damaged_document() {
     let other = pairs([("code", string("fn aab() {}\n")), ("masked", string(""))]);
     let damages: Vec<(&str, Damage)> = vec![
         (
-            "71 of 72 entries of rows",
+            "75 of 76 entries of rows",
             Box::new(|d| drop(items(d, "rows").pop())),
         ),
         (
-            "0 of 72 entries of rows",
+            "0 of 76 entries of rows",
             Box::new(|d| items(d, "rows").clear()),
         ),
         (
