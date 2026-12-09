@@ -16,7 +16,7 @@ Options: -h, --help; --manifest PATH; --artifacts DIR; --custody DIR; --cargo PR
          --platform ROW; --episode NAME; --observer DIR; --controller COMMAND;\n\
          --environment FILE; --controller-seconds SECONDS; --run-id ID\n";
 
-const fn option(names: &'static [&'static str], required: bool, check: Check) -> Opt {
+pub(super) const fn option(names: &'static [&'static str], required: bool, check: Check) -> Opt {
     Opt {
         names,
         kind: Kind::Value { required, check },
@@ -27,7 +27,7 @@ fn episode(name: &Text) -> Result<(), String> {
     hl::episode_name(name).map(drop).map_err(|e| e.to_string())
 }
 
-fn seconds(text: &Text) -> Result<f64, String> {
+pub(super) fn seconds(text: &Text) -> Result<f64, String> {
     hl::finite_seconds(text).map_err(|error| match error {
         hl::Error::NoNumber => format!("invalid finite_seconds value: {}", text.repr()),
         other => other.to_string(),
@@ -57,7 +57,6 @@ const OPTIONS: &[Opt] = &[
 pub(super) struct Options {
     pub manifest: PathBuf,
     pub artifacts: PathBuf,
-    #[cfg_attr(not(test), expect(dead_code))]
     pub custody: PathBuf,
     pub cargo: OsString,
     pub platform: Option<Text>,
@@ -67,7 +66,6 @@ pub(super) struct Options {
     pub observer: OsString,
     pub controller: Option<Text>,
     pub environment: Option<PathBuf>,
-    #[cfg_attr(not(test), expect(dead_code))]
     pub controller_seconds: f64,
     pub run_id: Option<Text>,
 }

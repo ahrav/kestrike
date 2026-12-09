@@ -6,18 +6,24 @@
 
 mod archive;
 mod case;
+#[cfg(target_os = "linux")]
+pub mod command;
 mod configuration;
 mod definitions;
 mod device;
+pub(crate) mod documents;
 mod error;
 mod identity;
 mod kill;
 mod lifecycle;
 mod log;
+mod properties;
 mod recovery;
+#[cfg(target_os = "linux")]
+mod run;
 
 #[cfg(test)]
-mod recorded_support;
+pub(crate) mod recorded_support;
 
 pub use archive::{Archive, member};
 pub use case::{
@@ -37,3 +43,5 @@ pub use log::{
     Location, Section, ends_with, listed, outcomes, parsed, state_counts, steps, takes_step,
     uncovered,
 };
+#[cfg(target_os = "linux")]
+pub use run::{RunFailure, run_case};

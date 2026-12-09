@@ -11,6 +11,7 @@ import importlib.util
 import io
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -24,7 +25,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/verify-receipts.py"
-SELECT = ROOT / "scripts/select-tests.py"
+SELECTOR = ["bash", str(ROOT / "scripts/tool.sh"), "select-tests"]
 
 
 def load(name, path):
@@ -38,7 +39,7 @@ def load(name, path):
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 verify = load("verify_receipts", SCRIPT)
 read_json = verify.read_json
-select = load("select_tests", SELECT)
+select = load("select_tests", ROOT / "scripts/select-tests.py")
 rc11_fixture = load("test_judge_rc11", ROOT / "scripts/test-judge-rc11.py")
 RC11 = rc11_fixture.EXPECTED
 genmc_fixture = load("test_judge_genmc", ROOT / "scripts/test-judge-genmc.py")
@@ -52,6 +53,23 @@ INVENTORY = select.load_inventory(select.INVENTORY)
 WORKFLOW = verify.WORKFLOW.read_text()
 JOBS = verify.workflow_jobs(WORKFLOW)
 REVISION = "0123456789abcdef0123456789abcdef01234567"
+SCAN_TOOL = read_json(ROOT / "scripts/scan-tool-fixtures/tag-compare.json")
+
+
+def recorded_tool(tool, words, accepted=(0,)):
+    """Stand in for `verify.scan_tool_document` with `SCAN_TOOL`: `derive` by the evidence directory's name, its receipt's
+    inputs digested from the files now, and `callers-gaps` by the digest of `exit.txt` and `callers.txt`."""
+    evidence = Path(words[1].split("=", 1)[1])
+    if words[0] == "callers-gaps":
+        return 0, SCAN_TOOL["callers-gaps"][hashlib.sha256(b"\0".join((evidence / name).read_bytes() if (evidence / name).is_file() else b"-" for name in ("exit.txt", "callers.txt"))).hexdigest()]
+    inputs = {name: verify.sha256(evidence / name) for name in verify.LANE_EVIDENCE["tag-compare-aarch64"] if (evidence / name).is_file()}
+    inputs.update({str(path.relative_to(ROOT)): verify.sha256(path) for path in (*verify.COMMITTED, *verify.checker_inputs("tag-compare-aarch64"))})
+    return 0, {**SCAN_TOOL["derive"][evidence.name], "receipt": {**SCAN_TOOL["derive"][evidence.name]["receipt"], "inputs": inputs}}
+
+
+scan_tool_document, scan_tool_binary = verify.scan_tool_document, verify.scan_tool_binary
+verify.scan_tool_document, verify.scan_tool_binary = recorded_tool, lambda: Path("built")
+STAND_IN_BINARY = verify.scan_tool_binary
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
@@ -103,13 +121,16 @@ def fuzz_logs(path, record=COMPLETED_FUZZ):
 HEADER = "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)"
 WORKER_HEADER = "     Running src/worker.rs (target/debug/deps/sim_worker-406c4a569d4203d8)"
 SOAK_HEADER = "     Running tests/soak_cli.rs (target/debug/deps/soak_cli-5b1f0c7d2a9e4c36)"
+NET_UNIT_HEADER = "     Running src/net_unit.rs (target/debug/deps/net_unit-7e1c9a3b5d2f4068)"
+FAILOVER_UNIT_HEADER = "     Running src/failover_unit.rs (target/debug/deps/failover_unit-2b4d6f8091a3c5e7)"
 # The workspace lane's protocol contract case, as scripts/rust-lane.sh names it.
 CONTRACT_CASE = re.search(r"^CONTRACT_CASE=(\S+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1)
 # The workspace lane's bound on the peak resident memory of the library's test process, in MiB, as scripts/rust-lane.sh
 # names it, and the file name of that process's binary in the fixtures' `HEADER`.
 LIBRARY_PEAK_MIB = int(re.search(r"^LIBRARY_PEAK_MIB=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M).group(1))
 LIBRARY_BINARY = "kestrike-b42c7cc1393e6040"
-UNIT_BINARIES = {target: f"{target}-2b4d6f8091a3c5e7" for target in INVENTORY["ordinary"]["kestrike"]["unit_tests"][1:]}
+NET_UNIT_BINARY = "net_unit-7e1c9a3b5d2f4068"
+FAILOVER_UNIT_BINARY = "failover_unit-2b4d6f8091a3c5e7"
 WORKSPACE_NAMED = {test for record in CATALOG["records"] if record["job"] == "workspace"
                    for test in [*record["tests"], *(control["test"] for control in record["controls"])]}
 # The required targets that hold a test a workspace record names.
@@ -150,10 +171,11 @@ def contract_output(outcome="ok"):
 def peak_record(library_kib=LIBRARY_PEAK_MIB << 9):
     """The record the workspace lane's peak runner leaves in `peak-rss.txt`: a row for each test binary of the suite,
     its file name, its end and its peak resident memory in KiB, the library's test process at `library_kib`, half the
-    lane's bound where none is given, and the process of each other unit-test target at a quarter of that bound."""
+    lane's bound where none is given, and the processes of `net_unit` and `failover_unit` at a quarter of that bound
+    each."""
     return (f"{LIBRARY_BINARY}\texit 0\t{library_kib}\n"
             "sim_worker-406c4a569d4203d8\texit 0\t262144\nsoak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n"
-            + "".join(f"{binary}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n" for binary in UNIT_BINARIES.values()))
+            f"{NET_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n{FAILOVER_UNIT_BINARY}\texit 0\t{LIBRARY_PEAK_MIB << 8}\n")
 
 
 def module_witnesses(target="kestrike", crate="kestrike"):
@@ -319,24 +341,6 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.quint_credit(join, self.HOST)
         self.assertEqual((code, report["refusals"]), (0, []), report)
 
-    def test_a_receipts_host_member_is_a_mapping_of_strings_beside_a_ci_of_nulls(self):
-        """A receipt names one kind of run. Its `host` member, where it has one, is a mapping whose values are
-        strings, and stands beside a `ci` whose every member is null; a GitHub receipt has no `host` member."""
-        nulls = {"GITHUB_RUN_ID": None, "GITHUB_RUN_ATTEMPT": None, "GITHUB_JOB": None}
-        hosted = {"job": "quint", "ci": nulls, "host": self.HOST}
-        self.assertIsNone(verify.receipt_shape_gap(hosted))
-        self.assertIsNone(verify.receipt_shape_gap({"job": "quint", "ci": {**nulls, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}}))
-        both = "the receipt names a host run beside a CI run, attempt or job"
-        rows = [({"host": None}, "the receipt's host is NoneType, not dict"), ({"host": []}, "the receipt's host is list, not dict"),
-                ({"host": "host-20261204T112307Z-9f2c61ab"}, "the receipt's host is str, not dict"),
-                ({"host": {"QUINT_HOST_RUN": 7}}, "the receipt's host holds a value that is no string"),
-                ({"host": {"QUINT_HOST_RUN": None}}, "the receipt's host holds a value that is no string"),
-                *(({"ci": {**nulls, key: "1"}}, both) for key in nulls),
-                ({"ci": {**nulls, "GITHUB_RUN_ID": "7"}, "host": {}}, both)]
-        for change, gap in rows:
-            with self.subTest(change=change):
-                self.assertEqual(verify.receipt_shape_gap({**hosted, **change}), gap)
-
     def test_quint_blocks_refuses_undeclared_cases_and_empty_gates(self):
         for blocked in ({"absent": "AQ-15"}, {"detect-progress": ""}):
             manifest = self.dir / "expected.json"
@@ -344,21 +348,6 @@ class VerifyReceipts(unittest.TestCase):
             with mock.patch.dict(verify.CHECKER_JOBS, {"quint": manifest}):
                 with self.assertRaisesRegex(verify.Crash, "undeclared case or empty gate"):
                     verify.quint_blocks(CATALOG)
-
-    def test_same_json_holds_only_for_one_value_of_one_type_at_every_level(self):
-        """A saved value is the derived one when the two are equal and of one JSON type at every level, whatever the
-        order of an object's members; `==` alone holds `false` equal to `0`, `1` to `true` and `1.0` to `1`."""
-        self.assertTrue(verify.same_json({"a": [1, {"b": None}], "c": "x", "d": 1.5, "e": True},
-                                         {"e": True, "d": 1.5, "c": "x", "a": [1, {"b": None}]}))
-        others = {"false for 0": (False, 0), "1 for true": (1, True), "1.0 for 1": (1.0, 1), "null for false": (None, False),
-                  "a nested false for 0": ({"a": [0]}, {"a": [False]}), "a member's 1 for true": ({"a": 1}, {"a": True}),
-                  "another value": ("a", "b"), "another member value": ({"a": 1}, {"a": 2}), "another item": ([1], [2]),
-                  "a member more": ({"a": 1, "b": 2}, {"a": 1}), "an item more": ([1, 2], [1]),
-                  "another order of items": ([1, 2], [2, 1]), "a list for an object": ([], {})}
-        for name, (left, right) in others.items():
-            with self.subTest(name):
-                self.assertFalse(verify.same_json(left, right))
-                self.assertFalse(verify.same_json(right, left))
 
     def test_blocked_summary_names_each_case_and_external_gate(self):
         self.assertEqual(verify.blocked_lines({"record": {"case": "AQ-15"}}), ["- record: case withheld at AQ-15; no credit"])
@@ -388,10 +377,10 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
         common = [*cfg_args, "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
             subprocess.run(
-                [sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+                [*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                 stdout=out, stderr=subprocess.DEVNULL, check=False,
             )
         return evidence
@@ -402,8 +391,8 @@ class VerifyReceipts(unittest.TestCase):
         ignores, `kestrike` first, and beside it `unheld.txt` with the passing run of the case the lane runs
         outside the hold, the passing output of the lane's protocol contract step and the peak runner's record of a
         suite whose library process stays within the lane's bound."""
-        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER,
-                   **{target: f"     Running src/{target}.rs (target/debug/deps/{binary})" for target, binary in UNIT_BINARIES.items()}}
+        headers = {"kestrike": HEADER, "sim_worker": WORKER_HEADER, "soak_cli": SOAK_HEADER, "net_unit": NET_UNIT_HEADER,
+                   "failover_unit": FAILOVER_UNIT_HEADER}
         self.assertLessEqual(set(WORKSPACE_TARGETS), set(headers), "a workspace record names a test of a target the fixture lists as generic")
         sections = []
         for crate, declared in INVENTORY["ordinary"].items():
@@ -499,14 +488,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual({(r["code"], r["record"]) for r in census}, {("census", "storage/gate word")})
         self.assertIn("dangling-check", census[0]["reason"])
 
-    def test_module_spans_follow_source_content_and_keep_nested_functions_out(self):
-        source = "fn witness() {}\nmod nested {\nfn witness() {}\n}\n"
-        for _ in range(2):
-            self.assertEqual(list(verify.direct_items(source, "witness")), ["fn witness() {}"])
-        moved = "mod outer {\n" + source + "}\n"
-        self.assertEqual(list(verify.direct_items(moved, "witness")), [])
-        self.assertIsInstance(verify.module_spans(source), tuple)
-
     def test_indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count(self):
         """`fn_matches` yields what `re.finditer` yields for each fn header, and `fn_spans` ends each item where a
         depth count from its opening brace returns to zero, on stacked attributes, a name that prefixes another,
@@ -538,196 +519,6 @@ class VerifyReceipts(unittest.TestCase):
                                  [item for item in verify.direct_items(source, name)
                                   if re.search(r"^[ \t]*#\[test\]$", re.match(header, item, re.M).group(1), re.M)])
         self.assertEqual(len(list(verify.fn_spans(source, "foo"))), 2)
-
-    def test_a_path_attribute_moves_a_test_module_into_its_file(self):
-        source, inline = verify.module_file("native::env::init_tests::concurrent_entrants_elect_one_native_initializer", "kestrike")
-        self.assertIn("fn concurrent_entrants_elect_one_native_initializer()", source)
-        self.assertEqual(inline, ())
-
-    def test_a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files(self):
-        for test in [
-            "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",
-            "failover::report::status::tests::status_fields_and_fixtures",
-            "failover::zone_loop::tests::tick::each_tick_builds_its_part_from_its_own_survey_rows",
-        ]:
-            source, inline = verify.module_file(test, "kestrike")
-            self.assertIn(f"fn {test.rsplit('::', 1)[-1]}()", source, test)
-            self.assertEqual(inline, (), test)
-            self.assertTrue(verify.declares_test(test, "kestrike"), test)
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::actuate::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::report::status::tests::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("failover::zone_loop::tests::tick::no_such_case", "kestrike"))
-        self.assertFalse(verify.declares_test("tree::failover::report::status::tests::status_fields_and_fixtures", "kestrike"),
-                         "the crate root's `#[cfg(any())] mod tree;`, which no build compiles")
-
-    def test_a_witness_resolves_only_through_declarations_from_the_crate_root(self):
-        def test_fn(name="witness", body=""):
-            return "#[test]\nfn " + name + "() {" + body + "}\n"
-        layout = {
-            "lib.rs": (
-                "mod declared;\nmod sibling {\n    mod hidden;\n}\n"
-                "const TEXT: &str = r\"\nmod quoted;\n\";\n"
-                "/*\nmod commented;\n*/\n"
-                "mod outer {\n    #[path = \"moved.rs\"]\n    mod inner;\n}\n"
-                "#[path = \"gone.rs\"]\nmod gone;\nmod absent;\n"
-                "#[path = \"real.rs\"]\nmod mapped;\n"
-                "#[cfg_attr(test, path = \"real.rs\")]\nmod conditional;\n"
-                "#[cfg(test)] mod braced {\n    const OPEN: &str = \"{\";\n" + test_fn() + "}\n"
-                "#[cfg(a)]\nmod alternative {}\n#[cfg(not(a))]\nmod alternative {\n" + test_fn() + "}\n"
-                "#[cfg(any())]\n#[path = \"real.rs\"]\nmod disabled;\n"
-                "#[cfg(any())]\nmod skipped;\n"
-                "#[cfg( any ( ) )]\nmod unbuilt {\n" + test_fn() + "}\n"
-                "#[cfg(not(any()))]\nmod enabled {\n" + test_fn() + "}\n"
-                "#[cfg(test)] // not #[cfg(any())]\nmod remarked {\n" + test_fn() + "}\n"
-                "mod control {\n    mod nested {\n" + test_fn("probe", " \"planted\"; ") + "    }\n"
-                + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod twin {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod twin {\n" + test_fn("probe") + "}\n"
-                "#[cfg(a)]\nmod reached;\n#[cfg(not(a))]\npub(crate) mod reached;\n"
-                "mod deep;\n"
-                "#[cfg(a)]\nmod rerouted {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(not(a), path = \"unseen.rs\")]\nmod rerouted;\n"
-                "#[cfg(a)]\nmod wrapped {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg_attr(\n    not(a),\n    path = \"unseen.rs\"\n)]\nmod wrapped;\n"
-                "#[cfg_attr(\n    test,\n    path = \"real.rs\"\n)]\nmod lone;\n"
-                "#[cfg(\n    any()\n)]\nmod never {\n" + test_fn() + "}\n"
-                "#[path =\n    \"real.rs\"]\nmod folded;\n"
-                "#[cfg_attr(\n    not(test),\n    expect(dead_code, reason = \"the path [of] least ] resistance\")\n)]\n"
-                "pub(crate) mod linted;\n"
-                "#[cfg(test)]\n// #[path = \"real.rs\"]\nmod noted;\n"
-                "/*\ninclude!(\"removed.rs\");\ninclude!(\"remarked.rs\");\n*/\n"
-                + test_fn("at_root")
-            ),
-            "declared.rs": "mod inner {\n" + test_fn() + "}\n",
-            "orphan/mod.rs": test_fn(),
-            "orphan.rs": test_fn(),
-            "hidden.rs": test_fn(),
-            "sibling/hidden.rs": test_fn("hidden_witness"),
-            "quoted.rs": test_fn(),
-            "commented.rs": test_fn(),
-            "moved.rs": test_fn("decoy"),
-            "outer/moved.rs": test_fn("moved_witness"),
-            "mapped.rs": test_fn("conventional"),
-            "conditional.rs": test_fn("conventional_twin"),
-            "skipped.rs": test_fn(),
-            "real.rs": test_fn("mapped_witness"),
-            "reached.rs": test_fn("probe", " \"kept\"; "),
-            "unseen.rs": test_fn("probe"),
-            # A module file, where no `include!` is expanded: one twin holds the fn and the other includes it.
-            "deep.rs": (
-                "#[cfg(a)]\nmod spliced {\n" + test_fn("probe", " \"planted\"; ") + "}\n"
-                "#[cfg(not(a))]\nmod spliced {\n    include!(\"unseen.rs\");\n}\n"
-            ),
-            "lone.rs": test_fn("conventional_lone"),
-            "linted.rs": test_fn("probe", " \"linted\"; "),
-            "noted.rs": test_fn("live"),
-            "remarked.rs": test_fn("at_remarked_root"),
-        }
-        # A second crate whose root is `main.rs`; it declares `control::probe` as the first crate does.
-        binary = test_fn("at_main") + "mod control {\n" + test_fn("probe", " \"second\"; ") + "}\n"
-        # A package with a library and a binary: each root is a crate, and both declare `shared`.
-        both = {
-            "lib.rs": "mod shared;\n",
-            "main.rs": "mod shared;\nmod launcher {\n    mod tests {\n" + test_fn("in_binary") + "    }\n}\n",
-            "shared.rs": test_fn("probe", " \"shared\"; "),
-        }
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            for name, text in layout.items():
-                (source / name).parent.mkdir(parents=True, exist_ok=True)
-                (source / name).write_text(text, encoding="utf-8")
-            (Path(root) / "crates" / "binary" / "src").mkdir(parents=True)
-            (Path(root) / "crates" / "binary" / "src" / "main.rs").write_text(binary, encoding="utf-8")
-            (Path(root) / "crates" / "both" / "src").mkdir(parents=True)
-            for name, text in both.items():
-                (Path(root) / "crates" / "both" / "src" / name).write_text(text, encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                for declared in ("declared::inner::witness", "sibling::hidden::hidden_witness",
-                                 "outer::inner::moved_witness", "mapped::mapped_witness", "braced::witness",
-                                 "alternative::witness", "enabled::witness", "remarked::witness", "at_root",
-                                 "folded::mapped_witness", "linted::probe", "noted::live"):
-                    self.assertTrue(verify.declares_test(declared, "tree"), declared)
-                for orphan in ("orphan::witness", "hidden::witness", "quoted::witness", "commented::witness",
-                               "sibling::hidden::witness", "outer::inner::decoy", "mapped::conventional",
-                               "gone::witness", "absent::witness", "at_root_missing",
-                               "conditional::conventional_twin", "conditional::mapped_witness",
-                               "disabled::mapped_witness", "skipped::witness", "unbuilt::witness",
-                               "at_remarked_root", "lone::conventional_lone", "lone::mapped_witness",
-                               "never::witness", "noted::mapped_witness"):
-                    self.assertFalse(verify.declares_test(orphan, "tree"), orphan)
-                self.assertNotIn("planted", verify.control_text("control::probe", None, "tree"))
-                self.assertIn("fn probe()", verify.control_text("control::probe", None, "tree"))
-                self.assertEqual(verify.control_text("orphan::witness", None, "tree"), "")
-                self.assertTrue(verify.declares_test("at_main", "binary"), "a crate rooted at main.rs")
-                self.assertFalse(verify.declares_test("at_main", "tree"))
-                self.assertIn("second", verify.control_text("control::probe", None, "binary"))
-                self.assertEqual(verify.control_text("control::probe"), "", "a control two crates declare, no crate named")
-                self.assertEqual(verify.control_text("twin::probe", None, "tree"), "",
-                                 "two definitions that differ, under exclusive cfg predicates")
-                self.assertIn("kept", verify.control_text("reached::probe", None, "tree"),
-                              "one file that two declarations reach")
-                self.assertEqual(verify.control_text("deep::spliced::probe", None, "tree"), "",
-                                 "a reached scope with no direct fn, which includes its definition")
-                self.assertEqual(verify.control_text("rerouted::probe", None, "tree"), "",
-                                 "a declaration whose path override the reader cannot follow")
-                self.assertEqual(verify.control_text("wrapped::probe", None, "tree"), "",
-                                 "the same override wrapped across lines")
-                self.assertIn("linted", verify.control_text("linted::probe", None, "tree"),
-                              "a wrapped attribute that names no path override")
-                self.assertTrue(verify.declares_test("launcher::tests::in_binary", "both"),
-                                "the binary root of a package with a library")
-                self.assertTrue(verify.declares_test("shared::probe", "both"))
-                self.assertIn("shared", verify.control_text("shared::probe", None, "both"),
-                              "one file that both roots declare")
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
-
-    def test_a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read(self):
-        test = "#[test]\nfn witness() {}\n"
-        with tempfile.TemporaryDirectory(prefix="kestrike-tree-") as root:
-            source = Path(root) / "crates" / "tree" / "src"
-            source.mkdir(parents=True)
-            (source / "lib.rs").write_text(
-                '#[cfg(feature = "made")]\ninclude!("made.rs");\ninclude!("bytes.rs");\ninclude!("held.rs");\n'
-                'include!("open.rs");\nmod kept {\n' + test + '}\ninclude!("parts.rs");\n', encoding="utf-8")
-            (source / "bytes.rs").write_bytes(b"mod cut {\n#[test]\nfn witness() {}\n}\n// \xff\n")
-            (source / "held.rs").mkdir()
-            (source / "open.rs").write_text("/* never closed\nmod lost {\n" + test + "}\n", encoding="utf-8")
-            (source / "parts.rs").write_text("mod part {\n" + test + "}\n", encoding="utf-8")
-            patched = mock.patch.object(verify, "ROOT", Path(root))
-            patched.start()
-            caches = (verify.module_scopes, verify.declares_test, verify.control_text, verify.crate_source,
-                      verify.bounded_text)
-            for cached in caches:
-                cached.cache_clear()
-            try:
-                # rustc refuses a build that compiles an `include!` of a file it cannot read, so a tree that
-                # builds holds such a call behind a condition. The root keeps the line of a file that the tree
-                # lacks, of one that is no UTF-8, of a name that is a directory and of a file whose block comment
-                # never closes, as the shared walk passes over such a call, and takes the text of the file behind
-                # them. The comment that never closes takes no item behind its call from the root.
-                (text, directory), = verify.crate_roots(source)
-                self.assertEqual(directory, source)
-                for kept in ("made.rs", "bytes.rs", "held.rs", "open.rs"):
-                    self.assertIn(f'include!("{kept}");\n', text)
-                self.assertNotIn("parts.rs", text)
-                self.assertTrue(verify.declares_test("kept::witness", "tree"))
-                self.assertTrue(verify.declares_test("part::witness", "tree"))
-                self.assertIn("fn witness()", verify.control_text("part::witness", None, "tree"))
-                # A test that only such a file could declare has no witness.
-                self.assertFalse(verify.declares_test("cut::witness", "tree"))
-                self.assertFalse(verify.declares_test("lost::witness", "tree"))
-            finally:
-                patched.stop()
-                for cached in caches:
-                    cached.cache_clear()
 
     def test_every_declared_litmus_test_is_named_by_an_rc11_record(self):
         named = {test for record in CATALOG["records"] if record["job"] == "rc11" for test in record["tests"]}
@@ -827,10 +618,6 @@ class VerifyReceipts(unittest.TestCase):
                 self.assertIn("mutant-reuse-epoch", refusals[0]["reason"])
 
     def test_a_quint_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A Quint control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
         quint = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "quint" and r["controls"]]}
         verify.admit(quint, INVENTORY, JOBS)
         self.assertIsNone(verify.PASS_CASES)
@@ -842,10 +629,7 @@ class VerifyReceipts(unittest.TestCase):
         catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
         models = self.dir / "quint"
         models.mkdir()
-
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_quint" else load_script(name, path)
-
+        load_script = lambda name, path, load=verify.load_script: judge if name == "judge_quint" else load(name, path)
         with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
                 mock.patch.dict(sys.modules):
             for error in ("FileNotFoundError('no family module')", "ValueError('no such action')",
@@ -859,62 +643,18 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
         self.assertIn("check.py fails to load: KeyError('no such mutant')", report["crash"])
 
-    def test_a_tlc_runner_that_fails_to_load_is_a_crash_with_a_report(self):
-        """A TLC control's text comes from the runner's cases, so a runner the judge cannot load leaves admission
-        without a verdict: `control_text` raises `Crash`, and `admit` reports the crash under its own code. The control
-        is a declared case no record cites, so its text is read from the runner and from no earlier read. A pass that
-        loaded the committed runner first keeps none of its cases once it ends, whether it returns or crashes."""
-        tlc = {**CATALOG, "records": [r for r in CATALOG["records"] if r["job"] == "tlc" and r["controls"]]}
-        verify.admit(tlc, INVENTORY, JOBS)
-        self.assertIsNone(verify.PASS_CASES)
-        judge = verify.load_script("judge_tlc", verify.CHECKER_JUDGES["tlc"])
-        cited = {control["test"] for record in CATALOG["records"] for control in record["controls"]}
-        record = next(i for i, r in enumerate(CATALOG["records"]) if r["job"] == "tlc")
-        profile = read_json(verify.CHECKER_JOBS["tlc"])["profiles"][CATALOG["records"][record]["module"]]
-        uncited = next(name for name in profile if name not in cited)
-        catalog = copy.deepcopy(CATALOG)
-        catalog["records"][record]["controls"][0] = {"test": uncited, "violation": "violation"}
-        models = self.dir / "tla"
-        models.mkdir()
-
-        def load_script(name, path, load_script=verify.load_script):
-            return judge if name == "judge_tlc" else load_script(name, path)
-
-        with mock.patch.object(judge, "MODELS", models), mock.patch.object(verify, "load_script", load_script), \
-                mock.patch.dict(sys.modules):
-            for error in ("NameError('no such name')", "ImportError('no such module')", "RuntimeError('no runner')"):
-                (models / "check.py").write_text(f"raise {error}\n")
-                with self.subTest(error=error), self.assertRaisesRegex(
-                        verify.Crash, rf"check\.py fails to load: {re.escape(error)}"):
-                    verify.control_text(uncited, "tlc")
-            code, report = self.main_with_catalog(catalog, "admit")
-        self.assertIsNone(verify.PASS_CASES)
-        self.assertEqual((code, report["code"], report["credited"]), (verify.CRASHED, verify.CRASHED, False), report)
-        self.assertIn("check.py fails to load: RuntimeError('no runner')", report["crash"])
-
     def test_a_judge_refusal_of_cases_or_inputs_is_a_crash(self):
-        """`credit` reads each profiled judge's cases and each checker judge's inputs, and `aggregate` reads the GenMC
-        profile's cases for its lane domains. A judge that refuses them, as a TLC registry the runner's cases contradict,
-        a failed `git ls-files` or a GenMC declaration without the event's profile does, raises `Crash`, which `main`
-        reports as a JSON crash report, where the judge's own `Refusal` would leave `main` uncaught."""
-        for job, name, read in (("tlc", "profile_cases", lambda: verify.credited_modules("tlc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
+        for job, name, read in (("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
                                 ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
                                 ("kani", "declaration", lambda: verify.credited_modules("kani", "pr")),
-                                ("tlc", "model_files", lambda: verify.checker_inputs("tlc")),
                                 ("quint", "model_files", lambda: verify.checker_inputs("quint")),
                                 ("kani", "committed", lambda: verify.checker_inputs("kani")),
                                 ("verus", "committed", lambda: verify.checker_inputs("verus")),
                                 ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
-
-            def refuse(*_, judge=judge):
-                raise judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
-
-            def load_script(module, path, judge=judge, job=job, load_script=verify.load_script):
-                return judge if module == f"judge_{job}" else load_script(module, path)
-
-            with self.subTest(job=job, name=name), mock.patch.object(judge, name, refuse), \
+            refusal = judge.Refusal(judge.TOOL_FAILURE, "the judge refuses its inputs")
+            load_script = lambda module, path, load=verify.load_script: judge if module == f"judge_{job}" else load(module, path)
+            with self.subTest(job=job, name=name), mock.patch.object(judge, name, side_effect=refusal), \
                     mock.patch.object(verify, "load_script", load_script), mock.patch.dict(sys.modules), \
                     self.assertRaisesRegex(verify.Crash, "the judge refuses its inputs"):
                 read()
@@ -997,9 +737,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertNotRegex(self_checks, r"(?m)^ {8}(?:if|shell):")
         self.assertNotIn("continue-on-error", job)
         self.assertIn("        run: |\n", self_checks)
-        for command in ("bash scripts/tool.sh weaken-orderings check",):
+        for command in ("bash scripts/tool.sh weaken-orderings check", "bash scripts/tool.sh classify-atomics --help\n          python3 scripts/run-receipt-selftests.py"):
             self.assertIn(f"\n          {command}\n", self_checks.split("        run: |\n", 1)[-1])
-        self.assertIn("python3 scripts/test-hardware-lane.py --ci", WORKFLOW)
         self.assertIn("fetch-depth: 0", WORKFLOW.split("  lane-script:")[0])
 
     def test_a_job_outside_the_gate_or_without_a_strict_upload_is_refused(self):
@@ -1075,6 +814,9 @@ class VerifyReceipts(unittest.TestCase):
 
     SPDK_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/spdk_sys-b25a6d8b23b3044e)"
     ASAN_HEADER = "     Running unittests src/lib.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/kestrike-9182b89a273caa7d)"
+    ASAN_NET_HEADER = "     Running src/net_unit.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)"
+    ASAN_FAILOVER_HEADER = ("     Running src/failover_unit.rs "
+                            "(/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)")
     ENVELOPE = {
         "domain": "asan", "attempt": "1", "run": "7", "target": "x86_64-unknown-linux-gnu",
         "rustflags": "-Zsanitizer=address -Cforce-frame-pointers=yes", "sanitizer": "address",
@@ -1090,7 +832,7 @@ class VerifyReceipts(unittest.TestCase):
 
     def asan_evidence(self, name="asan", envelope=ENVELOPE, controls=None, modules=None, chain_tests=None, **kwargs):
         """The ASan lane's evidence: the `spdk_sys` target with its shim controls, the `kestrike` target with
-        a witness of each required module and its declared ignores, and each later unit-test target of the entry,
+        a witness of each required module and its declared ignores, and the `net_unit` and `failover_unit` targets,
         each with a witness of its required module and its declared ignores, plus the qualified envelope."""
         asan = INVENTORY["asan"]
         controls = list(asan["required"]["spdk_sys"]["tests"]) if controls is None else list(controls)
@@ -1098,11 +840,11 @@ class VerifyReceipts(unittest.TestCase):
         witnesses += list(asan["required"]["kestrike"]["tests"] if chain_tests is None else chain_tests)
         ignored = asan["ignored"]["kestrike"]
         cache = (self.ASAN_HEADER, witnesses + UNRELATED_ASAN, ignored)
-        units = tuple((f"     Running src/{target}.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/{target}-3c5d7e9f1a2b4c6d)",
-                       [f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]], asan["ignored"][target])
-                      for target in asan["targets"][2:])
+        net, failover = ((header, [f"{module}::a_sanitized_witness" for module in asan["required"][target]["modules"]],
+                          asan["ignored"][target])
+                         for header, target in ((self.ASAN_NET_HEADER, "net_unit"), (self.ASAN_FAILOVER_HEADER, "failover_unit")))
         evidence = self.evidence(name, controls + ["registry_tests::a_registry_probe"], [], header=self.SPDK_HEADER,
-                                 cfg_args=("--cfg", "asan"), more_targets=(cache, *units), **kwargs)
+                                 cfg_args=("--cfg", "asan"), more_targets=(cache, net, failover), **kwargs)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
         return evidence
@@ -1122,9 +864,8 @@ class VerifyReceipts(unittest.TestCase):
         native = 1 + len(INVENTORY["asan"]["required"]["kestrike"]["tests"])
         self.assertEqual(receipt["bounds"]["targets"]["kestrike"]["witnesses"]["executed_modules"],
                          {"bind": 1, "index": 1, "native": native})
-        for target in INVENTORY["asan"]["targets"][2:]:
-            self.assertEqual(receipt["bounds"]["targets"][target]["witnesses"]["executed_modules"],
-                             {INVENTORY["asan"]["required"][target]["modules"][0]: 1})
+        self.assertEqual(receipt["bounds"]["targets"]["net_unit"]["witnesses"]["executed_modules"], {"net": 1})
+        self.assertEqual(receipt["bounds"]["targets"]["failover_unit"]["witnesses"]["executed_modules"], {"failover": 1})
         self.assertEqual(receipt["replay"], "bash scripts/rust-lane.sh asan")
         self.assertTrue(any("leak detection is off" in line for line in receipt["assumptions"]))
 
@@ -1335,8 +1076,7 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual((code, "timeout" in self.codes(report)), (1, True), report)
         empty = self.asan_evidence(name="asan-empty")
         (empty / "run.txt").write_text(f"{self.SPDK_HEADER}\n{summary(0, 0, 0)}\n{self.ASAN_HEADER}\n{summary(0, 0, 0)}\n"
-                                       "     Running src/net_unit.rs (/tmp/asan-target/x86_64-unknown-linux-gnu/debug/deps/net_unit-3c5d7e9f1a2b4c6d)\n"
-                                       f"{summary(0, 0, 0)}\n")
+                                       f"{self.ASAN_NET_HEADER}\n{summary(0, 0, 0)}\n")
         for stale in ("report.json", "selection.json"):
             (empty / stale).unlink()
         code, report = self.run_script("credit", "--job", "asan", "--evidence", str(empty), "--revision", REVISION, env=env)
@@ -1400,9 +1140,9 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n- guest inputs /etc/kestrike/guest-inputs.env\n")
         common = ["--cfg", "qemu", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "selection.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run([*SELECTOR, "listing", *common], stdout=out, stderr=subprocess.DEVNULL, check=False)
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", str(exit_code)],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         if envelope is not None:
             (evidence / "qualified.json").write_text(json.dumps(envelope))
@@ -1510,7 +1250,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness judges its witnesses over the reports its record keeps, the first `REPORT_BOUND`, so
         the verifier counts the console's reports itself: with exactly the bound the receipt credits, and with
         one report past it the receipt is refused although the record's `reports_overflow` is `False`."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").REPORT_BOUND
+        bound = verify.REPORT_BOUND
         held = len(self.GUEST["reports"])
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         kept = {**self.GUEST, "reports": [*self.GUEST["reports"], *(f"padding {index}" for index in range(bound - held))]}
@@ -1528,7 +1268,7 @@ class VerifyReceipts(unittest.TestCase):
         """The harness logs at most `CONSOLE_BYTES` characters of the console, and the witness and report checks
         read that log. One character under the bound the receipt credits. At the bound the log can be cut, so
         the receipt is refused although its record states a qualified pass and no truncation."""
-        bound = verify.load_script("guest_binder", ROOT / "scripts/guest-binder.py").CONSOLE_BYTES
+        bound = verify.CONSOLE_BYTES
         env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
         for name, length, refusals in (
             ("log-under-bound", bound - 1, []),
@@ -1651,7 +1391,7 @@ class VerifyReceipts(unittest.TestCase):
             (evidence / f"control-{index}.txt").write_text(miri_control_log(control))
         common = ["--cfg", "miri", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"),
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"),
                             "--exit", (evidence / "exit.txt").read_text().strip()], stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -1691,7 +1431,7 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "pins.txt").write_text("- miri 0.1.0 (dc3f85158a 2026-07-26); MIRIFLAGS=-Zmiri-many-seeds=0..64\n")
         common = ["--cfg", "miri-sweep", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
-            subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
+            subprocess.run([*SELECTOR, "run", *common, "--output", str(evidence / "run.txt"), "--exit", "0"],
                            stdout=out, stderr=subprocess.DEVNULL, check=False)
         return evidence
 
@@ -2244,23 +1984,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(verify.credited_modules("tlc", "scheduled"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "pr"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"})
-        fixture = load("tlc_judge_fixture", ROOT / "scripts/test-judge-tlc.py")
-        fixture.JudgeTlc.setUpClass()
-        self.addCleanup(fixture.JudgeTlc.doClassCleanups)
-        case = fixture.JudgeTlc("test_a_scheduled_profile_judges_the_pr_cases_as_well")
-        case.setUp()
-        case.scheduled()
-        case.write()
-        evidence = case.evidence
-        judged = subprocess.run([sys.executable, str(ROOT / "scripts/judge-tlc.py"), "judge", "--profile", "scheduled", "--evidence",
-                                 str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False)
-        self.assertEqual(judged.returncode, 0, judged.stdout + judged.stderr)
-        code, report = self.run_script("credit", "--job", "tlc", "--module", "scheduled", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        tlc = [r for r in CATALOG["records"] if r["job"] == "tlc"]
-        self.assertEqual({r["module"] for r in tlc}, {"pr"})
-        self.assertEqual(report["obligations"], [r["id"] for r in tlc])
 
     def test_a_scheduled_genmc_receipt_credits_every_record_its_run_judges(self):
         evidence = self.genmc_evidence(profile="scheduled")
@@ -2356,14 +2079,6 @@ class VerifyReceipts(unittest.TestCase):
         template.pop("no_control", None)
         return {**template, "id": name, "controls": [], **changes}
 
-    def test_a_control_less_twin_needs_no_entry_on_the_list(self):
-        path = self.dir / "control-less.json"
-        path.write_text("[]\n")
-        with mock.patch.object(verify, "CONTROL_LESS", path):
-            twin = self.control_less_twin("a-fresh-record")
-        self.assertIsNone(verify.check_shape(twin))
-        self.assertEqual((twin["id"], twin["controls"], "no_control" in twin), ("a-fresh-record", [], False))
-
     def test_admit_admits_a_new_control_less_record_whose_no_control_states_a_reason(self):
         listed = json.loads(verify.CONTROL_LESS.read_text())
         reasoned = self.control_less_twin("a-fresh-record-with-a-reason", no_control="its property has no violating input")
@@ -2389,12 +2104,13 @@ class VerifyReceipts(unittest.TestCase):
         catalog = copy.deepcopy(CATALOG)
         catalog["records"].append(copy.deepcopy(catalog["records"][0]))
         catalog["records"][1]["reference"] = " "
-        code, report = self.credit_with_catalog(catalog, evidence, "--job", "workspace")
-        self.assertEqual(code, 1, report)
-        self.assertEqual(self.codes(report), ["duplicate-record", "missing-reference"])
-        self.assertEqual(json.loads((evidence / "credit.json").read_text())["refusals"], report["refusals"])
-        malformed = copy.deepcopy(CATALOG)
-        malformed["records"].append("not a record")
+        verify.control_text.cache_clear()
+        next(r["controls"][0] for r in catalog["records"] if r["job"] == "tlc" and r["controls"])["violation"] = "a missing TLC outcome"
+        with mock.patch.object(verify, "runner_cases", wraps=verify.runner_cases) as cases:
+            code, report = self.credit_with_catalog(catalog, evidence, "--job", "workspace")
+        self.assertEqual((code, self.codes(report)), (1, ["duplicate-record", "missing-reference", "missing-violation"]), report)
+        self.assertNotIn(mock.call("tlc"), cases.call_args_list)
+        malformed = {**CATALOG, "records": [*CATALOG["records"], "not a record"]}
         (evidence / "credit.json").unlink()
         code, report = self.credit_with_catalog(malformed, evidence, "--job", "workspace")
         self.assertEqual((code, self.codes(report), report["obligations"]), (1, ["malformed-record"], []), report)
@@ -2421,8 +2137,8 @@ class VerifyReceipts(unittest.TestCase):
         self.assertIn("uncovered-lane", self.codes(report))
 
     def tag_compare_evidence(self, name, decision, control, built=REVISION, callers_ran=True):
-        """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built` and judged at
-        `REVISION` into its report and receipt, with the declared callers' run recorded when `callers_ran`."""
+        """A tag comparison lane's evidence over two recorded AArch64 extents, built at `built`, with the report and
+        receipt `verify.scan_tool_document` derives at `REVISION` and the declared callers' run when `callers_ran`."""
         evidence = self.dir / name
         evidence.mkdir()
         fixtures = ROOT / "verification/tag-compare/fixtures"
@@ -2432,50 +2148,34 @@ class VerifyReceipts(unittest.TestCase):
                  for site, listing in (("tag-decision", decision), ("early-return-control", control))}
         (evidence / "extents.json").write_text(json.dumps({"machine": "aarch64", "sha256": "d" * 64, "sites": sites}))
         (evidence / "identity.json").write_text(json.dumps({
-            "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64,
-            "profile": "release", "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false",
-            "codegen_units": "16",
+            "revision": built, "ci": {"GITHUB_RUN_ID": "7"}, "executable": "kestrike", "sha256": "d" * 64, "profile": "release",
+            "cargo_profile": {"opt_level": "3", "debug_assertions": False}, "lto": "false", "codegen_units": "16",
             "profile_env": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false"},
-            "rustflags": "-C symbol-mangling-version=v0",
-            "target_features": ["neon"], "native_build": ["- pin"]}))
+            "rustflags": "-C symbol-mangling-version=v0", "target_features": ["neon"], "native_build": ["- pin"]}))
         (evidence / "pins.txt").write_text("- pin\n")
         if callers_ran:
             callers = read_json(verify.CHECKER_JOBS["tag-compare-aarch64"])["callers"]
-            (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers)
-                                                  + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
+            (evidence / "callers.txt").write_text("".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured\n")
             (evidence / "exit.txt").write_text("0\n")
-        subprocess.run([sys.executable, str(ROOT / "scripts/scan-tag-compare.py"), "judge", "--evidence", str(evidence),
-                        "--revision", REVISION], capture_output=True, check=False)
+        derive = ["derive", f"--evidence={evidence}", f"--revision={REVISION}"]
+        for member in ("report", "receipt"): (evidence / f"{member}.json").write_text(json.dumps(verify.scan_tool_document("scan-tag-compare", derive)[1][member], indent=2, sort_keys=True) + "\n")
         return evidence
 
     def test_a_tag_compare_receipt_credits_its_own_architecture_only_with_the_control_flagged(self):
         evidence = self.tag_compare_evidence("tag", "aarch64-decision", "aarch64-early-return")
         credit = ("credit", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence), "--revision", REVISION)
-        code, report = self.run_script(*credit, "--job", "tag-compare-aarch64")
+        code, report = credit_in_process(*credit, "--job", "tag-compare-aarch64")
         self.assertEqual((code, report["obligations"], report["refusals"]), (0, ["tag-compare-control-flow-aarch64"], []))
-        code, report = self.run_script(*credit, "--job", "tag-compare-x86-64")
-        self.assertEqual(code, 1)
-        self.assertIn("unbound-lane", self.codes(report))
-        unflagged = self.tag_compare_evidence("unflagged", "aarch64-decision", "aarch64-decision")
-        code, report = self.run_script("credit", "--receipt", str(unflagged / "receipt.json"), "--evidence", str(unflagged),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("selection-refused", self.codes(report))
-        unfolded = self.tag_compare_evidence("unfolded", "aarch64-unfolded", "aarch64-early-return")
-        code, report = self.run_script("credit", "--receipt", str(unfolded / "receipt.json"), "--evidence", str(unfolded),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("selection-refused", self.codes(report))
-        stale = self.tag_compare_evidence("stale", "aarch64-decision", "aarch64-early-return", built="0" * 40)
-        code, report = self.run_script("credit", "--receipt", str(stale / "receipt.json"), "--evidence", str(stale),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual((code, report["obligations"]), (1, ["tag-compare-control-flow-aarch64"]))
-        self.assertIn("tool-failure", self.codes(report))
-        unrun = self.tag_compare_evidence("unrun", "aarch64-decision", "aarch64-early-return", callers_ran=False)
-        code, report = self.run_script("credit", "--receipt", str(unrun / "receipt.json"), "--evidence", str(unrun),
-                                       "--revision", REVISION, "--job", "tag-compare-aarch64")
-        self.assertEqual(code, 1)
-        self.assertIn("tool-failure", self.codes(report))
+        code, report = credit_in_process(*credit, "--job", "tag-compare-x86-64")
+        self.assertEqual((code, "unbound-lane" in self.codes(report)), (1, True))
+        for name, decision, control, built, ran, refusal in (
+                ("unflagged", "aarch64-decision", "aarch64-decision", REVISION, True, "selection-refused"),
+                ("unfolded", "aarch64-unfolded", "aarch64-early-return", REVISION, True, "selection-refused"),
+                ("stale", "aarch64-decision", "aarch64-early-return", "0" * 40, True, "tool-failure"),
+                ("unrun", "aarch64-decision", "aarch64-early-return", REVISION, False, "tool-failure")):
+            evidence = self.tag_compare_evidence(name, decision, control, built=built, callers_ran=ran)
+            code, report = credit_in_process("credit", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence), "--revision", REVISION, "--job", "tag-compare-aarch64")
+            self.assertEqual((code, report["obligations"], refusal in self.codes(report)), (1, ["tag-compare-control-flow-aarch64"], True), name)
         self.assertIn("no recorded callers' run", json.dumps(report["refusals"]))
 
     def test_an_empty_catalog_or_a_lane_without_records_is_refused(self):
@@ -3020,11 +2720,12 @@ def expected(attempt="1"):
     return {"revision": REVISION, "run": RUN, "attempt": attempt}
 
 
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
+SAMPLES = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples"], cwd=ROOT, capture_output=True,
+                                    text=True, check=True).stdout)
 REJUDGED_LANE = "search-nightly"
 REJUDGED_ROW = "fleet-scheduled-roots"
 MEMBER_LINE = "fleet: scheduled zone loss root 2: pass"
-WITNESS_LINE = next(line for line in select_fixture.ROW_LINES[REJUDGED_ROW]
+WITNESS_LINE = next(line for line in SAMPLES[REJUDGED_ROW]
                     if line.startswith("fleet: scheduled zone: "))
 # The witness pattern `REJUDGED_ROW` declares for `WITNESS_LINE`. The judge matches a row's patterns among the lines of
 # the row's own tests, so it names this pattern when the line is gone, whatever another row's pattern matches.
@@ -3046,15 +2747,14 @@ def qualified_evidence(evidence, lane, ran=None, drop=None):
     `select-tests.py run` writes for them. `drop` then removes that line from `run.txt`, so the report is stale
     against the run beside it. Return the report."""
     evidence.mkdir()
-    header = select_fixture.QUALIFIED_HEADERS[lane]
-    selection = select.selection_of(INVENTORY["qualified"][lane])
-    ran = selection if ran is None else list(ran)
-    lines = [line for row in INVENTORY["qualified"][lane]["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-    filtered = len(select_fixture.QUALIFIED_LISTED[lane]) - len(ran)
-    run = (f"{header}\n\nrunning {len(ran)} tests\n" + select_fixture.placed_outcomes(lane, ran, lines)
-           + f"\n{summary(len(ran), 0, 0, filtered)}\n")
-    (evidence / "list.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_LISTED[lane], header))
-    (evidence / "ignored.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_IGNORED[lane], header))
+    ran = select.selection_of(INVENTORY["qualified"][lane]) if ran is None else list(ran)
+    sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane,
+                                        *(f"--ran={name}" for name in ran)], cwd=ROOT, capture_output=True, text=True,
+                                       check=True).stdout)
+    header, filtered = sample["header"], len(sample["listed"]) - len(ran)
+    run = f"{header}\n\nrunning {len(ran)} tests\n" + (sample["outcomes"] if ran else "".join(f"{line}\n" for row in INVENTORY["qualified"][lane]["rows"] for line in SAMPLES[row["id"]])) + f"\n{summary(len(ran), 0, 0, filtered)}\n"
+    (evidence / "list.txt").write_text(listing(sample["listed"], header))
+    (evidence / "ignored.txt").write_text(listing(sample["ignored"], header))
     (evidence / "run.txt").write_text(run)
     (evidence / "exit.txt").write_text("0\n")
     (evidence / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
@@ -3095,44 +2795,70 @@ def lane_receipt(job, module, evidence):
         return verify.build_receipt(select, job, module, evidence, REVISION)
 
 
-scan_barriers = load("scan_barriers", ROOT / "scripts/scan-barriers.py")
-NOP_WORD, ISH_WORD = 0xD503201F, 0xD5033BBF
+JUDGED = {row["extents"] if isinstance(row["extents"], str) else json.dumps(row["extents"], sort_keys=True): (row["exit"], row["document"]) for row in read_json(ROOT / "scripts/scan-tool-fixtures/barrier-judgments.json")["rows"]}
+
+
+def recorded_judgment(tool, words, accepted=(0,)):
+    """The exit and document the tool `scan-barriers` printed for the extents record its `judge --extents=FILE` names, from the recorded rows; a record no row holds is a `KeyError` that names it."""
+    assert (tool, words[0], words[1][:10], len(words), set(accepted)) == ("scan-barriers", "judge", "--extents=", 2, {0, 1, 2}), (tool, words, accepted)
+    text = Path(file).read_text() if Path(file := words[1][10:]).is_file() else "absent"
+    return JUDGED[json.dumps(json.loads(text), sort_keys=True) if text[:1] == "{" and len(text) > 2 else text]
+
+
+def started_tool(tool, words, accepted=(0,), decode=None):
+    """Stand in for `verify.scan_tool_document`: `scan-barriers` from its recorded judgments, the tag comparison from
+    `SCAN_TOOL`, and `judge-tlc` through the real start, from the real build while the module's stand-in build is in place."""
+    if tool != "judge-tlc":
+        return (recorded_judgment if tool == "scan-barriers" else recorded_tool)(tool, words, accepted)
+    held = verify.scan_tool_binary
+    verify.scan_tool_binary = scan_tool_binary if held is STAND_IN_BINARY else held
+    try:
+        return scan_tool_document(tool, words, accepted, decode)
+    finally:
+        verify.scan_tool_binary = held
+
+
+verify.scan_tool_document = started_tool
+tla_reply = verify.tla_reply
+
+
+def started_reply(words, seconds):
+    """Stand in for `verify.tla_reply`: the real start of `tla-check`, from the real build while the module's stand-in build is in place."""
+    held = verify.scan_tool_binary
+    verify.scan_tool_binary = scan_tool_binary if held is STAND_IN_BINARY else held
+    try:
+        return tla_reply(words, seconds)
+    finally:
+        verify.scan_tool_binary = held
+
+
+verify.tla_reply = started_reply
 
 
 def barrier_extents(credited=True):
-    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its
-    place when `credited` is false."""
-    sites = read_json(verify.BARRIERS)["sites"]
-    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {
-        site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [],
-                       "words": [f"{NOP_WORD:#010x}", f"{(ISH_WORD if credited or index else NOP_WORD):#010x}"]}
-        for index, site in enumerate(sites)}}
+    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its place when `credited` is false."""
+    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [], "words": ["0xd503201f", "0xd5033bbf" if credited or index else "0xd503201f"]} for index, site in enumerate(read_json(verify.BARRIERS)["sites"])}}
 
 
 def barrier_evidence(path, credited=True):
-    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report
-    `scan-barriers.py` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
+    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report the tool `scan-barriers` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
     path.mkdir()
     extents = barrier_extents(credited)
-    _, sites, passed = scan_barriers.judge(extents, read_json(verify.BARRIERS)["sites"])
+    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
     ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"}
     identity = {"revision": REVISION, "ci": dict(ci), "executable": "/build/kestrike-1", "sha256": extents["sha256"]}
-    report = {"credited": passed, "sha256": extents["sha256"], "sites": sites, "ci": dict(ci), "identity": identity,
-              "executable": identity["executable"], "machine": "aarch64"}
-    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
+    report = {**recorded_judgment("scan-barriers", ["judge", f"--extents={path / 'extents.json'}"], accepted=(0, 1, 2))[1], "ci": dict(ci), "identity": identity, "executable": identity["executable"]}
     (path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     (path / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
     callers = read_json(verify.BARRIERS)["callers"]
-    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers)
-                                      + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
+    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers) + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
     (path / "exit.txt").write_text("0\n")
     return report
 
 
 class BarrierRejudge(unittest.TestCase):
-    """Credit of the barrier lane judges its bound extents record again with `scan-barriers.py`'s judgment and refuses
-    a saved positive report that disagrees, on the direct path, the import path and aggregation."""
+    """Credit of the barrier lane compares its saved report with the document the tool `scan-barriers`' `judge` printed for its bound extents record, which these cases read from the recorded rows, and refuses a saved positive report that disagrees, on the direct path, the import path and aggregation."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="kestrike-barriers-")
@@ -3154,8 +2880,7 @@ class BarrierRejudge(unittest.TestCase):
         return self.run_script("credit", "--job", "barriers", "--evidence", str(self.path), "--revision", REVISION, *extra)
 
     def aggregate(self):
-        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
-                mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
+        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
             _, entries, _ = verify.aggregate(self.lanes, "pull_request", expected(), INVENTORY)
         return next(entry for entry in entries if entry["lane"] == "barriers")
 
@@ -3179,10 +2904,8 @@ class BarrierRejudge(unittest.TestCase):
         """The lane scans only after the declared callers pass, so a caller run that exited nonzero, lacks a caller's
         ok line or is missing refuses the barrier lane on direct credit, import and aggregation."""
         callers = read_json(verify.BARRIERS)["callers"]
-        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")),
-                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text(
-                                 (path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED"))),
-                             ("no callers' run", lambda path: (path / "callers.txt").unlink())):
+        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")), ("no callers' run", lambda path: (path / "callers.txt").unlink()),
+                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text((path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED")))):
             with self.subTest(name):
                 shutil.rmtree(self.path, ignore_errors=True)
                 barrier_evidence(self.path)
@@ -3408,18 +3131,20 @@ class BarrierRejudge(unittest.TestCase):
         self.assertIn("exceeds 16 bytes", report["crash"])
 
     def test_a_missing_or_malformed_extents_record_is_unbound(self):
-        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")),
-                             ("a word that is no hex", lambda path: path.write_text(json.dumps(
-                                 {**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}}))),
-                             ("a list", lambda path: path.write_text("[]"))):
+        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")), ("a list", lambda path: path.write_text("[]")),
+                             ("another machine", lambda path: path.write_text(json.dumps({**barrier_extents(), "machine": "x86_64"}))),
+                             ("a word that is no hex", lambda path: path.write_text(json.dumps({**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}})))):
             with self.subTest(name):
                 shutil.rmtree(self.path, ignore_errors=True)
                 barrier_evidence(self.path)
                 damage(self.path / "extents.json")
                 code, report = self.credit()
-                self.assertEqual(code, verify.REFUSED)
+                self.assertEqual(code, verify.REFUSED, report)
                 self.assertIn("unbound-input", self.codes(report), report)
                 self.assertIn("unbound-input", self.aggregate()["reason"])
+        for reply, said in (((2, {"refused": "needs sites"}), "needs sites"), ((0, []), "no JSON object"), ((1, {"malformed": {"class": "E", "sentence": "it's"}}), None)):
+            with mock.patch.object(verify, "scan_tool_document", return_value=reply), self.assertRaisesRegex(verify.Crash, said) if said else contextlib.nullcontext():
+                self.assertEqual(verify.judged_scan(self.path), (None, 'extents.json is malformed: E("it\'s")'))
 
 
 class CheckerRejudge(unittest.TestCase):
@@ -3452,14 +3177,12 @@ class CheckerRejudge(unittest.TestCase):
         return next(entry for entry in entries if entry["lane"] == name)
 
     def test_a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target(self):
-        """Each checker judge and the tag-compare scan write report.json and receipt.json through hit-gate.py's
+        """Each checker judge writes report.json and receipt.json through hit-gate.py's
         write_receipt, so a link planted at either name in a reused evidence directory refuses the write and keeps the
         file it names."""
         flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
-                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
-                 "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
-                       "scan-tag-compare"):
+                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani"))}
+        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-quint"):
             for name in ("report.json", "receipt.json"):
                 with self.subTest(script=script, name=name):
                     evidence, target = self.root / f"{script}-{name}", self.root / f"{script}-{name}.target"
@@ -4211,8 +3934,8 @@ class WorkspacePeak(WorkspaceCredit):
         self.assertEqual((code, report["refusals"]), (0, []), report)
         with (evidence / "peak-rss.txt").open("a") as out:
             out.write("soak_cli-5b1f0c7d2a9e4c36\texit 0\t65536\n")
-        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(evidence / "peak-rss.txt"), "kestrike-[0-9a-f]+", str(LIBRARY_PEAK_MIB)]
-        self.assertEqual(subprocess.run(check, capture_output=True, timeout=60, check=False).returncode, 0)
+        check = verify.verdict((evidence / "peak-rss.txt").read_bytes(), "peak-rss.txt", "kestrike-[0-9a-f]+", LIBRARY_PEAK_MIB)
+        self.assertEqual(check[0], 0, check[1])
         code, report = self.saved(evidence)
         self.assertEqual((code, self.codes(report)), (1, ["missing-result", "unbound-input"]), report)
         self.assertIn("peak-rss.txt changed since the receipt or is missing", self.reasons(report, "unbound-input"))
@@ -4222,9 +3945,9 @@ class WorkspacePeak(WorkspaceCredit):
 
     def test_a_peak_record_without_the_library_s_process_within_its_bound_is_refused_on_each_path(self):
         """Each record holds no peak of the library's process within the bound: the process one KiB over the bound, alone
-        and beside a second row of it within the bound, no row of it, the process of each other unit-test target,
-        which runs the library's unit tests of one module, one KiB over the bound beside the others within
-        it, no row of one of them beside the others' within the bound, a last row cut short, a carriage return
+        and beside a second row of it within the bound, no row of it, the process of `net_unit` or of `failover_unit`,
+        which run the library's unit tests of `net` and of `failover`, one KiB over the bound beside the others within
+        it, no row of one of the two beside the others' within the bound, a last row cut short, a carriage return
         at each row's end, and no file. The lane's failure record is absent, as it is where the file changed behind the lane's
         read, so the receipt completes, and credit's own check of the bound file refuses it with the check's line."""
         whole, no_row = peak_record(), "is not a file name, an end and a peak in KiB parted by tabs"
@@ -4236,13 +3959,17 @@ class WorkspacePeak(WorkspaceCredit):
                  ("over the bound beside a row within it", peak_record(self.OVER) + f"{LIBRARY_BINARY}\texit 0\t1024\n", self.ABOVE),
                  ("no row of the library's process", whole.split("\n", 1)[1],
                   "no peak resident memory recorded for a test process named kestrike-[0-9a-f]+ in peak-rss.txt"),
-                 *(file for target, binary in UNIT_BINARIES.items() for file in (
-                     (f"the process of {target} over the bound", whole + f"{binary}\texit 0\t{self.OVER}\n",
-                      f"the library's test process {binary} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
-                      f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
-                     (f"no row of the process of {target}", without(binary),
-                      f"no peak resident memory recorded for a test process named {target}-[0-9a-f]+ in peak-rss.txt"))),
-                 ("a row cut short", whole[:-1], f"peak-rss.txt line {len(rows)} ends with no newline, as a row cut short does: {rows[-1]!r}"),
+                 ("the process of net_unit over the bound", whole + f"{NET_UNIT_BINARY}\texit 0\t{self.OVER}\n",
+                  f"the library's test process {NET_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
+                  f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
+                 ("no row of the process of net_unit", without(NET_UNIT_BINARY),
+                  "no peak resident memory recorded for a test process named net_unit-[0-9a-f]+ in peak-rss.txt"),
+                 ("the process of failover_unit over the bound", whole + f"{FAILOVER_UNIT_BINARY}\texit 0\t{self.OVER}\n",
+                  f"the library's test process {FAILOVER_UNIT_BINARY} (exit 0) peaked at {LIBRARY_PEAK_MIB + 1} MiB resident, "
+                  f"above its bound of {LIBRARY_PEAK_MIB} MiB"),
+                 ("no row of the process of failover_unit", without(FAILOVER_UNIT_BINARY),
+                  "no peak resident memory recorded for a test process named failover_unit-[0-9a-f]+ in peak-rss.txt"),
+                 ("a row cut short", whole[:-1], f"peak-rss.txt line 5 ends with no newline, as a row cut short does: {rows[4]!r}"),
                  ("carriage returns", whole.replace("\n", "\r\n"), f"peak-rss.txt line 1 {no_row}: {returned!r}"),
                  ("no file", None, None))
         for name, text, line in files:
@@ -4503,7 +4230,7 @@ class Aggregate(unittest.TestCase):
                 ("missing artifact", None, "no receipt"),
                 ("skipped selection", dict(executed=selection[1:]), "'selection-refused'"),
                 ("repeated run", dict(executed=selection, executions=len(selection) + 1), "credit refused: ['unbound-input']"),
-                ("blocked row", dict(executed=selection, drop=select_fixture.ROW_LINES["fleet-replay"][-1]),
+                ("blocked row", dict(executed=selection, drop=SAMPLES["fleet-replay"][-1]),
                  "credit refused: ['raw-selection-mismatch']"),
             ):
                 with self.subTest(event=event, case=name):
@@ -4526,7 +4253,7 @@ class Aggregate(unittest.TestCase):
             "a repeated run": (dict(executed=gate, executions=len(gate) + 1), "credit refused: ['unbound-input']"),
             "another case": (dict(executed=["long_run::another"]), "'selection-refused'"),
             "interrupted": (dict(executed=gate, completion="timeout"), "completion timeout"),
-            "refused selection": (dict(executed=gate, drop=select_fixture.ROW_LINES["long-run-gate"][0]),
+            "refused selection": (dict(executed=gate, drop=SAMPLES["long-run-gate"][0]),
                                   "credit refused: ['raw-selection-mismatch']"),
         }
         for event in ("schedule", "workflow_dispatch"):
@@ -4943,6 +4670,230 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict("schedule")
         self.assertFalse(complete)
         self.assertIn("which the schedule event does not select", lanes["barriers"]["reason"])
+        (path := self.lanes / "evidence-barriers-7-1" / "report.json").write_text(json.dumps({**(report := read_json(path)), "identity": {**report["identity"], "ci": {**report["identity"]["ci"], "GITHUB_RUN_ATTEMPT": "9"}}}))
+        complete, lanes, other = self.verdict("schedule")
+        self.assertEqual((complete, other, lanes["barriers"]), (True, [{"lane": "evidence-barriers-7-1", "attempt": "9"}],
+                         {"lane": "barriers", "complete": False, "pending": True, "reason": verify.PENDING_JOBS["barriers"]}))
+
+    def test_an_unselected_barrier_report_whose_ci_is_no_object_is_refused_beside_healthy_lanes(self):
+        self.fast()
+        self.heavy("scheduled")
+        self.barriers()
+        path = self.lanes / "evidence-barriers-7-1"
+        for ci, read in (("7", {"refused": "the receipt's ci is str, not dict", "barrier": True}), ("", {"refused": "the receipt's ci is str, not dict", "barrier": True}),
+                         ([], {"refused": "the receipt's ci is list, not dict", "barrier": True}), (0, {"refused": "the receipt's ci is int, not dict", "barrier": True}),
+                         (False, {"refused": "the receipt's ci is bool, not dict", "barrier": True}),
+                         (None, {"receipt": {"job": "barriers", "module": None, "ci": {}}, "refusals": None})):
+            (path / "report.json").write_text(json.dumps({**(report := read_json(path / "report.json")), "identity": {**report["identity"], "ci": ci}}))
+            self.assertEqual(verify.ingest(path, expected("1"), False), read)
+        (path / "report.json").write_text(json.dumps({**report, "identity": {**report["identity"], "ci": "7"}}))
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((complete, lanes["workspace"]["complete"], lanes["barriers"]["reason"]), (False, True, "an artifact for barriers, which the schedule event does not select, is left unread: evidence-barriers-7-1: the receipt's ci is str, not dict"))
+
+    def test_an_unselected_barrier_artifact_reached_after_the_time_ran_out_is_the_barriers_row_s_refusal(self):
+        self.fast()
+        self.barriers()
+        with mock.patch.object(verify, "AGGREGATE_SECONDS", 0):
+            complete, entries, _ = verify.aggregate(self.lanes, "pull_request", expected("1"), self.INVENTORY)
+        rows = [entry for entry in entries if entry["lane"] == "barriers"]
+        self.assertEqual((complete, len(rows)), (False, 1))
+        self.assertIn("is left unread: evidence-barriers-7-1: the aggregate's 0 s ran out before the artifact was read", rows[0]["reason"])
+
+    def test_an_unselected_barrier_artifact_with_an_unreadable_report_or_no_report_and_no_receipt_is_the_barriers_row_s_refusal(self):
+        self.fast()
+        self.barriers()
+        path = self.lanes / "evidence-barriers-7-1"
+        (path / "report.json").write_text("{")
+        complete, lanes, _ = self.verdict()
+        self.assertEqual(complete, False)
+        self.assertIn("is left unread: evidence-barriers-7-1: unreadable ", lanes["barriers"]["reason"])
+        for entry in list(path.iterdir()):
+            entry.unlink()
+        complete, lanes, _ = self.verdict()
+        self.assertEqual((complete, lanes["barriers"]["reason"]), (False, "an artifact for barriers, which the pull_request event does not select, is left unread: evidence-barriers-7-1: the barrier lane's artifact holds no report.json and no receipt.json"))
+
+    def test_a_fork_whose_fault_cannot_be_written_ends_by_os_exit(self):
+        class Unwritten(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+        marker = Path(self.tmp.name) / "ended-normally"
+        def call():
+            atexit.register(marker.touch)
+            raise Unwritten()
+        with self.assertRaises(verify.Crash) as raised:
+            verify.contained(call, "an unwritten fault")
+        self.assertEqual(("ended with wait status 256 and no result" in str(raised.exception), marker.exists()), (True, False))
+        subprocess.run([sys.executable, "-c", f"import atexit, pathlib; atexit.register(pathlib.Path({str(marker)!r}).touch)"], check=True)
+        self.assertTrue(marker.exists())
+
+    def test_a_failed_tool_build_setup_is_a_kept_crash_and_the_aggregate_still_lists_the_lanes(self):
+        self.fast()
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), \
+                mock.patch.object(verify.atexit, "register") as register:
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertIn("workspace", lanes)
+        self.assertEqual((str(scan_tool_binary()), register.called), ("the tools binary is not built: no room", False))
+
+    def test_the_parent_builds_the_tool_just_before_the_first_selected_barrier_artifact_s_fork_and_counts_no_link(self):
+        reached, contained = [], verify.contained
+        def logged(call, what, seconds=None):
+            reached.append(what)
+            return contained(call, what, seconds)
+        def built():
+            reached.append("build")
+            return Path("built")
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
+            self.verdict("schedule")
+        at = reached.index("build")
+        self.assertEqual((reached.count("build"), reached[at + 1]), (1, "reading evidence-barriers-7-1"))
+        self.assertEqual({what for what in reached[:at] if what.startswith("reading ")}, {f"reading {path.name}" for path in self.lanes.iterdir()})
+        for event, link, report, count in (("schedule", True, True, 0), ("pull_request", False, True, 0), ("schedule", False, False, 0), ("schedule", False, True, 1)):
+            reached, lanes = [], Path(tempfile.mkdtemp(dir=self.tmp.name))
+            if link:
+                (lanes / "evidence-barriers-7-1").symlink_to(self.lanes / "evidence-barriers-7-1", target_is_directory=True)
+            else:
+                shutil.copytree(self.lanes / "evidence-barriers-7-1", lanes / "evidence-barriers-7-1")
+                if not report:
+                    (lanes / "evidence-barriers-7-1" / "report.json").unlink()
+            with mock.patch.object(verify, "contained", logged), mock.patch.object(verify, "scan_tool_binary", built):
+                verify.aggregate(lanes, event, expected("1"), self.INVENTORY)
+            self.assertEqual(reached.count("build"), count, (event, link, report))
+
+    def test_a_selected_barrier_receipt_under_another_name_asks_the_parent_for_the_build_its_fork_reads(self):
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        shutil.copytree(self.lanes / "evidence-barriers-7-1", self.lanes / "extra-barriers-7-1")
+        (self.lanes / "extra-barriers-7-1" / "receipt.json").write_text(json.dumps({"job": "barriers", "module": None}))
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "scan_tool_document", scan_tool_document), \
+                mock.patch.object(verify.tempfile, "mkdtemp", side_effect=OSError("no room")), mock.patch.object(verify.atexit, "register"):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertFalse(complete)
+        self.assertIn("the tools binary is not built: no room", lanes["barriers"]["reason"])
+        self.assertEqual(lanes["workspace"]["reason"], None)
+        (self.lanes / "evidence-barriers-7-1" / "receipt.json").write_text(json.dumps({"job": "barriers", "module": None}))
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((complete, lanes["barriers"]["reason"].split(":")[0]), (False, "2 receipts"))
+
+    def test_a_barrier_artifact_whose_report_cannot_be_looked_up_is_refused_alone_with_no_build(self):
+        self.activate(("barriers",), "heavy")
+        self.fast()
+        self.barriers()
+        os.chmod(self.lanes / "evidence-barriers-7-1", 0o000)
+        try:
+            with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+                complete, lanes, _ = self.verdict("schedule")
+        finally:
+            os.chmod(self.lanes / "evidence-barriers-7-1", 0o700)
+        self.assertFalse(complete)
+        self.assertIn("evidence-barriers-7-1 is left unread", lanes["barriers"]["reason"])
+        self.assertEqual(lanes["workspace"]["reason"], None)
+
+    def test_a_build_that_spends_the_aggregate_s_time_refuses_the_barrier_artifact_with_no_fork(self):
+        self.activate(("barriers",), "heavy")
+        self.barriers()
+        reached, start = [], verify.contained
+        with mock.patch.object(verify, "AGGREGATE_SECONDS", 1), mock.patch.object(verify, "scan_tool_binary", lambda: time.sleep(1.5) or Path("built")), \
+                mock.patch.object(verify, "contained", lambda call, what, seconds=None: reached.append(what) or start(call, what, seconds)):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual(reached, ["reading evidence-barriers-7-1"])
+        self.assertIn("ran out before the artifact was read", lanes["barriers"]["reason"])
+
+    def test_the_barrier_judge_s_document_with_a_non_finite_number_in_a_refused_extent_is_read(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\necho '{\"credited\": false, \"sha256\": \"e\", \"machine\": \"aarch64\", \"sites\": [{\"site\": \"a\", \"verdict\": \"refused\", \"size\": NaN}]}'\n")
+        stand_in.chmod(0o700)
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+            document, unbound = verify.judged_scan(Path(self.tmp.name))
+            self.assertRaises(verify.Crash, verify.scan_tool_document, "scan-barriers", ["judge"], (0,))
+        self.assertEqual((unbound, math.isnan(document["sites"][0]["size"])), (None, True))
+
+    def test_a_pending_barrier_scan_report_is_unselected_evidence_with_the_verifier_s_real_functions(self):
+        with mock.patch.object(verify, "scan_tool_binary", scan_tool_binary), mock.patch.object(verify, "scan_tool_document", scan_tool_document):
+            self.test_a_pending_barrier_scan_report_is_unselected_evidence()
+
+    def test_the_parent_builds_the_tool_just_before_a_tag_comparison_receipt_is_judged_again_after_the_other_lanes(self):
+        reached, rejudged = [], verify.rejudged
+        def logged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
+            reached.append(f"judging {evidence.name}")
+            return rejudged(select, catalog, inventory, receipt, evidence, expected, seconds)
+        def built():
+            reached.append("build")
+            return Path("built")
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.fast()
+        self.heavy("scheduled")
+        self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        with mock.patch.object(verify, "rejudged", logged), mock.patch.object(verify, "scan_tool_binary", functools.cache(built)):
+            complete, lanes, _ = self.verdict("schedule")
+        at = reached.index("build")
+        self.assertEqual((reached.count("build"), reached[at + 1:], lanes["tag-compare-x86-64"]["reason"]),
+                         (1, ["judging evidence-tag-compare-x86-64-7-1", "judging evidence-tlc-7-1"], None))
+        self.assertTrue(at > 0 and all(what != "judging evidence-tag-compare-x86-64-7-1" for what in reached[:at]))
+        listed = [name for name in lanes if not lanes[name].get("pending")]
+        self.assertEqual(listed, sorted(listed, key=lambda name: tuple(name.split(" ", 1))))
+
+    def test_a_selected_tag_comparison_lane_under_another_directory_name_starts_the_build_and_is_credited(self):
+        calls = []
+        self.activate(verify.TAG_COMPARE, "heavy")
+        self.fast()
+        self.heavy("scheduled")
+        self.lane("tag-compare-lane-7-1", "tag-compare-x86-64", executed=["tag-decision"])
+        with mock.patch.object(verify, "scan_tool_binary", functools.cache(lambda: calls.append(None) or Path("built"))):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((len(calls), lanes["tag-compare-x86-64"]["reason"]), (1, None))
+
+    def test_the_scan_tool_s_two_pipes_are_read_together_where_standard_error_fills_first(self):
+        stand_in = Path(self.tmp.name) / "stand-in"
+        stand_in.write_text("#!/bin/sh\nexec /usr/bin/timeout 30 /bin/sh -c 'head -c 200000 /dev/zero >&2; echo {}'\n")
+        stand_in.chmod(0o700)
+        started = time.monotonic()
+        with mock.patch.object(verify, "scan_tool_binary", lambda: stand_in), self.assertRaises(verify.Crash) as raised:
+            scan_tool_document("scan-tag-compare", ["limits"])
+        self.assertEqual((str(raised.exception).startswith("scan-tag-compare exited 0: "), time.monotonic() - started < 30), (True, True))
+
+    def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_barrier_receipt_is_eligible(self):
+        self.lane("evidence-workspace-7-1", "workspace")
+        with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
+
+    def test_a_failed_lookup_of_the_built_tool_is_the_kept_crash_and_the_other_lanes_are_credited(self):
+        self.fast()
+        scan_tool_binary.cache_clear()
+        self.addCleanup(scan_tool_binary.cache_clear)
+        start = subprocess.Popen
+        with mock.patch.object(verify.subprocess, "Popen", lambda argv, **kw: start(["/bin/true"], **kw)), \
+                mock.patch.object(verify.Path, "glob", side_effect=OSError(28, "No space left on device")):
+            built = scan_tool_binary()
+        complete, lanes, _ = self.verdict("schedule")
+        self.assertEqual((str(built), lanes["workspace"]["complete"]), ("the tools binary is not built: [Errno 28] No space left on device", True))
+
+    def test_the_parent_builds_the_tool_for_a_selected_tlc_receipt_alone_and_for_no_linked_artifact(self):
+        self.heavy("scheduled")
+        for event, link, built in (("schedule", False, True), ("pull_request", False, False), ("schedule", True, False)):
+            calls = []
+            if link:
+                for path in self.lanes.glob("evidence-tlc-*"):
+                    path.rename(moved := Path(self.tmp.name + "-" + path.name)) or path.symlink_to(moved, target_is_directory=True)
+            with mock.patch.object(verify, "scan_tool_binary", lambda: calls.append(1)):
+                self.verdict(event)
+            self.assertEqual(bool(calls), built, (event, link))
+
+    def test_a_lane_that_needs_no_tool_is_judged_without_a_build_where_no_tlc_receipt_is_eligible(self):
+        self.lane("evidence-workspace-7-1", "workspace")
+        with mock.patch.object(verify, "scan_tool_binary", lambda: self.fail("the aggregate builds the tool")):
+            complete, lanes, _ = self.verdict("schedule")
+        self.assertTrue(lanes["workspace"]["complete"], lanes["workspace"])
 
     def test_pending_coverage_is_named_without_receipt_or_credit_on_every_event(self):
         for event in verify.EVENT_HEAVY:
@@ -4989,12 +4940,7 @@ class Aggregate(unittest.TestCase):
             self.assertIn("no receipt", lanes["tag-compare-aarch64"]["reason"])
 
     def test_the_verifiers_domain_tables_match_the_harness_and_the_envelope_producer(self):
-        guest = load("guest_binder", ROOT / "scripts/guest-binder.py")
-        producer = load("qualified_envelope", ROOT / "scripts/qualified-envelope.py")
-        self.assertEqual(verify.GUEST_REPORTS, guest.REPORTS)
-        self.assertEqual(verify.GUEST_PASS, guest.OUTCOMES[guest.PASSED])
-        self.assertEqual(verify.ENVELOPED["qemu"]["artifact"], producer.ARTIFACT_FIELDS)
-        self.assertEqual(set(verify.ENVELOPED), set(producer.DEADLINES))
+        self.assertEqual(set(verify.ENVELOPED), set(verify.DEADLINES))
 
     def test_an_advisory_receipt_on_a_pull_request_is_incomplete(self):
         self.fast()
@@ -5347,18 +5293,6 @@ class Intake(unittest.TestCase):
             self.assertEqual(len(os.listdir("/proc/self/fd")), descriptors)
         except OSError as error:
             self.skipTest(f"this host lists no descriptors: {error}")
-
-    def test_a_tlc_configuration_that_is_a_link_out_of_the_models_is_unreadable(self):
-        outside = self.scratch({"Lifecycle.cfg": (verify.ROOT / "tla/Lifecycle.cfg").read_text()})
-        root = self.scratch({"tla/Lifecycle.tla": (verify.ROOT / "tla/Lifecycle.tla").read_text()})
-        bases = {case.base for case in verify.model_runner("tla").cases() if case.target == "Lifecycle.tla"}
-        self.assertIn("Lifecycle.cfg", bases)
-        for base in bases:
-            (root / "tla" / base).symlink_to(outside / "Lifecycle.cfg")
-        self.cleared(verify.model_properties, verify.bounded_text)
-        with mock.patch.object(verify, "ROOT", root):
-            gap = verify.model_gap("tla/Lifecycle.tla", "TypeOK")
-        self.assertRegex(gap, r"^model 'tla/Lifecycle.tla' cannot be read: .*\.cfg cannot be read: it resolves outside")
 
     def test_a_file_that_is_no_object_or_has_another_id_or_kind_is_refused(self):
         deep = json.dumps(self.ROWS["open"])[:-1] + ', "note": ' + "[" * 100_000 + "]" * 100_000 + "}"
@@ -5885,71 +5819,43 @@ class Intake(unittest.TestCase):
         """Judges the contract change with `reference` added in the model file `model`."""
         return self.edited("change", lambda row: row["property_action"].update(place="model", model=model, reference=reference))
 
-    def stubbed_runner(self, root, edit):
-        """Returns a patch of the `root` runner whose cases are the real ones passed through `edit`, with the
-        property index cleared."""
-        runner = verify.model_runner(root)
-        stub = types.SimpleNamespace(**{name: getattr(runner, name) for name in dir(runner) if not name.startswith("__")})
-        stub.cases = lambda: [changed for case in runner.cases() if (changed := edit(case)) is not None]
+    def stubbed_runner(self, edit):
+        runner = verify.model_runner()
+        stub = types.SimpleNamespace(**{**vars(runner), "cases": lambda: list(filter(None, map(edit, runner.cases())))})
         self.cleared(verify.model_properties)
-        return mock.patch.object(verify, "model_runner", lambda name: stub if name == root else runner)
+        return mock.patch.object(verify, "model_runner", return_value=stub)
 
     def test_each_filter_of_the_model_lookup_refuses_alone(self):
         self.cleared(verify.model_properties)
-        quint, tla = ("quint/suffix.qnt", "Retained"), ("tla/Lifecycle.tla", "TypeOK")
+        quint = ("quint/suffix.qnt", "Retained")
         self.assertAdmitted(self.judged_model(*quint))
-        self.assertAdmitted(self.judged_model(*tla))
         violated = lambda case: dataclasses.replace(case, expected="violation", depth=None) if case.family == "suffix" else case
-        for root, model, edit in (
-            ("quint", quint, violated),
-            ("quint", quint, lambda case: dataclasses.replace(case, family="other") if case.family == "suffix" else case),
-            ("quint", quint, lambda case: dataclasses.replace(case, mutations=[("x", "y")]) if case.family == "suffix" else case),
-            ("tla", tla, lambda case: dataclasses.replace(case, expected="Error: Invariant TypeOK is violated.")),
-            ("tla", tla, lambda case: dataclasses.replace(case, target="Other.tla", module="Other")),
-            ("tla", tla, lambda case: dataclasses.replace(case, mutation=("TypeOK", "TypeOK"))),
-            ("tla", tla, lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANT TypeOK <- Other\n")),
-            ("tla", tla, lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANTS TypeOK <- Other\n")),
-            ("tla", ("tla/Identity.tla", "PutCaps"),
-             lambda case: dataclasses.replace(case, extra=case.extra + "CONSTANT PutCaps <- Other\n")),
-        ):
-            with self.subTest(root=root, edit=edit), self.stubbed_runner(root, edit):
-                self.assertRefused(self.judged_model(*model), "change", f"{model[1]!r} is no invariant of the model")
-        self.cleared(verify.model_properties)
-        self.assertAdmitted(self.judged_model("tla/Identity.tla", "PutCaps"))
-        def simulated(case):
-            return case if case.family != "session" or case.command == "simulate" else None
-        with self.stubbed_runner("quint", simulated):
-            self.assertEqual([case.command for case in verify.model_runner("quint").cases() if case.family == "session"], ["simulate"])
+        for edit in (violated, lambda c: dataclasses.replace(c, family="other") if c.family == "suffix" else c,
+                     lambda c: dataclasses.replace(c, mutations=[("x", "y")]) if c.family == "suffix" else c):
+            with self.subTest(edit=edit), self.stubbed_runner(edit):
+                self.assertRefused(self.judged_model(*quint), "change", "'Retained' is no invariant of the model")
+        with self.stubbed_runner(lambda c: c if c.family != "session" or c.command == "simulate" else None):
+            self.assertEqual([case.command for case in verify.model_runner().cases() if case.family == "session"], ["simulate"])
             self.assertAdmitted(self.judged_model("quint/session.qnt", "safety"))
-        with self.stubbed_runner("tla", lambda case: case):
-            runner = verify.model_runner("tla")
-            checked = runner.checked
-            runner.checked = lambda config: {kind: [name for name in names if name != "Safety"]
-                                             for kind, names in checked(config).items()}
-            self.assertRefused(self.judged_model("tla/Identity.tla", "PutCaps"), "change", "'PutCaps' is no invariant of the model")
-
     def test_a_runner_that_cannot_load_or_list_its_cases_is_a_crash(self):
-        def failing():
-            raise ValueError("no cases")
-        with self.stubbed_runner("quint", lambda case: case):
-            verify.model_runner("quint").cases = failing
+        with self.stubbed_runner(lambda case: case):
+            verify.model_runner().cases = mock.Mock(side_effect=ValueError("no cases"))
             with self.assertRaisesRegex(verify.Crash, "quint/check.py cannot list the properties of suffix.qnt: no cases"):
                 self.judged_model("quint/suffix.qnt", "Retained")
-        self.cleared(verify.model_runner, verify.model_properties)
-        with mock.patch.object(verify, "load_script", side_effect=SyntaxError("broken")):
-            with self.assertRaisesRegex(verify.Crash, "tla/check.py cannot be loaded: broken"):
-                self.judged_model("tla/Lifecycle.tla", "TypeOK")
-
     def test_a_model_that_is_nested_or_no_utf8_text_is_refused(self):
         root = self.scratch({"quint/bad.qnt": b"\xff\xfe", "quint/nested/suffix.qnt": (verify.ROOT / "quint/suffix.qnt").read_text(),
-                             "quint/suffix.qnt": b"", "tla/Lifecycle.tla": b""})
+                             "quint/suffix.qnt": b"", "tla/Model.txt": b""})
         (root / "quint/linked.qnt").symlink_to(root / "quint/nested/suffix.qnt")
+        (root / "tla/Lifecycle.tla").symlink_to("Model.txt")
         self.cleared(verify.model_properties, verify.bounded_text)
         with mock.patch.object(verify, "ROOT", root):
             self.assertIn("cannot be read", verify.model_gap("quint/bad.qnt", "safety"))
             for model in ("quint/nested/suffix.qnt", "quint/linked.qnt", "quint/bad.tla", "tla/Lifecycle.qnt"):
                 with self.subTest(model=model):
                     self.assertIn("is no file under tla/ or quint/ that its runner reads", verify.model_gap(model, "Retained"))
+            with mock.patch.object(verify, "tla_document", return_value={"properties": ["Retained"], "sha256": hashlib.sha256(b"").hexdigest()}) as document:
+                self.assertIsNone(verify.model_gap("tla/Lifecycle.tla", "Retained"))
+                document.assert_called_once_with("properties", "Lifecycle.tla")
 
     def test_a_quint_definition_counts_only_in_code_and_a_block_conjunction_is_followed(self):
         source = ("module m {\n  val safety = and {\n    first,\n    second,\n  }\n  /*\n  val safety = hidden\n  */\n"

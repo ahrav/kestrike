@@ -16,16 +16,21 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
+use crate::verus::commits_support::{OBJECTS, blob_at};
 use crate::verus::source_names;
 
 /// The largest file a row's `parts` spell, in bytes.
 const PARTS_BUDGET: usize = 1 << 20;
 
 /// The commit whose scripts the recorder ran to write the rows.
-const RECORDED_AT: &str = "94d8229c436688b742dd106ab29d82942bad463d";
+const RECORDED_AT: &str = "ae046691fcc2cc6f92bfa35e0c4aa0830c8c1bc8";
 
 /// The files the recorder takes from [`RECORDED_AT`], in the order the document's head names them.
-const SCRIPTS: [&str; 2] = ["scripts/judge-verus.py", "scripts/judge-rc11.py"];
+const SCRIPTS: [&str; 2] = [CUT, "scripts/judge-rc11.py"];
+
+/// The cases use `CUT`'s presence to require `scripts/judge-rc11.py` and compare the blob of every
+/// other script with the document's head.
+pub(in crate::verus) const CUT: &str = "scripts/judge-verus.py";
 
 /// The edits from the script's usage and help to the entry's, applied in order: the indent of the
 /// usage block's continuation lines, then the program's name.
@@ -35,6 +40,12 @@ const EDITS: [(&str, &str); 2] = [
 ];
 
 const UNREADABLE: &str = "judge-verus: unreadable {top}/verification/verus/expected.json: ";
+
+/// The words the `entry` members of the recorded rows name in a usage block and a word's refusal, which
+/// `stated` replaces with the entry's current [`WORDS`].
+const ANNOTATED: [&str; 3] = ["command", "identity", "reconcile"];
+const INVENTORY_UNREADABLE: &str =
+    "judge-verus: unreadable {top}/verification/verus/inventory.json: ";
 const RECURSION: &[u8] =
     b"RecursionError: maximum recursion depth exceeded while decoding a JSON array \
                            from a unicode string\n";
@@ -49,34 +60,34 @@ static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     }
 });
 
-fn items(value: &Value) -> &[Value] {
+pub(in crate::verus) fn items(value: &Value) -> &[Value] {
     match value {
         Value::Array(items) => items,
         other => panic!("an array, not {other:?}"),
     }
 }
 
-fn members(value: &Value) -> &Object {
+pub(in crate::verus) fn members(value: &Value) -> &Object {
     match value {
         Value::Object(members) => members,
         other => panic!("an object, not {other:?}"),
     }
 }
 
-fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
+pub(in crate::verus) fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
     object
         .get(key)
         .unwrap_or_else(|| panic!("the object holds {key}"))
 }
 
-fn utf8(value: &Value) -> &str {
+pub(in crate::verus) fn utf8(value: &Value) -> &str {
     match value {
         Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
         other => panic!("a string, not {other:?}"),
     }
 }
 
-fn count(value: &Value) -> usize {
+pub(in crate::verus) fn count(value: &Value) -> usize {
     match value {
         Value::Integer(integer) => integer.to_string().parse().expect("a count fits a usize"),
         other => panic!("an integer, not {other:?}"),
@@ -162,7 +173,7 @@ fn spec_bytes(spec: &Value) -> Result<Vec<u8>, String> {
     }
 }
 
-fn bytes(spec: &Value) -> Vec<u8> {
+pub(in crate::verus) fn bytes(spec: &Value) -> Vec<u8> {
     spec_bytes(spec).unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -351,12 +362,18 @@ fn entered(row: &Object) -> (Ended, Ended, Scratch) {
 
 fn stated(row: &Object, top: &Path) -> Ended {
     let stated = members(at(row, "entry"));
-    ended(
+    let mut ended = ended(
         at(stated, "exit"),
         at(stated, "stdout"),
         at(stated, "stderr"),
         &shown(top),
-    )
+    );
+    let stderr = String::from_utf8(ended.stderr).expect("a stated stream is UTF-8");
+    ended.stderr = stderr
+        .replace(&usage_choices(&ANNOTATED), &usage_choices(&WORDS))
+        .replace(&refusal_choices(&ANNOTATED), &refusal_choices(&WORDS))
+        .into_bytes();
+    ended
 }
 
 fn traceback(ended: &Ended, last: &[u8]) -> bool {
@@ -378,6 +395,20 @@ fn levels(name: &str, suffix: &str) -> Option<usize> {
         .parse()
         .ok()?;
     (994..=1000).contains(&levels).then_some(levels)
+}
+
+fn nested_level(name: &str) -> Option<usize> {
+    name.strip_prefix("declaration-nested-")?
+        .strip_suffix("-levels")?
+        .parse()
+        .ok()
+}
+
+fn spells_nested(row: &Object, levels: usize) -> bool {
+    spells(
+        row,
+        &[None, Some(("[", levels - 1)), Some(("]", levels - 1)), None],
+    )
 }
 
 fn part(part: &Value, text: &str, times: usize) -> bool {
@@ -405,9 +436,9 @@ fn line(row: &Object, top: &Path) -> Vec<u8> {
 }
 
 fn refusal_line(entry: &Ended, row: &Object, top: &Path) -> bool {
-    let line = line(row, top);
-    utf8(at(row, "kept")) == UNREADABLE
-        && line.starts_with(&with_top(UNREADABLE.as_bytes(), &shown(top)))
+    let (line, kept) = (line(row, top), utf8(at(row, "kept")));
+    [UNREADABLE, INVENTORY_UNREADABLE].contains(&kept)
+        && line.starts_with(&with_top(kept.as_bytes(), &shown(top)))
         && *entry
             == Ended {
                 exit: 2,
@@ -455,34 +486,6 @@ fn word_refusal(word: &str) -> String {
     )
 }
 
-/// `deferred_held` holds the script's own result for each word it runs and the entry refuses: a usage
-/// fault that asks for `--evidence` for `identity` and `judge`, and the refusal of an absent inventory
-/// for `reconcile`.
-fn deferred_held(row: &Object, entry: &Ended, recorded: &Ended, top: &Path) -> bool {
-    let name = utf8(at(row, "name"));
-    let word = name
-        .strip_prefix("arguments-word-")
-        .unwrap_or_else(|| panic!("{name} names no word"));
-    let shown = match word {
-        "identity" | "judge" => usage_fault(&recorded.stderr)
-            .is_some_and(|(_, reason)| reason == format!("{word} needs --evidence\n").as_bytes()),
-        "reconcile" => {
-            recorded.stderr
-                == with_top(
-                    b"judge-verus: unreadable {top}/verification/verus/inventory.json: [Errno 2] No such \
-                      file or directory: '{top}/verification/verus/inventory.json'\n",
-                    raw(top),
-                )
-        }
-        other => panic!("{other} is no word the script runs and the entry refuses"),
-    };
-    recorded.exit == 2
-        && recorded.stdout.is_empty()
-        && shown
-        && *entry == stated(row, top)
-        && entry.stderr.ends_with(word_refusal(word).as_bytes())
-}
-
 /// `unassigned_held` derives the entry's result from the recorded one: the usage edits for an argument
 /// row, then U+0378 in place of the one `\u0378` escape.
 fn unassigned_held(row: &Object, entry: &Ended, recorded: &Ended, top: &Path) -> bool {
@@ -523,7 +526,9 @@ fn mismatch(row: &Object) -> Option<String> {
         Some(letter @ ("u" | "c")) => usage_held(letter, &entry, &recorded),
         Some("h") => help_held(&entry, &recorded),
         Some("t") => {
-            traceback(&recorded, RECURSION)
+            nested_level(name)
+                .is_none_or(|levels| (994..=1001).contains(&levels) && spells_nested(row, levels))
+                && traceback(&recorded, RECURSION)
                 && entry
                     == Ended {
                         exit: 1,
@@ -536,7 +541,7 @@ fn mismatch(row: &Object) -> Option<String> {
                 && recorded.stdout.is_empty()
                 && recorded
                     .stderr
-                    .starts_with(&with_top(UNREADABLE.as_bytes(), raw(top)))
+                    .starts_with(&with_top(utf8(at(row, "kept")).as_bytes(), raw(top)))
                 && refusal_line(&entry, row, top)
         }
         Some("n") => {
@@ -544,23 +549,19 @@ fn mismatch(row: &Object) -> Option<String> {
                 && traceback(&recorded, RECURSION)
                 && refusal_line(&entry, row, top)
         }
-        Some("s") => deferred_held(row, &entry, &recorded, top),
-        Some("v") => {
-            let nested = |levels: usize| {
-                spells(
-                    row,
-                    &[None, Some(("[", levels - 1)), Some(("]", levels - 1)), None],
-                )
-            };
-            levels(name, "").is_some_and(nested)
-                && traceback(&recorded, RECURSION)
-                && entry == stated(row, top)
-                && entry
+        Some("s") => usage_held("u", &entry, &recorded),
+        Some("b") => {
+            nested_level(name)
+                .is_some_and(|levels| (257..=993).contains(&levels) && spells_nested(row, levels))
+                && recorded
                     == Ended {
                         exit: 0,
                         stdout: bytes(at(self::row("declaration-admitted"), "stdout")),
                         stderr: Vec::new(),
                     }
+                && entry == stated(row, top)
+                && entry.exit == 1
+                && entry.stdout.is_empty()
         }
         Some("p") => {
             traceback(&recorded, b"IndexError: string index out of range\n")
@@ -638,8 +639,8 @@ fn a_row_altered_beyond_its_letter_fails() {
         altered(
             "declaration-nested-993-levels",
             vec![
-                ("differs", text("v")),
-                ("entry", at(row(nested), "entry").clone()),
+                ("differs", text("t")),
+                ("line", at(row(nested), "line").clone()),
             ],
         ),
         altered(
@@ -656,8 +657,8 @@ fn a_row_altered_beyond_its_letter_fails() {
                 "stderr",
                 stderr_with(
                     "arguments-word-reconcile",
-                    "[Errno 2] No such file or directory: '{top}/verification/verus/inventory.json'",
-                    "Expecting value: line 1 column 1 (char 0)",
+                    "unreadable {top}/verification/verus/inventory.json",
+                    "unreadable {top}/verification/verus/expected.json",
                 ),
             )],
         ),
@@ -1101,9 +1102,6 @@ fn a_word_outside_the_list_is_refused_with_the_words_the_entry_holds() {
     for (name, word) in [
         ("arguments-unknown-word", "listing"),
         ("arguments-unknown-word-ahead-of-a-fault", "listing"),
-        ("arguments-word-identity", "identity"),
-        ("arguments-word-judge", "judge"),
-        ("arguments-word-reconcile", "reconcile"),
     ] {
         let (entry, _recorded, _scratch) = entered(row(name));
         assert_eq!(entry.exit, 2, "{name}");
@@ -1355,19 +1353,19 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     assert_eq!(
         (count, letters),
         (
-            157,
+            159,
             vec![
-                ("-", 96),
+                ("-", 93),
+                ("b", 5),
                 ("c", 14),
                 ("h", 6),
                 ("n", 2),
                 ("p", 2),
                 ("r", 2),
-                ("s", 3),
-                ("t", 2),
-                ("u", 15),
-                ("v", 7),
-                ("w", 8)
+                ("s", 1),
+                ("t", 9),
+                ("u", 16),
+                ("w", 9)
             ]
         ),
         "the rows and their stated differences are the reviewed set"
@@ -1377,7 +1375,7 @@ fn the_document_names_its_recording_and_each_stated_difference() {
 /// `script_blob` returns the blob id of the regular file `script` under `top`, read through the one
 /// descriptor it checks, or `None` where no entry stands at that name. A link, a dangling one included,
 /// and every entry other than a regular file are errors.
-fn script_blob(top: &Path, script: &str) -> Result<Option<String>, String> {
+pub(in crate::verus) fn script_blob(top: &Path, script: &str) -> Result<Option<String>, String> {
     let path = top.join(script);
     let opened = OpenOptions::new()
         .read(true)
@@ -1415,7 +1413,60 @@ fn a_script_is_read_as_a_regular_file_or_found_absent() {
     }
 }
 
-/// While `scripts/judge-verus.py` stands, the file it loads, `scripts/judge-rc11.py`, stands too.
+pub(in crate::verus) fn committed_blob(commit: &str, script: &str) -> String {
+    blob_at(OBJECTS, commit, script).unwrap_or_else(|fault| panic!("{commit}:{script}: {fault}"))
+}
+
+#[test]
+fn the_objects_fix_each_script_s_blob_and_a_changed_object_fails_the_lookup() {
+    let blob = |objects: &str, commit: &str, path: &str| blob_at(objects, commit, path);
+    assert_eq!(
+        SCRIPTS.map(|script| blob(OBJECTS, RECORDED_AT, script)),
+        [
+            Ok("d6910c58708ad5207449b7c8a6c921ebf93de044".to_owned()),
+            Ok("760007728e15658de02779c576dee08de4b85a9a".to_owned())
+        ]
+    );
+    let off = RECORDED_AT.replacen('a', "b", 1);
+    assert_eq!(blob(OBJECTS, &off, CUT), Err(format!("no commit {off}")));
+    let absent = "0".repeat(40);
+    assert!(blob(OBJECTS, &absent, CUT).is_err());
+    let lines: Vec<&str> = OBJECTS.lines().collect();
+    assert!(lines[0].starts_with("commit ") && lines[1].starts_with("tree "));
+    let altered = |line: usize| {
+        let mut lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+        let last = lines[line].pop().expect("a line holds digits");
+        lines[line].push(if last == '0' { '1' } else { '0' });
+        lines.join("\n")
+    };
+    for line in 0..3 {
+        assert!(
+            blob(&altered(line), RECORDED_AT, CUT).is_err_and(|fault| fault.starts_with("no ")),
+            "line {line}"
+        );
+    }
+    let cut = &OBJECTS[..OBJECTS.find('\n').expect("a line ends") - 1];
+    assert_eq!(
+        blob(cut, RECORDED_AT, CUT),
+        Err("line 1: an odd count of digits".to_owned())
+    );
+    let twice = format!("{OBJECTS}{}\n", lines[0]);
+    assert!(blob(&twice, RECORDED_AT, CUT).is_err_and(|fault| fault.ends_with("stands twice")));
+    for (path, fault) in [
+        (
+            "scripts/judge-verus.p",
+            "a tree holds no entry judge-verus.p",
+        ),
+        ("scripts", "scripts is no regular file"),
+        ("scripts/judge-verus.py/x", "judge-verus.py is no directory"),
+    ] {
+        assert_eq!(blob(OBJECTS, RECORDED_AT, path), Err(fault.to_owned()));
+    }
+}
+
+/// Each recorded blob is the blob of its path at the commit the head names. While
+/// `scripts/judge-verus.py` stands, the file it loads, `scripts/judge-rc11.py`, stands too, with the
+/// blob the document's head names.
 #[test]
 fn each_recorded_script_is_the_checkout_s_script() {
     let scripts = members(at(head(), "scripts"));
@@ -1424,12 +1475,16 @@ fn each_recorded_script_is_the_checkout_s_script() {
         .map(|(script, _)| script.to_str().expect("UTF-8"))
         .collect();
     assert_eq!(names, SCRIPTS);
+    for script in SCRIPTS {
+        let committed = committed_blob(utf8(at(head(), "commit")), script);
+        assert_eq!(committed, utf8(at(scripts, script)), "{script}");
+    }
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(top.join("scripts").is_dir());
     let mut present = Vec::new();
     for script in SCRIPTS {
         let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = &blob {
+        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
             assert_eq!(blob, utf8(at(scripts, script)), "{script}");
         }
         present.push(blob.is_some());

@@ -2,9 +2,10 @@
 
 use super::PLACE;
 use crate::restart::{role_needs_its_token, started_by_shell};
+use kestrike_tools::peak_rss::{self, Step, Tried, try_create};
 use std::{
     env,
-    ffi::OsString,
+    ffi::{CStr, OsString},
     fs,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::PathBuf,
@@ -68,6 +69,9 @@ fn runner() {
     }
     if env::var_os("KEEP_DISPOSITION").is_none() {
         kestrike_tools::stream::catch_file_size_signal().unwrap();
+    }
+    if env::var_os("FILL_LANDLOCK").is_some() {
+        fill_landlock_layers();
     }
     let sibling = env::var_os("PEAK_CASE_SIBLING").map(|_| waitable_sibling(&place));
     let code = kestrike_tools::peak_rss::entry(&words);
@@ -148,7 +152,7 @@ fn memory() {
 
 #[test]
 fn only_a_claimed_wrapper_start_reads_its_arguments() {
-    for role in ["runner", "memory"] {
+    for role in ["runner", "memory", "prober", "changer"] {
         role_needs_its_token(
             &format!("peak_rss::roles::{role}"),
             &[PLACE],
@@ -156,4 +160,200 @@ fn only_a_claimed_wrapper_start_reads_its_arguments() {
             "wrapper supplied argument bytes",
         );
     }
+}
+
+/// `fill_landlock_layers` adds Landlock domains to this role's process, each handling only
+/// block-device creation, up to the kernel's limit of sixteen, which counts the domains the role
+/// started in.
+fn fill_landlock_layers() {
+    let make_block = 1u64 << 11;
+    let zero: libc::c_ulong = 0;
+    // SAFETY: `prctl` takes integer arguments by value. This role's process is the caller's own.
+    assert_eq!(
+        unsafe {
+            libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                1 as libc::c_ulong,
+                zero,
+                zero,
+                zero,
+            )
+        },
+        0
+    );
+    for _ in 0..16 {
+        // SAFETY: `make_block` is the 8-byte attribute the kernel reads during the call.
+        let ruleset = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                (&raw const make_block) as libc::c_long,
+                8 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+            )
+        };
+        assert!(ruleset >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `ruleset` is the descriptor made above, closed once behind its use.
+        unsafe {
+            let restricted = libc::syscall(
+                libc::SYS_landlock_restrict_self,
+                ruleset,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+                0 as libc::c_long,
+            );
+            let error = std::io::Error::last_os_error();
+            assert_eq!(libc::close(ruleset as libc::c_int), 0);
+            if restricted != 0 {
+                assert_eq!(error.raw_os_error(), Some(libc::E2BIG), "{error}");
+                return;
+            }
+        }
+    }
+}
+
+fn pause(_: &CStr) -> Tried {
+    loop {
+        // SAFETY: `pause` takes no argument and returns only on a caught signal.
+        unsafe {
+            libc::pause();
+        }
+    }
+}
+
+/// `record` writes the path it tries to standard output, then tries it as `holds` does.
+fn record(path: &CStr) -> Tried {
+    let line = path.to_bytes_with_nul();
+    // SAFETY: `line` is readable for its length, and descriptor 1 is this role's output.
+    unsafe {
+        libc::write(1, line.as_ptr().cast(), line.len());
+    }
+    try_create(path)
+}
+
+fn made(_: &CStr) -> Tried {
+    Tried::Made
+}
+
+fn code(_: &CStr) -> Tried {
+    // SAFETY: `_exit` takes its code by value and ends this forked child at once.
+    unsafe { libc::_exit(7) }
+}
+
+fn killed(_: &CStr) -> Tried {
+    // SAFETY: `raise` signals the calling process, this forked child, which SIGKILL ends.
+    unsafe { libc::raise(libc::SIGKILL) };
+    Tried::Refused
+}
+
+fn traced(_: &CStr) -> Tried {
+    // SAFETY: `ptrace` takes the request and three zero words by value, and `raise` signals this
+    // forked child, which stops it with its parent the tracer.
+    unsafe {
+        libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0);
+        libc::raise(libc::SIGSTOP);
+    }
+    Tried::Refused
+}
+
+#[test]
+fn prober() {
+    let Some((_, args)) = arguments("prober") else {
+        return;
+    };
+    let [directory, seconds, step] = args.as_slice() else {
+        panic!("prober takes a directory, a bound and a step: {args:?}")
+    };
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let threads: usize = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        threads >= 2,
+        "the probe forks beside a second thread: {threads}"
+    );
+    let step: Step = match step.to_str() {
+        Some("pause") => pause,
+        Some("record") => record,
+        Some("made") => made,
+        Some("code") => code,
+        Some("killed") => killed,
+        Some("traced") => traced,
+        _ => panic!("unknown step {step:?}"),
+    };
+    let seconds: u64 = seconds.to_str().unwrap().parse().unwrap();
+    // SAFETY: `pause` calls `pause`, `record` calls `write` and `try_create` its `open`, `close`
+    // and `unlink`, `code` calls `_exit`, `killed` calls `raise` and `traced` calls `ptrace` and
+    // `raise`, each async-signal-safe, and none allocates or panics. This role's process starts no
+    // other child, and its SIGCHLD keeps the default disposition.
+    let code = unsafe { peak_rss::probe(directory, seconds, step) };
+    // SAFETY: `waitpid` accepts a null status pointer and returns immediately with `WNOHANG`.
+    let left = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+    let error = std::io::Error::last_os_error();
+    assert_eq!(
+        (left, error.raw_os_error()),
+        (-1, Some(libc::ECHILD)),
+        "the probe reaps its child"
+    );
+    process::exit(i32::from(code));
+}
+
+#[test]
+fn changer() {
+    let Some((_, args)) = arguments("changer") else {
+        return;
+    };
+    let [held, beside, standing] = args.as_slice() else {
+        panic!("changer takes two directories and a file: {args:?}")
+    };
+    let path = |dir: &OsString, name: &str| PathBuf::from(dir).join(name);
+    let (kept, moved) = (path(held, "kept"), path(held, "moved"));
+    let made = |at: PathBuf| fs::File::create_new(at).map(drop);
+    let written = |at: &std::path::Path| fs::OpenOptions::new().write(true).open(at).map(drop);
+    let renamed = PathBuf::from(held).with_file_name("renamed");
+    let results = [
+        ("create", made(path(held, "new"))),
+        ("write", written(&kept)),
+        ("truncate", truncated(&kept)),
+        ("link", fs::hard_link(&kept, path(held, "hard"))),
+        ("rename", fs::rename(&kept, &moved)),
+        ("unlink", fs::remove_file(path(held, "gone"))),
+        ("mkdir", fs::create_dir(path(held, "dir"))),
+        ("rmdir", fs::remove_dir(path(held, "empty"))),
+        (
+            "symlink",
+            std::os::unix::fs::symlink("kept", path(held, "link")),
+        ),
+        (
+            "rename held",
+            fs::rename(held, &renamed).and_then(|()| fs::rename(&renamed, held)),
+        ),
+        ("beside", made(path(beside, "made"))),
+        ("write standing", written(standing.as_ref())),
+        ("truncate standing", truncated(standing.as_ref())),
+    ];
+    for (change, result) in results {
+        match result {
+            Ok(()) => println!("{change}: ok"),
+            Err(error) => println!("{change}: {}", error.kind()),
+        }
+    }
+    process::exit(0);
+}
+
+fn truncated(path: &std::path::Path) -> std::io::Result<()> {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    if unsafe { libc::truncate(name.as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }

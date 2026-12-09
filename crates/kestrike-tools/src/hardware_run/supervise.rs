@@ -13,13 +13,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, group_alive, read, unmark_sentinel, write_custody_marker,
+    Clocks, Leader, Marked, POLL, dumping, group_alive, read, send, unmark_sentinel,
+    write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -47,11 +49,14 @@ pub enum Ended {
     /// The leader exited with `status`, its exit code or the negated number of the signal that ended
     /// it; `descendants` is true if another group member remained after the leader exited.
     Exited { status: i32, descendants: bool },
-    /// The entry's `stop` gives the reason supervision ended. `supervise` leaves the group's handling
-    /// to [`Lane::end`].
+    /// The caller uses [`Lane::close`] for the entry's `stop` before [`Lane::end`].
     Stopped(Text),
     /// The role reached its kill point after becoming ready.
     Kill,
+    /// At a deadline, lane signal or kill point, `watch` sends SIGSTOP if the kernel dumps the
+    /// leader's core, and returns `Dumped` with the entry's `stop` if the leader still runs
+    /// `case.grace` behind that stop.
+    Dumped(Text),
 }
 
 /// `Supervised` holds the leader unreaped for [`Lane::end`]. Dropping it before [`Lane::end`] leaves
@@ -60,6 +65,10 @@ pub enum Ended {
 #[derive(Debug)]
 pub struct Supervised {
     child: Child,
+    case_id: Text,
+    // The caller holds the exclusive lane borrow across the claim, so relaxed ordering suffices.
+    close_started: AtomicBool,
+    left_killed: AtomicBool,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
@@ -75,8 +84,50 @@ enum Ending {
 }
 
 impl Supervised {
+    pub(super) fn child(&self, lane: u64) -> Result<&Child, Error> {
+        if self.lane != lane || self.ending != Ending::Open {
+            return Err(Error::refused(Text::from(
+                "the handle is not an open case of this lane",
+            )));
+        }
+        if held(self.pid()).map_err(Error::Process)? == Held::Gone {
+            return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+        }
+        Ok(&self.child)
+    }
+
+    pub(super) fn claim_close(&self, case: &Case, entry: &Object) -> Result<(), Error> {
+        if self.case_id != case.id
+            || !matches!(entry.get("id"), Some(Value::String(id)) if *id == self.case_id)
+        {
+            return Err(Error::refused(Text::from(
+                "the case or entry belongs to another supervision",
+            )));
+        }
+        if self.close_started.swap(true, Ordering::Relaxed) {
+            return Err(Error::refused(Text::from(
+                "the case already had a close or containment attempt",
+            )));
+        }
+        Ok(())
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    pub fn reaped(&mut self) -> Option<i32> {
+        if self.ending != Ending::Passed
+            || self.in_custody
+            || self.left_killed.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        self.child.try_wait().ok().flatten().map(python::returncode)
+    }
+
+    pub(super) fn keep_in_custody(&self) {
+        self.left_killed.store(true, Ordering::Relaxed);
     }
 
     /// Why the case ended, or the error that left it to the ending step.
@@ -95,14 +146,16 @@ impl<C: Clocks> Lane<'_, C> {
     /// and writes the group's marker `<pgid>.json`, whose write removes the sentinel. `supervise` then
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
-    /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point;
-    /// [`Lane::end`] handles group signaling. After the leader exits, `supervise` checks readiness
+    /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point.
+    /// Before [`Lane::end`], the caller uses [`Lane::close`] for a stop or withheld kill and
+    /// [`Lane::contain_or_hold`] for an exit with descendants. On exit, `supervise` checks readiness
     /// and relays observations once more, then checks whether another group member remains. Every
     /// return of a started case holds the leader unreaped. After the child starts, `supervise` catches
     /// supervision panics, keeps the leader unreaped, and reports the panic as [`Error::Panicked`] in
     /// [`Supervised::ended`].
     ///
-    /// The caller passes the case's receipt entry, whose `id` the group's marker records as its
+    /// A `ready` member present before the start refuses the entry before the sentinel: only this
+    /// start can establish readiness. The group's marker records the entry's `id` as its
     /// `case`; an entry without `id` fails the marker, and the started case goes to the ending step
     /// unwatched. If the census or marker write fails, `supervise` keeps the sentinel. If the entry
     /// holds no `custody`, the failure's sentence becomes the role's first failure, and the case
@@ -134,6 +187,12 @@ impl<C: Clocks> Lane<'_, C> {
             let sentinel_stands =
                 " cannot start while the custody sentinel guards an earlier case's group";
             return Err(Error::refused(text!(&case.id, sentinel_stands)));
+        }
+        if entry.get("ready").is_some() {
+            return Err(Error::refused(text!(
+                &case.id,
+                "'s entry already holds readiness before its start"
+            )));
         }
         let own = std::process::id();
         let sentinel = format!("starting-{own}");
@@ -175,6 +234,9 @@ impl<C: Clocks> Lane<'_, C> {
         let ended = after.unwrap_or_else(|payload| Err(panicked(payload)));
         Ok(Supervised {
             child,
+            case_id: case.id.clone(),
+            close_started: AtomicBool::new(false),
+            left_killed: AtomicBool::new(false),
             started,
             ended,
             ending: Ending::Open,
@@ -255,6 +317,20 @@ impl<C: Clocks> Lane<'_, C> {
         started: u64,
     ) -> Result<Ended, Error> {
         let mut relayed = streams(start);
+        let watched = self.watched(case, entry, child, start, started, &mut relayed);
+        self.relayed = relayed;
+        watched
+    }
+
+    fn watched(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        child: &Child,
+        start: &Start<'_>,
+        started: u64,
+        relayed: &mut [(PathBuf, u64)],
+    ) -> Result<Ended, Error> {
         let mut ready_at = None;
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
@@ -263,7 +339,7 @@ impl<C: Clocks> Lane<'_, C> {
                 Held::Running => {}
                 Held::Ended(status) => {
                     self.note_ready(case, entry, start, &mut ready_at)?;
-                    self.note_observations(case, entry, &mut relayed)?;
+                    self.note_observations(case, entry, relayed)?;
                     let descendants = self.survivors(child, entry)?;
                     return Ok(Ended::Exited {
                         status,
@@ -276,28 +352,78 @@ impl<C: Clocks> Lane<'_, C> {
             }
             let failed = match self.note_ready(case, entry, start, &mut ready_at)? {
                 Some(reason) => Some(reason),
-                None => self.note_observations(case, entry, &mut relayed)?,
+                None => self.note_observations(case, entry, relayed)?,
             };
             if let Some(reason) = failed {
                 return Ok(Ended::Stopped(reason));
             }
             let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
-            let reason = if seconds(now, started) > case.deadline {
+            let late = seconds(now, started) > case.deadline;
+            let signal = self.interrupt.recorded();
+            let due = match (self.role.kill, ready_at) {
+                (Some(kill), Some(ready_at)) => seconds(now, ready_at) >= kill,
+                _ => false,
+            };
+            if (late || signal.is_some() || due)
+                && let Some(died) = dumping(child.id(), &self.proc).map_err(Error::Processes)?
+            {
+                // The kernel drops SIGSTOP for the leader it dumps and stops each other member, so
+                // the leader's wait status keeps the signal the case died by.
+                let leader = Leader::new(child).map_err(Error::Custody)?;
+                send(&leader, libc::SIGSTOP).map_err(Error::Custody)?;
+                let begun = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+                loop {
+                    match held(child.id()).map_err(Error::Process)? {
+                        Held::Ended(status) => {
+                            self.note_ready(case, entry, start, &mut ready_at)?;
+                            self.note_observations(case, entry, relayed)?;
+                            let descendants = self.survivors(child, entry)?;
+                            return Ok(Ended::Exited {
+                                status,
+                                descendants,
+                            });
+                        }
+                        Held::Gone => {
+                            return Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD)));
+                        }
+                        Held::Running => {}
+                    }
+                    let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
+                    if seconds(now, begun) >= case.grace {
+                        break;
+                    }
+                    self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
+                }
+                let died = if died == 0 {
+                    "a core-dumping signal".to_owned()
+                } else {
+                    format!("signal {died}")
+                };
+                let stop = text!(
+                    died,
+                    "; the kernel still dumped the case's core after its grace of ",
+                    &case.grace_shown,
+                    " s"
+                );
+                entry.insert("stop", Value::String(stop.clone()));
+                return Ok(Ended::Dumped(stop));
+            }
+            let reason = if late {
                 Some(Text::from("deadline"))
             } else {
-                self.interrupt
-                    .recorded()
-                    .map(|signal| text!("lane signal ", signal))
+                signal.map(|signal| text!("lane signal ", signal))
             };
             if let Some(reason) = reason {
                 entry.insert("stop", Value::String(reason.clone()));
+                // A readiness line the case wrote ahead of the deadline or the signal proves its
+                // close handler, so the close judges by a read made behind them.
+                if let Some(failed) = self.note_ready(case, entry, start, &mut ready_at)? {
+                    return Ok(Ended::Stopped(failed));
+                }
                 return Ok(Ended::Stopped(reason));
             }
-            if let (Some(kill), Some(ready_at)) = (self.role.kill, ready_at) {
-                let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
-                if seconds(now, ready_at) >= kill {
-                    return Ok(Ended::Kill);
-                }
+            if due {
+                return Ok(Ended::Kill);
             }
             self.clocks.sleep(&mut record, POLL).map_err(Error::Sleep)?;
         }
@@ -384,7 +510,7 @@ impl<C: Clocks> Lane<'_, C> {
 
     /// `survivors` asks [`group_alive`] once, with the group running; its two passes over the process
     /// table narrow, and leave open, the window in which a member that a fork replaces goes unseen.
-    fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
+    pub(super) fn survivors(&self, child: &Child, entry: &mut Object) -> Result<bool, Error> {
         let leader = Leader::new(child).map_err(Error::Custody)?;
         let alive = group_alive(&leader, &self.proc).map_err(Error::Processes)?;
         if alive {
@@ -444,7 +570,7 @@ impl<C: Clocks> Lane<'_, C> {
             let elapsed = Value::Float(seconds(*now, started));
             entry.insert("seconds", python::round(&elapsed, 3).unwrap_or(elapsed));
         }
-        let ended = if supervised.in_custody {
+        let ended = if supervised.in_custody || supervised.left_killed.load(Ordering::Relaxed) {
             Ok(())
         } else {
             match held(pid) {

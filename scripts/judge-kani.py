@@ -1333,10 +1333,10 @@ def recorded_codes(evidence, run):
     return [exit_status(path.read_bytes()) if path.is_file() else None for path in paths]
 
 
-def compiled_sources():
-    """Return the manifests and every tracked file of the local packages a build of `kestrike` compiles."""
+def compiled_sources(extra=()):
+    """Return the manifests and every tracked file of the local packages a build of `kestrike` compiles and of each path of `extra`."""
     try:
-        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *(str(root) for root in COMPILED)],
+        listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *(str(root) for root in (*COMPILED, *extra))],
                                 capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError) as error:
         raise Refusal(TOOL_FAILURE, f"git ls-files cannot list the compiled packages: {error}") from error

@@ -24,9 +24,43 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+if [ "${1:-}" = tlc ]; then
+  if [[ $# != 2 || ( $2 != pr && $2 != scheduled ) ]]; then
+    printf 'usage: rust-lane.sh tlc pr|scheduled\n' >&2
+    exit 2
+  fi
+  : "${STABLE:?tlc needs the pinned toolchain}"
+  while [[ $EVIDENCE != / && ( $EVIDENCE == */ || $EVIDENCE == */. ) ]]; do
+    EVIDENCE=${EVIDENCE%/*}
+    : "${EVIDENCE:=/}"
+  done
+  if [[ $EVIDENCE/ == */../* || -L $EVIDENCE || ( -e $EVIDENCE && ! -d $EVIDENCE ) ]]; then
+    printf 'tlc: the evidence path is not a plain directory: %s\n' "$EVIDENCE" >&2
+    exit 2
+  fi
+  old_tlc=("$EVIDENCE"/{results.json,tlc.argv,tlc.exit,tlc.txt,tlctools.txt,identity.txt,identity.json,pins.txt,report.json,receipt.json,credit.json,exit.txt,failure.txt})
+  for old in "${old_tlc[@]}"; do
+    if [[ -L $old || ( -e $old && ! -f $old ) ]]; then
+      printf 'tlc: an old evidence record is not a regular file: %s\n' "$old" >&2
+      exit 2
+    fi
+  done
+  if [[ -L $EVIDENCE/tlc || ( -e $EVIDENCE/tlc && ! -d $EVIDENCE/tlc ) ]]; then
+    printf 'tlc: the old TLC output is not a directory: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  if [[ -d $EVIDENCE/tlc ]] && mountpoint -q -- "$EVIDENCE/tlc"; then
+    printf 'tlc: the old TLC output is a mount point: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  rm -f -- "${old_tlc[@]}"
+  rm -rf --one-file-system -- "$EVIDENCE/tlc"
+fi
+while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
-# `plants-due` reads Git and the plant store alone, so it runs where no toolchain is pinned; every other lane and
-# the usage line need STABLE.
+# `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
+# It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
+# lane and the usage line read STABLE.
 [ "${1:-}" = plants-due ] || STABLE_CARGO=(cargo "+$STABLE")
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
@@ -178,12 +212,17 @@ stop_group() {
 # keeps the number from reuse. `drain_group` takes its cutoff before its first process-table scan, as `stop_group`
 # takes its own, and publishes it in REAPED for a stop of the same leader. Before each signal, `drain_group`
 # requires an empty read of `/proc/$leader/stat` and a process whose group and session IDs equal `$leader` and
-# whose start time is at or before the cutoff. A scan that finds no match ends the drain before its next signal
-# attempt. The scan misses a live group whose members all started after the cutoff, and the kernel can reuse the
-# number between a scan and the `kill` behind it. Where `/proc` does not show this shell under its own ID, or cannot
-# be read, `drain_group` prints a line and sends no signal.
+# whose start time is at or before the cutoff. A table scan reads each entry that `/proc/[0-9]*/stat` names, and a
+# drain makes up to 302 turns, so a turn scans the table only when `members` lists no record that still matches. A
+# turn reads the listed records from the front, drops each that fails the match and stops at the first that
+# matches. A scan keeps in `members` each record that matches. The turn's signal follows the read of its first
+# matching record, in a scan as in a read of the listed records. A scan reads the table to its end on a turn that
+# sends TERM or waits, and the KILL ends the drain at that first match. A turn whose scan finds no match ends the
+# drain. The scan misses a live group whose members all started after the cutoff, and the kernel can reuse the
+# number between the read of a matching record and the `kill` behind it. Where `/proc` does not show this shell
+# under its own ID, or cannot be read, `drain_group` prints a line and sends no signal.
 drain_group() {
-  local leader=$1 waited=0 now record='' entry fields held IFS=' '
+  local leader=$1 waited=0 now record='' index fields pass held members=() IFS=' '
   read -r -d '' record 2>/dev/null < /proc/self/stat || true
   if [ "${record%% *}" != "$BASHPID" ]; then
     echo "drain_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
@@ -199,24 +238,30 @@ drain_group() {
     record=''
     read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
     [ -z "$record" ] || break
-    for entry in /proc/[0-9]*/stat; do
-      record=''
-      read -r -d '' record < "$entry" || true
-      fields=(${record##*) })
-      if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$now" ]; then
-        held=1
-        break
-      fi
-    done 2>/dev/null
+    for pass in listed table; do
+      [ "$pass" = listed ] || members=(/proc/[0-9]*/stat)
+      for index in "${!members[@]}"; do
+        record=''
+        read -r -d '' record < "${members[index]}" || true
+        fields=(${record##*) })
+        if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$now" ]; then
+          if [ -z "$held" ]; then
+            held=1
+            if [ "$waited" -eq 0 ]; then
+              kill -TERM -- "-$leader" 2>/dev/null || true
+            elif [ "$waited" -gt 300 ]; then
+              kill -KILL -- "-$leader" 2>/dev/null || true
+              break 3
+            fi
+            [ "$pass" = table ] || break 2
+          fi
+        else
+          unset 'members[index]'
+        fi
+      done 2>/dev/null
+    done
     [ -n "$held" ] || break
-    if [ "$waited" -eq 0 ]; then
-      kill -TERM -- "-$leader" 2>/dev/null || true
-    elif [ "$waited" -gt 300 ]; then
-      kill -KILL -- "-$leader" 2>/dev/null || true
-      break
-    else
-      sleep 0.1
-    fi
+    [ "$waited" -eq 0 ] || sleep 0.1
     waited=$((waited + 1))
   done
 }
@@ -513,7 +558,7 @@ preflight() {
 listings() {
   step list "${LIST[@]}" -- --list
   step ignored "${LIST[@]}" -- --list --ignored
-  python3 scripts/select-tests.py listing "$@" --list "$EVIDENCE/list.txt" \
+  bash scripts/tool.sh select-tests listing "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" > "$EVIDENCE/selection.json"
 }
 
@@ -549,18 +594,20 @@ judge() {
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi
-  python3 scripts/select-tests.py run "$@" --list "$EVIDENCE/list.txt" \
+  bash scripts/tool.sh select-tests run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
     > "$EVIDENCE/report.json"
 }
 
-# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target. A caller runs it
-# as a plain command: in a command substitution its `fail` would end the subshell alone, and the caller's ERR trap
-# would write its own line over the reason.
+# Sets RUNNER to the variable that names Cargo's target runner for the pinned stable's host target, and BUILT to the
+# checkout-relative path of the tools' binary that the launcher builds for that host. A caller runs
+# `runner_variable` as a plain command: in a command substitution its `fail` would end the subshell alone, and the
+# caller's ERR trap would write its own line over the reason.
 runner_variable() {
   local host
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
+  BUILT=target/tools/$host/debug/kestrike-tools
   host=${host^^}
   RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
 }
@@ -569,8 +616,8 @@ runner_variable() {
 # EVIDENCE opens for a change and no name there changes, and says so in the summary, where this host's kernel offers
 # such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
 # starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
-# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it among
-# them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
+# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
@@ -579,7 +626,7 @@ runner_variable() {
 # binaries run as the lane's own processes do, EVIDENCE theirs to write.
 suite_hold() {
   HELD=()
-  if deadline 30s python3 scripts/peak-rss.py holds "$EVIDENCE"; then
+  if deadline 30s bash scripts/tool.sh peak-rss holds "$EVIDENCE"; then
     HELD=(PEAK_RSS_HOLD="$EVIDENCE")
     [ -z "${HOME:-}" ] || mkdir -p -m 700 "$HOME/.tmp"
     [ -e target ] || [ -L target ] || mkdir target || [ -d target ]
@@ -643,7 +690,7 @@ unheld_case() {
 peak_bound() {
   local process verdict
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
-    verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
+    verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
     summary "- $verdict"
   done
 }
@@ -658,7 +705,7 @@ peak_bound() {
 compiler_bound() {
   local name verdict
   for name in "$@"; do
-    if verdict=$(python3 scripts/peak-rss.py check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
+    if verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
       "the largest process of the $name step,"); then
       :
     elif [ "${CARGO_BUILD_JOBS:-}" = 2 ]; then
@@ -672,7 +719,7 @@ compiler_bound() {
 }
 
 workspace() {
-  local built record
+  local built record began status=0
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -685,7 +732,20 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
+  # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
+  # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
+  began=$SECONDS
+  deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+    || status=$?
+  echo "classify-atomics build took $((SECONDS - began)) s of its 4m deadline"
+  [ "$status" -eq 0 ] \
+    || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
+  # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
+  # that its child `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
+  # 52 s and 54 s, and the deadline holds twice that.
+  step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
@@ -714,7 +774,9 @@ workspace() {
   # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
   # with no swap, `check` took 37 s, `clippy` on its one job 451 s and the five build steps 200 s, 427 s, 200 s,
   # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
-  # deadlines of `check` and `clippy` hold above four times theirs.
+  # deadlines of `check` and `clippy` hold above four times theirs. The lane's
+  # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
+  # to 215.5 minutes, leaving 7.5 minutes in the workflow's 223-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -726,7 +788,7 @@ workspace() {
   # during test execution, and the case of the tools crate that runs `weaken-orderings check` on the checkout
   # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
-  built=(python3 scripts/peak-rss.py run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
+  built=(bash scripts/tool.sh peak-rss run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
@@ -764,18 +826,22 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
   listings --cfg ordinary
   unheld_case
   suite_hold
-  # Cargo starts each test binary of the run through scripts/peak-rss.py, which records its peak resident memory
-  # in peak-rss.txt. The variable names the runner by its path from the checkout's root. Cargo splits the value at
-  # whitespace and then resolves a program path that holds a slash against its working directory, so the
-  # checkout's own path is no part of the value and may hold whitespace.
+  # Cargo starts each test binary of the run through the tool peak-rss, whose `run` records the binary's peak
+  # resident memory in peak-rss.txt. The launcher runs rustup, `rustc -vV` and a build under Cargo's lock on each
+  # call, so the runner setting names `$BUILT`, the path relative to the checkout's root where the step tool and
+  # the build steps left the tools' binary, and Cargo starts that binary directly at each test binary's start.
+  # Cargo splits the runner value at whitespace and then resolves a program path that holds a slash against its
+  # working directory, so `$BUILT` resolves even when the checkout path contains whitespace. A case of the suite
+  # that starts the launcher can build the binary again between two test binaries; Cargo runs one test binary at
+  # a time, so that build ends before Cargo starts the next one.
   runner_variable
-  RUN=(env "$RUNNER=scripts/peak-rss.py run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
+  RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
   judge 60m --cfg ordinary
-  # The census self-test runs after judge writes the suite's evidence, so a census break fails the lane
+  # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
-  step census deadline 5m python3 scripts/test-classify-atomics.py
+  step census deadline 1m bash scripts/tool.sh classify-atomics check
   peak_bound
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
@@ -801,17 +867,15 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
 # reuses the workspace lane's target cache when it
 # runs on the same host.
 qualified() {
-  local lane=$1 spec crate target ignored ids selector threads
+  local lane=$1 spec harness crate target ignored ids selector threads
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  mapfile -t spec < <(python3 -c 'import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
-select = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(select)
+  harness=$(bash scripts/tool.sh select-tests harness --module "$lane")
+  mapfile -t spec < <(python3 -c 'import json, sys
 lane = json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]
-print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", "libtest" if select.libtest_lane(lane) else "custom",
-      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane")
+print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", json.loads(sys.argv[2])["harness"],
+      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane" "$harness")
   crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:4}")
   selector=(--test "$target") threads=()
   [ "$target" != "${crate//-/_}" ] || selector=(--lib)
@@ -892,7 +956,7 @@ ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
 ASAN_BUILD_JOBS=2
 # Deadlines in minutes for each of the two sanitized build steps the
 # measurement holds, `build` and `build-net`, for each sanitized listing,
-# which builds nothing, and for the run; scripts/qualified-envelope.py
+# which builds nothing, and for the run; qualified-envelope
 # refuses the build's or the run's below its factor times the basis
 # verification/asan/measurement.json records: four times the 931 s of the
 # longer build step and ten times the run's 713 s, each rounded up to whole
@@ -955,9 +1019,9 @@ asan() {
   # that step, `build_failover_seconds`, taken behind the two build steps ahead of it in one target directory. A
   # record without the figure gives the step none, and the lane stops here, ahead of its envelope and of any
   # build: no other step's minutes stand in for a build nobody measured.
-  failover=$(python3 scripts/qualified-envelope.py minutes asan build-failover) \
+  failover=$(bash scripts/tool.sh qualified-envelope minutes asan build-failover) \
     || fail "the sanitized build of failover_unit has no measured deadline; verification/asan/measurement.json needs build_failover_seconds"
-  envelope=$(python3 scripts/qualified-envelope.py asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
+  envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
     --archives "$NATIVE_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
@@ -1159,7 +1223,7 @@ litmus() {
 }
 
 # Deadlines in minutes for the guest's ready handshake and for its run;
-# scripts/qualified-envelope.py refuses either below its factor times the
+# qualified-envelope rounds up after adding the run's unscaled namespace deadlines and drains to the scaled
 # basis verification/qemu/measurement.json records under the runner quota.
 QEMU_HANDSHAKE_MINUTES=5
 QEMU_RUN_MINUTES=15
@@ -1199,7 +1263,7 @@ guest_inputs() {
 }
 
 # The guest lane: the ignored guest binder case run by exact ID inside the
-# disposable QEMU guest scripts/guest-binder.py starts from the provisioned
+# disposable QEMU guest the tool guest-binder (scripts/tool.sh) starts from the provisioned
 # inputs. The lane builds the kestrike library tests at this revision
 # against the portable install the artifact reference names (its install
 # record and archives must be the ones the reference names), with its
@@ -1253,14 +1317,16 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     (cd "$overlay" && find usr | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0); } > "$initrd" \
     || fail "appending the test executable to the guest initrd failed"
   rm -rf "$overlay"
-  envelope=$(python3 scripts/qualified-envelope.py qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
+  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
     --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
     || fail "the qualified envelope was refused: $(cat "$EVIDENCE/envelope.txt")"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
-  RUN=(python3 scripts/guest-binder.py --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
+  [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
+    || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
+  RUN=(bash scripts/tool.sh guest-binder --qemu "$GUEST_QEMU" --kernel "$GUEST_KERNEL" --initrd "$initrd"
     --artifacts "$EVIDENCE/guest" --accel "$GUEST_ACCEL" --memory-mib "$GUEST_MEMORY_MIB" --cpus "$GUEST_CPUS"
     --backing-mib "$GUEST_BACKING_MIB" --handshake-seconds $((QEMU_HANDSHAKE_MINUTES * 60))
     --deadline-seconds $((QEMU_RUN_MINUTES * 60)))
@@ -1270,6 +1336,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
   rm -rf "$EVIDENCE/guest"
   mkdir -p "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
+  [ "$code" -ne 127 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
   # The harness exits 5 for an interruption and 6 for its run deadline; both are the lane's timeout.
   [ "$code" -ne 5 ] && [ "$code" -ne 6 ] || code=124
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -1280,7 +1347,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     printf '     Running unittests src/lib.rs (%s)\n' "$executable"
     [ -z "$record" ] || [ ! -f "$(dirname "$record")/console.log" ] || cat "$(dirname "$record")/console.log"
   } > "$EVIDENCE/run.txt"
-  python3 scripts/select-tests.py run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
+  bash scripts/tool.sh select-tests run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
     --output "$EVIDENCE/run.txt" --exit "$code" > "$EVIDENCE/report.json"
 }
 
@@ -1776,7 +1843,7 @@ verus_install() {
 
 verus() {
   local url digest toolchain version prefix bin code=0 verdict=0 argv library refusal
-  refusal=$(python3 scripts/judge-verus.py command 2>&1 > "$EVIDENCE/verus.argv") \
+  refusal=$(bash scripts/tool.sh judge-verus command 2>&1 > "$EVIDENCE/verus.argv") \
     || fail "the Verus command declaration was refused${refusal:+: ${refusal##*$'\n'}}"
   mapfile -t argv < "$EVIDENCE/verus.argv"
   [ -n "${argv[0]:-}" ] || fail 'the Verus command declaration has no executable'
@@ -1787,11 +1854,12 @@ print(v["archive"]["url"], v["archive"]["sha256"], v["toolchain"], v["version"])
   bin=$prefix/verus-x86-linux
   [ -d "$prefix" ] || verus_install "$prefix" "$url" "$digest"
   step toolchain rustup toolchain install "$toolchain" --profile minimal
-  export PATH="$bin:$PATH" VERUS_Z3_PATH="$bin/z3"
-  if ! python3 scripts/judge-verus.py identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
+  export VERUS_Z3_PATH="$bin/z3"
+  if ! bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE" > "$EVIDENCE/identity.txt" 2>&1; then
     verus_install "$prefix" "$url" "$digest"
-    step identity python3 scripts/judge-verus.py identity --verus "$bin/verus" --evidence "$EVIDENCE"
+    step identity bash scripts/tool.sh judge-verus identity --verus "$bin/verus" --evidence "$EVIDENCE"
   fi
+  export PATH="$bin:$PATH"
   rm -rf verification/verus/target
   mkdir -p verification/verus/target/verus
   deadline 20m env -C verification/verus "${argv[@]}" > "$EVIDENCE/verus.txt" 2>&1 || code=$?
@@ -1820,7 +1888,7 @@ print(path.with_name(path.name[len("lib"):-len(".rmeta")] + ".d"))' "$EVIDENCE/c
   cat "$library" > "$EVIDENCE/cargo.d"
   step tree "${STABLE_CARGO[@]}" tree --locked -p kestrike -e normal,build --prefix none --target all
   lock_check
-  python3 scripts/judge-verus.py judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-verus judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
 }
@@ -1872,13 +1940,12 @@ tlc() {
   step tlctools tlc_tools
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
   export PATH="$prefix/jdk/bin:$PATH"
-  # The jar and output are recorded canonical, the form tla/check.py prints
+  # The TLC runner prints the canonical output path
   # on its `Evidence:` line, so the judge compares them as written.
   jar=$(realpath "$prefix/tla2tools.jar") && output=$(realpath -m "$EVIDENCE/tlc") || fail "the TLC paths do not resolve"
-  step identity python3 scripts/judge-tlc.py identity --java "$prefix/jdk/bin/java" --jar "$jar" \
+  step identity bash scripts/tool.sh judge-tlc identity --java "$prefix/jdk/bin/java" --jar "$jar" \
     --evidence "$EVIDENCE"
-  rm -rf "$EVIDENCE/tlc" "$EVIDENCE/results.json"
-  argv=(python3 tla/check.py --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
+  argv=(bash scripts/tool.sh tla-check --jar "$jar" --workers "$workers" --tier "$profile" --output "$output")
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/tlc.argv"
   # The run's limit is what the tool check and identity left of the lane's
   # allowance, twice TLC_MEASURED_SECONDS, since the lane started, so a cold
@@ -1897,7 +1964,7 @@ tlc() {
   printf '%s\n' "$code" > "$EVIDENCE/tlc.exit"
   cp "$EVIDENCE/tlc/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
   lock_check
-  python3 scripts/judge-tlc.py judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
+  bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   echo "tlc-lane took $SECONDS s of its ${allowance}s allowance"
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
   [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
@@ -1969,16 +2036,73 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name
-  local -a argv identity=() artifact=()
+  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested refusal= held summary made
+  local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
+  export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
     # The judge's writer and `verify-receipts.py credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.
     [ ! -L "$EVIDENCE" ] || fail "the Quint join reads EVIDENCE as it is named, and $EVIDENCE is a symbolic link"
     [ -d "$EVIDENCE/shards" ] || fail "the Quint join needs both shards' evidence under $EVIDENCE/shards"
+    rm -f "$EVIDENCE/failure.txt"
     quint_judge
     return
   fi
+  if [[ $EVIDENCE == *$'\n'* ]]; then
+    refusal="a Quint run writes its records under EVIDENCE, and the name of $EVIDENCE holds a line feed"
+  elif [ -L "$EVIDENCE" ]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is a symbolic link"
+  elif [[ /$EVIDENCE/ == */../* ]]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a .. step"
+  elif [ "$EVIDENCE" -ef . ]; then
+    refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE is the checkout's top"
+  elif ! resolved=$(cd "$EVIDENCE" && pwd -P && printf x); then
+    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint run removes"
+  else
+    resolved=${resolved%$'\nx'}
+    above=$resolved
+    while [ -z "$refusal" ]; do
+      if [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
+        if ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "$resolved"); then
+          refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint run removes"
+        elif [ -n "$tracked" ]; then
+          refusal="a Quint run removes the earlier records under EVIDENCE, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
+        fi
+      fi
+      [ -n "$above" ] || break
+      above=${above%/*}
+    done
+    if [ -z "$refusal" ]; then
+      if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+        [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+        fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
+      fi
+      if ! nested=$(find "$resolved" -name .git -print -quit); then
+        refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
+      elif [ -n "$nested" ]; then
+        refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
+      fi
+    fi
+    if [ -z "$refusal" ]; then
+      for name in "${records[@]}"; do
+        [ ! -d "$resolved/$name" ] || [ -L "$resolved/$name" ] \
+          || refusal="a Quint run removes the earlier records under EVIDENCE, and $EVIDENCE/$name is a directory"
+      done
+    fi
+  fi
+  if [ -n "$refusal" ]; then
+    echo "::error::$refusal" >&2
+    summary=.
+    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
+    held=$(CDPATH= cd -P -- "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
+    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
+    held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
+    [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
+    exit 1
+  fi
+  for name in "${records[@]}"; do rm -f "$resolved/$name"; done
+  rm -rf --one-file-system "$resolved/quint"
   if [ -n "$shard" ]; then
     # A shard's evidence joins under its run's name, so a shard whose environment names no one run ends here,
     # ahead of the tools, with the judge's line.
@@ -1991,8 +2115,9 @@ quint() {
   prefix=$(quint_prefix)
   step quinttools quint_tools
   if [ -n "$shard" ]; then
-    prefix=$(cd "$prefix" && pwd -P)
-    EVIDENCE=$(cd "$EVIDENCE" && pwd -P)
+    prefix=$(cd "$prefix" && pwd -P && printf x)
+    prefix=${prefix%$'\nx'}
+    EVIDENCE=$resolved
   fi
   workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/quint/expected.json)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
@@ -2002,14 +2127,32 @@ quint() {
   step identity python3 scripts/judge-quint.py identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  rm -rf "$EVIDENCE/quint" "$EVIDENCE/results.json"
-  argv=(python3 quint/check.py --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
+  [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+  changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- crates/kestrike-tools \
+    crates/kept-threads crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
+  [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
+  hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
+    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
+  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+  unset -v QUINT_TOOLS
+  trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
+  mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
+  QUINT_TOOLS=$(mktemp -d target/quint-tools.XXXXXX) || fail "mktemp could not make the Quint lane's tools directory under target"
+  made=$(cd "$QUINT_TOOLS" && pwd -P && printf x) || fail "the Quint lane's tools directory $QUINT_TOOLS cannot be entered"
+  QUINT_TOOLS=${made%$'\nx'}
+  step quint-tools deadline 30m bash scripts/tool.sh --fresh-build "$QUINT_TOOLS" binder_fixtures --help
+  built=("$QUINT_TOOLS"/*/debug/kestrike-tools)
+  [ "${#built[@]}" -eq 1 ] && [ -x "${built[0]}" ] || fail "the tools' build left no one binary under $QUINT_TOOLS"
+  export KESTRIKE_REPLAY_TOOLS=${built[0]}
+  argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  rm -rf "$QUINT_TOOLS"
+  trap - EXIT
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
@@ -2192,12 +2335,12 @@ build_target_features() {
 
 # The AArch64 barrier scan: one library-test build under the workspace
 # profile with v0 symbol names, the barrier callers run by exact ID, then
-# scripts/scan-barriers.py checks each site in verification/barriers/expected.json
+# the tool scan-barriers checks each site in verification/barriers/expected.json
 # for sufficient fences in its linked function extent.
 barriers() {
   local exe code callers features
   summary "### Barrier scan limits"
-  python3 scripts/scan-barriers.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-barriers limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = aarch64 ] || fail "the barrier scan needs a native AArch64 host, not $(uname -m)"
   demangler
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=false
@@ -2211,7 +2354,7 @@ barriers() {
   deadline 40m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the library-test build exited $code"; }
-  exe=$(python3 scripts/scan-barriers.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-barriers select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/barriers/expected.json)
@@ -2221,12 +2364,12 @@ barriers() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the barrier callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-barriers.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-barriers identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
+  bash scripts/tool.sh scan-barriers scan --executable "$exe" --output "$EVIDENCE/report.json" \
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
     2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
@@ -2253,14 +2396,14 @@ PY
 # The tag comparison inspection on lane $1's native host: one library-test
 # build with the release profile at LIBRARY_TEST_UNITS codegen units, without
 # LTO and with v0 symbol names, the declared callers run
-# by exact ID, then scripts/scan-tag-compare.py decodes each site of
+# by exact ID, then the tool scan-tag-compare decodes each site of
 # verification/tag-compare/expected.json with the pinned LLVM objdump and
 # judges its dependency on the two tags; the judgment writes the receipt the
 # credit step reads.
 tag_compare() {
   local lane=$1 arch=${1#tag-compare-} exe code callers features objdump version
   summary "### Tag comparison inspection limits"
-  python3 scripts/scan-tag-compare.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-tag-compare limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = "${arch/x86-64/x86_64}" ] || fail "$lane inspects $arch code; this host is $(uname -m)"
   demangler
   objdump=$(command -v "llvm-objdump-${LLVM%%.*}") \
@@ -2279,7 +2422,7 @@ tag_compare() {
   deadline 50m "${STABLE_CARGO[@]}" test --locked --release -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the release library-test build exited $code"; }
-  exe=$(python3 scripts/scan-tag-compare.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-tag-compare select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/tag-compare/expected.json)
@@ -2289,12 +2432,12 @@ tag_compare() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the tag comparison callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-tag-compare.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-tag-compare identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-tag-compare.py scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
+  bash scripts/tool.sh scan-tag-compare scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
     --demangler "$DEMANGLER" 2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the inspection exited $code before writing report.json; see scan.txt"
   python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
@@ -2317,7 +2460,7 @@ PY
 
 # Runs the hardware roles this host is provisioned for, each case once by exact
 # ID; every other role is listed unrun. The lane stays outside the Rust gate:
-# a profile credits only through `hardware-lane.py judge` over every role's
+# a profile credits only through `hardware-lane judge` over every role's
 # receipt.
 hardware() {
   local code=0
@@ -2328,7 +2471,7 @@ hardware() {
   # An interruption still summarizes the roles the sweep reported.
   trap 'summary "### Hardware: interrupted" "$(cat "$EVIDENCE/hardware.txt")"; on_signal' TERM INT
   # The step allows 240 minutes; the budget leaves ten for the build and the summary.
-  python3 scripts/hardware-lane.py sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
+  bash scripts/tool.sh hardware-lane sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
     > "$EVIDENCE/hardware.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### Hardware: provisioned roles by exact ID" "$(cat "$EVIDENCE/hardware.txt")"
@@ -2343,13 +2486,14 @@ hardware() {
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
 # effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
-# the seconds of the build timer, which runs from the start of the kestrike library's test build
-# to the end of the `fis-controller` tool's build through `scripts/tool.sh`. That set fits the
-# budget while the timer counts at most 480 s. The checks ahead of the library's build and the
+# the seconds of the build timer, which runs from the start of the platform check, whose launcher
+# builds the tools binary, to the end of the `fis-controller` tool's build through
+# `scripts/tool.sh`. That set fits the
+# budget while the timer counts at most 480 s. The operator check ahead of the platform check and the
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
-# 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
-# of that deadline. The
+# 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
+# build and the tool's build each get what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
 # processors; each run started with an empty build directory. These timings apply only to the
 # tool build on that host.
@@ -2370,32 +2514,29 @@ fis() {
     summary "### FIS: unrun"
     fail "this kestrike-fis host carries no operator contract; set KESTRIKE_FIS_OPERATOR"
   fi
-  local refusal
-  if ! refusal=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("lane", "scripts/hardware-lane.py")
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-try:
-    platforms = lane.read_manifest(lane.MANIFEST)[0]
-except (lane.Stop, OSError) as error:
-    sys.exit(str(error))
-row = os.environ.get("KESTRIKE_HARDWARE_PLATFORM")
-if row not in platforms:
-    sys.exit(lane.platform_refusal(row, "KESTRIKE_HARDWARE_PLATFORM"))
-' 2>&1); then
+  local refusal begun=$SECONDS budget left
+  local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
+  # The check's launcher builds the tools binary, so a hung compile fails when the builds' allowance expires.
+  deadline "${allowance}s" bash scripts/tool.sh hardware-lane platform > "$EVIDENCE/fis-platform.txt" 2>&1 \
+    || code=$?
+  refusal=$(cat "$EVIDENCE/fis-platform.txt")
+  rm -f "$EVIDENCE/fis-platform.txt"
+  if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
+    [ "$code" -ne 124 ] \
+      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir fis
-  local begun=$SECONDS budget
-  # The build is bounded by the allowance the step leaves it, so a hung compile fails here rather than run the
-  # step to its timeout.
-  deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
+  # The allowance reserves FIS_LEAST_BUDGET_SECONDS for the campaign and 120 s for the summary.
+  left=$((allowance - (SECONDS - begun)))
+  [ "$left" -gt 0 ] \
+    || fail "the platform check took the builds' allowance; the kestrike library tests did not build"
+  deadline "${left}s" \
     "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run > "$EVIDENCE/fis-build.txt" 2>&1 \
     || fail "the kestrike library tests did not build before the campaign; see fis-build.txt"
-  local left=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS - (SECONDS - begun)))
+  left=$((allowance - (SECONDS - begun)))
   [ "$left" -gt 0 ] \
     || fail "the kestrike library tests took the build's allowance; the fis-controller tool did not build"
   deadline "${left}s" bash scripts/tool.sh fis-controller --help >> "$EVIDENCE/fis-build.txt" 2>&1 \
@@ -2422,8 +2563,7 @@ quarantine() {
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
   python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, platform, shlex, subprocess, sys
-from datetime import date
+import json, os, platform, shlex, signal, subprocess, sys
 from pathlib import Path
 
 evidence, summary = Path(sys.argv[1]), sys.argv[2]
@@ -2434,31 +2574,27 @@ def say(*lines):
         out.write("".join(f"{line}\n" for line in lines))
 
 
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def recipe_args(recipe):
-    if recipe[:2] != ["python3", "scripts/reproduce-test.py"]:
+def recipe_key(recipe, env):
+    if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
         return None
     try:
-        return reproduce.parser().parse_args(recipe[2:])
-    except SystemExit:
+        out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
+        key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
+    except (OSError, ValueError):
         return None
+    return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
 
 
-select = load("select_tests", "scripts/select-tests.py")
-reproduce = load("reproduce_test", "scripts/reproduce-test.py")
+listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "registry"], capture_output=True, text=True, check=False)
 try:
-    registry = select.load_registry(select.REGISTRY, select.load_inventory(select.INVENTORY)["baseline"])
-except select.Refusal as refusal:
-    say("### Quarantine: red", f"- the registry was refused: {refusal}")
-    print(f"::error::the registry was refused: {refusal}")
+    document = json.loads(listed.stdout) if listed.returncode == 0 and not listed.stderr else None
+    rows = [row for row in document["rows"] if row["class"] == "flaky-quarantine"]
+except (TypeError, ValueError, KeyError):
+    refusal = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[0].removeprefix("select-tests: ")
+    kind = "the registry was refused" if listed.returncode == 2 and listed.stderr.startswith("select-tests: ") else "the selector did not start"
+    say("### Quarantine: red", f"- {kind}: {refusal}")
+    print(f"::error::{kind}: {refusal}")
     sys.exit(1)
-rows = [row for row in registry.values() if row["class"] == "flaky-quarantine"]
 ordinary = {(row["target"], row["id"]) for row in rows if row["cfg"] == "ordinary"}
 twins = [row for row in rows if row["cfg"] != "ordinary" and (row["target"], row["id"]) in ordinary]
 rows = [row for row in rows if row not in twins]
@@ -2474,7 +2610,9 @@ say(f"### Quarantine: {len(rows)} flaky-quarantine row(s) by exact ID",
     "expiry is a reported finding",
     "- results are reports: none closes a ticket or lifts a quarantine, and a pass "
     "or `not reproduced` is not evidence of a fix",
-    *([f"- policy gap: {gap}" for gap in select.policy_gaps(rows, date.today())] or ["- policy gaps: none"]),
+    *([f"- policy gap: {gap['gap']}" for gap in document["policy_gaps"]
+       if any((gap["cfg"], gap["target"], gap["id"]) == (row["cfg"], row["target"], row["id"]) for row in rows)]
+      or ["- policy gaps: none"]),
     *(f"- `{row['id']}` ({row['cfg']}): reproduced through its ordinary row" for row in twins))
 profile_env = {
     "RUSTUP_TOOLCHAIN": os.environ["STABLE"],
@@ -2492,21 +2630,20 @@ for row in rows:
     if recipe[:len(profile_prefix)] == profile_prefix:
         command = recipe[len(profile_prefix):]
         env = {**os.environ, **profile_env}
-    args = recipe_args(command)
-    if row["cfg"] != "ordinary" or args is None or reproduce.registry_key(args) != (row["target"], row["id"]):
-        say(f"- `{row['id']}`: not run; the recipe needs `python3 scripts/reproduce-test.py` with --package, "
+    if row["cfg"] != "ordinary" or (key := recipe_key(command, env)) is None or key["target"] != row["target"] or key["id"] != row["id"]:
+        say(f"- `{row['id']}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with --package, "
             f"--attempts, --test {row['id']} and the --target that selects {row['target']} "
             "(`lib` for a crate's library tests), optionally preceded by exactly "
             f"`{shlex.join(profile_prefix)}`")
         red.append(f"{row['id']}: unusable recipe")
         continue
     say(f"- `{row['id']}`: running `{shlex.join(recipe)}`; a lane timeout leaves this as the last line")
-    argv = [sys.executable, *command[1:], "--artifacts", str(evidence / "reproduce"),
+    argv = [*command, "--artifacts", str(evidence / "reproduce"),
             "--run-id", run_id, "--lane", "quarantine"]
-    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False)
+    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False, preexec_fn=lambda: [signal.signal(number, signal.SIG_DFL) for number in (signal.SIGINT, signal.SIGTERM)])
     with (evidence / "reproduce.log").open("a") as log:
         log.write(result.stdout + result.stderr)
-    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ")]
+    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ") and result.returncode != 127]
     where = Path(found[0]).relative_to(evidence) if found else "no artifact"
     output = result.stdout.strip().splitlines()
     verdict = output[-1] if output else f"exit {result.returncode}"
@@ -2522,7 +2659,7 @@ for row in rows:
         say(f"- `{row['id']}`: executable `{Path(record['executable']['path']).name}` sha256 "
             f"`{record['executable']['sha256'][:16]}`, {len(tried)} of {record.get('attempts_requested')} "
             f"attempts, last `{last}`")
-    if not reproduce.reported(result.returncode, verdict):
+    if not verdict.startswith(str(key["reported"].get(str(result.returncode), "\0"))):
         red.append(f"{row['id']}: {verdict} (exit {result.returncode})")
 for item in red:
     print(f"::error::{item}")
@@ -2530,13 +2667,12 @@ sys.exit(1 if red else 0)
 EOF
 }
 
-# The runner's files: the runner, which is the tool `plant-runner` of the tools crate, the cases that hold it, and
-# the scripts the runner copies beside the proof's worktree. A name that ends in `/` is a directory and stands for
+# A name that ends in `/` is a directory and stands for
 # every file under it. The modules of the tools crate that the runner shares with other tools stand outside the
 # rule.
 PLANTS_RUNNER_FILES=(crates/kestrike-tools/src/plants/ crates/kestrike-tools/src/plants_tests.rs
   crates/kestrike-tools/src/tools/plant_runner/ crates/kestrike-tools/tests/plant_runner/
-  scripts/reproduce-test.py scripts/select-tests.py)
+)
 # The files whose change makes the whole plant store due: the runner's, and the checkout's lock. Every tree the
 # runner reruns a proof or builds an archive in is a worktree of the head and holds the head's lock, and the runner
 # gives no verdict in a tree with another, so a change of the lock changes the dependencies of every plant's run,
@@ -2637,20 +2773,25 @@ plants() {
 # proof by test ID, and the runner reruns it in its record's `target`, else in the library: the proof's file is the one that
 # `module_walk` of scripts/verify-receipts.py reaches for the ID's module path from that target's root, through
 # each `mod` declaration and each `#[path]`, as the compiler looks a module up. A record without a `target` walks
-# from the library's and the binary's roots. The root of a record's `target` is the `path` of the `[[test]]`
-# table of that name in the crate's manifest, read in Git's spelling of the path, or for a table without `path`
-# the one of `tests/<target>.rs` and `tests/<target>/main.rs` that is a file. The rule reads a table's `name`
-# when the stripped line exactly matches `name = ` followed by `json.dumps(target)`, as
-# `name = "net_unit"`, and its `path` where it is a basic string alone on its line behind a bare or quoted key.
-# A changed root file of a
-# record's `target` makes its plant due, and so does a table of that target whose stripped lines, full-line
-# comments and blank lines apart, differ between the merge base's manifest and the checkout's. Where the rule
-# finds no such table in the merge base or in the checkout, cannot read the table's `path`, or finds no regular file at
-# the root, a link there counting as none, every change under the crate makes that plant due, and the line says that the
-# table cannot be read. If the walk cannot resolve the proof in a tree, `place` returns `None` for that tree's
+# from the library's and the binary's roots. The root of a record's `target` is the one Cargo names: the tool
+# `plant-runner roots` (scripts/tool.sh) starts `cargo metadata --no-deps` on the tree's manifest, with the Cargo
+# of the toolchain STABLE names, and prints each test
+# target of the crate with its root, in Git's spelling of the path, and whether the walk starts there: the root
+# is a regular file inside the tree whose path resolves to itself. A changed
+# root of a record's `target` makes its plant due, under the name Cargo gives it in the merge base as under the
+# one it gives it in the checkout, and so does a change of the crate's manifest, which covers every key of a
+# target's table. Where the walk starts at the root in one tree alone or in
+# neither, every change under the crate makes that plant due, and the line says that Cargo names no root file:
+# Cargo refused the merge base's manifest or listed other test targets alone,
+# or the root is a link, lies behind one, lies outside the tree, or is a directory or absent. Where the tool
+# gives no answer for the checkout, as with STABLE unset, a launcher or a Cargo that failed to start or a
+# manifest Cargo refused, every changed path makes each plant with a `target` due. For a record whose
+# walk starts at its target's root, the walk uses that root alone and reads files of the tree; a walk from the
+# library's roots reads files of the crate, and a fault in the lookup of those roots
+# ends the run for a record that walks from them. If the walk cannot resolve the proof in a tree, `place`
+# returns `None` for that tree's
 # proof file. A record with a `target` whose proof the walk resolves in neither tree is due for every change
-# under the crate. Changes to `files`, the plant directory, the target root, or the target table can still make the
-# plant due. The walk follows the first route to the proof's module regardless of `cfg` conditions. A change to a
+# under the crate. The walk follows the first route to the proof's module regardless of `cfg` conditions. A change to a
 # file on an alternate `cfg_attr` route makes the plant due only if another selection rule matches. For a test
 # supplied through `include!`, the walk identifies the including module's file as the proof file. The lane
 # extracts the merge base's links only within the crate's `src`. Where the change touches
@@ -2660,16 +2801,19 @@ plants() {
 # or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
 # A moved file counts under both of its names.
 plants_due() {
-  local base=${1:-origin/main}
+  local base=${1:-origin/main} cargo
   git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
     || { echo "plants-due: $base names no commit" >&2; exit 2; }
-  python3 - "$base" "${PLANTS_STORE_FILES[@]}" <<'PY'
-import importlib.util, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile
+  # The Cargo that names the roots is the pinned toolchain's, by the path rustup gives for STABLE. With STABLE
+  # unset, or where rustup gives no such path, the path is empty and the tool answers for neither tree.
+  cargo=$(rustup which --toolchain "${STABLE:-}" cargo 2> /dev/null) || cargo=
+  python3 - "$base" "$cargo" "${PLANTS_STORE_FILES[@]}" <<'PY'
+import importlib.util, io, json, os, shlex, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
-base, store_wide = sys.argv[1], sys.argv[2:]
-changed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
-                         capture_output=True, text=True, check=True).stdout.split("\0")[:-1]
+base, cargo, store_wide = sys.argv[1], sys.argv[2], sys.argv[3:]
+changed = [os.fsdecode(path) for path in subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
+                                                        capture_output=True, check=True).stdout.split(b"\0")[:-1]]
 root = Path("verification/plants")
 store = {}
 for path in sorted(root.glob("*/plant.json")):
@@ -2685,27 +2829,25 @@ spec.loader.exec_module(receipts)
 top, library = receipts.ROOT.resolve(), "crates/kestrike"
 
 
-def place(plant, tree):
-    """The proof's file in `tree`, and for a record with a `target` its root in `tree` and its `[[test]]` table's lines."""
-    target, manifest, root, table, held = plant.get("target"), tree / library / "Cargo.toml", None, None, None
+def named(tree):
+    """Each test target of the crate in `tree` as Cargo names it, from the tool: its root and whether the walk starts there."""
+    told = subprocess.run(["bash", "scripts/tool.sh", "plant-runner", "roots", f"--cargo={cargo}", str(tree), library],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, check=False)
+    return json.loads(told.stdout) if told.returncode == 0 else None
+
+
+def place(plant, tree, roots):
+    """The proof's file in `tree`, and for a record with a `target` its root in `tree` and whether the walk starts there."""
+    target, held = plant.get("target"), None
+    root, sound = (roots or {}).get(target, (None, None if roots is None else False)) if isinstance(target, str) else (None, False)
     try:
-        text = manifest.read_text(encoding="utf-8", errors="replace") if isinstance(target, str) and manifest.is_file() else ""
-        tables = ([line.strip() for line in block.split("\n") if line.strip() and not line.lstrip().startswith("#")]
-                  for block in re.split(r"^[ \t]*\[", text, flags=re.M) if block.startswith("[test]]"))
-        table = next((lines for lines in tables if f"name = {json.dumps(target)}" in lines), None)
-        paths = [line.partition("=")[2].strip() for line in table or () if re.match(r"""["']?path["']?\s*=""", line)]
-        named = [found for found in [json.loads(paths[0])] if isinstance(found, str)] if paths else [] if any(line[:1] in "\"'" for line in table or ()) else [f"tests/{target}.rs", f"tests/{target}/main.rs"]
-        roots = [path for found in named if (tree / (path := os.path.normpath(f"{library}/{found}"))).is_file() and not (tree / path).is_symlink()]
-        root = roots[0] if table and len(paths) < 2 and len(roots) == 1 else None
-    except (receipts.Unreadable, OSError, ValueError, RecursionError): pass
-    try:
-        held = next((walked for source in ([tree / root] if root else receipts.target_roots(tree / library))
-                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree / library))), None)
+        held = next((walked for source in ([tree / root] if sound else receipts.target_roots(tree / library))
+                     if (walked := receipts.module_walk(source, plant["proof"].split("::")[:-1], tree if sound else tree / library))), None)
     except receipts.Unreadable: pass
-    return held and held[0].relative_to(tree).as_posix(), root, table
+    return held and held[0].relative_to(tree).as_posix(), root, sound
 
 
-proofs = {name: [place(plant, top)] for name, plant in store.items()}
+proofs = {name: [place(plant, top, roots)] for roots in [named(top)] for name, plant in store.items()}
 # The merge-base walk can locate a proof whose file was deleted or whose module declaration changed. For changes
 # under `library`, compare each proof's place with its place at the merge base. `moved` also flags a `target` that lacks a root.
 moved = {}
@@ -2716,14 +2858,13 @@ if any(path.startswith(f"{library}/") for path in changed):
         if packed.returncode == 0:
             with tarfile.open(fileobj=io.BytesIO(packed.stdout)) as tree:
                 tree.extractall(before, [entry for entry in tree if not entry.issym() or entry.name.startswith(f"{library}/src/")], **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        roots = named(Path(before).resolve())
         for name, plant in store.items():
-            was, now = place(plant, Path(before).resolve()), proofs[name][0]
-            if plant.get("target") is not None and not (was[1] and now[1]):
-                moved[name] = f"the manifest's table of the test target {plant['target']} cannot be read"
+            was, now = place(plant, Path(before).resolve(), roots), proofs[name][0]
+            if plant.get("target") is not None and not (was[2] and now[2]):
+                moved[name] = f"Cargo names no root file for the test target {json.dumps(plant['target'])}"
             elif was[0] != now[0] or plant.get("target") is not None and not now[0]:
                 moved[name] = f"the proof's file was {was[0] or 'none'} and is {now[0] or 'none'}"
-            elif was != now:
-                moved[name] = f"the manifest's table of the test target {plant['target']} changed"
             proofs[name].append(was)
 whole, due = [], {}
 for path in changed:
@@ -2736,7 +2877,7 @@ for path in changed:
     elif parts[:2] == root.parts and (Path(path).exists() or (root / parts[2]).is_dir()):
         whole.append(path)
     for name, plant in store.items():
-        if path in plant["files"] or any(path in found[:2] for found in proofs[name]):
+        if path in plant["files"] or any(path in found[:2] for found in proofs[name]) or plant.get("target") is not None and (path == f"{library}/Cargo.toml" or proofs[name][0][2] is None):
             due.setdefault(name, []).append(path)
 for name, change in moved.items():
     due.setdefault(name, [change])
@@ -2756,7 +2897,7 @@ PY
 
 report() {
   python3 - "$1" "$EVIDENCE" "${2:-}" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, re, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 
 lane, evidence, module = sys.argv[1:4]
@@ -2914,10 +3055,12 @@ if lane == "quint":
     if pins.exists():
         print(pins.read_text().rstrip())
     sys.exit()
-spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
-select = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(select)
-inventory = select.load_inventory(select.INVENTORY)
+listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "inventory"], capture_output=True, text=True)
+if listed.returncode != 0:
+    reason = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[-1]
+    print(f"### {lane}: red\n- revision {revision}\n- reason: {failure or 'the declared inventory was not read: ' + reason}")
+    sys.exit(1)
+inventory = json.loads(listed.stdout)
 if lane in ("fuzz", "fuzz-smoke"):
     title = "Frame, campaign and parser fuzz" + (" smoke" if lane == "fuzz-smoke" else "")
     seconds = {row["target"]: row["seconds"] for row in inventory["qualified"][lane]["rows"]}

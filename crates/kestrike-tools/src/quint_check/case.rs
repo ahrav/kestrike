@@ -19,6 +19,18 @@ pub enum Command {
     Simulate,
 }
 
+impl Command {
+    /// Case records, listings and refusals use this spelling for the command.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Tlc => "tlc",
+            Self::Typecheck => "typecheck",
+            Self::Replay => "replay",
+            Self::Simulate => "simulate",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Expected {
     #[default]
@@ -109,7 +121,7 @@ static PROPERTY: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A{}+\z", *python::WORD)));
 static UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"[\p{Cn}\P{age:13.0}]"));
 
-fn property_repr(prop: &str) -> String {
+pub(super) fn property_repr(prop: &str) -> String {
     UNASSIGNED
         .replace_all(&Text::from(prop).repr(), |m: &regex::Captures<'_>| {
             let code = u32::from(
@@ -134,8 +146,9 @@ impl Case {
 
 /// Validation reports the first conflict in this order: depth on a violation, trace or after on
 /// a pass, a step beside a recipe or on a session case, two properties, an invalid TLC property,
-/// then a recipe on a session case. A zero count is set. Empty steps, properties and recipes
-/// count as unset during validation and retain their values in the resulting case.
+/// a recipe on a session case, then a property of another command whose every comma item is
+/// exactly `true` or `false`. Validation treats a zero count as present. Empty steps, properties
+/// and recipes count as unset during validation and retain their values in the resulting case.
 impl TryFrom<CaseFields> for Case {
     type Error = Refusal;
 
@@ -166,9 +179,8 @@ impl TryFrom<CaseFields> for Case {
         } else {
             invariant
         };
-        if f.command == Command::Tlc
-            && (!PROPERTY.is_match(prop) || matches!(prop, "true" | "false"))
-        {
+        let literal = |item: &str| matches!(item, "true" | "false");
+        if f.command == Command::Tlc && (!PROPERTY.is_match(prop) || literal(prop)) {
             return Err(refuse(&format!(
                 "a tlc case names one property, a model definition, as its invariant or temporal property, not {}",
                 property_repr(prop)
@@ -178,6 +190,13 @@ impl TryFrom<CaseFields> for Case {
             return Err(refuse(
                 "a recipe applies only to a family case, whose command steps under it",
             ));
+        }
+        if f.command != Command::Tlc && prop.split(',').all(literal) {
+            return Err(refuse(&format!(
+                "the property {} of a {} case holds only Boolean literals, no model definition",
+                property_repr(prop),
+                f.command.name()
+            )));
         }
         Ok(Self(f))
     }

@@ -19,27 +19,40 @@
 //! lane's Bash starts with its default options and the functions its script defines, and a
 //! stand-in reads the `STUB_` values of [`Lane::new`] and of the case alone.
 //! Clearing `COPY_PID` restricts the lane's stop handler to a copier the lane itself starts.
+//! Clearing `CDPATH` makes a `cd` to a relative name resolve against the shell's working directory.
 
 #![cfg(target_os = "linux")]
 
+pub(crate) mod cancel;
+pub(crate) mod fixture;
 mod group_number;
-mod lock;
+pub(crate) mod lock;
+pub(crate) mod peak_attempt;
+mod quarantine;
+pub(crate) mod receipt;
 mod records;
+pub(crate) mod scan;
+pub(crate) mod suite;
 mod support;
+pub(crate) mod tool;
+pub(crate) mod tree;
+mod verus;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::fis_support::process::{Running, spawn};
-use crate::pre_push_checks::push::{Run, fresh};
-use crate::process_support::{Pinned, Stat};
+use crate::pre_push_checks::push::{Run, signal, top};
+use crate::process_support::{Pinned, Stat, marker as read_marker};
 use crate::restart::{bounded, executable};
+use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
 use crate::scratch_support::scratch_root;
+use tree::{EVIDENCE_LIMIT, Tree};
 
 /// [`Lane::run`] and the stop path of the lock cases measure this timeout on the monotonic clock,
 /// each from a reading taken before the lane's start.
@@ -77,7 +90,14 @@ case " $* " in
   *" -Zbuild-std "*" --no-run ") [ -z "${STUB_RUN:-}" ] || exit 0 ;;
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
-  *" --exact "*"::negative_control_"*) [ -z "${STUB_CONTROL:-}" ] || { cat "$STUB_CONTROL"; exit "${STUB_CONTROL_EXIT:-1}"; } ;;&
+  *" --exact "*"::negative_control_"*)
+    if [ -n "${STUB_CONTROL_DIR:-}" ]; then
+        [ "$#" -eq 11 ] || exit 97
+        case "${10}" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
+        [ "$*" = "+$NIGHTLY miri test --locked -p kestrike --lib -- --exact ${10} --test-threads=1" ] || exit 97
+        cat "$STUB_CONTROL_DIR/${10}" || exit 97
+        exit "${STUB_CONTROL_EXIT:-1}"
+    fi ;;&
   *) [ -z "${STUB_RUN:-}" ] || { cat "$STUB_RUN"; exit "${STUB_RUN_EXIT:-0}"; } ;;
 esac
 [ -z "${STUB_EXIT:-}" ] || exit "$STUB_EXIT"
@@ -113,6 +133,8 @@ const PINS: [(&str, &str); 11] = [
 /// `SIGKILL` to each process it finds still carrying its marker and removes the directory.
 pub(crate) struct Lane {
     dir: PathBuf,
+    parent: Tree,
+    tree: Tree,
     env: Vec<(OsString, OsString)>,
     marker: String,
 }
@@ -127,9 +149,22 @@ impl Lane {
     /// `PATH`, where `/dev/urandom` cannot be read, and where the path of `bin/`, which lies under
     /// `CARGO_TARGET_TMPDIR`, holds a `:` and so cannot stand as one entry of `PATH`.
     pub(crate) fn new() -> Self {
+        Self::new_named("rust-lane-")
+    }
+
+    pub(crate) fn new_named(prefix: &str) -> Self {
+        Self::try_named(prefix).unwrap_or_else(|error| panic!("a lane named {prefix:?}: {error}"))
+    }
+
+    /// `prefix` must leave the scratch directory's name one normal component.
+    pub(crate) fn try_named(prefix: &str) -> io::Result<Self> {
         let marker = marker();
+        let parent = Tree::hold(scratch_root())?;
+        let (name, tree) = parent.fresh(prefix)?;
         let mut lane = Self {
-            dir: fresh(scratch_root(), "rust-lane-"),
+            dir: scratch_root().join(name),
+            parent,
+            tree,
             env: Vec::new(),
             marker,
         };
@@ -137,6 +172,7 @@ impl Lane {
         let bin = lane.bin();
         made(&bin);
         made(&dir.join("tmp"));
+        lane.tree.create(Path::new("git-config"), b"")?;
         executable(&bin.join("cargo"), STUB_CARGO);
         executable(&bin.join("rustc"), STUB_RUSTC);
         let mut env = vec![(OsString::from("PATH"), led_by(&bin))];
@@ -150,7 +186,7 @@ impl Lane {
         ];
         env.extend(inside.map(|(name, file)| (name.into(), dir.join(file).into())));
         lane.env = env;
-        lane
+        Ok(lane)
     }
 
     /// `marker` is the `RUNNER_TRACKING_ID` of every command of this `Lane`: `lane-test-` and the
@@ -176,9 +212,27 @@ impl Lane {
     /// # Panics
     ///
     /// `read` panics where the file cannot be read or holds no UTF-8 text.
+    #[track_caller]
     pub(crate) fn read(&self, relative: &str) -> String {
-        let path = self.path(relative);
-        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        self.read_path(&self.path(relative))
+    }
+
+    pub(crate) fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    #[track_caller]
+    pub(crate) fn read_path(&self, path: &Path) -> String {
+        String::from_utf8(self.bytes(path))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
+    #[track_caller]
+    pub(crate) fn bytes(&self, path: &Path) -> Vec<u8> {
+        let relative = path
+            .strip_prefix(&self.dir)
+            .expect("evidence is in lane scratch");
+        self.tree.bytes(relative, EVIDENCE_LIMIT)
     }
 
     /// `command` configures `program` with the lane's environment over the test process's own. A
@@ -204,8 +258,11 @@ impl Lane {
             .envs(self.env.iter().map(|(name, value)| (name, value)))
             .env("RUNNER_TRACKING_ID", self.marker())
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.path("git-config"))
             .env_remove("WEAKEN_BUILD_RECORD")
             .env_remove("BASH_ENV")
+            .env_remove("CDPATH")
             .env_remove("SHELLOPTS")
             .env_remove("BASHOPTS")
             .env_remove("BASH_XTRACEFD")
@@ -269,6 +326,25 @@ impl Lane {
             "the command carries the marker {}",
             self.marker
         );
+    }
+
+    #[track_caller]
+    pub(crate) fn assert_no_remaining_processes(&self, limit: Duration, step: &str) {
+        let found = self.remaining_processes(limit);
+        assert!(
+            found.is_empty(),
+            "{step} left processes: {}",
+            described(&found)
+        );
+    }
+
+    fn remaining_processes(&self, limit: Duration) -> Vec<libc::pid_t> {
+        let scan = || scanned(self.marker()).expect("/proc lists the step's processes");
+        let begun = Instant::now();
+        while !scan().is_empty() && begun.elapsed() < limit {
+            std::thread::sleep(PASS);
+        }
+        scan()
     }
 
     /// `ended` scans for the processes of this `Lane`'s marker and sends `SIGKILL` to each that
@@ -345,7 +421,9 @@ impl Drop for Lane {
     /// panics on either.
     fn drop(&mut self) {
         let ended = self.ended();
-        let removal = fs::remove_dir_all(&self.dir);
+        let removal = self
+            .tree
+            .clear_and_detach(&self.parent, Path::new(self.dir.file_name().unwrap()));
         if std::thread::panicking() {
             return;
         }
@@ -356,6 +434,86 @@ impl Drop for Lane {
             panic!("{}: {error}", self.dir.display());
         }
     }
+}
+
+pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
+    let path = lane.path(name);
+    let bytes = match read_marker(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
+    let text =
+        std::str::from_utf8(&bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    Some(
+        text.split_whitespace()
+            .map(|pid| {
+                numbered(OsStr::new(pid))
+                    .unwrap_or_else(|| panic!("{}: invalid PID {pid:?}", path.display()))
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
+    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
+    let script = lane.path("step.sh");
+    File::create_new(&script)
+        .and_then(|mut file| writeln!(file, "{}", commands.get(job)))
+        .unwrap_or_else(|error| panic!("{}: {error}", script.display()));
+    let mut shell = lane.command("bash");
+    shell
+        .args(["--noprofile", "--norc", "-eo", "pipefail"])
+        .arg(&script)
+        .current_dir(top())
+        .env("RUNNER_TEMP", lane.path("tmp"));
+    shell
+}
+
+/// The first PID in `pids` marks the start of a long command and triggers SIGINT to the workflow step.
+pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
+    const HANG: Duration = Duration::from_secs(120);
+    let mut shell = workflow_step(lane, job);
+    shell.env("MODULE", "credit_model");
+    // Bash preserves inherited SIG_IGN dispositions.
+    crate::chaos_receipt_replay::defaulted(&mut shell, &[libc::SIGINT, libc::SIGTERM]);
+    let step = lane.start(shell);
+    let begun = Instant::now();
+    while pid_record(lane, "pids").as_ref().is_none_or(Vec::is_empty) {
+        if step.ended() {
+            let (status, stdout, stderr) = step.wait(HANG);
+            panic!("{job} exited {status} before starting its long command: {stdout}\n{stderr}");
+        }
+        assert!(
+            begun.elapsed() < HANG,
+            "{job} did not start its long command"
+        );
+        std::thread::sleep(PASS);
+    }
+    signal(step.pid(), libc::SIGINT);
+    let stopped = Instant::now();
+    while !step.ended() {
+        assert!(stopped.elapsed() < HANG, "{job} did not stop");
+        std::thread::sleep(PASS);
+    }
+    let launched = pid_record(lane, "pids").expect("the start record still exists");
+    assert!(!launched.is_empty(), "{job} lost its start record");
+    let handled = pid_record(lane, "pids.stopped").unwrap_or_default();
+    let missing: Vec<_> = launched
+        .into_iter()
+        .filter(|pid| !handled.contains(pid))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{job} sent no TERM to its long commands {missing:?}"
+    );
+    lane.assert_no_remaining_processes(HANG, job);
+    let (status, stdout, stderr) = step.wait(HANG);
+    assert_eq!(status.code(), Some(143), "{job}: {stdout}\n{stderr}");
+    assert_eq!(lane.read("evidence/exit.txt"), "143\n", "{job}");
+    let pins = lane.read("evidence/pins.txt");
+    assert!(pins.contains("rustc 1.99.0"), "{job}: {pins}");
+    pins
 }
 
 /// `scanned` scans `/proc` once and returns the id of each process whose `environ` holds the whole
@@ -472,19 +630,21 @@ pub(crate) fn own_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
 }
 
-/// `removed` holds for each inherited name [`Lane::command`] takes out by its form: a `STUB_`
-/// control of the stand-ins, an exported Bash function `BASH_FUNC_<name>`, and a runner Cargo
-/// reads for a target, `CARGO_TARGET_<TRIPLE>_RUNNER`.
+/// `removed` returns true for a name of the form `CARGO_TARGET_<TRIPLE>_RUNNER` with a triple of at
+/// least one byte, and for a name that starts with `STUB_`, `BASH_FUNC_` or `GIT_`.
 fn removed(name: &OsStr) -> bool {
     let name = name.as_encoded_bytes();
     let runner = name
         .strip_prefix(b"CARGO_TARGET_")
         .and_then(|rest| rest.strip_suffix(b"_RUNNER"))
         .is_some_and(|triple| !triple.is_empty());
-    runner || name.starts_with(b"STUB_") || name.starts_with(b"BASH_FUNC_")
+    runner
+        || name.starts_with(b"STUB_")
+        || name.starts_with(b"BASH_FUNC_")
+        || name.starts_with(b"GIT_")
 }
 
-fn marker() -> String {
+pub(crate) fn marker() -> String {
     let mut bytes = [0u8; 16];
     File::open("/dev/urandom")
         .and_then(|mut random| random.read_exact(&mut bytes))

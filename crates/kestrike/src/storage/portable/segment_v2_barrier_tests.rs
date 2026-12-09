@@ -1,4 +1,4 @@
-//! A native caller of the segment reader's attempt, kept in the linked library-test executable for `scripts/scan-barriers.py`: the attempt's acquire barriers after the first header read and after the body read.
+//! A native caller of the segment reader's attempt, kept in the linked library-test executable for `scan-barriers`: the attempt's acquire barriers after the first header read and after the body read.
 //!
 //! The caller is `inline(never)` and monomorphic over the reader's fake host, takes its reader through [`black_box`], and reaches the barriers only through `Reader::attempt`, which is `#[inline(always)]` as is the barrier helper, so both barriers land in the caller's own extent. The scan establishes that a sufficient barrier is present in that extent; the number of barriers and their places between the three reads rest on review of `Reader::attempt`.
 //!

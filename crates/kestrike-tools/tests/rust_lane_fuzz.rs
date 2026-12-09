@@ -16,7 +16,7 @@ use kestrike_tools::text::newlines;
 use crate::fis_support::member;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
-use crate::rust_lane::Lane;
+use crate::rust_lane::{Lane, cancelled_workflow_pins};
 use crate::rust_lane_loom::{library_test_units, record_lines};
 
 const LIMIT: Duration = Duration::from_secs(120);
@@ -67,9 +67,6 @@ struct Answers {
 fn campaign(lane: &Lane, answers: Answers, env: &[(&str, &OsStr)]) -> (Run, String) {
     let mut git = lane.command("git");
     git.current_dir(top())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .args(["-C", "crates/kestrike/fuzz", "ls-files", "corpus/frame"]);
     let listed = lane.run_within(git, LIMIT);
     assert_eq!(listed.code, Some(0), "{listed:?}");
@@ -113,9 +110,6 @@ esac
     let mut command = lane.lane(top(), Path::new("scripts/rust-lane.sh"), &["fuzz"]);
     command
         .envs(env.iter().copied())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .env("STUB_RUN", run)
         .env("STUB_BUILD_ENV", &record);
     let step = lane.run_within(command, LIMIT);
@@ -125,6 +119,15 @@ esac
         Err(e) => panic!("{}: {e}", record.display()),
     };
     (step, recorded)
+}
+
+#[test]
+fn cancelled_fuzz_step_leaves_no_process() {
+    for job in ["fuzz", "fuzz-smoke"] {
+        let lane = Lane::new();
+        let pins = cancelled_workflow_pins(&lane, job);
+        assert!(pins.contains("cargo-fuzz 0.13.2"), "{job}: {pins}");
+    }
 }
 
 #[test]

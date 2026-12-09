@@ -8,10 +8,12 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use kestrike_tools::classes::{SPACE, WORD, compiled};
 use kestrike_tools::text::{Text, newlines};
 
 use crate::pre_push_checks::push::{Run, top};
-use crate::rust_lane::Lane;
+use crate::rust_lane::{Lane, cancelled_workflow_pins};
+use crate::rust_lane_workflows::workflow::{WORKFLOW, read, workflow_jobs};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -21,10 +23,13 @@ const SCRIPT: &str = "scripts/rust-lane.sh";
 ///
 /// The lane script must be readable and contain exactly one numeric unit-count declaration.
 pub(crate) fn library_test_units() -> String {
-    let script = newlines(fs::read_to_string(top().join(SCRIPT)).unwrap());
+    declared_units(&read(SCRIPT))
+}
+
+fn declared_units(script: &str) -> String {
     let pattern = regex::Regex::new(r"(?m)^LIBRARY_TEST_UNITS=(\d+)$").unwrap();
     let units: Vec<_> = pattern
-        .captures_iter(&script)
+        .captures_iter(script)
         .map(|row| row[1].to_owned())
         .collect();
     assert_eq!(units.len(), 1, "{units:?}");
@@ -55,6 +60,20 @@ fn calls(lane: &Lane, step: &Run) -> Vec<String> {
         fs::read_to_string(lane.path("cargo-calls"))
             .unwrap_or_else(|e| panic!("cargo-calls: {e}; {step:?}")),
     )
+}
+
+#[test]
+fn cancelled_loom_step_leaves_no_process() {
+    let lane = Lane::new();
+    fs::create_dir(lane.path("evidence")).expect("Loom evidence directory is created");
+    fs::write(lane.path("evidence/exit.txt"), "0\n").expect("the previous exit record is written");
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    assert!(
+        jobs.get("loom")
+            .contains("      MODULE: ${{ matrix.module }}\n")
+    );
+    let pins = cancelled_workflow_pins(&lane, "loom");
+    assert!(pins.contains("- loom v0.7.2"), "{pins}");
 }
 
 #[test]
@@ -152,9 +171,6 @@ fn every_documented_loom_command_names_the_lanes_unit_count() {
     // Git searches this source too; the fragments put the complete pattern only in the binary.
     let pattern = concat!("RUSTFLAGS=", r#""--cfg loom" .*cargo test .*--release"#);
     git.current_dir(top())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .args(["grep", "-n", "-E", pattern, "--", "crates"]);
     let found = lane.run(git);
     assert_eq!(found.code, Some(0), "{found:?}");
@@ -165,5 +181,64 @@ fn every_documented_loom_command_names_the_lanes_unit_count() {
     );
     for line in lines {
         assert!(line.contains(&expected), "{line}");
+    }
+}
+
+#[test]
+fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count() {
+    let script = read(SCRIPT);
+    let units = declared_units(&script);
+    let pins = "crates/kestrike-tools/src/tools/weaken_orderings/pins.rs";
+    let tag_compare = "crates/kestrike-tools/src/scan_tag_compare/run.rs";
+    for (path, pattern) in [
+        (
+            pins,
+            r#"(?m)^pub\(super\) const LIBRARY_TEST_UNITS: &str = "(\d+)";$"#,
+        ),
+        (
+            tag_compare,
+            r#"(?m)^pub const CODEGEN_UNITS: &str = "(\d+)";$"#,
+        ),
+    ] {
+        let declared: Vec<String> = compiled(pattern)
+            .captures_iter(&read(path))
+            .map(|row| row[1].to_owned())
+            .collect();
+        assert_eq!(declared, [units.as_str()], "the unit count of {path}");
+    }
+    assert_eq!(
+        kestrike_tools::test_run::LIBRARY_TEST_UNITS,
+        units,
+        "the unit count of the tool reproduce-test"
+    );
+    let release = compiled(&format!("{SPACE}--release{SPACE}"));
+    let mut releasing: Vec<(&str, &str)> =
+        compiled(&format!(r"(?ms)^({WORD}+)\(\) \{{\n(.*?)^\}}$"))
+            .captures_iter(&script)
+            .map(|function| {
+                (
+                    function.get(1).unwrap().as_str(),
+                    function.get(2).unwrap().as_str(),
+                )
+            })
+            .filter(|(_, body)| release.is_match(body))
+            .collect();
+    releasing.sort_unstable();
+    let names: Vec<&str> = releasing.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["campaign_fuzz", "loom", "tag_compare"]);
+    let placed: usize = releasing
+        .iter()
+        .map(|(_, body)| body.matches("--release").count())
+        .sum();
+    assert_eq!(
+        script.matches("--release").count(),
+        placed,
+        "a --release of {SCRIPT} stands outside the bodies of {names:?}"
+    );
+    let set = compiled(
+        r#"CARGO_PROFILE_RELEASE_CODEGEN_UNITS="?\$LIBRARY_TEST_UNITS(?:[^\p{L}\p{N}_]|\z)"#,
+    );
+    for (name, body) in releasing {
+        assert!(set.is_match(body), "{name} sets no unit count on its build");
     }
 }

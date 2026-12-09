@@ -1,0 +1,7 @@
+macro_closure
+all.h
+kept.h
+^(WANT_SUM)$
+sh
+-c
+cat >/dev/null; printf '"WANT_SUM" \377\n'

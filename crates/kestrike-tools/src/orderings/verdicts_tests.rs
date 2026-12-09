@@ -630,7 +630,7 @@ fn a_graph_path_that_loops_ends_the_judgment() {
         |_| true,
     );
     assert!(
-        matches!(result, Err(crate::genmc::refusal::Error::Runtime(_))),
+        matches!(result, Err(crate::genmc::refusal::Error::Loop(_))),
         "{result:?}"
     );
 }

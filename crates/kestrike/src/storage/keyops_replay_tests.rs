@@ -1004,7 +1004,7 @@ fn an_altered_keyops_trace_fails_the_history_oracle_by_its_rule() {
 #[test]
 #[ignore = "generated keyops traces; the quint lane runs it with Quint on PATH"]
 fn generated_keyops_traces_replay() {
-    let out = crate::scratch::own_dir(&std::env::temp_dir(), "keyops-replay", 0o777);
+    let out = crate::scratch::own_dir(&std::env::temp_dir(), "keyops-replay", 0o700);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = crate::bind::fixture::status_quiet(
         std::process::Command::new("python3")

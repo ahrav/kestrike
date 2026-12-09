@@ -4,8 +4,9 @@
 /// `Reconciler::release_attach`, with the request order of `failover/reconcile.rs`. An exact-version write commits
 /// only at the version its operation read; a write's reply may be lost with or without its commit, and one write
 /// may be held and delivered later. Any other writer proposes an instance for an entry (`bind`), and that write
-/// commits only where the volume record's successor rule admits it (`VolumeRecord::succeeds`). The shard record is
-/// fixed: host 1 owns the shard at `E = 1` and no host stands by.
+/// commits only where the volume record's successor rule admits it (`VolumeRecord::succeeds`): the rule gives no
+/// entry an instance that another attach or ended entry binds. The shard record is fixed: host 1 owns the shard at
+/// `E = 1` and no host stands by.
 module endbind {
   const BOUND: int
   /// The record the model starts on: 1 `stuck`, 2 `free`, 3 `stored`, 4 `ended` (`start`).
@@ -75,9 +76,18 @@ module endbind {
   /// ended or from ended to gone.
   pure def forward(was: str, kind: str): bool =
     was == kind or (was == "attach" and kind == "ended") or (was == "ended" and kind == "gone")
-  /// The successor rule's instance clause over one entry's change: its instance stays or is the first instance of
-  /// its host's live attach.
-  pure def follows(es: List[Entry], e: int, inst: int): bool = es[e].inst == inst or first(es, e)
+  /// The successor rule's instance clause over one entry's change: its instance stays, or is the first instance of
+  /// its host's live attach and one that no attach or ended entry binds. A `bind` changes one entry, which binds
+  /// none before it, so the record before the write holds every other binding of the successor.
+  pure def follows(es: List[Entry], e: int, inst: int): bool =
+    es[e].inst == inst or (first(es, e) and not(taken(es, inst)))
+  /// Whether two attach or ended entries of the record bind one instance.
+  pure def shared(es: List[Entry]): bool = es.indices().exists(e => and {
+    es[e].inst != 0, es[e].kind == "attach" or es[e].kind == "ended",
+    es.indices().exists(o => and {
+      o != e, es[o].inst == es[e].inst, es[o].kind == "attach" or es[o].kind == "ended"
+    })
+  })
   /// The record the process's next request names. An end reads the shard record (0), reads the volume record (1),
   /// writes it (2) and reads the shard record again (3). A gone mark reads the volume record for the detach
   /// witness (0), reads it again (1) and writes it (2).
@@ -222,9 +232,16 @@ module endbind {
   /// record's.
   val GoneNamesItsInstance = st.entries.indices().forall(e =>
     (st.entries[e].kind == "gone" and start(ROOT)[e].kind != "gone") implies st.entries[e].inst != 0)
+  /// No two attach or ended entries bind one instance, in every state reached from a root whose record held no
+  /// such two.
+  val OneEntryBindsAnInstance = not(shared(start(ROOT))) implies not(shared(st.entries))
+  /// The entry a detach witness names stays as the witness left it until it is gone: no write gives an attach the
+  /// witnessed instance or the entry another, and no step gives the host a later entry, so the gone mark's second
+  /// read refuses over no moved entry.
+  val WitnessHolds = not(st.ev.act == "read" and st.ev.op == "gone" and st.ev.res == "moved")
   val safety = and {
     EndBinds, BindsInTheEndingWrite, EndBindsAFreeInstance, NoRowRefuses, TakenRefuses, EndedTakesNone,
-    NoLiveAttachTakesNone, BoundTakesNoSecond, GoneNamesItsInstance
+    NoLiveAttachTakesNone, BoundTakesNoSecond, GoneNamesItsInstance, OneEntryBindsAnInstance, WitnessHolds
   }
   action step = any {
     nondet p = PROCS.oneOf()

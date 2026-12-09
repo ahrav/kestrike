@@ -15,24 +15,42 @@
 //! process may signal the child and every member of its group, and ignores `SIGXFSZ`, so that a
 //! write of the observer log past the soft file size limit fails as an observer failure.
 //!
-//! The lane takes its clocks and pauses from its [`Clocks`](crate::hardware_host::Clocks) value,
-//! and every wait of the lane reads that clock. The lane's sleeps and the observer's lock waits use
+//! The case waits, including grace, stop proof and the wait after SIGKILL, use the lane's
+//! [`Clocks`](crate::hardware_host::Clocks). The controller's reply and cleanup in [`ask`] use
+//! the process's monotonic clock. The case sleeps and the observer's lock waits use
 //! a disarmed signal record, and the lane checks its own [`Interrupt`](crate::process::Interrupt)
 //! between steps.
 //!
 //! The caller runs [`Lane::end`] for every started case. `end` leaves the group's marker
 //! `<pgid>.json` in the lane's resolved custody directory.
 //!
+//! A case that names the two channel inputs gets two FIFOs in its run directory, and a relay thread
+//! hands the channel's first request to the controller. [`sweep`] starts each provisioned role
+//! as a child that holds the host's reservation.
+//!
 //! The module writes the custody markers, the observer log and the case's output files in the
 //! directories and paths its caller names, with the caller's authority, whoever owns them.
 
+mod case;
+mod channel;
+mod close;
+mod controller;
+mod ending;
 mod entry;
 mod environment;
 mod held;
+mod kill;
 mod lane;
 mod options;
+#[cfg(test)]
+#[path = "recorded_tests.rs"]
+mod recorded;
+mod role;
 mod supervise;
+mod sweep;
 
+pub use controller::ask;
 pub use entry::{RoleHost, run};
 pub use lane::{Case, Error, Host, Lane, Role};
 pub use supervise::{Ended, Start, Supervised};
+pub use sweep::sweep;

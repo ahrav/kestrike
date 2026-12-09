@@ -3,8 +3,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use super::supervise::{Supervised, supervise};
+use super::supervise::{Supervised, Timed, supervise, timed};
 use super::{REJECTED, Stop, metadata};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
@@ -98,6 +99,7 @@ pub struct Run<'a> {
     record: Object,
     dir: Option<PathBuf>,
     package_root: Option<Text>,
+    locked: bool,
 }
 
 impl<'a> Run<'a> {
@@ -164,7 +166,21 @@ impl<'a> Run<'a> {
             record,
             dir: None,
             package_root: None,
+            locked: false,
         }
+    }
+
+    /// `locked` makes [`metadata`] and [`build`](super::build()) give Cargo `--locked`, so a tree whose
+    /// `Cargo.lock` is absent or does not satisfy its manifests ends the run at `metadata` as a
+    /// rejected input.
+    #[must_use]
+    pub fn locked(mut self) -> Self {
+        self.locked = true;
+        self
+    }
+
+    pub(super) fn is_locked(&self) -> bool {
+        self.locked
     }
 
     pub fn record(&self) -> &Object {
@@ -481,6 +497,47 @@ pub(super) fn exited(run: &Run<'_>, step: &str, argv: &[OsString]) -> Result<(i3
     match started(run, step, argv)? {
         (Supervised::Exited(status), out, _) => Ok((status, out)),
         (Supervised::Unstarted(error), ..) => Err(Stop::Fault(text!(
+            step,
+            ": ",
+            argv.first().map_or(OsStr::new(""), OsString::as_os_str),
+            " cannot start: ",
+            error.to_string()
+        ))),
+    }
+}
+
+/// `within` runs `argv` in `cwd` through [`timed`] under `limit` into `<step>.stdout` and
+/// `<step>.stderr` of the run directory. It returns `Some(status)` for an exit or `None` for the
+/// limit's expiry, beside the path of `<step>.stdout`.
+///
+/// # Errors
+///
+/// `within` propagates the refusals and faults of [`timed`], and returns a fault before [`Run::open`]
+/// and for a program that cannot start.
+pub(super) fn within(
+    run: &Run<'_>,
+    step: &str,
+    argv: &[OsString],
+    cwd: &Path,
+    limit: Option<Duration>,
+) -> Result<(Option<i32>, PathBuf), Stop> {
+    let dir = run.dir_or_fault(step)?;
+    let out = dir.join(format!("{step}.stdout"));
+    let err = dir.join(format!("{step}.stderr"));
+    let ended = timed(
+        run.interrupt,
+        argv,
+        &out,
+        &err,
+        Some(cwd),
+        run.environ,
+        limit,
+        &mut |_| (),
+    )?;
+    match ended {
+        Timed::Within(Supervised::Exited(status)) => Ok((Some(status), out)),
+        Timed::Expired => Ok((None, out)),
+        Timed::Within(Supervised::Unstarted(error)) => Err(Stop::Fault(text!(
             step,
             ": ",
             argv.first().map_or(OsStr::new(""), OsString::as_os_str),

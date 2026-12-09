@@ -315,7 +315,10 @@ pub fn unchecked(config: &str) -> Result<Vec<Statement>, Error> {
 /// - [`Error::Pattern`] for a setting's name or a nonempty invariant outside `[A-Za-z_][A-Za-z0-9_]*`, at
 ///   its turn.
 pub fn configuration(case: &Case, source: &Path) -> Result<String, Error> {
-    let mut text = read_under(source, &case.base)?;
+    from_text(case, read_under(source, &case.base)?)
+}
+
+pub(super) fn from_text(case: &Case, mut text: String) -> Result<String, Error> {
     for (name, value) in &case.settings {
         plain(case, "setting's name", name)?;
         let found = bindings(&text, name);

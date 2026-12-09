@@ -13,16 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use super::rule::{Row, faults};
+use kestrike_tools::tools::python_rise::{ROW_BYTES, ROWS, feeds};
 
-/// `tracked` strips this prefix from row paths.
-const ROWS: &str = "crates/kestrike-tools/tests/python_lines/rows/";
+use super::rule::{Row, faults};
 
 /// `tracked` requires Git's listing to contain this path.
 const ANCHOR: &str = "crates/kestrike-tools/tests/python_lines/mod.rs";
-
-/// The most bytes a row file holds. A ceiling of 64 bits takes 20 digits and one line feed.
-const ROW_BYTES: u64 = 64;
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -127,10 +123,7 @@ fn counted(path: &Path) -> Result<u64, String> {
     loop {
         match file.read(&mut chunk) {
             Ok(0) => return Ok(count),
-            Ok(read) => {
-                let feeds = chunk[..read].iter().filter(|&&byte| byte == b'\n').count();
-                count = count.saturating_add(u64::try_from(feeds).unwrap_or(u64::MAX));
-            }
+            Ok(read) => count = count.saturating_add(feeds(&chunk[..read])),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(format!("is not read to its end: {error}")),
         }
