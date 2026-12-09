@@ -285,10 +285,19 @@ fn clean_apalache(directory: &Path) -> Result<(), String> {
     }
 }
 
-fn line(out: &mut dyn Write, text: std::fmt::Arguments<'_>) -> Result<(), String> {
-    writeln!(out, "{text}")
-        .and_then(|()| out.flush())
-        .map_err(|e| format!("standard output: {e}"))
+fn line(out: &mut dyn Write, text: std::fmt::Arguments<'_>) -> io::Result<()> {
+    writeln!(out, "{text}").and_then(|()| out.flush())
+}
+
+enum RunError {
+    Case(String),
+    Progress(io::Error),
+}
+
+impl From<String> for RunError {
+    fn from(reason: String) -> Self {
+        Self::Case(reason)
+    }
 }
 
 /// Writes the evidence and progress lines of one case. The caller remains the sole waiter
@@ -320,6 +329,7 @@ impl<'a> Runner<'a> {
         self
     }
 
+    #[cfg(test)]
     pub fn run_case(
         &mut self,
         loaded: &LoadedCases<'_>,
@@ -329,8 +339,24 @@ impl<'a> Runner<'a> {
         quint: &OsStr,
         workers: &Integer,
     ) -> End {
-        self.execute(loaded, case, source, output, quint, workers)
-            .unwrap_or_else(End::Failed)
+        self.cli_case(loaded, case, source, output, quint, workers)
+            .unwrap_or_else(|error| End::Failed(format!("standard output: {error}")))
+    }
+
+    pub(super) fn cli_case(
+        &mut self,
+        loaded: &LoadedCases<'_>,
+        case: &Case,
+        source: &Path,
+        output: &Path,
+        quint: &OsStr,
+        workers: &Integer,
+    ) -> io::Result<End> {
+        match self.execute(loaded, case, source, output, quint, workers) {
+            Ok(end) => Ok(end),
+            Err(RunError::Case(reason)) => Ok(End::Failed(reason)),
+            Err(RunError::Progress(error)) => Err(error),
+        }
     }
 
     fn execute(
@@ -341,7 +367,7 @@ impl<'a> Runner<'a> {
         output: &Path,
         quint: &OsStr,
         workers: &Integer,
-    ) -> Result<End, String> {
+    ) -> Result<End, RunError> {
         let f = case.fields();
         let directory = output.join(plain(&f.name)?);
         mkdir(&directory)?;
@@ -357,7 +383,7 @@ impl<'a> Runner<'a> {
                 .map_err(|e| format!("{}: cannot claim a loopback port: {e}", f.name))?
             {
                 PortClaim::Claimed(port, socket) => Some((port, socket)),
-                PortClaim::Stopped(signal) => return stopped(&f.name, signal),
+                PortClaim::Stopped(signal) => return stopped(&f.name, signal).map_err(Into::into),
             }
         } else {
             None
@@ -391,7 +417,7 @@ impl<'a> Runner<'a> {
         let limit =
             deadline(f.deadline.as_ref(), self.seconds).map_err(|e| format!("{}: {e}", f.name))?;
         let started = Instant::now();
-        line(self.out, format_args!("RUN  {}", f.name))?;
+        line(self.out, format_args!("RUN  {}", f.name)).map_err(RunError::Progress)?;
         let log_name = Path::new("quint.log");
         let log_path = directory.join(log_name);
         let mut log = create_log(&log_path).map_err(|e| at(&log_path, e))?;
@@ -414,7 +440,7 @@ impl<'a> Runner<'a> {
         close(log).map_err(|e| at(&log_path, e))?;
         drop(claim);
         let status = match ended.map_err(|e| format!("{}: {e}", f.name))? {
-            Bounded::Stopped(signal) => return stopped(&f.name, signal),
+            Bounded::Stopped(signal) => return stopped(&f.name, signal).map_err(Into::into),
             Bounded::Deadline => 124,
             Bounded::Exited(status) => status,
         };
@@ -452,7 +478,8 @@ impl<'a> Runner<'a> {
         line(
             self.out,
             format_args!("PASS {} ({}s)", f.name, python::repr_float(seconds)),
-        )?;
+        )
+        .map_err(RunError::Progress)?;
         let mut record = Object::new();
         let string = |text: &str| Value::String(Text::from(text));
         record.insert("case", string(&f.name));
