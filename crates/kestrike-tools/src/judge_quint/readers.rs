@@ -77,7 +77,7 @@ pub fn read_below(directory: &Path, below: &Path) -> Result<Read, Error> {
 
 /// `read_bounded` is [`read_below`] with `bound` in place of [`READ_LIMIT`] and `close` in place of
 /// the opened file's close.
-pub(super) fn read_bounded(
+pub(crate) fn read_bounded(
     directory: &Path,
     below: &Path,
     bound: u64,

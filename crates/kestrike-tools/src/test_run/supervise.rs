@@ -263,12 +263,11 @@ pub(crate) fn start_leader(
 ) -> Result<io::Result<Child>, Stop> {
     let out = truncated(stdout)?;
     let err = truncated(stderr)?;
-    start_opened(argv, out, err, cwd, environ)
+    start_with_files(argv, out, err, cwd, environ)
 }
 
-/// `start_opened` is [`start_leader`] with the child's standard output and standard error given as
-/// open files; two handles of one open file give both streams one file offset.
-pub(crate) fn start_opened(
+/// The child ownership and SIGCHLD conditions of [`start_leader`] apply.
+pub(crate) fn start_with_files(
     argv: &[OsString],
     out: File,
     err: File,

@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 
-use super::super::super::run::{CASE_SECONDS, Runner, run_case};
+use super::super::super::run::{CASE_SECONDS, Runner};
 use super::super::super::{Case, DISPATCH, End, LoadedCases};
-use super::{DOCUMENT, Evidence, check_provenance, compare_end, compare_evidence, read_rows};
+use super::live::compare;
+use super::{DOCUMENT, Evidence, check_provenance, compare_evidence, read_rows};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Object, Value};
@@ -127,12 +128,6 @@ fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Eviden
         _ => CASE_SECONDS,
     };
     let interrupt = Interrupt::new();
-    let runner = Runner {
-        environ: &environ,
-        interrupt: &interrupt,
-        seconds,
-        grace: Duration::from_secs(1),
-    };
     let signal = match text(row.get("probe").unwrap()) {
         "signal-TERM" => Some(libc::SIGTERM),
         "signal-INT" => Some(libc::SIGINT),
@@ -153,16 +148,9 @@ fn native(row: &Object, loaded: &LoadedCases<'_>, source: &Path) -> (End, Eviden
                 interrupt.record(signal);
             });
         }
-        run_case(
-            &runner,
-            loaded,
-            &case,
-            source,
-            &out,
-            quint.as_os_str(),
-            &workers,
-            &mut lines,
-        )
+        Runner::new(&environ, &interrupt, &mut lines)
+            .with_bounds(seconds, Duration::from_secs(1))
+            .run_case(loaded, &case, source, &out, quint.as_os_str(), &workers)
     });
     let directory = out.join(&name);
     let mut files = if directory.exists() {
@@ -210,28 +198,12 @@ fn text_count(value: &Value) -> u64 {
     count.to_string().parse().unwrap()
 }
 
-const STATED: &[(&str, &str)] = &[
-    (
-        "occupied",
-        "typecheck: {scratch}/out/typecheck: File exists (os error 17)",
-    ),
-    (
-        "missing-path",
-        "connect-replay: the environment holds no PATH",
-    ),
-    (
-        "missing-quint",
-        "typecheck: {scratch}/quint 'stub cannot be started: No such file or directory (os error 2)",
-    ),
-    (
-        "unreadable-log",
-        "typecheck: {scratch}/out/typecheck/quint.log: invalid utf-8 sequence of 1 bytes from index ",
-    ),
-    (
-        "missing-input",
-        "typecheck: {scratch}/out/typecheck/session.qnt: No such file or directory (os error 2)",
-    ),
-    ("lasso-missing-state", "the trace holds no state 2"),
+const STATED: &[&str] = &[
+    "lasso-missing-state",
+    "missing-input",
+    "missing-quint",
+    "occupied",
+    "unreadable-log",
 ];
 
 const DISPATCH_REFUSALS: &[&str] = &[
@@ -283,16 +255,6 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
         let label = text(row.get("label").unwrap()).to_owned();
         let case = Case::try_from(fields(row.get("case").unwrap())).unwrap();
         let (end, evidence) = native(row, &loaded, &source);
-        if let Some((_, sentence)) = STATED.iter().find(|(name, _)| *name == label) {
-            let End::Failed(actual) = &end else {
-                panic!("{label}: {end:?}")
-            };
-            let offset = sentence.ends_with("index ") && actual.starts_with(sentence);
-            assert!(actual == sentence || offset, "{label}: {actual}");
-            compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
-            stated.push(label);
-            continue;
-        }
         if DISPATCH_REFUSALS.contains(&label.as_str()) {
             let refusal = DISPATCH.inputs(&case, &source).expect_err(&label);
             assert_eq!(end, End::Failed(refusal.to_string()), "{label}");
@@ -303,16 +265,18 @@ fn every_row_ends_through_the_native_run_case_as_recorded_or_as_a_stated_differe
             );
             refused.push(label);
         } else {
-            compare_end(row, end).unwrap_or_else(|error| panic!("{label}: {error}"));
+            compare(row, &end).unwrap_or_else(|error| panic!("{label}: {error}: {end:?}"));
             compare_evidence(row, evidence).unwrap_or_else(|error| panic!("{label}: {error}"));
-            whole += 1;
+            if STATED.contains(&label.as_str()) {
+                stated.push(label);
+            } else {
+                whole += 1;
+            }
         }
     }
     refused.sort_unstable();
     assert_eq!(refused, DISPATCH_REFUSALS);
     stated.sort_unstable();
-    let mut named = STATED.iter().map(|&(label, _)| label).collect::<Vec<_>>();
-    named.sort_unstable();
-    assert_eq!(stated, named);
+    assert_eq!(stated, STATED);
     assert_eq!(whole + refused.len() + stated.len(), 170);
 }

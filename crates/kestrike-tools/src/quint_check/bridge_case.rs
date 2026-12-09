@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::super::End;
 use super::super::run::{CASE_SECONDS, KILL_GRACE, Runner};
-use super::{IMPORT, LISTING, response, unlisted};
+use super::{IMPORT, LISTING, LookupError, response, unlisted};
 use crate::json::{self, Integer, Object, Value};
 use crate::process::{self, GroupStop, Leader, POLL, exit_code};
 use crate::temp_dir::make_temp_dir;
@@ -24,8 +24,16 @@ pub(in crate::quint_check) struct LegacyCase {
     seconds: u64,
 }
 
-pub(in crate::quint_check) fn roster(top: &Path) -> Result<Vec<LegacyCase>, String> {
-    let (tag, Value::Array(rows)) = response(top, ROSTER, &[])? else {
+pub(in crate::quint_check) fn roster(
+    top: &Path,
+    interrupt: &process::Interrupt,
+) -> Result<Vec<LegacyCase>, LookupError> {
+    let (tag, listing) = response(top, ROSTER, &[], interrupt)?;
+    listed(&tag, listing).map_err(LookupError::Fault)
+}
+
+fn listed(tag: &str, listing: Value) -> Result<Vec<LegacyCase>, String> {
+    let Value::Array(rows) = listing else {
         return Err(unlisted());
     };
     if tag != "cases" {
@@ -228,7 +236,7 @@ impl LegacyCase {
     }
 }
 
-fn signal_exit(signal: i32) -> u8 {
+pub(in crate::quint_check) fn signal_exit(signal: i32) -> u8 {
     u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
 }
 
@@ -249,12 +257,9 @@ mod tests {
         let out = scratch.0.join("out");
         fs::create_dir(&out).unwrap();
         let environ = vec![("PATH".into(), scratch.0.clone().into_os_string())];
-        let runner = Runner {
-            environ: &environ,
-            interrupt: &Interrupt::new(),
-            seconds: CASE_SECONDS,
-            grace: KILL_GRACE,
-        };
+        let interrupt = Interrupt::new();
+        let mut progress = io::sink();
+        let runner = Runner::new(&environ, &interrupt, &mut progress);
         let end = LegacyCase::planted("probe", "session").run(
             &runner,
             &scratch.0,

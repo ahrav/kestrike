@@ -6,11 +6,11 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::json::{self, Value};
-use crate::process::{Environment, Interrupt, captured_within, exec_last, exit_code};
+use crate::process::{Environment, Interrupt, Interrupted, captured_within, exec_last, exit_code};
 
 #[path = "bridge_case.rs"]
 mod bridge_case;
-pub(super) use bridge_case::{LegacyCase, roster};
+pub(super) use bridge_case::{LegacyCase, roster, signal_exit};
 
 /// The script, as a path below the checkout's top.
 const SCRIPT: &str = "quint/check.py";
@@ -67,7 +67,12 @@ pub enum Made {
 /// exceeds [`LISTING`] or exits unsuccessfully, or if its output is not a JSON object whose one member
 /// is `cases` with an array or `refused` with a text.
 pub fn made(top: &Path, registered: &[&str]) -> Result<Made, String> {
-    match response(top, CASES, registered)? {
+    match response(top, CASES, registered, &Interrupt::new()).map_err(|error| match error {
+        LookupError::Fault(reason) => reason,
+        LookupError::Stopped(Interrupted(signal)) => {
+            format!("the listing stopped on signal {signal}")
+        }
+    })? {
         (name, Value::Array(cases)) if name == "cases" => Ok(Made::Cases(cases)),
         (name, Value::String(sentence)) if name == "refused" => sentence
             .to_str()
@@ -81,7 +86,27 @@ fn unlisted() -> String {
     "the script's cases are no listing".into()
 }
 
-fn response(top: &Path, program: &str, extra: &[&str]) -> Result<(String, Value), String> {
+#[derive(Debug)]
+pub(super) enum LookupError {
+    Fault(String),
+    Stopped(Interrupted),
+}
+
+impl From<String> for LookupError {
+    fn from(reason: String) -> Self {
+        Self::Fault(reason)
+    }
+}
+
+fn response(
+    top: &Path,
+    program: &str,
+    extra: &[&str],
+    interrupt: &Interrupt,
+) -> Result<(String, Value), LookupError> {
+    if let Some(signal) = interrupt.recorded() {
+        return Err(LookupError::Stopped(Interrupted(signal)));
+    }
     let mut command = Command::new("python3");
     command
         .args(["-I", "-B", "-c", &format!("{IMPORT}{program}")])
@@ -95,32 +120,31 @@ fn response(top: &Path, program: &str, extra: &[&str]) -> Result<(String, Value)
     let child = command
         .spawn()
         .map_err(|error| format!("python3 cannot be started: {error}"))?;
-    let output = match captured_within(child, LISTING, &Interrupt::new()) {
-        Ok(Ok(Some(output))) => output,
-        Ok(Ok(None)) => {
-            return Err(format!(
+    let output = captured_within(child, LISTING, interrupt)
+        .map_err(LookupError::Stopped)?
+        .map_err(|error| format!("the script's cases cannot be read: {error}"))?
+        .ok_or_else(|| {
+            format!(
                 "the script's cases took more than {} seconds",
                 LISTING.as_secs()
-            ));
-        }
-        Ok(Err(error)) => return Err(format!("the script's cases cannot be read: {error}")),
-        Err(stop) => return Err(format!("the listing stopped on signal {}", stop.0)),
-    };
+            )
+        })?;
     let _ = io::stderr().write_all(&output.stderr);
     if !output.status.success() {
         return Err(format!(
             "the script's cases end with exit {}",
             exit_code(output.status)
-        ));
+        )
+        .into());
     }
     let text = std::str::from_utf8(&output.stdout).map_err(|_| unlisted())?;
     let Ok(Value::Object(listing)) = json::parse_unique(text) else {
-        return Err(unlisted());
+        return Err(unlisted().into());
     };
     let mut members = listing.into_members();
     match (members.next(), members.next()) {
         (Some((key, value)), None) => Ok((key.to_str().ok_or_else(unlisted)?.to_owned(), value)),
-        _ => Err(unlisted()),
+        _ => Err(unlisted().into()),
     }
 }
 
@@ -146,8 +170,46 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Instant;
+
     use super::*;
     use crate::paths::tests::Scratch;
+    use crate::process::{Leader, leader};
+
+    #[test]
+    fn a_signal_during_roster_startup_stops_and_reaps_the_interpreter() {
+        let scratch = Scratch::new("quint-roster-stop");
+        let source = scratch.0.join("quint");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::File::create_new(source.join("check.py"))
+            .unwrap()
+            .write_all(b"import os, pathlib, time\nwith pathlib.Path(__file__).with_name('started').open('x') as f:\n    f.write(str(os.getpid()))\ntime.sleep(8)\n")
+            .unwrap();
+        let marker = source.join("started");
+        let interrupt = Interrupt::new();
+        thread::scope(|scope| {
+            let listed = scope.spawn(|| roster(&scratch.0, &interrupt));
+            let until = Instant::now() + Duration::from_secs(5);
+            let pid = loop {
+                if let Ok(pid) = std::fs::read_to_string(&marker)
+                    .and_then(|pid| pid.parse::<u32>().map_err(io::Error::other))
+                {
+                    break pid;
+                }
+                assert!(Instant::now() < until, "the interpreter writes its PID");
+                thread::sleep(Duration::from_millis(10));
+            };
+            let start = Instant::now();
+            interrupt.record(libc::SIGTERM);
+            assert!(matches!(
+                listed.join().unwrap(),
+                Err(LookupError::Stopped(Interrupted(libc::SIGTERM)))
+            ));
+            assert!(start.elapsed() < Duration::from_secs(5));
+            assert_eq!(leader(pid).unwrap(), Leader::Reaped);
+        });
+    }
 
     #[test]
     fn the_listing_bridge_builds_inputs_only_for_legacy_families() {
