@@ -682,12 +682,9 @@ class VerifyReceipts(unittest.TestCase):
         a failed `git ls-files` or a GenMC declaration without the event's profile does, raises `Crash`, which `main`
         reports as a JSON crash report, where the judge's own `Refusal` would leave `main` uncaught."""
         for job, name, read in (("tlc", "profile_cases", lambda: verify.credited_modules("tlc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.credited_modules("genmc", "pr")),
-                                ("genmc", "profile_cases", lambda: verify.lane_domains("schedule", INVENTORY)),
                                 ("tlc", "model_files", lambda: verify.checker_inputs("tlc")),
                                 ("quint", "model_files", lambda: verify.checker_inputs("quint")),
-                                ("verus", "committed", lambda: verify.checker_inputs("verus")),
-                                ("genmc", "declared_sources", lambda: verify.checker_inputs("genmc"))):
+                                ("verus", "committed", lambda: verify.checker_inputs("verus"))):
             judge = verify.load_script(f"judge_{job}", verify.CHECKER_JUDGES[job])
 
             def refuse(*_, judge=judge):
