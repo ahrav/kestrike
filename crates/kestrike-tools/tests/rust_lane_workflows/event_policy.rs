@@ -120,7 +120,12 @@ fn gate_uses_all_named_dependencies_and_preserves_quarantine_exclusion() {
 #[test]
 fn the_gate_refuses_a_fork_before_reading_the_checkout() {
     let jobs = workflow_jobs(&read(WORKFLOW));
-    let steps: Vec<_> = jobs.get("rust-gate").split("\n      - ").collect();
+    let gate = jobs.get("rust-gate");
+    assert!(
+        find_all(r"(?m)^ {4}continue-on-error\s*:", gate).is_empty(),
+        "the gate job must fail when the refusal step fails"
+    );
+    let steps: Vec<_> = gate.split("\n      - ").collect();
     let [_, refusal, checkout, results, ..] = steps.as_slice() else {
         panic!("rust-gate has refusal, checkout and results steps");
     };
@@ -136,6 +141,10 @@ fn the_gate_refuses_a_fork_before_reading_the_checkout() {
         run_values(refusal),
         ["exit 1"],
         "the gate refuses the fork before checkout"
+    );
+    assert!(
+        find_all(r"(?m)^(?: {8})?continue-on-error\s*:", refusal).is_empty(),
+        "the refusal must fail the job"
     );
     assert!(results.starts_with("name: Every selected Rust lane succeeded\n"));
     assert_in(
