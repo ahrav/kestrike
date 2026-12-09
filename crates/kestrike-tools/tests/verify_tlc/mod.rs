@@ -311,15 +311,24 @@ fn stopped(number: libc::c_int) -> bool {
         "the signal is sent"
     );
     child.wait().expect("the verifier is reaped");
-    // SAFETY: a signal of 0 checks that `pid` names a process and sends nothing.
-    let standing = unsafe { libc::kill(pid, 0) } == 0;
-    while std::time::Instant::now() < deadline
-        // SAFETY: a signal of 0 checks that `pid` names a process and sends nothing.
-        && unsafe { libc::kill(pid, 0) } == 0
-    {
+    let standing = running(pid);
+    while std::time::Instant::now() < deadline && running(pid) {
         std::thread::sleep(Duration::from_millis(50));
     }
     standing
+}
+
+/// `running` reads whether `pid` names a process that has not exited. A zombie counts as exited:
+/// this test process adopts orphans while another case holds it as a child subreaper, and reaps
+/// none of them.
+fn running(pid: libc::pid_t) -> bool {
+    // SAFETY: a signal of 0 checks that `pid` names a process and sends nothing.
+    let named = unsafe { libc::kill(pid, 0) } == 0;
+    named
+        && !fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('Z'))
+        })
 }
 
 /// A verifier handling SIGTERM or SIGINT during a build kills the build's process group and reaps
