@@ -256,14 +256,19 @@ fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
         (0, Some(b"070701".as_slice())),
         "the appended archive is off a 4-byte boundary"
     );
-    fx.write("appended.cpio", &combined[start..]);
+    let archive = fx
+        .lane
+        .tree()
+        .create_held(Path::new("appended.cpio"), &combined[start..])
+        .expect("write the appended archive to an owned file");
+    let archive_path = crate::rust_lane::tree::child_access(&archive);
     let mut cpio = fx.lane.command("bash");
     cpio.args([
         "-c",
         "exec cpio -itv --numeric-uid-gid --quiet < \"$1\"",
         "bash",
     ])
-    .arg(fx.lane.path("appended.cpio"));
+    .arg(&archive_path);
     let listed = fx.lane.run(cpio);
     success(&listed);
     let entries: Vec<_> = listed
@@ -285,7 +290,7 @@ fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
             "exec cpio -i --to-stdout --quiet -- \"$2\" < \"$1\"",
             "bash",
         ])
-        .arg(fx.lane.path("appended.cpio"))
+        .arg(&archive_path)
         .arg(installed);
     let extracted = crate::restart::bounded(extract, LIMIT);
     assert!(extracted.status.success(), "{extracted:?}");
