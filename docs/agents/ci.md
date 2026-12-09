@@ -918,8 +918,9 @@ when the step's test selection or the nightly pin changes.
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins. `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. The launcher builds the runner within the lane's deadline.
-  The tool `judge-quint` reads the Python reference for its credit
-  rule, and the runner's Python self-test runs in the fast tier. Schedule and dispatch split every declared case
+  The tool `judge-quint` judges recorded runs and joined shards against the
+  Rust case declarations. The workspace suite runs the listing and replay
+  tests. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
   worker count. In each job the lane step gives the runner a 360-minute
   deadline inside the step's own 450-minute limit, and the job's limit is 475

@@ -27,7 +27,7 @@ pub mod forms;
 mod gate;
 mod grace;
 mod identity;
-mod join;
+pub(crate) mod join;
 mod judge;
 pub(crate) mod keyops;
 #[cfg(target_os = "linux")]
@@ -52,10 +52,8 @@ mod report;
 mod run;
 mod run_table;
 mod saturation;
-#[cfg(target_os = "linux")]
-pub mod served;
-mod session;
-mod session_argv;
+pub(crate) mod session;
+pub(crate) mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
@@ -78,8 +76,6 @@ mod forms_tests;
 mod names_tests;
 #[cfg(test)]
 mod recorded_tests;
-#[cfg(all(test, target_os = "linux"))]
-mod served_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
@@ -93,6 +89,8 @@ pub(crate) use detect_route::{
     Recipes, fixture_recipes as detect_route_recipes, trace_case as detect_route_trace_case,
     witness_recipes as detect_witness_recipes,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use dispatch::read_model;
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
 pub(crate) use loss::{REPLAY_STYLE as LOSS_REPLAY_STYLE, replay_jobs as loss_replay_jobs};

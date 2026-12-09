@@ -337,6 +337,17 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         ["summary"],
         "the join runs no case"
     );
+    let (before_judge, judge) = join
+        .split_once("      - name: Judge all Quint shards\n")
+        .expect("the join judges its shards");
+    assert_in(
+        "rustup toolchain install \"$STABLE\" --profile minimal",
+        before_judge,
+    );
+    assert!(
+        judge.starts_with("        run: bash scripts/tool.sh judge-quint judge "),
+        "{judge}"
+    );
     assert_eq!(find_all(r"timeout-minutes: (\d+)", join).len(), 1, "{join}");
     let refused = "      - name: Raw shards of a refused judgment\n        if: failure() && steps.prepare.outputs.path != ''\n";
     assert_in(refused, join);
