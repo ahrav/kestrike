@@ -170,9 +170,9 @@ fn archive() -> Option<u64> {
 ///
 /// `run` sets the process's codec to the codec of the locale the environment names
 /// ([`locale::of_environment`]), with which the evidence decodes its listed names. Where the
-/// validator holds no codec for the locale's codeset, `run` names the codeset in one line on
-/// standard error and returns 1, the exit of the script's interpreter for a codeset it has no
-/// codec for.
+/// validator holds no codec for the locale's codeset, `run` writes on standard error what the
+/// script's interpreter writes at its start for that codeset ([`locale::Unknown::startup`]),
+/// or one line of its own that names the codeset, and returns the interpreter's exit, 1.
 ///
 /// In a process under an address space limit, `run` installs the family's footprint with the
 /// room of the limit ([`interpreter::install`]). Where the limit refuses the interpreter's
@@ -210,11 +210,12 @@ pub fn run(tool: &str, top: &Path, args: &[OsString], family: &mut dyn Family) -
         Ok(Some(codec)) => locale::set(codec),
         Ok(None) => {}
         Err(unknown) => {
-            let codeset = unknown.0;
-            let line =
-                format!("{tool}: the judge holds no codec for the locale's codeset {codeset}\n");
-            let _ = err.write(line.as_bytes());
-            return 1;
+            let lines = unknown.startup().unwrap_or_else(|| {
+                let codeset = &unknown.0;
+                format!("{tool}: the judge holds no codec for the locale's codeset {codeset}\n")
+            });
+            let _ = err.write(lines.as_bytes());
+            return locale::Unknown::EXIT;
         }
     }
     if let Some(limit) = limit() {
