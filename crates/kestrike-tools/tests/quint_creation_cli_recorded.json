@@ -1,0 +1,2907 @@
+{
+  "recorded": {
+    "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+    "python": "3.9.25",
+    "blobs": {
+      "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
+      "quint/creation_check.py": "80b1ce6fd22361cacf76cb06313262620ff9d3c9",
+      "quint/creation.qnt": "799c00e771eeff0c3bae583c5d2a33550fb296ad"
+    }
+  },
+  "family": "creation",
+  "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\"\nread status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
+  "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\"\nread status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
+  "git": "#!/bin/sh\nif [ \"$3\" = rev-parse ]; then printf '%s\\n' '7592e8ab22ec6810fe3fce64e2ad1d23224842c1'; fi\n",
+  "names": [
+    "creation-typecheck",
+    "creation-safety",
+    "creation-replay",
+    "creation-reach-ShardCreated",
+    "creation-reach-ShardFoundAtTheFirstRead",
+    "creation-reach-ShardConflictAtTheFirstRead",
+    "creation-reach-PageCreateRefusedOnAnEmptyPage",
+    "creation-reach-RaceLostToTheSameCreation",
+    "creation-reach-Provisioned",
+    "creation-reach-ProvisionFound",
+    "creation-reach-ProvisionConflict",
+    "creation-reach-Attached",
+    "creation-reach-AttachReplayed",
+    "creation-reach-AttachConflict",
+    "creation-reach-AttachAbsent",
+    "creation-reach-AttachWriteRefused",
+    "creation-reach-UnknownCommitted",
+    "creation-reach-UnknownLost",
+    "creation-reach-Held",
+    "creation-reach-ReleaseCommitted",
+    "creation-reach-ReleaseRefused",
+    "creation-reach-Fenced",
+    "creation-reach-FencedPageUnderARetry",
+    "creation-reach-HeldCreateAfterTheWinner",
+    "creation-beside-ShardFoundAtTheFirstRead",
+    "creation-beside-ShardConflictAtTheFirstRead",
+    "creation-beside-PageCreateRefusedOnAnEmptyPage",
+    "creation-beside-RaceLostToTheSameCreation",
+    "creation-beside-FencedPageUnderARetry",
+    "creation-run-create-then-replay",
+    "creation-run-create-then-replay-reached",
+    "creation-run-racing-creations",
+    "creation-run-racing-creations-reached",
+    "creation-run-attach-once",
+    "creation-run-attach-once-reached",
+    "creation-mutant-WitnessMeansRecorded",
+    "creation-mutant-OneAttachForLife",
+    "creation-mutant-CreationReturnsItsOwnRecord",
+    "creation-mutant-PagesBeforeTheShard"
+  ],
+  "logs": {
+    "creation-typecheck": [
+      0,
+      ""
+    ],
+    "creation-safety": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n"
+    ],
+    "creation-replay": [
+      0,
+      "core replay: traces=26 actions=513 agreement=all\ntest result: ok. 1 passed;\n"
+    ],
+    "creation-reach-ShardCreated": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-ShardFoundAtTheFirstRead": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-ShardConflictAtTheFirstRead": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-PageCreateRefusedOnAnEmptyPage": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-RaceLostToTheSameCreation": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-Provisioned": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-ProvisionFound": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-ProvisionConflict": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-Attached": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-AttachReplayed": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-AttachConflict": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-AttachAbsent": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-AttachWriteRefused": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-UnknownCommitted": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-UnknownLost": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-Held": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-ReleaseCommitted": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-ReleaseRefused": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-Fenced": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-FencedPageUnderARetry": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-reach-HeldCreateAfterTheWinner": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-beside-ShardFoundAtTheFirstRead": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 14\n"
+    ],
+    "creation-beside-ShardConflictAtTheFirstRead": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 14\n"
+    ],
+    "creation-beside-PageCreateRefusedOnAnEmptyPage": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 11\n"
+    ],
+    "creation-beside-RaceLostToTheSameCreation": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 8\n"
+    ],
+    "creation-beside-FencedPageUnderARetry": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 9\n"
+    ],
+    "creation-run-create-then-replay": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 10\n"
+    ],
+    "creation-run-create-then-replay-reached": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-run-racing-creations": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 14\n"
+    ],
+    "creation-run-racing-creations-reached": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-run-attach-once": [
+      0,
+      "[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 13\n"
+    ],
+    "creation-run-attach-once-reached": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n"
+    ],
+    "creation-mutant-WitnessMeansRecorded": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\nState 3: <action>\n/\\ count = 3\nState 4: <action>\n/\\ count = 4\nState 5: <action>\n/\\ count = 5\nState 6: <action>\n/\\ count = 6\n"
+    ],
+    "creation-mutant-OneAttachForLife": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\nState 3: <action>\n/\\ count = 3\nState 4: <action>\n/\\ count = 4\nState 5: <action>\n/\\ count = 5\nState 6: <action>\n/\\ count = 6\nState 7: <action>\n/\\ count = 7\nState 8: <action>\n/\\ count = 8\nState 9: <action>\n/\\ count = 9\n"
+    ],
+    "creation-mutant-CreationReturnsItsOwnRecord": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\nState 3: <action>\n/\\ count = 3\nState 4: <action>\n/\\ count = 4\nState 5: <action>\n/\\ count = 5\nState 6: <action>\n/\\ count = 6\nState 7: <action>\n/\\ count = 7\nState 8: <action>\n/\\ count = 8\n"
+    ],
+    "creation-mutant-PagesBeforeTheShard": [
+      1,
+      "[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\nState 3: <action>\n/\\ count = 3\nState 4: <action>\n/\\ count = 4\n"
+    ]
+  },
+  "rows": [
+    {
+      "id": "run-creation-typecheck",
+      "names": [
+        "creation-typecheck"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-typecheck\nPASS creation-typecheck\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-typecheck/": "",
+        "creation-typecheck/case.qnt": "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1",
+        "creation-typecheck/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-typecheck/quint.log": "arg=typecheck\narg=creation.qnt\n",
+        "creation-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-typecheck",
+            "command": [
+              "typecheck",
+              "creation.qnt"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "BOUND": "14"
+            },
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-safety",
+      "names": [
+        "creation-safety"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-safety\nPASS creation-safety\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-safety/": "",
+        "creation-safety/case.qnt": "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1",
+        "creation-safety/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 2\n",
+        "creation-safety/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-safety",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-safety/tlc.json",
+              "--invariant",
+              "safety"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-replay",
+      "names": [
+        "creation-replay"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-replay\nPASS creation-replay\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-replay/": "",
+        "creation-replay/bin/": "",
+        "creation-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
+        "creation-replay/case.qnt": "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1",
+        "creation-replay/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::reconcile_tests::creation_replay::generated_creation_traces_replay\narg=--nocapture\ncore replay: traces=26 actions=513 agreement=all\ntest result: ok. 1 passed;\n",
+        "creation-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-replay",
+            "command": [
+              "test",
+              "-p",
+              "kestrike",
+              "--lib",
+              "--",
+              "--ignored",
+              "--exact",
+              "failover::reconcile_tests::creation_replay::generated_creation_traces_replay",
+              "--nocapture"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": null,
+            "constants": {
+              "BOUND": "14"
+            },
+            "traces": 26,
+            "actions": 513,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-ShardCreated",
+      "names": [
+        "creation-reach-ShardCreated"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-ShardCreated\nPASS creation-reach-ShardCreated\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-ShardCreated/": "",
+        "creation-reach-ShardCreated/case.qnt": "e65ba11a82912be1452f527431b6dc5090fa088d2e9b0cd789a05814c7084766",
+        "creation-reach-ShardCreated/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-ShardCreated/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-ShardCreated/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-ShardCreated/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-ShardCreated",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-ShardCreated/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "e65ba11a82912be1452f527431b6dc5090fa088d2e9b0cd789a05814c7084766"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-ShardFoundAtTheFirstRead",
+      "names": [
+        "creation-reach-ShardFoundAtTheFirstRead"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-ShardFoundAtTheFirstRead\nPASS creation-reach-ShardFoundAtTheFirstRead\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-ShardFoundAtTheFirstRead/": "",
+        "creation-reach-ShardFoundAtTheFirstRead/case.qnt": "cfb17a3a71dcf0bd91bf516274bc6f49a3758b0891c870bcf874aa009bc22126",
+        "creation-reach-ShardFoundAtTheFirstRead/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-ShardFoundAtTheFirstRead/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-ShardFoundAtTheFirstRead/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-ShardFoundAtTheFirstRead/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-ShardFoundAtTheFirstRead",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-ShardFoundAtTheFirstRead/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "cfb17a3a71dcf0bd91bf516274bc6f49a3758b0891c870bcf874aa009bc22126"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-ShardConflictAtTheFirstRead",
+      "names": [
+        "creation-reach-ShardConflictAtTheFirstRead"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-ShardConflictAtTheFirstRead\nPASS creation-reach-ShardConflictAtTheFirstRead\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-ShardConflictAtTheFirstRead/": "",
+        "creation-reach-ShardConflictAtTheFirstRead/case.qnt": "027fac7c2f68f14a4f345219fc07afc8d09bb07798b43424c1053e9ecb717c48",
+        "creation-reach-ShardConflictAtTheFirstRead/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-ShardConflictAtTheFirstRead/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-ShardConflictAtTheFirstRead/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-ShardConflictAtTheFirstRead/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-ShardConflictAtTheFirstRead",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-ShardConflictAtTheFirstRead/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "027fac7c2f68f14a4f345219fc07afc8d09bb07798b43424c1053e9ecb717c48"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-PageCreateRefusedOnAnEmptyPage",
+      "names": [
+        "creation-reach-PageCreateRefusedOnAnEmptyPage"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-PageCreateRefusedOnAnEmptyPage\nPASS creation-reach-PageCreateRefusedOnAnEmptyPage\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-PageCreateRefusedOnAnEmptyPage/": "",
+        "creation-reach-PageCreateRefusedOnAnEmptyPage/case.qnt": "3c6d392e5558a0298d83a96d106e6ca07108f6973a665d6b3893e60ece8587cc",
+        "creation-reach-PageCreateRefusedOnAnEmptyPage/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-PageCreateRefusedOnAnEmptyPage/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-PageCreateRefusedOnAnEmptyPage/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-PageCreateRefusedOnAnEmptyPage/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-PageCreateRefusedOnAnEmptyPage",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-PageCreateRefusedOnAnEmptyPage/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "3c6d392e5558a0298d83a96d106e6ca07108f6973a665d6b3893e60ece8587cc"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-RaceLostToTheSameCreation",
+      "names": [
+        "creation-reach-RaceLostToTheSameCreation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-RaceLostToTheSameCreation\nPASS creation-reach-RaceLostToTheSameCreation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-RaceLostToTheSameCreation/": "",
+        "creation-reach-RaceLostToTheSameCreation/case.qnt": "247912ad840087ba1ecf0a934634171f4ff226026ed384a9284e6a6b50a7d08e",
+        "creation-reach-RaceLostToTheSameCreation/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-RaceLostToTheSameCreation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-RaceLostToTheSameCreation/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-RaceLostToTheSameCreation/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-RaceLostToTheSameCreation",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-RaceLostToTheSameCreation/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "247912ad840087ba1ecf0a934634171f4ff226026ed384a9284e6a6b50a7d08e"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-Provisioned",
+      "names": [
+        "creation-reach-Provisioned"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-Provisioned\nPASS creation-reach-Provisioned\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-Provisioned/": "",
+        "creation-reach-Provisioned/case.qnt": "3d91cc1485cd55ceb696acbbe873c393d136cf667db4b1cbeb95adcd43f916bb",
+        "creation-reach-Provisioned/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-Provisioned/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-Provisioned/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-Provisioned/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-Provisioned",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-Provisioned/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "3d91cc1485cd55ceb696acbbe873c393d136cf667db4b1cbeb95adcd43f916bb"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-ProvisionFound",
+      "names": [
+        "creation-reach-ProvisionFound"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-ProvisionFound\nPASS creation-reach-ProvisionFound\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-ProvisionFound/": "",
+        "creation-reach-ProvisionFound/case.qnt": "724627497fbfdf1d8e550cf9cbe1b5ba15db8a95ed9b0ecb5725d48246ab520c",
+        "creation-reach-ProvisionFound/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-ProvisionFound/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-ProvisionFound/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-ProvisionFound/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-ProvisionFound",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-ProvisionFound/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "724627497fbfdf1d8e550cf9cbe1b5ba15db8a95ed9b0ecb5725d48246ab520c"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-ProvisionConflict",
+      "names": [
+        "creation-reach-ProvisionConflict"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-ProvisionConflict\nPASS creation-reach-ProvisionConflict\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-ProvisionConflict/": "",
+        "creation-reach-ProvisionConflict/case.qnt": "1e5d0c7483dc5e36b1568ad17daf60f3fea0e57a053f27f7587f9d95b0e9e421",
+        "creation-reach-ProvisionConflict/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-ProvisionConflict/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-ProvisionConflict/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-ProvisionConflict/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-ProvisionConflict",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-ProvisionConflict/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "1e5d0c7483dc5e36b1568ad17daf60f3fea0e57a053f27f7587f9d95b0e9e421"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-Attached",
+      "names": [
+        "creation-reach-Attached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-Attached\nPASS creation-reach-Attached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-Attached/": "",
+        "creation-reach-Attached/case.qnt": "c337759e9c4a180ff40b7fa8b775c50b8ab41302b4133c12f3c7e81f08028c24",
+        "creation-reach-Attached/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-Attached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-Attached/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-Attached/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-Attached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-Attached/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "c337759e9c4a180ff40b7fa8b775c50b8ab41302b4133c12f3c7e81f08028c24"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-AttachReplayed",
+      "names": [
+        "creation-reach-AttachReplayed"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-AttachReplayed\nPASS creation-reach-AttachReplayed\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-AttachReplayed/": "",
+        "creation-reach-AttachReplayed/case.qnt": "6e7bcf9030e874f68afbd95a2b717b08a4767ed44b6adf46e47efa176d2b7151",
+        "creation-reach-AttachReplayed/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-AttachReplayed/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-AttachReplayed/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-AttachReplayed/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-AttachReplayed",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-AttachReplayed/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "6e7bcf9030e874f68afbd95a2b717b08a4767ed44b6adf46e47efa176d2b7151"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-AttachConflict",
+      "names": [
+        "creation-reach-AttachConflict"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-AttachConflict\nPASS creation-reach-AttachConflict\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-AttachConflict/": "",
+        "creation-reach-AttachConflict/case.qnt": "6252669db92f633cd0e59b9c0ad0f3b847281a12b5d4f0a1cf490fe90b3404c3",
+        "creation-reach-AttachConflict/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-AttachConflict/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-AttachConflict/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-AttachConflict/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-AttachConflict",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-AttachConflict/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "6252669db92f633cd0e59b9c0ad0f3b847281a12b5d4f0a1cf490fe90b3404c3"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-AttachAbsent",
+      "names": [
+        "creation-reach-AttachAbsent"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-AttachAbsent\nPASS creation-reach-AttachAbsent\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-AttachAbsent/": "",
+        "creation-reach-AttachAbsent/case.qnt": "6ada1e8b51c26143ffc128026784f464fe4b39ab930e1151a759d69eba1187fb",
+        "creation-reach-AttachAbsent/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-AttachAbsent/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-AttachAbsent/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-AttachAbsent/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-AttachAbsent",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-AttachAbsent/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "6ada1e8b51c26143ffc128026784f464fe4b39ab930e1151a759d69eba1187fb"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-AttachWriteRefused",
+      "names": [
+        "creation-reach-AttachWriteRefused"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-AttachWriteRefused\nPASS creation-reach-AttachWriteRefused\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-AttachWriteRefused/": "",
+        "creation-reach-AttachWriteRefused/case.qnt": "65b95942bfcdf151eaacc07cee834d9cfa29b70548fd0279eb86ccad063ed6ca",
+        "creation-reach-AttachWriteRefused/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-AttachWriteRefused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-AttachWriteRefused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-AttachWriteRefused/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-AttachWriteRefused",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-AttachWriteRefused/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "65b95942bfcdf151eaacc07cee834d9cfa29b70548fd0279eb86ccad063ed6ca"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-UnknownCommitted",
+      "names": [
+        "creation-reach-UnknownCommitted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-UnknownCommitted\nPASS creation-reach-UnknownCommitted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-UnknownCommitted/": "",
+        "creation-reach-UnknownCommitted/case.qnt": "d49164305062db093f241ea11d3980253e4ffa607f9005dd2ab9aacb9a8dbcc1",
+        "creation-reach-UnknownCommitted/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-UnknownCommitted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-UnknownCommitted/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-UnknownCommitted/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-UnknownCommitted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-UnknownCommitted/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "d49164305062db093f241ea11d3980253e4ffa607f9005dd2ab9aacb9a8dbcc1"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-UnknownLost",
+      "names": [
+        "creation-reach-UnknownLost"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-UnknownLost\nPASS creation-reach-UnknownLost\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-UnknownLost/": "",
+        "creation-reach-UnknownLost/case.qnt": "aac388dc5ac52730730e8e378d76893cefa0f3fc8cffd3a50a4c7d42b729b807",
+        "creation-reach-UnknownLost/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-UnknownLost/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-UnknownLost/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-UnknownLost/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-UnknownLost",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-UnknownLost/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "aac388dc5ac52730730e8e378d76893cefa0f3fc8cffd3a50a4c7d42b729b807"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-Held",
+      "names": [
+        "creation-reach-Held"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-Held\nPASS creation-reach-Held\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-Held/": "",
+        "creation-reach-Held/case.qnt": "995818c4bb3fe5287d3d743f4b2551a1c39b0bb15509aac004e4419e7d23e4cd",
+        "creation-reach-Held/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-Held/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-Held/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-Held/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-Held",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-Held/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "995818c4bb3fe5287d3d743f4b2551a1c39b0bb15509aac004e4419e7d23e4cd"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-ReleaseCommitted",
+      "names": [
+        "creation-reach-ReleaseCommitted"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-ReleaseCommitted\nPASS creation-reach-ReleaseCommitted\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-ReleaseCommitted/": "",
+        "creation-reach-ReleaseCommitted/case.qnt": "b0bf94bd53ef05d197856a64f28a5a2461a01a29c70f35b3e8340deb7e493d63",
+        "creation-reach-ReleaseCommitted/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-ReleaseCommitted/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-ReleaseCommitted/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-ReleaseCommitted/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-ReleaseCommitted",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-ReleaseCommitted/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "b0bf94bd53ef05d197856a64f28a5a2461a01a29c70f35b3e8340deb7e493d63"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-ReleaseRefused",
+      "names": [
+        "creation-reach-ReleaseRefused"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-ReleaseRefused\nPASS creation-reach-ReleaseRefused\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-ReleaseRefused/": "",
+        "creation-reach-ReleaseRefused/case.qnt": "b60c314c0340d0cc4934c3dde04e6e9905c903c15cfa179c8de66adf488a62db",
+        "creation-reach-ReleaseRefused/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-ReleaseRefused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-ReleaseRefused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-ReleaseRefused/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-ReleaseRefused",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-ReleaseRefused/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "b60c314c0340d0cc4934c3dde04e6e9905c903c15cfa179c8de66adf488a62db"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-Fenced",
+      "names": [
+        "creation-reach-Fenced"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-Fenced\nPASS creation-reach-Fenced\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-Fenced/": "",
+        "creation-reach-Fenced/case.qnt": "78c80411a65c27c89de22a1501295028c6545bea3a8e37f68debc961e5bccb49",
+        "creation-reach-Fenced/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-Fenced/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-Fenced/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-Fenced/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-Fenced",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-Fenced/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "78c80411a65c27c89de22a1501295028c6545bea3a8e37f68debc961e5bccb49"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-FencedPageUnderARetry",
+      "names": [
+        "creation-reach-FencedPageUnderARetry"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-FencedPageUnderARetry\nPASS creation-reach-FencedPageUnderARetry\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-FencedPageUnderARetry/": "",
+        "creation-reach-FencedPageUnderARetry/case.qnt": "b3bc4200570ca19f9de3b9f0f7a9adaff2e7f61c5efec2dcabc2a5143d250622",
+        "creation-reach-FencedPageUnderARetry/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-FencedPageUnderARetry/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-FencedPageUnderARetry/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-FencedPageUnderARetry/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-FencedPageUnderARetry",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-FencedPageUnderARetry/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "b3bc4200570ca19f9de3b9f0f7a9adaff2e7f61c5efec2dcabc2a5143d250622"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-reach-HeldCreateAfterTheWinner",
+      "names": [
+        "creation-reach-HeldCreateAfterTheWinner"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-reach-HeldCreateAfterTheWinner\nPASS creation-reach-HeldCreateAfterTheWinner\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-reach-HeldCreateAfterTheWinner/": "",
+        "creation-reach-HeldCreateAfterTheWinner/case.qnt": "9c751c1f115c8c47bfe329032977ba2dbcf0e498f49bdd44d0a25b368c543d79",
+        "creation-reach-HeldCreateAfterTheWinner/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-reach-HeldCreateAfterTheWinner/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-reach-HeldCreateAfterTheWinner/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-reach-HeldCreateAfterTheWinner/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-reach-HeldCreateAfterTheWinner",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-reach-HeldCreateAfterTheWinner/tlc.json",
+              "--invariant",
+              "unreached"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "14"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "9c751c1f115c8c47bfe329032977ba2dbcf0e498f49bdd44d0a25b368c543d79"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-beside-ShardFoundAtTheFirstRead",
+      "names": [
+        "creation-beside-ShardFoundAtTheFirstRead"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-beside-ShardFoundAtTheFirstRead\nPASS creation-beside-ShardFoundAtTheFirstRead\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-beside-ShardFoundAtTheFirstRead/": "",
+        "creation-beside-ShardFoundAtTheFirstRead/case.qnt": "f952f9377b096f18a9e7a2f4a4daa6860e131beea7bd98760822dd5ca9d043cf",
+        "creation-beside-ShardFoundAtTheFirstRead/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-beside-ShardFoundAtTheFirstRead/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-beside-ShardFoundAtTheFirstRead/tlc.json\narg=--invariant\narg=beside\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 14\n",
+        "creation-beside-ShardFoundAtTheFirstRead/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-beside-ShardFoundAtTheFirstRead",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-beside-ShardFoundAtTheFirstRead/tlc.json",
+              "--invariant",
+              "beside",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "13"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 14,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "f952f9377b096f18a9e7a2f4a4daa6860e131beea7bd98760822dd5ca9d043cf"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-beside-ShardConflictAtTheFirstRead",
+      "names": [
+        "creation-beside-ShardConflictAtTheFirstRead"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-beside-ShardConflictAtTheFirstRead\nPASS creation-beside-ShardConflictAtTheFirstRead\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-beside-ShardConflictAtTheFirstRead/": "",
+        "creation-beside-ShardConflictAtTheFirstRead/case.qnt": "cd6671ee08bf2d4c69c25675e43454c1416630a0f7165e92d88123f0c8d4e4ed",
+        "creation-beside-ShardConflictAtTheFirstRead/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-beside-ShardConflictAtTheFirstRead/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-beside-ShardConflictAtTheFirstRead/tlc.json\narg=--invariant\narg=beside\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 14\n",
+        "creation-beside-ShardConflictAtTheFirstRead/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-beside-ShardConflictAtTheFirstRead",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-beside-ShardConflictAtTheFirstRead/tlc.json",
+              "--invariant",
+              "beside",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "13"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 14,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "cd6671ee08bf2d4c69c25675e43454c1416630a0f7165e92d88123f0c8d4e4ed"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-beside-PageCreateRefusedOnAnEmptyPage",
+      "names": [
+        "creation-beside-PageCreateRefusedOnAnEmptyPage"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-beside-PageCreateRefusedOnAnEmptyPage\nPASS creation-beside-PageCreateRefusedOnAnEmptyPage\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-beside-PageCreateRefusedOnAnEmptyPage/": "",
+        "creation-beside-PageCreateRefusedOnAnEmptyPage/case.qnt": "64bfc90f594a008234e2b873fc6e16365587af9a19ce6343952d6da0bf9f2ee7",
+        "creation-beside-PageCreateRefusedOnAnEmptyPage/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-beside-PageCreateRefusedOnAnEmptyPage/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-beside-PageCreateRefusedOnAnEmptyPage/tlc.json\narg=--invariant\narg=beside\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 11\n",
+        "creation-beside-PageCreateRefusedOnAnEmptyPage/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-beside-PageCreateRefusedOnAnEmptyPage",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-beside-PageCreateRefusedOnAnEmptyPage/tlc.json",
+              "--invariant",
+              "beside",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "10"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 11,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "64bfc90f594a008234e2b873fc6e16365587af9a19ce6343952d6da0bf9f2ee7"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-beside-RaceLostToTheSameCreation",
+      "names": [
+        "creation-beside-RaceLostToTheSameCreation"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-beside-RaceLostToTheSameCreation\nPASS creation-beside-RaceLostToTheSameCreation\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-beside-RaceLostToTheSameCreation/": "",
+        "creation-beside-RaceLostToTheSameCreation/case.qnt": "42778469fc4c0180e74ae0c08194932c20ab365dae5f50976570a9f64b212ade",
+        "creation-beside-RaceLostToTheSameCreation/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-beside-RaceLostToTheSameCreation/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-beside-RaceLostToTheSameCreation/tlc.json\narg=--invariant\narg=beside\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 8\n",
+        "creation-beside-RaceLostToTheSameCreation/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-beside-RaceLostToTheSameCreation",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-beside-RaceLostToTheSameCreation/tlc.json",
+              "--invariant",
+              "beside",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "7"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 8,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "42778469fc4c0180e74ae0c08194932c20ab365dae5f50976570a9f64b212ade"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-beside-FencedPageUnderARetry",
+      "names": [
+        "creation-beside-FencedPageUnderARetry"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-beside-FencedPageUnderARetry\nPASS creation-beside-FencedPageUnderARetry\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-beside-FencedPageUnderARetry/": "",
+        "creation-beside-FencedPageUnderARetry/case.qnt": "4286f66772445ea996de09674628eeddd7c16c76ccbdf501b178b48ee6d0fd85",
+        "creation-beside-FencedPageUnderARetry/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-beside-FencedPageUnderARetry/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-beside-FencedPageUnderARetry/tlc.json\narg=--invariant\narg=beside\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 9\n",
+        "creation-beside-FencedPageUnderARetry/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-beside-FencedPageUnderARetry",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-beside-FencedPageUnderARetry/tlc.json",
+              "--invariant",
+              "beside",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "8"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 9,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "4286f66772445ea996de09674628eeddd7c16c76ccbdf501b178b48ee6d0fd85"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-run-create-then-replay",
+      "names": [
+        "creation-run-create-then-replay"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-create-then-replay\nPASS creation-run-create-then-replay\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-run-create-then-replay/": "",
+        "creation-run-create-then-replay/case.qnt": "994e5cbead87d1ee11cf4b199e712efb53a31ac8c94fd4772af5b059a73856d9",
+        "creation-run-create-then-replay/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-run-create-then-replay/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-run-create-then-replay/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 10\n",
+        "creation-run-create-then-replay/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-run-create-then-replay",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-run-create-then-replay/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "9"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 10,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "994e5cbead87d1ee11cf4b199e712efb53a31ac8c94fd4772af5b059a73856d9"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-run-create-then-replay-reached",
+      "names": [
+        "creation-run-create-then-replay-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-create-then-replay-reached\nPASS creation-run-create-then-replay-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-run-create-then-replay-reached/": "",
+        "creation-run-create-then-replay-reached/case.qnt": "bc94e9a22315f80ec3f6bf53f857eab23098131cefaa5fcc9af6f39fb8bb468f",
+        "creation-run-create-then-replay-reached/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-run-create-then-replay-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-run-create-then-replay-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-run-create-then-replay-reached/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-run-create-then-replay-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-run-create-then-replay-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "9"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "bc94e9a22315f80ec3f6bf53f857eab23098131cefaa5fcc9af6f39fb8bb468f"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-run-racing-creations",
+      "names": [
+        "creation-run-racing-creations"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-racing-creations\nPASS creation-run-racing-creations\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-run-racing-creations/": "",
+        "creation-run-racing-creations/case.qnt": "530c33031b7517f9cf99cd91b5686548736958c33e2ff554d8488af5559e7a46",
+        "creation-run-racing-creations/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-run-racing-creations/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-run-racing-creations/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 14\n",
+        "creation-run-racing-creations/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-run-racing-creations",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-run-racing-creations/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "13"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 14,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "530c33031b7517f9cf99cd91b5686548736958c33e2ff554d8488af5559e7a46"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-run-racing-creations-reached",
+      "names": [
+        "creation-run-racing-creations-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-racing-creations-reached\nPASS creation-run-racing-creations-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-run-racing-creations-reached/": "",
+        "creation-run-racing-creations-reached/case.qnt": "7e43eb1d9a2ba9a0375ee4918357fa893ea065c626ec21d101f60679cd26f12c",
+        "creation-run-racing-creations-reached/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-run-racing-creations-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-run-racing-creations-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-run-racing-creations-reached/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-run-racing-creations-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-run-racing-creations-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "13"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "7e43eb1d9a2ba9a0375ee4918357fa893ea065c626ec21d101f60679cd26f12c"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-run-attach-once",
+      "names": [
+        "creation-run-attach-once"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-attach-once\nPASS creation-run-attach-once\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-run-attach-once/": "",
+        "creation-run-attach-once/case.qnt": "15ee2c7fbb863365fe3bae36c49e02c8e8f5140e147941fae21fb911fbcf1b68",
+        "creation-run-attach-once/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-run-attach-once/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-run-attach-once/tlc.json\narg=--invariant\narg=runSafety\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 13\n",
+        "creation-run-attach-once/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-run-attach-once",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-run-attach-once/tlc.json",
+              "--invariant",
+              "runSafety",
+              "--step",
+              "recipe"
+            ],
+            "expected": "ok",
+            "returncode": 0,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "12"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": 13,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "15ee2c7fbb863365fe3bae36c49e02c8e8f5140e147941fae21fb911fbcf1b68"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-run-attach-once-reached",
+      "names": [
+        "creation-run-attach-once-reached"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-attach-once-reached\nPASS creation-run-attach-once-reached\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-run-attach-once-reached/": "",
+        "creation-run-attach-once-reached/case.qnt": "5468ca9b176692573160385052a3841da371affe547e7b019dfde98442218679",
+        "creation-run-attach-once-reached/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-run-attach-once-reached/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-run-attach-once-reached/tlc.json\narg=--invariant\narg=runWitness\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\n",
+        "creation-run-attach-once-reached/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-run-attach-once-reached",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-run-attach-once-reached/tlc.json",
+              "--invariant",
+              "runWitness",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "12"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 2,
+            "inputs": {
+              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+              "case.qnt": "5468ca9b176692573160385052a3841da371affe547e7b019dfde98442218679"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-mutant-WitnessMeansRecorded",
+      "names": [
+        "creation-mutant-WitnessMeansRecorded"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-mutant-WitnessMeansRecorded\nPASS creation-mutant-WitnessMeansRecorded\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-mutant-WitnessMeansRecorded/": "",
+        "creation-mutant-WitnessMeansRecorded/case.qnt": "b254f90e503c088aa2a1a91c729a092db1b6551d252acf4e8df5cdd32b300477",
+        "creation-mutant-WitnessMeansRecorded/creation.qnt": "517478123cd873b1aa17e31c4f812c5dcb60bdfbfb6920b52a6c0376ecbbffb3",
+        "creation-mutant-WitnessMeansRecorded/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-mutant-WitnessMeansRecorded/tlc.json\narg=--invariant\narg=WitnessMeansRecorded\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\nState 3: <action>\n/\\ count = 3\nState 4: <action>\n/\\ count = 4\nState 5: <action>\n/\\ count = 5\nState 6: <action>\n/\\ count = 6\n",
+        "creation-mutant-WitnessMeansRecorded/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-mutant-WitnessMeansRecorded",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-mutant-WitnessMeansRecorded/tlc.json",
+              "--invariant",
+              "WitnessMeansRecorded",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "5"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 6,
+            "inputs": {
+              "creation.qnt": "517478123cd873b1aa17e31c4f812c5dcb60bdfbfb6920b52a6c0376ecbbffb3",
+              "case.qnt": "b254f90e503c088aa2a1a91c729a092db1b6551d252acf4e8df5cdd32b300477"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-mutant-OneAttachForLife",
+      "names": [
+        "creation-mutant-OneAttachForLife"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-mutant-OneAttachForLife\nPASS creation-mutant-OneAttachForLife\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-mutant-OneAttachForLife/": "",
+        "creation-mutant-OneAttachForLife/case.qnt": "5e1dd92db6212f6556a8a08c471fa4a35476dc3c48e9158538c7673d9d11df09",
+        "creation-mutant-OneAttachForLife/creation.qnt": "2deed9d832227d078ea7d054b33a502b3685e47a3bc5bf32afc9535b8f027576",
+        "creation-mutant-OneAttachForLife/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-mutant-OneAttachForLife/tlc.json\narg=--invariant\narg=OneAttachForLife\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\nState 3: <action>\n/\\ count = 3\nState 4: <action>\n/\\ count = 4\nState 5: <action>\n/\\ count = 5\nState 6: <action>\n/\\ count = 6\nState 7: <action>\n/\\ count = 7\nState 8: <action>\n/\\ count = 8\nState 9: <action>\n/\\ count = 9\n",
+        "creation-mutant-OneAttachForLife/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-mutant-OneAttachForLife",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-mutant-OneAttachForLife/tlc.json",
+              "--invariant",
+              "OneAttachForLife",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "8"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 9,
+            "inputs": {
+              "creation.qnt": "2deed9d832227d078ea7d054b33a502b3685e47a3bc5bf32afc9535b8f027576",
+              "case.qnt": "5e1dd92db6212f6556a8a08c471fa4a35476dc3c48e9158538c7673d9d11df09"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-mutant-CreationReturnsItsOwnRecord",
+      "names": [
+        "creation-mutant-CreationReturnsItsOwnRecord"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-mutant-CreationReturnsItsOwnRecord\nPASS creation-mutant-CreationReturnsItsOwnRecord\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-mutant-CreationReturnsItsOwnRecord/": "",
+        "creation-mutant-CreationReturnsItsOwnRecord/case.qnt": "102f7eb7e437ce61f3eaedc4e8b42f9d5947189dff529262ccee9140b6d01aba",
+        "creation-mutant-CreationReturnsItsOwnRecord/creation.qnt": "43dd50db26060530ec51063823e25fdd33496b4df0399170a609bc9818a6acdb",
+        "creation-mutant-CreationReturnsItsOwnRecord/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-mutant-CreationReturnsItsOwnRecord/tlc.json\narg=--invariant\narg=CreationReturnsItsOwnRecord\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\nState 3: <action>\n/\\ count = 3\nState 4: <action>\n/\\ count = 4\nState 5: <action>\n/\\ count = 5\nState 6: <action>\n/\\ count = 6\nState 7: <action>\n/\\ count = 7\nState 8: <action>\n/\\ count = 8\n",
+        "creation-mutant-CreationReturnsItsOwnRecord/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-mutant-CreationReturnsItsOwnRecord",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-mutant-CreationReturnsItsOwnRecord/tlc.json",
+              "--invariant",
+              "CreationReturnsItsOwnRecord",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "7"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 8,
+            "inputs": {
+              "creation.qnt": "43dd50db26060530ec51063823e25fdd33496b4df0399170a609bc9818a6acdb",
+              "case.qnt": "102f7eb7e437ce61f3eaedc4e8b42f9d5947189dff529262ccee9140b6d01aba"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "run-creation-mutant-PagesBeforeTheShard",
+      "names": [
+        "creation-mutant-PagesBeforeTheShard"
+      ],
+      "code": 0,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-mutant-PagesBeforeTheShard\nPASS creation-mutant-PagesBeforeTheShard\nAll 1 expected outcomes verified.\n",
+      "stderr": "",
+      "files": {
+        "creation-mutant-PagesBeforeTheShard/": "",
+        "creation-mutant-PagesBeforeTheShard/case.qnt": "31aa8296026af0078243dc2812f63c88225a2a0baa2247248a8edfa2aa9cb67a",
+        "creation-mutant-PagesBeforeTheShard/creation.qnt": "5a93cfc2449a469c7fb2e1100228439c46781bb766dda29daa885b093a285d8f",
+        "creation-mutant-PagesBeforeTheShard/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=creationCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/creation-mutant-PagesBeforeTheShard/tlc.json\narg=--invariant\narg=PagesBeforeTheShard\narg=--step\narg=recipe\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 1\nState 2: <action>\n/\\ count = 2\nState 3: <action>\n/\\ count = 3\nState 4: <action>\n/\\ count = 4\n",
+        "creation-mutant-PagesBeforeTheShard/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [
+          {
+            "case": "creation-mutant-PagesBeforeTheShard",
+            "command": [
+              "verify",
+              "case.qnt",
+              "--main",
+              "creationCase",
+              "--server-endpoint",
+              "127.0.0.1:{port}",
+              "--backend",
+              "tlc",
+              "--tlc-config",
+              "{dir}/out/creation-mutant-PagesBeforeTheShard/tlc.json",
+              "--invariant",
+              "PagesBeforeTheShard",
+              "--step",
+              "recipe"
+            ],
+            "expected": "violation",
+            "returncode": 1,
+            "port": "{port}",
+            "constants": {
+              "BOUND": "3"
+            },
+            "states": [
+              4,
+              2,
+              0
+            ],
+            "depth": null,
+            "trace": 4,
+            "inputs": {
+              "creation.qnt": "5a93cfc2449a469c7fb2e1100228439c46781bb766dda29daa885b093a285d8f",
+              "case.qnt": "31aa8296026af0078243dc2812f63c88225a2a0baa2247248a8edfa2aa9cb67a"
+            }
+          }
+        ],
+        "complete": true,
+        "failure": null,
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      }
+    },
+    {
+      "id": "typecheck-error",
+      "names": [
+        "creation-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-typecheck\n",
+      "stderr": "quint-check: creation-typecheck: the model does not typecheck\n",
+      "files": {
+        "creation-typecheck/": "",
+        "creation-typecheck/case.qnt": "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1",
+        "creation-typecheck/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-typecheck/quint.log": "arg=typecheck\narg=creation.qnt\nerror in model\n",
+        "creation-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "creation-typecheck",
+          "reason": "creation-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "override": [
+        0,
+        "error in model\n"
+      ],
+      "python_exception": "RuntimeError"
+    },
+    {
+      "id": "child-nonzero",
+      "names": [
+        "creation-typecheck"
+      ],
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-typecheck\n",
+      "stderr": "quint-check: creation-typecheck: the model does not typecheck\n",
+      "files": {
+        "creation-typecheck/": "",
+        "creation-typecheck/case.qnt": "a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1",
+        "creation-typecheck/creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
+        "creation-typecheck/quint.log": "arg=typecheck\narg=creation.qnt\n",
+        "creation-typecheck/tlc.json": "{\"workers\": 2}\n"
+      },
+      "results": {
+        "revision": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
+        "dirty": [],
+        "quint": "0.33.0",
+        "runtime": "stub\n",
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "creation-typecheck",
+          "reason": "creation-typecheck: the model does not typecheck"
+        },
+        "ci": {
+          "GITHUB_RUN_ID": null,
+          "GITHUB_RUN_ATTEMPT": null
+        },
+        "host": {
+          "QUINT_HOST_RUN": null
+        }
+      },
+      "override": [
+        7,
+        ""
+      ],
+      "python_exception": "RuntimeError"
+    }
+  ]
+}

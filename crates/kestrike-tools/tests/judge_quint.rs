@@ -588,8 +588,7 @@ fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_
          'a_module_no_checkout_holds'\")",
         scratch.0.display()
     );
-    let raises = loads.replace("    return []\n", "    raise ValueError(\"no cases\")\n");
-    assert_ne!(raises, loads);
+    let lookup = scratch.0.join("quint/lookup.qnt");
     let unlisted = format!(
         "the runner {}/quint/check.py gives no cases: ",
         scratch.0.display()
@@ -597,12 +596,15 @@ fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_
     for (text, evidence) in [
         ("import a_module_no_checkout_holds\n", "fails"),
         (loads, "loads"),
-        (raises.as_str(), "lacks"),
-        (raises.as_str(), "joined"),
+        (loads, "lacks"),
+        (loads, "joined"),
     ] {
+        let joined = evidence != "fails" && evidence != "loads";
+        if joined {
+            fs::write(&lookup, b"\xff").expect("the witness model is written");
+        }
         fs::write(&runner, text).expect("the runner is written");
         git(&["add", "-A"]);
-        let joined = evidence != "fails" && evidence != "loads";
         let evidence = scratch.0.join(evidence);
         let path = evidence.to_str().expect("a UTF-8 path");
         let ended = ran_at(
@@ -642,7 +644,12 @@ fn a_runner_that_fails_to_load_or_to_list_its_cases_is_judged_into_a_report_and_
         assert_eq!(member(&report, "verdict"), "\"tool failure\"");
         assert_eq!(member(&receipt, "completion"), "\"tool failure\"");
         if joined {
-            assert!(reason.starts_with(&unlisted), "{reason}");
+            assert!(
+                reason.starts_with(&unlisted)
+                    && reason.contains(&lookup.display().to_string())
+                    && reason.contains("UTF-8"),
+                "{reason}"
+            );
             assert_eq!(member(bounds, "constants"), "{\"n\": 1}");
         } else if text == loads {
             let unread = format!("unreadable {}/identity.json: ", evidence.display());

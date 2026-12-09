@@ -25,7 +25,7 @@ fn rows(member: &str) -> Vec<Value> {
     let blobs = [
         (
             "quint/overlap_check.py",
-            blob(include_bytes!("../../../../quint/overlap_check.py")),
+            crate::quint_check::sweep_tests::frozen_blob("quint/overlap_check.py").to_owned(),
         ),
         (
             "quint/overlap.qnt",
