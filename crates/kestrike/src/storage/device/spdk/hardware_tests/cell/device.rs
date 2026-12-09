@@ -53,11 +53,16 @@ pub(crate) fn viewed_by(path: &Path, read: Identified<'_>) -> std::io::Result<(u
     })
 }
 
-/// `identified` returns `(device number, inode number, mount ID)` for `file`. It requests `STATX_MNT_ID` for `file`'s descriptor and returns `InvalidData` if `statx` omits `STATX_MNT_ID` from the result mask. Zero-initialization keeps `stx_mask` at zero if `statx` returns zero and leaves the record untouched.
+/// `identified` returns `(device number, inode number, mount ID)` for `file`.
 pub(crate) fn identified(file: &std::fs::File) -> std::io::Result<(u64, u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    use std::os::unix::io::AsRawFd;
     let meta = file.metadata()?;
+    Ok((meta.dev(), meta.ino(), mount_id(file)?))
+}
+
+/// `mount_id` requests `STATX_MNT_ID` for `file`'s descriptor and returns `InvalidData` if `statx` omits `STATX_MNT_ID` from the result mask. Zero-initialization keeps `stx_mask` at zero if `statx` returns zero and leaves the record untouched.
+pub(crate) fn mount_id(file: &std::fs::File) -> std::io::Result<u64> {
+    use std::os::unix::io::AsRawFd;
     let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
     let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
     let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
@@ -71,7 +76,7 @@ pub(crate) fn identified(file: &std::fs::File) -> std::io::Result<(u64, u64, u64
     if found.stx_mask & mask == 0 {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    Ok((meta.dev(), meta.ino(), found.stx_mnt_id))
+    Ok(found.stx_mnt_id)
 }
 
 /// `admitted_device_dir` refuses with `parent` unless `dir` has a file name and an absolute parent whose join with that name exactly matches `dir`. A trailing separator fails this check. The parent must pass [`private_state_dir`] for `owner`. The function refuses a symbolic link with `view <kind>`, using the error kind from `viewed(dir)` or `InvalidData` on success. The caller and process 1 must see matching device numbers, inode numbers, and mount IDs for the mount namespace, root, parent, and `dir`. Paired `NotFound` results match only when the pair permits absence. If `dir` exists, the function refuses an immediate subdirectory with `entry directory` and reports listing or file-type errors as `view <kind>`. Failed checks produce a `device-directory` refusal.

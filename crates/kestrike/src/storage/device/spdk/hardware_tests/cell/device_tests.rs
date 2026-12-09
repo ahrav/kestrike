@@ -1840,7 +1840,7 @@ fn a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_read
 }
 
 fn a_filtered_statx_is_refused() {
-    use super::device::{identified, viewed};
+    use super::device::{identified, mount_id, viewed};
     use std::io::ErrorKind;
     use std::os::unix::io::AsRawFd;
     type View = std::io::Result<(u64, u64, u64)>;
@@ -1848,9 +1848,11 @@ fn a_filtered_statx_is_refused() {
     let dir = std::fs::File::open(scratch.path()).unwrap();
     let real = identified(&dir).unwrap();
     assert_eq!(viewed(scratch.path()).unwrap(), real, "premise: one view");
+    assert_eq!(mount_id(&dir).unwrap(), real.2, "premise: one mount ID");
+    let alone: fn(&std::fs::File) -> std::io::Result<u64> = std::hint::black_box(mount_id);
     let direct: fn(&std::fs::File) -> View = std::hint::black_box(identified);
     let through: fn(&Path) -> View = std::hint::black_box(viewed);
-    let (answer, direct, through, table) = std::thread::scope(|scope| {
+    let (answer, read, table) = std::thread::scope(|scope| {
         let filtered = scope.spawn(|| {
             answer_statx_with_no_record();
             let mut marked = MarkedStatx {
@@ -1864,11 +1866,17 @@ fn a_filtered_statx_is_refused() {
                 unsafe { libc::statx(fd, c"".as_ptr(), flags, libc::STATX_MNT_ID, record) };
             let untouched = marked.bytes == [0xa5; size_of::<libc::statx>()];
             stained();
+            let alone = alone(&dir).map_err(|error| error.kind());
+            stained();
             let direct = direct(&dir).map_err(|error| error.kind());
             stained();
             let through = through(scratch.path()).map_err(|error| error.kind());
             let table = std::fs::read_to_string(format!("/proc/thread-self/fdinfo/{fd}"));
-            ((answer, untouched), direct, through, table.unwrap())
+            (
+                (answer, untouched),
+                (alone, direct, through),
+                table.unwrap(),
+            )
         });
         filtered.join().expect("the filtered thread returns")
     });
@@ -1879,6 +1887,8 @@ fn a_filtered_statx_is_refused() {
     );
     let listed = format!("mnt_id:\t{}\n", real.2);
     assert_eq!(table.matches(&listed).count(), 1, "premise: {table}");
+    let (alone, direct, through) = read;
+    assert_eq!(alone, Err(ErrorKind::InvalidData));
     assert_eq!(direct, Err(ErrorKind::InvalidData));
     assert_eq!(through, Err(ErrorKind::InvalidData));
 }
