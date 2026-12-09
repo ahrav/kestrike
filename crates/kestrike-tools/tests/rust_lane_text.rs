@@ -1209,10 +1209,7 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
             "      - name: Pinned toolchain\n        if: {condition}\n        run: >-\n          exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal\n      - name: {next}\n"
         )
     };
-    assert!(
-        body.contains(&install("always()", "Judge build")),
-        "{body}"
-    );
+    assert!(body.contains(&install("always()", "Judge build")), "{body}");
     let credit = "Obligation receipt and credit\n        if: always() && steps.checkout.outcome == 'success'";
     assert!(
         jobs.get("quint").contains(&install(
