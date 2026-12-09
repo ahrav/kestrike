@@ -120,6 +120,9 @@ pub(super) struct Judging<'a> {
     pub(super) limit: Duration,
     pub(super) ledger: &'a Ledger,
     pub(super) program: &'a Path,
+    /// The replay calls `sources` before each judge starts. An error explains why `top` lacks the
+    /// judges' sources.
+    pub(super) sources: &'a dyn Fn() -> Result<(), Text>,
 }
 
 #[cfg(test)]
@@ -423,6 +426,7 @@ pub(super) fn replay(
                 .ok_or_else(|| text!(word.repr(), " holds a surrogate that no byte encodes"))
         })
         .collect::<Result<Vec<_>, Text>>()?;
+    (judging.sources)().map_err(|reason| text!("cannot copy the judges' sources: ", reason))?;
     judging.interrupt.check().map_err(Failed::Interrupted)?;
     let output = started(judging, &arguments)?;
     let code = python::returncode(output.status);

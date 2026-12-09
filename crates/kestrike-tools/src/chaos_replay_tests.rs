@@ -747,6 +747,7 @@ fn a_relative_entry_of_the_judge_s_path_is_read_against_the_held_top() {
             limit: JUDGE_WAIT,
             ledger: &ledger,
             program: Path::new("python3"),
+            sources: &|| Ok(()),
         };
         let started = receipt::started(&judging, &[]).map_err(in_words);
         let arm = format!("replaced {replaced}, in the held top {in_held}");
@@ -1507,7 +1508,7 @@ fn a_missing_source_of_the_judges_ends_the_replay_before_any_judge_starts() {
         if missing {
             assert_eq!(lines.len(), 1, "{lines:?}");
             assert!(
-                lines[0].starts_with("cannot copy the judges' sources: ")
+                lines[0].contains(" cannot be replayed: cannot copy the judges' sources: ")
                     && lines[0].contains(first),
                 "{lines:?}"
             );
@@ -1516,6 +1517,29 @@ fn a_missing_source_of_the_judges_ends_the_replay_before_any_judge_starts() {
             assert_eq!(lines, Vec::<String>::new());
             assert_eq!(tree.calls(), 1);
         }
+    }
+}
+
+#[test]
+fn a_tree_whose_receipts_start_no_judge_needs_no_source_of_the_judges() {
+    for receipt in [false, true] {
+        let tree = Tree::new("replay-no-judge-sources");
+        fs::remove_dir_all(tree.root().join("crates")).expect("the sources are removed");
+        if receipt {
+            tree.stored(&held());
+            tree.judge(COPY);
+        }
+        let lines = lines_of(&tree);
+        if receipt {
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].contains("cannot copy the judges' sources: "),
+                "{lines:?}"
+            );
+        } else {
+            assert_eq!(lines, Vec::<String>::new());
+        }
+        assert_eq!(tree.calls(), 0);
     }
 }
 
@@ -2057,6 +2081,7 @@ fn judged_under(tree: &Tree, plant: Option<&str>) -> (PathBuf, String) {
         limit: JUDGE_WAIT,
         ledger: &ledger,
         program: Path::new("python3"),
+        sources: &|| Ok(()),
     };
     let stored = json::parse(&held()).expect("the receipt parses");
     let result = match receipt::replay(&judging, Path::new(&path_of("")), &stored) {
@@ -2427,6 +2452,7 @@ fn another_entry_at_the_scratch_name_ahead_of_a_judge_s_start_stops_the_replay_w
             limit: JUDGE_WAIT,
             ledger: &ledger,
             program: Path::new("python3"),
+            sources: &|| Ok(()),
         };
         let stored = json::parse(&held()).expect("the receipt parses");
         let replayed = receipt::replay(&judging, Path::new(&path_of("")), &stored)
@@ -2645,6 +2671,7 @@ fn a_judge_starts_in_the_held_top_where_another_directory_took_its_name() {
             limit: JUDGE_WAIT,
             ledger: &ledger,
             program: Path::new("python3"),
+            sources: &|| Ok(()),
         };
         let arguments = [".", "judge.sh"].map(OsString::from);
         let output = receipt::started(&judging, &arguments)

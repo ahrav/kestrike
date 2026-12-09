@@ -164,9 +164,10 @@ fn with_runs(root: &Path, mut lines: Vec<Text>) -> Vec<Text> {
     lines
 }
 
-/// `judged` reads `chaos/project.yaml` and `chaos/ledger.json`, copies `chaos` and the files that the
-/// digest of `chaos_judges` hashes to `scratch`, and
-/// replays the receipts whose `run_of` value differs from `"fences"`. A `ledger` error replaces all
+/// `judged` reads `chaos/project.yaml` and `chaos/ledger.json`, copies `chaos` to `scratch`, and
+/// replays the receipts whose `run_of` value differs from `"fences"`. Ahead of the first judge it
+/// copies the files that the digest of `chaos_judges` hashes to `scratch`, once; a failed copy refuses
+/// each receipt whose judge would start. A `ledger` error replaces all
 /// accumulated refusals with one diagnostic. `Ok(Err)` carries the receipt-listing error.
 fn judged(
     root: &Path,
@@ -187,15 +188,15 @@ fn judged(
             )]));
         }
     };
-    if let Err(error) = sources(root, scratch) {
-        return Ok(Ok(vec![text!(
-            "cannot copy the judges' sources: ",
-            error.to_string()
-        )]));
-    }
     let receipts = match listing::receipts(root) {
         Ok(receipts) => receipts,
         Err(error) => return Ok(Err(unlisted(&error))),
+    };
+    let copied = std::cell::OnceCell::new();
+    let copy_once = || {
+        copied
+            .get_or_init(|| sources(root, scratch).map_err(|error| Text::from(error.to_string())))
+            .clone()
     };
     let judging = Judging {
         top,
@@ -204,6 +205,7 @@ fn judged(
         limit,
         ledger: &ledger,
         program,
+        sources: &copy_once,
     };
     for receipt in receipts {
         if run_of(&receipt) == "fences" {
