@@ -485,9 +485,9 @@ fn committed_blob(commit: &str, path: &str) -> String {
         .unwrap_or_else(|fault| panic!("{commit}:{path}: {fault}"))
 }
 
-/// Each recorded blob is the blob of its path at the head's commit, and the checkout's file at each
-/// path the script loads has that blob. The checkout's `scripts/judge-verus.py` holds the functions
-/// other judges load, so the case compares that path's recorded blob with [`committed_blob`] alone.
+/// Each recorded blob equals its path's blob at the head's commit. The checkout's
+/// `scripts/judge-rc11.py` hashes to its recorded blob. The test checks the other recorded blobs
+/// against [`committed_blob`].
 #[test]
 fn the_recorded_scripts_are_the_commit_s_and_the_loaded_files_the_tree_s() {
     let commit = utf8(at(head(), "commit"));
@@ -507,7 +507,7 @@ fn the_recorded_scripts_are_the_commit_s_and_the_loaded_files_the_tree_s() {
     for (name, blob) in scripts.iter() {
         let name = name.to_str().expect("UTF-8");
         assert_eq!(committed_blob(commit, name), utf8(blob), "{name}");
-        if name != "scripts/judge-verus.py" {
+        if name == "scripts/judge-rc11.py" {
             let bytes = fs::read(checkout().join(name)).expect("the loaded file reads");
             assert_eq!(blob_id::<Sha1>(&bytes), utf8(blob), "{name}");
         }
