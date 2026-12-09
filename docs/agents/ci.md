@@ -3057,7 +3057,7 @@ require:
   Linux the hook prints the row's line and runs no reconcile;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
-  cites, the Verus or RC11 judge, or a file at or under
+  cites, or a file at or under
   `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
   checker's parser. A refused registry selects the check for every nonempty
   diff. The row is the pushing

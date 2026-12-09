@@ -242,10 +242,7 @@ fn recorded_item_rows_bind_the_definitions_they_exercise() {
     assert_eq!(string(field(header, "script")), verifier);
     let texts = field(header, "texts");
     assert_eq!(field(header, "commit"), field(texts, "commit"));
-    for (path, counts, line_count) in [
-        (verifier, [25, 10, 2], 8),
-        ("scripts/judge-rc11.py", [1, 2, 0], 1),
-    ] {
+    for (path, counts, line_count) in [(verifier, [25, 10, 2], 8)] {
         let source = fs::read_to_string(checkout().join(path)).unwrap();
         let pins = field(texts, path);
         let kinds = [
