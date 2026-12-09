@@ -141,20 +141,30 @@ fn the_replay_binds_the_committed_traces_of_its_declaration() {
     );
 }
 
+/// A replay named [`DETECT_WITNESS_REPLAY`] takes its declaration from the family the table registers
+/// as `detect`, whatever family owns the case. A binder replay under that name so binds the detect
+/// witness traces and none of the binder's, which the binder replay under its own name binds.
 #[test]
-fn a_replay_under_the_detect_witness_name_is_refused_ahead_of_the_input_read() {
+fn a_replay_under_the_detect_witness_name_binds_the_detect_witnesses_and_no_binder_trace() {
+    let own = DISPATCH
+        .replay_traces(&named("binder-replay"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (own.directory(), own.key()),
+        ("crates/kestrike/src/bind/replay_fixtures", "binder")
+    );
     let mut f = named("binder-replay").fields().clone();
     f.name = DETECT_WITNESS_REPLAY.into();
     let reserved = Case::try_from(f).unwrap();
-    let refusal = "detect-witness-replay: the binder replay requires committed traces";
-    let traces = DISPATCH.replay_traces(&reserved);
-    assert_eq!(traces.unwrap_err().to_string(), refusal);
-    let steps = DISPATCH.replay_steps(&reserved);
-    assert_eq!(steps.unwrap_err().to_string(), refusal);
-    let absent = source().join("absent");
-    assert!(!absent.exists());
-    let texts = DISPATCH.inputs(&reserved, &absent);
-    assert_eq!(texts.unwrap_err().to_string(), refusal);
+    let declared = DISPATCH.replay_traces(&reserved).unwrap().unwrap();
+    assert_eq!(
+        (declared.directory(), declared.key()),
+        (
+            "crates/kestrike/src/failover/detect_witness_fixtures",
+            "cores"
+        )
+    );
 }
 
 #[test]

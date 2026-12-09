@@ -1024,7 +1024,15 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         .collect();
     let listing = find_all(r"LIST=\(deadline (\d+)m ", lane);
     let judgment = find_all(r"judge (\d+)m --cfg ordinary", lane);
-    assert_eq!((listing.len(), judgment.len()), (1, 1), "{lane}");
+    let tool_build = find_all(
+        r"\n  deadline (\d+)m bash scripts/tool\.sh classify-atomics --help ",
+        lane,
+    );
+    assert_eq!(
+        (listing.len(), judgment.len(), tool_build.len()),
+        (1, 1, 1),
+        "{lane}"
+    );
     assert_eq!(
         named
             .iter()
@@ -1089,8 +1097,8 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
     assert_eq!(
         bounded(&compiled(r"deadline \d+m "), lane).len(),
-        named.len() + 1,
-        "workspace minute deadlines belong to a named step or the listing template"
+        named.len() + 2,
+        "workspace minute deadlines belong to a named step, the listing template or the census tool's build"
     );
     let mut seconds = Vec::new();
     for name in ["unheld_case", "suite_hold"] {
@@ -1121,7 +1129,12 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     let nested: Vec<_> = named
         .iter()
         .map(|(_, minutes)| *minutes)
-        .chain([int(listing[0]), int(listing[0]), int(judgment[0])])
+        .chain([
+            int(listing[0]),
+            int(listing[0]),
+            int(judgment[0]),
+            int(tool_build[0]),
+        ])
         .collect();
     let spent = times(total(&nested), 60)
         .checked_add(total(&seconds))
@@ -1168,14 +1181,14 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
     let body = jobs.get("rc11");
     assert_eq!(
         lane_calls(body).collect::<Vec<_>>(),
-        ["toolchains", "herdtools", "rc11", "summary"]
+        ["herdtools", "rc11", "summary"]
     );
     let timeout = compiled(r"--kill-after=(\d+)s (\d+)m");
     let limits: Vec<_> = timeout
         .captures_iter(body)
         .map(|pair| (pair.get(1).unwrap().as_str(), pair.get(2).unwrap().as_str()))
         .collect();
-    assert_eq!(limits, [("60", "10"), ("60", "25"), ("60", "15")]);
+    assert_eq!(limits, [("60", "25"), ("30", "5"), ("60", "15")]);
     for mark in [
         "timeout-minutes: 60",
         "if: >-\n      github.event_name != 'pull_request' ||\n      github.event.pull_request.head.repo.full_name == github.repository",
@@ -1188,6 +1201,28 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
     }
     assert!(workflow.contains("HERDTOOLS7: \"7.58\""));
     assert!(!body.contains("continue-on-error"));
+    let install = |condition: &str, next: &str| {
+        format!(
+            "      - name: Pinned toolchain\n        if: {condition}\n        run: >-\n          exec timeout --kill-after=30s 5m\n          rustup toolchain install \"$STABLE\" --profile minimal\n      - name: {next}\n"
+        )
+    };
+    assert!(
+        body.contains(&install("always()", "RC11 litmus oracle")),
+        "{body}"
+    );
+    let join = jobs.get("quint");
+    assert!(
+        join.contains(&install(
+            "always() && steps.checkout.outcome == 'success'",
+            "Judge all Quint shards"
+        )),
+        "the quint job installs the pinned toolchain ahead of its judge step"
+    );
+    assert_eq!(
+        join.matches("rustup toolchain install").count(),
+        1,
+        "one install serves the judge step and the credit behind it"
+    );
     let needs = matched(r"needs: \[([^\]]+)\]", jobs.get("rust-gate"));
     assert!(needs[1].split(", ").any(|name| name == "rc11"));
 

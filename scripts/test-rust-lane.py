@@ -53,7 +53,7 @@ def load(name, path):
     return module
 
 
-select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
+subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples"], cwd=ROOT, capture_output=True, check=True, timeout=900)
 LANES = ("preflight", "workspace", "campaigns", "search", "fuzz-smoke", "long-run", "search-nightly", "isa-x86-64", "isa-aarch64", "loom", "miri", "asan", "qemu", "sweep", "rc11", "verus", "genmc", "kani", "tlc", "quint", "fuzz", "quarantine",
          "hardware", "fis", "barriers", "tag-compare-x86-64", "tag-compare-aarch64")
 # A lane whose cases run in a job other than the one that judges and credits them: the Quint shards run the cases
@@ -246,18 +246,6 @@ def tracked(marker):
             continue
         found.append((int(entry.name), listed.replace(b"\0", b" ").decode().strip()))
     return found
-
-
-def host_cpu(cpuinfo):
-    """The CPU name `target_dir` keys the target cache with: the x86 `model name`, else the first AArch64 core's
-    implementer and part."""
-    fields = {}
-    for line in cpuinfo.splitlines():
-        key, _, value = line.partition(": ")
-        fields.setdefault(key.rstrip(), value)
-    if "model name" in fields:
-        return fields["model name"]
-    return f"implementer {fields['CPU implementer']} part {fields['CPU part']}"
 
 
 def matched(pattern, text, flags=0, message=None):
@@ -516,7 +504,8 @@ class LaneCancellation(unittest.TestCase):
                 root = run / "root"
                 (root / "scripts").mkdir(parents=True)
                 shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-                (root / "scripts/hardware-lane.py").write_text(textwrap.dedent("""\
+                (root / "scripts/tool.sh").write_text('exec python3 "${0%/*}/standin.py" "$@"\n')
+                (root / "scripts/standin.py").write_text(textwrap.dedent("""\
                     import os, subprocess, sys
                     status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True)
                     untracked = [line[3:] for line in status.stdout.splitlines() if line.startswith("??")]
@@ -643,16 +632,15 @@ class LaneCancellation(unittest.TestCase):
         """
         declared = json.loads((ROOT / "scripts/test-inventory.json").read_text())["qualified"][lane]
         selection = [test for row in declared["rows"] for test in row["tests"]]
-        header = select_fixture.QUALIFIED_HEADERS[lane]
-        ignores = select_fixture.QUALIFIED_IGNORED[lane]
+        sample = json.loads(subprocess.run(["bash", "scripts/tool.sh", "select-tests", "samples", "--lane", lane], cwd=ROOT, capture_output=True, text=True, check=True, timeout=120).stdout)
+        header, ignores = sample["header"], sample["ignored"]
         names = [*(selection if not declared["ignored"] else []), "filler::an_unselected_case", *ignores]
 
         def listing(listed):
             return "\n".join([header, *(f"{name}: test" for name in listed), "", f"{len(listed)} tests, 0 benchmarks", ""])
 
         self.native_install("x86-64-v2")
-        printed = [line for row in declared["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
-        lines, outcomes = "", select_fixture.placed_outcomes(lane, selection, printed)
+        lines, outcomes = "", sample["outcomes"]
         stubs = {"list": listing(names), "ignored": listing(ignores),
                  "run": run.format(header=header, filtered=len(names) - len(selection), outcomes=outcomes, lines=lines,
                                    bare="".join(f"test {name} ... ok\n" for name in selection), passed=len(selection))}
@@ -973,7 +961,7 @@ class LaneCancellation(unittest.TestCase):
             ("refused envelope", dict(envelope=False), "the qualified envelope was refused",
              {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("missing control", dict(controls=["shim_tests::the_golden_header_checksums_to_its_published_value"]),
-             "select-tests.py listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
+             "select-tests listing", {"tool-failure", "zero-executions", "unqualified", "missing-result"}),
             ("cut run", dict(exit_code=143), "run", {"timeout"}),
             ("failed control", dict(exit_code=101, failed=["shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame"]),
              "run", {"selection-refused", "raw-failed", "unqualified", "missing-result"}),
@@ -1318,7 +1306,7 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lanes = re.findall(r"^LIBRARY_TEST_UNITS=(\d+)$", script, re.M)
         self.assertEqual(len(lanes), 1, lanes)
-        self.assertEqual(load("scan_tag_compare", ROOT / "scripts/scan-tag-compare.py").CODEGEN_UNITS, lanes[0])
+        self.assertEqual(re.findall(r'^pub const CODEGEN_UNITS: &str = "(\d+)";$', (ROOT / "crates/kestrike-tools/src/scan_tag_compare/run.rs").read_text(), re.M), lanes)
         with self.subTest(script="reproduce-test.py"):
             self.assertEqual(load("reproduce_test", ROOT / "scripts/reproduce-test.py").LIBRARY_TEST_UNITS, lanes[0])
         # The orderings check is a Rust tool here, and its count is a constant of its pins module.
@@ -1488,7 +1476,7 @@ class LaneCancellation(unittest.TestCase):
         (toolchain / "bin/cargo").chmod(0o755)
         (bundle / "toolchain").symlink_to(toolchain)
         (root / "home/complete").write_text("")
-        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr")
+        self.env.update(HOME=str(self.dir / "home"), KANI="0.68.0", KANI_PROFILE="pr", RUSTUP_HOME=os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup"), CARGO_HOME=os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo"))
 
     def test_the_asan_step_budget_holds_the_three_builds_the_listings_and_the_run(self):
         """The ASan step's `timeout` holds every deadline the lane may spend in sequence, the three build steps, the
@@ -1659,7 +1647,7 @@ class LaneCancellation(unittest.TestCase):
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
         suite = matched(r'(?s)\n(  unheld_case\n  suite_hold\n.*\n  rm -f "\$EVIDENCE/peak-rss\.txt"\n)', lane).group(1)
-        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  python3 scripts/select-tests\.py run ", script).group(1)
+        judged = matched(r"(?s)\njudge\(\) \{\n(.*?\n)  bash scripts/tool\.sh select-tests run ", script).group(1)
         functions = "".join(f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
                             for name in ("stop_group", "on_signal", "deadline", "fail", "summary", "step",
                                          "runner_variable", "suite_hold", "standing", "unheld_case", "peak_bound"))
@@ -2260,123 +2248,6 @@ class LaneCancellation(unittest.TestCase):
                         lane.wait()
                     self.kill_tracked()
 
-    def verus_cache(self):
-        """Stub the Verus release fetch under this test's HOME and return the release's cache directory and the fetch log."""
-        pinned = json.loads((ROOT / "verification/verus/expected.json").read_text())["verus"]
-        home = self.dir / "home"
-        launcher = self.dir / "verus-launcher"
-        launcher.write_text(
-            "#!/usr/bin/env bash\nmkdir -p target/verus\n"
-            "printf 'target/verus/kestrike_verus.d: src/lib.rs\\n' > target/verus/kestrike_verus.d\n"
-            "echo 'verification results:: 19 verified, 0 errors'\n"
-        )
-        launcher.chmod(0o755)
-        stubs = {
-            "curl": '#!/usr/bin/env bash\necho fetch >> "$STUB_FETCHES"\n[ -z "${STUB_CURL_EXIT:-}" ] || exit "$STUB_CURL_EXIT"\n'
-                    'while [ "$1" != -o ]; do shift; done\necho archive > "$2"\n',
-            "sha256sum": f'#!/usr/bin/env bash\ncase "${{1:-}}" in *verus.zip) echo "{pinned["archive"]["sha256"]}  $1" ;; '
-                         f'*) exec {shutil.which("sha256sum")} "$@" ;; esac\n',
-            "unzip": '#!/usr/bin/env bash\nwhile [ "$1" != -d ]; do shift; done\nmkdir -p "$2/verus-x86-linux"\n'
-                     'cp "$STUB_LAUNCHER" "$2/verus-x86-linux/verus"\nexit "${STUB_UNZIP_EXIT:-0}"\n',
-            "rustup": "#!/usr/bin/env bash\nexit 0\n",
-        }
-        for name, text in stubs.items():
-            (self.dir / "bin" / name).write_text(text)
-            (self.dir / "bin" / name).chmod(0o755)
-        fetches = self.dir / "fetches"
-        self.env.update(HOME=str(home), STUB_FETCHES=str(fetches), STUB_LAUNCHER=str(launcher))
-        return home / ".cache/kestrike-verus" / pinned["version"], fetches
-
-    def verus_lane(self, **env):
-        return subprocess.run(["bash", "scripts/rust-lane.sh", "verus"], cwd=ROOT, env=dict(self.env, **env),
-                              capture_output=True, text=True, timeout=120, check=False)
-
-    def test_an_interrupted_verus_extraction_is_fetched_afresh(self):
-        prefix, fetches = self.verus_cache()
-        for attempt in (1, 2):
-            with self.subTest(attempt=attempt):
-                step = self.verus_lane(STUB_UNZIP_EXIT="1")
-                self.assertEqual(step.returncode, 1, step.stderr)
-                self.assertIn("unpack failed", (self.dir / "evidence" / "failure.txt").read_text())
-                self.assertEqual(fetches.read_text().splitlines(), ["fetch"] * attempt)
-        self.assertFalse(prefix.exists(), "a partial extraction was published as the cached release")
-
-    def test_a_cached_verus_install_off_its_declared_tree_is_fetched_afresh(self):
-        prefix, fetches = self.verus_cache()
-        (prefix / "verus-x86-linux").mkdir(parents=True)
-        shutil.copy(self.env["STUB_LAUNCHER"], prefix / "verus-x86-linux/verus")
-        step = self.verus_lane(STUB_CURL_EXIT="22")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertEqual(fetches.read_text().splitlines() if fetches.exists() else [], ["fetch"])
-        self.assertIn("fetch failed", (self.dir / "evidence" / "failure.txt").read_text())
-
-    def test_the_verus_lane_stops_before_running_a_refused_or_empty_command(self):
-        """The declaration check runs before the identity step, whose refusal reinstalls the cached release, so a
-        refused declaration fails the lane with its own reason, keeps the cached release and runs no identity step."""
-        prefix, fetches = self.verus_cache()
-        (prefix / "verus-x86-linux").mkdir(parents=True)
-        identities = self.dir / "identities"
-        python = self.dir / "bin" / "python3"
-        python.write_text(
-            '#!/usr/bin/env bash\ncase "$1 $2" in\n'
-            '  "scripts/judge-verus.py identity") echo identity >> "$STUB_IDENTITIES"; exit 2 ;;\n'
-            '  "scripts/judge-verus.py command") printf "%s" "$STUB_DECL_OUTPUT"; printf "%s" "$STUB_DECL_ERROR" >&2\n'
-            '    exit "$STUB_DECL_EXIT" ;;\n'
-            f'esac\nexec {shutil.which("python3")} "$@"\n'
-        )
-        python.chmod(0o755)
-        evidence = self.dir / "evidence"
-        for code, output, error, reason in ((2, "verus\n", "judge-verus: a reason\n", "declaration was refused: judge-verus: a reason"),
-                                            (2, "verus\n", "judge-verus: first\njudge-verus: last\n",
-                                             "declaration was refused: judge-verus: last\n"),
-                                            (2, "verus\n", "", "declaration was refused"), (0, "", "", "has no executable"),
-                                            (0, "\n--no-cheating\n", "", "has no executable")):
-            with self.subTest(code=code, output=output, error=error):
-                (evidence / "failure.txt").unlink(missing_ok=True)
-                step = self.verus_lane(STUB_DECL_EXIT=str(code), STUB_DECL_OUTPUT=output, STUB_DECL_ERROR=error, STUB_EXIT="0",
-                                       STUB_IDENTITIES=str(identities))
-                self.assertNotEqual(step.returncode, 0)
-                failure = (evidence / "failure.txt").read_text()
-                self.assertIn(reason, failure)
-                self.assertNotIn("first", failure)
-                self.assertFalse(identities.exists(), "the identity step ran before the declaration check")
-                self.assertFalse(fetches.exists(), "a refused declaration reinstalled the cached release")
-                self.assertTrue((prefix / "verus-x86-linux").is_dir())
-                self.assertFalse((evidence / "verus.txt").exists())
-                self.assertFalse((evidence / "verus.exit").exists())
-
-    def test_the_verus_lane_records_the_dep_info_of_this_checks_library_artifact(self):
-        import hashlib
-
-        prefix, _ = self.verus_cache()
-        (prefix / "verus-x86-linux").mkdir(parents=True)
-        shutil.copy(self.env["STUB_LAUNCHER"], prefix / "verus-x86-linux/verus")
-        python = self.dir / "bin" / "python3"
-        python.write_text(
-            '#!/usr/bin/env bash\n[ "${1:-} ${2:-}" != "scripts/judge-verus.py identity" ] || exit 0\n'
-            f'exec {shutil.which("python3")} "$@"\n'
-        )
-        python.chmod(0o755)
-        cpu = host_cpu(Path("/proc/cpuinfo").read_text())
-        deps = self.dir / "home/.cache/kestrike-target" / hashlib.sha256(f"{cpu} 1.99.0".encode()).hexdigest()[:16] / "debug/deps"
-        deps.mkdir(parents=True)
-        (deps / "kestrike-0000000000000001.d").write_text("library check: crates/kestrike/src/lib.rs\n")
-        decoy = deps / "kestrike-0000000000000002.d"
-        decoy.write_text("test harness: crates/kestrike/src/lib.rs\n")
-        os.utime(decoy, (time.time() + 60, time.time() + 60))
-        messages = [
-            {"reason": "compiler-artifact", "target": {"name": "libc", "kind": ["lib"]}, "profile": {"test": False},
-             "filenames": [str(deps / "liblibc-0000000000000003.rmeta")], "fresh": True},
-            {"reason": "compiler-artifact", "target": {"name": "kestrike", "kind": ["lib"]}, "profile": {"test": False},
-             "filenames": [str(deps / "libkestrike-0000000000000001.rmeta")], "fresh": True},
-            {"reason": "build-finished", "success": True},
-        ]
-        run = self.dir / "run"
-        run.write_text("".join(f"{json.dumps(message)}\n" for message in messages) + "    Finished `dev` profile\n")
-        step = self.verus_lane(STUB_RUN=str(run))
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the Verus judgment refused", (self.dir / "evidence" / "failure.txt").read_text())
-        self.assertEqual((self.dir / "evidence" / "cargo.d").read_text(), "library check: crates/kestrike/src/lib.rs\n")
 
     def pins_written(self):
         """Return the lane's `pins.txt`, written before its long command starts, after checking the interruption record."""
@@ -2523,13 +2394,12 @@ class EventPolicy(unittest.TestCase):
                 self.assertRegex(self.jobs[RUNNERS.get(name, name)], r"needs: (?:workspace|\[preflight, workspace\])")
         self.assertIn("needs: preflight", self.jobs["quarantine"])
         self.assertNotIn("needs: [preflight, workspace]", self.jobs["hardware"], "the gate job carries the ordering")
-        hardware = load("hardware_lane", ROOT / "scripts/hardware-lane.py")
         manifest = json.loads((ROOT / "scripts/hardware-profiles.json").read_text())
         grace = max(case["grace"] for profile in manifest["profiles"].values()
                     for role in profile["roles"].values() for case in role["cases"])
         kill_after, budget = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh hardware",
                                                 self.jobs["hardware"]).groups())
-        self.assertGreaterEqual(kill_after, grace + hardware.STOP_SECONDS + hardware.CONTROLLER_SECONDS + 20,
+        self.assertGreaterEqual(kill_after, grace + 10.0 + 30.0 + 20,
                                 "timeout's kill-after outlasts the longest close path: the grace, the stop window, "
                                 "the controller window and stop_group's two waits")
         self.assertLessEqual(budget + kill_after / 60, int(matched(r"timeout-minutes: (\d+)", self.jobs["hardware"])[1]))

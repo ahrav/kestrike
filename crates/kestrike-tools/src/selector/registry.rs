@@ -123,8 +123,16 @@ impl Registry {
 /// allocation failure in `load_registry`'s own code outside [`json::try_parse`], including during row
 /// vector growth, aborts the process.
 pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
-    let text = read(path)?;
-    // `read` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
+    registry_through(path, baseline, read)
+}
+
+pub(super) fn registry_through(
+    path: &Path,
+    baseline: &str,
+    reader: fn(&Path) -> Result<Text, Error>,
+) -> Result<Registry, Error> {
+    let text = reader(path)?;
+    // `reader` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
     let content = text.to_str().expect("a text decoded from UTF-8");
     let parsed = json::try_parse(content).map_err(|unfit| {
         fault(
@@ -196,7 +204,7 @@ pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
 
 /// `depth` returns the most arrays and objects open at one byte of `text` outside JSON strings, which for
 /// a text that parses is its nesting.
-fn depth(text: &str) -> usize {
+pub(super) fn depth(text: &str) -> usize {
     let (mut depth, mut deepest, mut string, mut escaped) = (0_usize, 0, false, false);
     for byte in text.bytes() {
         if string {
@@ -221,7 +229,7 @@ fn depth(text: &str) -> usize {
     deepest
 }
 
-fn revision_like(revision: &Text) -> bool {
+pub(super) fn revision_like(revision: &Text) -> bool {
     let bytes = revision.as_bytes();
     bytes.len() == 40
         && bytes

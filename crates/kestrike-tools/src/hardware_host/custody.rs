@@ -77,6 +77,9 @@ fn is_identity(text: &Text) -> bool {
 /// A `directory` that is no directory or whose status cannot be read, and one whose listing is refused
 /// for permission, give none.
 ///
+/// The line of a marker with a null `pgid` names its nonempty text `release` as the marker's removal
+/// condition, and `its case is contained` where it records none.
+///
 /// A group still holds memory while a recorded member lives with its recorded start time. Once none
 /// does, `held_custody` attempts to remove the marker in two cases: the group has no live process, or
 /// the marker records members and the live process whose pid is the group's number is not one of
@@ -218,12 +221,17 @@ fn judged(
     }
     let pgid = match pgid {
         Value::Null => {
+            let release = match record.get("release") {
+                Some(Value::String(release)) if !release.is_empty() => release.clone(),
+                _ => Text::from("its case is contained"),
+            };
             return Ok(Some(text!(
                 "an unknown group of ",
                 &place,
                 "; remove ",
                 text,
-                " once its case is contained"
+                " once ",
+                release
             )));
         }
         Value::Integer(pgid) if pgid > Integer::from(0u64) => pgid,
@@ -345,10 +353,11 @@ fn still_held(
     recorded: &[(Integer, Integer)],
 ) -> Result<bool, CustodyError> {
     for (pid, started) in recorded {
-        if let Some(fields) = stat_fields(&proc.join(pid.to_string()).join("stat"))?
+        let entry = proc.join(pid.to_string());
+        if let Some(fields) = stat_fields(&entry.join("stat"))?
             && fields.len() >= 20
-            && !ended(&fields[0])
             && number(&fields[19])? == *started
+            && holds_memory(&entry, &fields)?
         {
             return Ok(true);
         }
@@ -367,11 +376,11 @@ fn still_held(
 }
 
 /// Whether an entry name of the process table is one or more digits of Unicode 13.0.
-pub(super) fn is_pid_name(name: &Text) -> bool {
+pub(crate) fn is_pid_name(name: &Text) -> bool {
     isdigit(name.code_points()) && !name.code_points().any(python::is_later_digit)
 }
 
-/// What one listing of the process table shows of the processes of a group that are no zombie.
+/// What one listing of the process table shows of the processes of a group that hold memory.
 enum Group {
     /// No process of the group lives.
     Empty,
@@ -381,7 +390,7 @@ enum Group {
     Led(Integer),
 }
 
-/// What the processes of the group `pgid` that are no zombie show: none, some without the process
+/// What the processes of the group `pgid` that hold memory show: none, some without the process
 /// `pgid`, or the process `pgid` with its start time, which names one process for as long as this
 /// reader's PID view and boottime offset stand; a later entry of the same pid takes the place of an
 /// earlier one.
@@ -399,7 +408,7 @@ fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
     })
 }
 
-/// Each process of the group `pgid` that is no zombie, in the order of the listing, with its pid and its
+/// Each process of the group `pgid` that [`holds_memory`], in the order of the listing, with its pid and its
 /// start time, field 22 of its `stat` record. A process that ends between the listing and its read is
 /// no member. `group_census` reads the entire listing and closes its descriptor before opening the
 /// first `stat` record.
@@ -409,7 +418,7 @@ fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
 /// [`CustodyError::Processes`] for a listing that fails, [`CustodyError::Undecodable`] for invalid
 /// UTF-8 in the fields after the command, and [`CustodyError::Number`] for a group field, start
 /// time or entry name that reads as no integer.
-pub(super) fn group_census(
+pub(crate) fn group_census(
     proc: &Path,
     pgid: &Integer,
 ) -> Result<Vec<(Integer, Integer)>, CustodyError> {
@@ -419,12 +428,37 @@ pub(super) fn group_census(
         let Some((text, fields)) = member(proc, &name, pgid, 20)? else {
             continue;
         };
-        if !ended(&fields[0]) {
+        if holds_memory(&proc.join(&name), &fields)? {
             let started = number(&fields[19])?;
             census.push((pid(&text)?, started));
         }
     }
     Ok(census)
+}
+
+/// `holds_memory` is whether the process of the `/proc` entry `entry`, whose `stat` record holds
+/// `fields`, has a task outside `Z` and `X`. Under SIGKILL the main thread reads `Z` while another
+/// task of the process still runs and the process keeps its memory, so each task under `task`
+/// counts; a `task` directory that cannot be listed reads as no task.
+///
+/// # Errors
+///
+/// The errors of [`stat_fields`] for a task's record.
+pub(crate) fn holds_memory(entry: &Path, fields: &[Text]) -> Result<bool, CustodyError> {
+    if !ended(&fields[0]) {
+        return Ok(true);
+    }
+    let Ok(tasks) = listed(&entry.join("task")) else {
+        return Ok(false);
+    };
+    for task in tasks {
+        if let Some(task) = stat_fields(&entry.join("task").join(task).join("stat"))?
+            && task.first().is_some_and(|state| !ended(state))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn member(
@@ -443,7 +477,7 @@ pub(super) fn member(
     Ok((fields.len() >= least.max(3) && number(&fields[2])? == *pgid).then_some((text, fields)))
 }
 
-pub(super) fn pid(name: &Text) -> Result<Integer, CustodyError> {
+pub(crate) fn pid(name: &Text) -> Result<Integer, CustodyError> {
     name.to_str()
         .and_then(|digits| python::decimal(digits).ok())
         .ok_or_else(|| CustodyError::Number(name.clone()))
@@ -466,7 +500,7 @@ pub(super) fn process_root(proc: &Path) -> Result<PathBuf, CustodyError> {
 /// # Errors
 ///
 /// Invalid UTF-8 in the bytes after the last `)`, or in the whole record when it has no `)`.
-pub(super) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
+pub(crate) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
     let Ok(bytes) = read_closed(path) else {
         return Ok(None);
     };

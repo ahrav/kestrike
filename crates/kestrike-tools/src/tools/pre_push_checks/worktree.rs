@@ -707,6 +707,9 @@ fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
 fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
     match check {
         _ if linux => None,
+        Check::SelectTests => {
+            Some("the test selection's check runs on Linux alone, so this host does not run it")
+        }
         Check::Admit => Some(
             "the admission starts the Quint judge's tool, which runs on Linux alone, so this host does not run it; run python3 scripts/verify-receipts.py admit on a Linux host before the push",
         ),
@@ -724,6 +727,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         ),
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
+        }
+        Check::Reconcile => {
+            Some("the Verus reconciliation runs on Linux alone, so this host does not run it")
         }
         Check::Links => Some("the links check runs on Linux alone, so this host does not run it"),
         Check::LinksSelfTest => Some(

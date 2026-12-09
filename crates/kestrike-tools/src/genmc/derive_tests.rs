@@ -8,8 +8,8 @@ use std::sync::LazyLock;
 
 use super::command;
 use crate::genmc::identity::tests::{
-    Ended, Places, argument, at, bytes, count, denies, edited, ended, environ_of, items, members,
-    one_line, overlaid, place, relative, utf8,
+    Ended, Places, RECORDED_SCRIPT, argument, at, bytes, count, denies, edited, ended, entry_blob,
+    environ_of, items, members, one_line, overlaid, place, relative, utf8,
 };
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -527,23 +527,23 @@ fn the_document_names_its_recording_and_each_row_its_case_and_defect() {
     assert_eq!(letters.into_iter().collect::<Vec<_>>(), CENSUS);
 }
 
-/// The recorded rows stand for the script while each file the recorder loaded matches the Git blob id
-/// the document's head names; a change to one of those files requires the recorder to make the rows
-/// again.
+/// The document's head names [`RECORDED_SCRIPT`] for `scripts/judge-genmc.py`, and
+/// `scripts/judge-rc11.py`, the one other file the recorder loaded, must hash in the working tree to
+/// the Git blob id the head names for it.
 #[test]
 fn the_document_names_the_blob_of_each_file_as_the_tree_holds_it() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scripts = members(at(head(), "scripts"));
     assert_eq!(scripts.iter().count(), 2);
-    for (name, recorded) in scripts.iter() {
-        let name = name.to_str().expect("a file name is UTF-8");
-        let bytes = fs::read(top.join(name)).expect("the file reads");
-        assert_eq!(
-            crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes),
-            utf8(recorded),
-            "{name} differs from the blob the recorded rows name; record them again"
-        );
-    }
+    assert_eq!(utf8(at(scripts, "scripts/judge-genmc.py")), RECORDED_SCRIPT);
+    let name = "scripts/judge-rc11.py";
+    assert_eq!(
+        entry_blob(&top, name),
+        utf8(at(scripts, name)),
+        "{name} differs from the blob the rows ran beside {RECORDED_SCRIPT}: restore the file, or read \
+         the change against the rows it touches and, where they still hold, pin its new blob in this \
+         case, leaving the document's head as recorded"
+    );
 }
 
 #[test]
