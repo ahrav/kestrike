@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use kestrike_tools::verify_receipts::{Limit, Starts};
+use kestrike_tools::verify_receipts::{Checker, Limit, REJUDGE, Starts, checker_inputs};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -94,4 +94,20 @@ fn the_aggregate_s_child_words_start_under_the_child_tool_alone() {
             && out.starts_with(r#"{"value": {"refused": "lane evidence 'absent-lane' "#),
         "{out}{err}"
     );
+}
+
+/// The verifier reads the list the built `judge-quint model-files` prints: the Quint lane binds
+/// its declaration and then each printed path below the checkout, in the printed order.
+#[test]
+fn the_quint_lane_binds_each_path_the_built_judge_lists() {
+    let (code, out, err) = started("judge-quint", &["model-files"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let starts = starts();
+    let listed: Vec<PathBuf> = out.lines().map(|path| starts.top().join(path)).collect();
+    assert!(listed.len() > 1, "{out}");
+    let quint = Checker::of("quint").expect("a checker job");
+    let inputs = checker_inputs(&starts, REJUDGE, quint).expect("the verifier reads the list");
+    let declaration = starts.top().join("verification/quint/expected.json");
+    let expected: Vec<PathBuf> = std::iter::once(declaration).chain(listed).collect();
+    assert_eq!(inputs, expected);
 }

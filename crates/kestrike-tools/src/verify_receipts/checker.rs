@@ -3,6 +3,7 @@
 //! returns the receipt the tool prints, with the answer whether the lane's `report.json` holds
 //! the report the tool prints.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -14,6 +15,7 @@ use super::credit::CheckerAnswers;
 use super::evidence::named;
 use super::fault::Fault;
 use super::register::strict_json;
+use super::rows::repo_relative;
 use super::shared::{Crash, read_json, same_json, spelled};
 use super::starts::{Limit, Starts, Variable};
 use super::values::said;
@@ -251,6 +253,52 @@ fn listed_paths(
         .collect()
 }
 
+/// `repository_paths` starts `<tool> <command>` under `limit` and reads its output as UTF-8
+/// lines, one repository path a line: the output ends in a line feed, no line stands twice, and
+/// each line is a path [`repo_relative`] takes with no empty, `.` or `..` component. Each path
+/// is joined to the top level of `starts`.
+///
+/// # Errors
+///
+/// `repository_paths` returns a `Crash` fault: the crash of [`Starts::output`], `<tool>
+/// <command> printed no UTF-8: <reason>`, and for any other output `<tool> <command> printed
+/// <text>, which is no list of repository paths`, with the output's first 200 code points
+/// written as Python 3.9 writes a text.
+fn repository_paths(
+    starts: &Starts,
+    limit: Limit,
+    tool: &str,
+    command: &str,
+) -> Result<Vec<PathBuf>, Fault> {
+    let printed = starts.output(tool, &[OsString::from(command)], limit, &[])?;
+    let text = str::from_utf8(&printed).map_err(|error| {
+        let reason = error.to_string();
+        Crash::new(text!(*tool, " ", *command, " printed no UTF-8: ", *reason))
+    })?;
+    let paths: Vec<&str> = text
+        .strip_suffix('\n')
+        .map_or(Vec::new(), |body| body.split('\n').collect());
+    let named = |path: &&str| {
+        repo_relative(&Value::String(Text::from(*path)))
+            && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+    };
+    let distinct: HashSet<&str> = paths.iter().copied().collect();
+    if paths.is_empty() || distinct.len() != paths.len() || !paths.iter().all(named) {
+        let opening: String = text.chars().take(200).collect();
+        let shown = python::repr_3_9(&Value::String(Text::from(opening.as_str())));
+        let sentence = text!(
+            *tool,
+            " ",
+            *command,
+            " printed ",
+            *shown,
+            ", which is no list of repository paths"
+        );
+        return Err(Crash::new(sentence).into());
+    }
+    Ok(paths.iter().map(|path| starts.top().join(path)).collect())
+}
+
 /// `patches` returns the entries of `folder` whose names end in `.patch`, in ascending order of
 /// their names' bytes. A `folder` that is missing, is no directory, or refuses its listing gives
 /// no entry.
@@ -327,7 +375,7 @@ fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
 ///
 /// - `verus` and `kani`: the list `<tool> committed` prints;
 /// - `tlc`: the declaration, then the files of [`judge_tlc::model_files`];
-/// - `quint`: the declaration, then the list `judge-quint model-files` prints;
+/// - `quint`: the declaration, then the paths `judge-quint model-files` prints, one a line;
 /// - a job of [`TAG_COMPARE`]: the declaration alone;
 /// - every other job, read from its declaration. A declaration with a member `tests` binds
 ///   itself and the paths [`litmus_tests`] resolves against the sibling `litmus` directory. A
@@ -336,8 +384,10 @@ fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
 ///
 /// # Errors
 ///
-/// `checker_inputs` returns a `Crash` fault for a judge's list that [`Starts::output`] refuses
-/// or that is no JSON array of nonempty strings, and for a declaration [`read_json`] refuses;
+/// `checker_inputs` returns a `Crash` fault for a judge's list that [`Starts::output`] refuses,
+/// for a list of `verus`, `kani` or `genmc` that is no JSON array of nonempty strings, for a
+/// list of `quint` that is no lines of distinct repository paths, and for a declaration
+/// [`read_json`] refuses;
 /// an `OSError` fault if listing `tla` fails; a system fault if listing `patches` fails with an
 /// error other than `ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES`, or `EPERM`; and a `TypeError`
 /// fault for a declaration that is no object, for `tests` that are neither an object nor an
@@ -354,7 +404,12 @@ pub fn checker_inputs(
     match checker.job {
         "verus" | "kani" => return listed("committed"),
         "tlc" => inputs.extend(judge_tlc::model_files(top).map_err(judge_fault)?),
-        QUINT => inputs.extend(listed("model-files")?),
+        QUINT => inputs.extend(repository_paths(
+            starts,
+            limit,
+            checker.tool,
+            "model-files",
+        )?),
         job if TAG_COMPARE.contains(&job) => {}
         _ => {
             let Value::Object(declared) = read_json(&spelled(&declaration))? else {

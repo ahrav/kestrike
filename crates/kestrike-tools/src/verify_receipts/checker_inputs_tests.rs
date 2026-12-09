@@ -172,11 +172,13 @@ fn a_declaration_without_tests_binds_the_recipe_the_sorted_patches_and_the_judge
 
 #[test]
 fn the_verus_kani_and_quint_lanes_bind_the_list_their_judge_prints() {
-    let checkout = Checkout::new("inputs-lists", r#"["Cargo.toml", "quint/board.qnt"]"#);
-    for (job, started, declaration) in [
-        ("verus", "[judge-verus][committed]", None),
-        ("kani", "[judge-kani][committed]", None),
+    let array = Checkout::new("inputs-lists", r#"["Cargo.toml", "quint/board.qnt"]"#);
+    let lines = Checkout::new("inputs-lines", "Cargo.toml\nquint/board.qnt\n");
+    for (checkout, job, started, declaration) in [
+        (&array, "verus", "[judge-verus][committed]", None),
+        (&array, "kani", "[judge-kani][committed]", None),
         (
+            &lines,
             "quint",
             "[judge-quint][model-files]",
             Some("verification/quint/expected.json"),
@@ -187,6 +189,68 @@ fn the_verus_kani_and_quint_lanes_bind_the_list_their_judge_prints() {
         assert_eq!(checkout.inputs(job), owned(&expected), "{job}");
         assert_eq!(checkout.started(), started);
     }
+}
+
+/// The Quint judge prints one repository path a line, each ended by a line feed. Each refusal
+/// writes the first 200 code points of the output as Python 3.9 writes a text.
+#[test]
+fn a_quint_listing_other_than_distinct_repository_paths_each_ended_by_a_line_feed_is_a_crash() {
+    let long = format!("{}\n\n", "a".repeat(250));
+    for (printed, shown) in [
+        ("", "''"),
+        ("\n", r"'\n'"),
+        ("quint/board.qnt", "'quint/board.qnt'"),
+        ("a\nb", r"'a\nb'"),
+        ("a\n\nb\n", r"'a\n\nb\n'"),
+        ("a\nb\na\n", r"'a\nb\na\n'"),
+        ("/etc/passwd\n", r"'/etc/passwd\n'"),
+        ("a/../b\n", r"'a/../b\n'"),
+        ("./a\n", r"'./a\n'"),
+        ("a//b\n", r"'a//b\n'"),
+        ("a/\n", r"'a/\n'"),
+        (" \n", r"' \n'"),
+        (long.as_str(), &format!("'{}'", "a".repeat(200))),
+    ] {
+        let checkout = Checkout::new("inputs-quint-planted", printed);
+        assert_eq!(
+            checkout.inputs("quint"),
+            Err(format!(
+                "Crash: judge-quint model-files printed {shown}, which is no list of repository \
+                 paths"
+            )),
+            "{printed:?}"
+        );
+    }
+    let checkout = Checkout::new("inputs-quint-bytes", "");
+    fs::write(
+        checkout.scratch.0.join("tools.printed"),
+        b"quint/\xff.qnt\n",
+    )
+    .expect("the bytes");
+    let refusal = checkout
+        .inputs("quint")
+        .expect_err("the listing is no UTF-8");
+    assert!(
+        refusal.starts_with("Crash: judge-quint model-files printed no UTF-8: "),
+        "{refusal}"
+    );
+}
+
+/// A listing's paths are joined to the top level as printed, a name with a space or a carriage
+/// return included, and one path may be a prefix of another.
+#[test]
+fn a_quint_listing_s_paths_are_bound_as_printed() {
+    let checkout = Checkout::new("inputs-quint-names", "a b\na\r\na/b\n...\n");
+    assert_eq!(
+        checkout.inputs("quint"),
+        owned(&[
+            "verification/quint/expected.json",
+            "a b",
+            "a\r",
+            "a/b",
+            "..."
+        ])
+    );
 }
 
 #[test]
