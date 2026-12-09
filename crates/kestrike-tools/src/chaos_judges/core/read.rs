@@ -119,9 +119,10 @@ pub(super) fn kind(read: io::Result<libc::mode_t>) -> io::Result<Option<Kind>> {
     }
 }
 
-/// `clear_errno` sets the calling thread's `errno` to zero, so that a null answer of `readdir`
-/// with `errno` still zero is the end of the directory.
-fn clear_errno() {
+/// `clear_errno` sets the calling thread's `errno` to zero and returns `true`, so that a null
+/// answer of `readdir` with `errno` still zero is the end of the directory. On a target whose
+/// `errno` it cannot reach, `clear_errno` returns `false`.
+fn clear_errno() -> bool {
     // SAFETY: `__errno_location` returns a writable pointer to the calling thread's `errno`.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     unsafe {
@@ -132,6 +133,13 @@ fn clear_errno() {
     unsafe {
         *libc::__error() = 0;
     }
+    cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd"
+    ))
 }
 
 /// `listed_under` lists the directory that `directory` holds open through a copy of the
@@ -142,7 +150,8 @@ fn clear_errno() {
 /// # Errors
 ///
 /// `listed_under` returns the error of the copy, of `fdopendir`, of `readdir` or of a status call
-/// other than `ENOENT`.
+/// other than `ENOENT`. Where [`clear_errno`] returns `false`, a null answer of `readdir` ends the
+/// listing.
 pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsString, Option<Kind>)>> {
     // SAFETY: `directory` is an open descriptor, and `F_DUPFD_CLOEXEC` takes an integer minimum
     // descriptor as its third argument.
@@ -160,14 +169,14 @@ pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsStrin
     }
     let mut entries = Vec::new();
     let listed = loop {
-        clear_errno();
+        let cleared = clear_errno();
         // SAFETY: `stream` is an open directory stream that this loop alone reads.
         let entry = unsafe { libc::readdir(stream) };
         if entry.is_null() {
             let error = io::Error::last_os_error();
             break match error.raw_os_error() {
-                Some(0) | None => Ok(()),
-                Some(_) => Err(error),
+                Some(code) if cleared && code != 0 => Err(error),
+                _ => Ok(()),
             };
         }
         // SAFETY: `readdir` returned a live entry whose `d_name` is NUL-terminated. The raw place
