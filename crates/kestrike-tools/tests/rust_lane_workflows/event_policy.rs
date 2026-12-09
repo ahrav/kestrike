@@ -4,7 +4,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::verify_receipts;
 
 use super::workflow::{WORKFLOW, read, workflow_jobs};
-use super::{EVENTS, find_all};
+use super::{EVENTS, assert_in, find_all, sorted};
 
 const SAME_REPOSITORY: &str = "    if: >-\n      github.event_name != 'pull_request' ||\n      \
                                github.event.pull_request.head.repo.full_name == github.repository";
@@ -74,4 +74,43 @@ fn the_event_matrix_selects_fast_jobs_always_and_heavy_jobs_on_schedule_and_disp
             );
         }
     }
+}
+
+#[test]
+fn gate_uses_all_named_dependencies_and_preserves_quarantine_exclusion() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let gate = jobs.get("rust-gate");
+    let fields = find_all(r"(?m)^    needs: (.+)$", gate);
+    let [needs] = fields.as_slice() else {
+        panic!("rust-gate has one needs field: {fields:?}");
+    };
+    let needs = needs
+        .strip_prefix('[')
+        .and_then(|needs| needs.strip_suffix(']'))
+        .expect("rust-gate has an inline needs list");
+    let dependencies = sorted(needs.split(", "));
+    assert!(
+        !dependencies.contains(&"quarantine"),
+        "quarantine stays outside the gate"
+    );
+    let expected = expected_results("schedule");
+    assert_eq!(
+        dependencies,
+        sorted(
+            expected
+                .iter()
+                .map(|(name, _)| name.to_str().expect("job name is UTF-8"))
+        ),
+        "rust-gate needs each verifier job exactly once"
+    );
+    assert_eq!(
+        find_all(r"(?m)^    if: (.+)$", gate),
+        ["always() && (github.event_name != 'pull_request' || !cancelled())"]
+    );
+    assert_in("RESULTS: ${{ toJSON(needs) }}", gate);
+    assert_in("EVENT_ACTION: ${{ github.event.action }}", gate);
+    assert_in(
+        "--event \"$GITHUB_EVENT_NAME\"\n          --action \"$EVENT_ACTION\"",
+        gate,
+    );
 }
