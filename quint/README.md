@@ -6,10 +6,10 @@ session, client reboots with fresh boot nonces, a client reopening beside its
 active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
-any outcome other than the one the case declares: the cases of the burst,
-gate, grace and lookup families in its own process and every other case
-through [check.py](check.py). The scheduled and manual `quint` lane starts
-the tool, and `scripts/judge-quint.py` credits the run.
+any outcome other than the one the case declares: the families of its run
+table in its own process and each other case through [check.py](check.py).
+The scheduled and manual `quint` lane starts the tool, and
+`scripts/judge-quint.py` credits the run.
 
 ## Handlers and the client rule
 
@@ -136,14 +136,16 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
-the toolchain the workflow pins. The tool reads the operands, selects the
-cases in the runner's order and writes the output directory with its
-`results.json`. It runs the cases of the burst, gate, grace, lookup, report,
-saturation, watermark and window families in its own process, and each other
-case in a `python3` child that
-loads `quint/check.py` and runs that one case. The lane,
-`bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
-starts the runner through the same command.
+the toolchain the workflow pins. A nonempty `RUN_TABLE` selects families for
+native execution: burst, episode, gate, grace, identity, lookup, parked,
+report, saturation, watermark and window.
+The tool runs legacy cases in interpreter children and owns
+the output directory, `results.json` and the exit. An explicit native-only
+selection uses the native roster. With an empty table the tool replaces itself
+with the script. The separate `cases` command lists the combined roster. See
+[the tools guide](../docs/agents/tools.md) for bridge details. The lane
+`bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
+runner through the same command.
 
 ### Registry, counts and the recipe step
 
@@ -4334,7 +4336,9 @@ Abstractions:
 | `RefusedOnlyWhileBound` | A refused generation is recorded only while a request holds the binding, and lies above the watermark. |
 | `WatermarkCoversAnswered` | Every identity the session answered lies at or below the watermark or the recorded refusal. |
 
-[settle_check.py](settle_check.py) checks `safety`, the conjunction of the
+The settle cases, which [settle_check.py](settle_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/settle.rs`, check
+`safety`, the conjunction of the
 three, with the free scheduler at `BOUND = 8` steps. Twenty-two reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every outcome of every action: an admission and each refusal, a stale
@@ -4450,7 +4454,9 @@ Abstractions:
 | `ExpiredRefusesRearm` | No arm is honored after the expiry. |
 | `WorkerOutlivesDisarm` | The worker ends only by expiring, so a disarmed worker serves the next arm. |
 
-[watchdog_check.py](watchdog_check.py) checks `safety`, the conjunction of
+The watchdog cases, which [watchdog_check.py](watchdog_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/watchdog.rs`, check
+`safety`, the conjunction of
 the five, with the free scheduler at `BOUND = 8` steps. Thirteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every outcome of every action (an honored and a
@@ -5157,7 +5163,9 @@ Abstractions:
 | `ReturnsOnce` | "the slot returns once per incarnation" | An incarnation's slot returns at most once. |
 | `ReusedAsNext` | "and is reused as incarnation two" | The object published into a returned slot carries the next incarnation. |
 
-[reclaim_check.py](reclaim_check.py) checks `safety`, the conjunction of
+The reclaim cases, which [reclaim_check.py](reclaim_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/reclaim.rs`, check
+`safety`, the conjunction of
 the three, with the free scheduler at `BOUND = 11` steps. Eighteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every action and every outcome: an entry, and one
@@ -8191,7 +8199,9 @@ Abstractions:
 | `RefusedEntryKeepsNoNewPin` | `PinError`: "On return the record holds no new pin; `Leaked` leaves the earlier pin intact" | An entry refused `Closed` leaves the record inactive, and one refused `Leaked` leaves the pin it found. |
 | `LeakedPinStays` | "a leaked guard keeps its pin ... Only dropping the registration clears that pin" | A record whose guard was leaked holds its pin until the registration drops. |
 
-[register_check.py](register_check.py) checks `safety`, the conjunction
+The register cases, which [register_check.py](register_check.py) declares and the tool
+`quint-check` runs from `crates/kestrike-tools/src/quint_check/register.rs`, check
+`safety`, the conjunction
 of the three, with the free scheduler at `BOUND = 8` steps. Sixteen
 reachability witnesses, each checked as the inverted invariant
 `not(witness)`, reach every action and every outcome: a registration, one

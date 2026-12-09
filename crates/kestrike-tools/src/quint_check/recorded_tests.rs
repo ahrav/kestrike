@@ -1051,9 +1051,20 @@ fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
 fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     let documents = [
         ("burst", include_str!("burst_recorded.json"), 33),
+        ("episode", include_str!("episode_recorded.json"), 47),
         ("gate", include_str!("gate_recorded.json"), 39),
         ("grace", include_str!("grace_recorded.json"), 36),
+        ("identity", include_str!("identity_recorded.json"), 32),
         ("lookup", include_str!("lookup_recorded.json"), 35),
+        ("parked", include_str!("parked_recorded.json"), 45),
+        ("reclaim", include_str!("reclaim_recorded.json"), 33),
+        ("register", include_str!("register_recorded.json"), 30),
+        ("report", include_str!("report_recorded.json"), 56),
+        ("saturation", include_str!("saturation_recorded.json"), 26),
+        ("settle", include_str!("settle_recorded.json"), 37),
+        ("watchdog", include_str!("watchdog_recorded.json"), 24),
+        ("watermark", include_str!("watermark_recorded.json"), 56),
+        ("window", include_str!("window_recorded.json"), 63),
     ];
     let dir = Scratch::new("retired-module");
     modelled(&dir.0, &documents.map(|(name, ..)| format!("{name}.qnt")));
