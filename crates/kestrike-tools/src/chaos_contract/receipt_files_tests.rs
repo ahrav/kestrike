@@ -85,6 +85,27 @@ fn a_receipt_that_fails_to_read_is_refused_with_python_words() {
         refusal(b"{\"key\": }"),
         "JSONDecodeError: Expecting value: line 1 column 9 (char 8)"
     );
+    let called = "RecursionError: maximum recursion depth exceeded while calling a Python object";
+    let arrays = |open: usize, tail: &str| format!("{}{tail}", "[".repeat(open)).into_bytes();
+    assert_eq!(
+        refusal(&arrays(988, "1 2")),
+        "JSONDecodeError: Expecting ',' delimiter: line 1 column 991 (char 990)"
+    );
+    assert_eq!(refusal(&arrays(989, "1 2")), called);
+    assert_eq!(
+        refusal(&arrays(990, "1 2")),
+        "RecursionError: maximum recursion depth exceeded"
+    );
+    assert_eq!(refusal(&arrays(991, "1 2")), called);
+    assert_eq!(refusal(&arrays(991, "NaN")), called);
+    assert_eq!(
+        refusal(&arrays(991, "[NaN")),
+        "RecursionError: maximum recursion depth exceeded while decoding a JSON array from a \
+         unicode string"
+    );
+    let fits = format!("{}NaN{}", "[".repeat(990), "]".repeat(990));
+    std::fs::write(&file, fits).expect("a receipt");
+    assert!(checker(&receipts).read_receipts().is_ok());
 }
 
 #[test]
@@ -127,12 +148,12 @@ fn a_history_is_read_as_it_stands_through_a_link() {
     assert_eq!(history(&link).expect("no refusal"), second);
 }
 
+const PIPED: &str = "KESTRIKE_TOOLS_HISTORY_FIFO";
+
 #[test]
 #[ignore = "a child of a_history_is_read_from_a_fifo_with_a_writer, which bounds its time"]
 fn history_reads_what_a_fifo_s_writer_sends() {
-    let scratch = Scratch::new("chaos-contract-receipt-files");
-    let piped = scratch.0.join("piped");
-    fifo(&piped);
+    let piped = std::path::PathBuf::from(std::env::var_os(PIPED).expect("the parent's FIFO"));
     let sent = piped.clone();
     let writer = std::thread::spawn(move || {
         let mut pipe = std::fs::OpenOptions::new()
@@ -151,8 +172,12 @@ fn history_reads_what_a_fifo_s_writer_sends() {
 #[test]
 fn a_history_is_read_from_a_fifo_with_a_writer() {
     let name = "chaos_contract::receipt_files::tests::history_reads_what_a_fifo_s_writer_sends";
+    let scratch = Scratch::new("chaos-contract-receipt-files");
+    let piped = scratch.0.join("piped");
+    fifo(&piped);
     let mut child = Command::new(std::env::current_exe().expect("this executable"))
         .args(["--exact", name, "--ignored"])
+        .env(PIPED, &piped)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

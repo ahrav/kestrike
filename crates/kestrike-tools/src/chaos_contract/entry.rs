@@ -447,7 +447,8 @@ fn escapes(environ: &Environ) -> bool {
 }
 
 /// `encoded` gives `claim` as UTF-8. With `escapes`, each surrogate that belongs to the leading
-/// U+DC80 to U+DCFF prefix of a surrogate run contributes its low byte.
+/// U+DC80 to U+DCFF prefix of a surrogate run contributes its low byte. Under an installed locale
+/// of another codeset than UTF-8, Python writes that codeset's bytes, and `encoded` writes UTF-8.
 ///
 /// # Errors
 ///
