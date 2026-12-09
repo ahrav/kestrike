@@ -512,7 +512,8 @@ class LaneCancellation(unittest.TestCase):
                 root = run / "root"
                 (root / "scripts").mkdir(parents=True)
                 shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-                (root / "scripts/hardware-lane.py").write_text(textwrap.dedent("""\
+                (root / "scripts/tool.sh").write_text('exec python3 "${0%/*}/standin.py" "$@"\n')
+                (root / "scripts/standin.py").write_text(textwrap.dedent("""\
                     import os, subprocess, sys
                     status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True)
                     untracked = [line[3:] for line in status.stdout.splitlines() if line.startswith("??")]
@@ -2427,13 +2428,12 @@ class EventPolicy(unittest.TestCase):
                 self.assertRegex(self.jobs[RUNNERS.get(name, name)], r"needs: (?:workspace|\[preflight, workspace\])")
         self.assertIn("needs: preflight", self.jobs["quarantine"])
         self.assertNotIn("needs: [preflight, workspace]", self.jobs["hardware"], "the gate job carries the ordering")
-        hardware = load("hardware_lane", ROOT / "scripts/hardware-lane.py")
         manifest = json.loads((ROOT / "scripts/hardware-profiles.json").read_text())
         grace = max(case["grace"] for profile in manifest["profiles"].values()
                     for role in profile["roles"].values() for case in role["cases"])
         kill_after, budget = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh hardware",
                                                 self.jobs["hardware"]).groups())
-        self.assertGreaterEqual(kill_after, grace + hardware.STOP_SECONDS + hardware.CONTROLLER_SECONDS + 20,
+        self.assertGreaterEqual(kill_after, grace + 10.0 + 30.0 + 20,
                                 "timeout's kill-after outlasts the longest close path: the grace, the stop window, "
                                 "the controller window and stop_group's two waits")
         self.assertLessEqual(budget + kill_after / 60, int(matched(r"timeout-minutes: (\d+)", self.jobs["hardware"])[1]))
