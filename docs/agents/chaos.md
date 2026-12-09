@@ -147,7 +147,7 @@ check that the committed claim is the one they render:
   test -d chaos && test ! -L chaos || exit 1
   new=$(mktemp chaos/.READINESS.XXXXXX) || exit 1
   trap 'rm -f -- "$new"' EXIT
-  bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . \
+  LC_ALL=C.UTF-8 bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . \
     --project chaos/project.yaml --receipts chaos/receipts --claim > "$new" \
     && chmod 644 "$new" && mv -T -- "$new" chaos/READINESS.md
 )
@@ -157,7 +157,10 @@ bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . \
 
 The first command writes the claim to a new file that `mktemp` creates in `chaos/`
 and, only when the validator exits 0, replaces the claim entry itself with it
-(`mv -T`); a directory at `chaos/READINESS.md` makes the render fail. A render that finds a problem prints its findings, exits
+(`mv -T`); a directory at `chaos/READINESS.md` makes the render fail. The render runs under
+`LC_ALL=C.UTF-8`: the validator writes the claim through the codec of its locale, and
+`--check-claim` reads the committed claim as UTF-8, so a claim rendered under a locale of another
+codeset, such as ISO-8859-1, holds that codeset's bytes and the check reports `stale-claim` for it. A render that finds a problem prints its findings, exits
 nonzero and leaves the committed claim as it was. The second command prints nothing for a current
 claim. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
