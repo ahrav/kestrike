@@ -170,8 +170,20 @@ impl<'a> Standard<'a> {
         }
     }
 
+    /// `refuse` prints the line of `refusal` as [`Standard::print`] does. On standard output, a
+    /// failed [`Standard::put`] of a refusal the script raises inside `main` is an exception its
+    /// handler takes: `refuse` prints the `decided nothing` line of that failure and gives 2. A
+    /// failed `put` of a `decided nothing` line, the handler's own print, gives 1.
     pub(super) fn refuse(&mut self, refusal: &Refusal) -> u8 {
-        self.print(format!("{}\n", refusal.line()).as_bytes(), 2)
+        let line = format!("{}\n", refusal.line());
+        if self.streams.err.is_some() || self.streams.out.is_none() {
+            return self.print(line.as_bytes(), 2);
+        }
+        match self.put(line.as_bytes()) {
+            Ok(()) => 2,
+            Err(_) if refusal.raised().is_some() => 1,
+            Err(failed) => self.print(format!("{}\n", failed.line()).as_bytes(), 2),
+        }
     }
 
     /// `finish` flushes standard output twice, as the interpreter does at the script's end and at

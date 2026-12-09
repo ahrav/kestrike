@@ -92,7 +92,8 @@ pub(crate) fn resolve_spelled_text(path: &Text) -> io::Result<Text> {
 ///
 /// `resolve_naming` returns the errors of [`resolve`]. Where the walk cannot read a link that
 /// `lstat` reports, the error comes with the bytes the failed `readlink` call was given, the name
-/// Python's `os.readlink` puts in its exception.
+/// Python's `os.readlink` puts in its exception. A [`Loop`] comes with the bytes of the resolved
+/// path whose lookup met the loop.
 pub(crate) fn resolve_naming(path: &Path) -> Result<PathBuf, (io::Error, Option<Vec<u8>>)> {
     let mut unread = None;
     let parsed = parsed(path.as_os_str().as_bytes());
@@ -116,8 +117,10 @@ pub(crate) fn resolve_naming(path: &Path) -> Result<PathBuf, (io::Error, Option<
         let base = std::env::current_dir().map_err(|error| (error, None))?;
         join(base.as_os_str().as_bytes(), &joined)
     };
-    let resolved = PathBuf::from(OsString::from_vec(normalize(&absolute)));
-    unlooped(resolved, |path| Text::from_os(path.as_os_str())).map_err(|error| (error, None))
+    let looped = normalize(&absolute);
+    let resolved = PathBuf::from(OsString::from_vec(looped.clone()));
+    unlooped(resolved, |path| Text::from_os(path.as_os_str()))
+        .map_err(|error| (error, Some(looped)))
 }
 
 /// `parsed` drops empty and `.` components, joins the rest with `/`, and preserves one leading `/`.

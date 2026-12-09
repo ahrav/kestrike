@@ -20,7 +20,10 @@ static CLOSED: [AtomicBool; 3] = [
 
 /// `record` stores in [`CLOSED`] which of the descriptors 0, 1 and 2 the process started without.
 /// The Rust runtime opens the null device on each such descriptor before `main`, so `record`
-/// checks the descriptors during `.init_array` processing, before Rust initializes them.
+/// checks the descriptors during `.init_array` processing, before Rust initializes them. It is
+/// registered on Linux; on another target [`closed_at_start`] reads each descriptor as open and
+/// the validator writes to the null device the runtime opened.
+#[cfg(target_os = "linux")]
 extern "C" fn record() {
     for (fd, closed) in (0..).zip(&CLOSED) {
         // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number and reads no memory of the
@@ -148,14 +151,32 @@ fn terminal() -> Option<u16> {
     (answered == 0).then_some(size.ws_col)
 }
 
+/// `block_size` gives the block size the status of descriptor 1 names, and [`CHUNK`] where the
+/// status call fails or names a size of 1 or less, as Python sizes the buffer of `sys.stdout`.
+fn block_size() -> usize {
+    let mut status = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fstat` writes one `libc::stat` behind the pointer, which points to storage of this
+    // frame.
+    if unsafe { libc::fstat(libc::STDOUT_FILENO, status.as_mut_ptr()) } != 0 {
+        return crate::chaos_contract::streams::CHUNK;
+    }
+    // SAFETY: `fstat` returned 0, so it wrote the whole structure.
+    let size = unsafe { status.assume_init() }.st_blksize;
+    usize::try_from(size)
+        .ok()
+        .filter(|size| *size > 1)
+        .unwrap_or(crate::chaos_contract::streams::CHUNK)
+}
+
 /// Where SIGXFSZ cannot be caught, `run` writes one line on standard error and returns 2, or 120
-/// if `emit` returns an error.
+/// if `emit` returns an error. Where the process started without descriptor 0, `run` marks the
+/// null device the runtime opened there close-on-exec, so a Git child starts without the
+/// descriptor, as under the script; where the mark fails, `run` ends as for SIGXFSZ.
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
     use std::os::fd::AsFd as _;
-    use std::os::unix::fs::MetadataExt as _;
 
-    use crate::chaos_contract::streams::{CHUNK, Streams};
+    use crate::chaos_contract::streams::Streams;
     use crate::stream::{Unbuffered, catch_file_size_signal, emit};
 
     arm(EXHAUSTED);
@@ -163,20 +184,23 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
+    // SAFETY: `fcntl` with `F_SETFD` takes a descriptor number and a flag and reads no memory of
+    // the caller.
+    if closed_at_start(0)
+        && unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
+    {
+        let error = io::Error::last_os_error();
+        let line = format!("{NAME}: descriptor 0 cannot be marked close-on-exec: {error}\n");
+        return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
+    }
     let environ: crate::environ::Environ = std::env::vars_os().collect();
-    let stdout = io::stdout();
-    let status = stdout.as_fd().try_clone_to_owned();
-    let status = status.and_then(|copy| std::fs::File::from(copy).metadata());
-    let block = status.map_or(0, |status| status.blksize());
+    let (stdout, stderr) = (io::stdout(), io::stderr());
     let mut out = Unbuffered(stdout.as_fd());
-    let mut err = io::stderr().lock();
+    let mut err = Unbuffered(stderr.as_fd());
     let streams = Streams {
         out: (!closed_at_start(1)).then_some(&mut out as &mut dyn io::Write),
         err: (!closed_at_start(2)).then_some(&mut err as &mut dyn io::Write),
-        block: usize::try_from(block)
-            .ok()
-            .filter(|block| *block > 1)
-            .unwrap_or(CHUNK),
+        block: block_size(),
     };
     crate::chaos_contract::entry::run_with(NAME, args, &environ, terminal(), streams)
 }

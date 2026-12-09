@@ -589,6 +589,11 @@ pub fn run_on(
 /// flush, which `run_with` names on standard error. Where a stream of `streams` is `None`, the
 /// help goes to standard error, a refusal to standard output, and a write the script makes through
 /// the absent stream is the refusal of an `AttributeError`.
+///
+/// For status 0 or 1, `run_with` flushes standard output twice. If the first flush fails,
+/// `run_with` drops text longer than the free space of the buffer of `streams.block` bytes and
+/// shorter than [`CHUNK`], with the status unchanged and no line on standard error, as the
+/// script's interpreter does.
 pub fn run_with(
     prog: &str,
     args: &[OsString],

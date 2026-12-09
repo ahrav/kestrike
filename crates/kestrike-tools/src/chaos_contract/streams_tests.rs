@@ -163,3 +163,53 @@ fn an_absent_stream_refuses_a_write_and_moves_a_print() {
     assert_eq!(standard.refuse(&absent), 2);
     assert_eq!(standard.finish(2), 2);
 }
+
+/// A sink whose first write fails with the error number 28 and whose later writes succeed.
+#[derive(Default)]
+struct FailsOnce {
+    failed: bool,
+    taken: Vec<u8>,
+}
+
+impl Write for FailsOnce {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !std::mem::replace(&mut self.failed, true) {
+            return Err(io::Error::from_raw_os_error(28));
+        }
+        self.taken.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// With standard error closed and `/dev/full` on standard output, the frozen script ends a ledger
+/// argument of 9,000 letters, whose refusal passes [`CHUNK`] bytes, with the exit status 120
+/// (Python 3.9.25): the failed print raises inside `main`, and the handler prints its own line.
+#[test]
+fn a_refusal_that_fails_on_standard_output_is_the_handler_s_line() {
+    let long = "a".repeat(9000);
+    let raised = Refusal::fatal(Text::from(long.as_str()));
+    let mut full = Sink::full();
+    let mut standard = Standard::new(streams(Some(&mut full), None));
+    assert_eq!(standard.refuse(&raised), 2);
+    assert_eq!(standard.finish(2), 120);
+
+    let mut once = FailsOnce::default();
+    let mut standard = Standard::new(streams(Some(&mut once), None));
+    assert_eq!(standard.refuse(&raised), 2);
+    assert_eq!(standard.finish(2), 2);
+    assert_eq!(
+        String::from_utf8(once.taken).expect("UTF-8"),
+        "validate_contract: the check itself failed and decided nothing: OSError: [Errno 28] No \
+         space left on device\n"
+    );
+
+    let handled = Refusal::failed(Text::from(long.as_str()));
+    let mut full = Sink::full();
+    let mut standard = Standard::new(streams(Some(&mut full), None));
+    assert_eq!(standard.refuse(&handled), 1);
+    assert_eq!(standard.finish(1), 1);
+}
