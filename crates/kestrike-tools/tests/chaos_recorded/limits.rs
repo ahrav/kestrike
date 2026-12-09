@@ -17,14 +17,15 @@
 //! holding the bytes of `hex`; under `integers`, the member `member` at the front of the JSON
 //! object in `path`, a list of `count` copies of the integer `value`.
 //!
-//! The script's interpreter ends an exception that no handler catches with a traceback on
-//! standard error and exit 1. Of a recorded standard error with a traceback the tool owes the
-//! last line, which names the exception.
+//! A row whose `start` names `stdout` or `stderr` starts the tool with that stream `broken`, the
+//! writing end of a pipe with no reader, `full`, the device `/dev/full`, or `closed`, a
+//! descriptor absent at the start. Each other stream is a file beside the tree.
 //!
-//! A row with a `kept` member holds a difference that stands: the script's result in the row's
-//! own members and the tool's result under `kept`, with the difference's `name` and its
-//! `reason`. The replay compares the tool against `kept` by the same traceback and receipt
-//! rules, and panics where the result under `kept` is the script's.
+//! The script's interpreter ends an exception that no handler catches with a traceback on
+//! standard error and exit 1, or exit 120 where it cannot write the traceback. A traceback's
+//! frame lines name the interpreter's own files and lines: each line that starts `  File "` and
+//! the source line behind it. The replay takes the frame lines out of a recorded standard error
+//! ([`unframed`]) and compares every other line with the tool's.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -38,6 +39,7 @@ use kestrike_tools::json::{Object, Value};
 
 use super::command::{ENVIRONMENT, TOOLS};
 use super::judges::{now, receipt};
+use super::roots::{end, read, stream};
 use super::support::{
     Document, Outcome, Part, Tree, array, document, items_of, object, snapshot, string, text_of,
     with_exit, with_text,
@@ -53,13 +55,10 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The count of the rows for which [`conditional`] gives `false`.
-const UNCONDITIONAL: usize = 39;
+const UNCONDITIONAL: usize = 45;
 
 /// The count of the rows for which [`conditional`] gives `true`.
 const CONDITIONAL: usize = 14;
-
-/// The first line of the traceback the script's interpreter prints for an uncaught exception.
-const TRACEBACK: &str = "Traceback (most recent call last):\n";
 
 fn unhex(digits: &str) -> Vec<u8> {
     assert!(
@@ -149,20 +148,22 @@ fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
 
 /// `started` runs the built binary for `row` from the tree's top under the row's address space
 /// limit, which a shell sets ahead of the binary, with the null device as standard input and
-/// both output streams in files beside the tree. `started` kills a tool that runs past [`LIMIT`],
-/// waits for it and panics, and panics where a signal ends the tool.
+/// each output stream as the row's `start` names it: a file beside the tree, a `broken` or a
+/// `full` stream, or a `closed` one, which the shell closes ahead of the binary. `started`
+/// kills a tool that runs past [`LIMIT`], waits for it and panics, and panics where a signal
+/// ends the tool.
 fn started(tree: &Tree, row: &Object) -> Outcome {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree.root.parent().expect("a tree stands in its scratch");
-    let stream = |name: &str| {
-        let path = kept.join(name);
-        let file = File::create_new(&path).expect("a stream's file is made");
-        (path, file)
-    };
-    let ((out, stdout), (err, stderr)) = (stream("stdout"), stream("stderr"));
+    let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
     let limit = whole(row, "address_space").expect("a row names its address space limit");
-    let script = format!("ulimit -v {limit} && exec \"$@\"");
+    let mut script = format!("ulimit -v {limit} && exec \"$@\"");
+    for (number, name) in [(1, "stdout"), (2, "stderr")] {
+        if end(row, name) == "closed" {
+            script.push_str(&format!(" {number}>&-"));
+        }
+    }
     let words = items_of(row, "args").iter();
     let mut child = Command::new(executable_on("sh", &search))
         .args(["-c", &script, "sh", env!("CARGO_BIN_EXE_kestrike-tools")])
@@ -194,8 +195,8 @@ fn started(tree: &Tree, row: &Object) -> Outcome {
     };
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     Outcome {
-        stdout: fs::read(out).expect("standard output reads"),
-        stderr: fs::read(err).expect("standard error reads"),
+        stdout: read(out.as_deref()),
+        stderr: read(err.as_deref()),
         exit: code.unwrap_or_else(|| panic!("{}: the tool ended by {status}", text_of(row, "id"))),
     }
 }
@@ -229,34 +230,36 @@ fn conditional(row: &Object) -> bool {
     start.get("locale_archive").is_some() || start.get("locale").is_some()
 }
 
-/// The members of a row that hold a result.
-const RESULT: [&str; 4] = ["stdout", "stderr", "exit", "written"];
-
-/// `owed` gives the row whose result the tool owes for `row`: `row` itself, or for a row with a
-/// `kept` member the row with each member of [`RESULT`] as `kept` holds it.
-///
-/// # Panics
-///
-/// `owed` panics for a `kept` that lacks a member of [`RESULT`], a `name` or a `reason`, and
-/// for a `kept` whose result is the row's own.
-fn owed(row: &Object) -> Object {
-    let Some(kept) = row.get("kept").and_then(object) else {
-        return row.clone();
-    };
-    let id = text_of(row, "id");
-    assert!(
-        !text_of(kept, "name").is_empty() && !text_of(kept, "reason").is_empty(),
-        "{id}: a kept difference has a name and a reason"
-    );
-    let mut owed = row.clone();
-    let mut differs = false;
-    for key in RESULT {
-        let held = kept.get(key);
-        let held = held.unwrap_or_else(|| panic!("{id}: the kept result holds its {key}"));
-        differs |= row.get(key) != Some(held);
-        owed.insert(key, held.clone());
+/// `unframed` gives `recorded` without the frame lines of each traceback in it: a line that
+/// starts `  File "`, and the line behind it where that line starts with four spaces, the
+/// frame's source line.
+fn unframed(recorded: &str) -> String {
+    let mut kept = String::new();
+    let mut framed = false;
+    for line in recorded.split_inclusive('\n') {
+        let source = framed && line.starts_with("    ");
+        framed = line.starts_with("  File \"");
+        if !framed && !source {
+            kept.push_str(line);
+        }
     }
-    assert!(differs, "{id}: the kept result is the script's");
+    kept
+}
+
+/// `owed` gives the row whose result the tool owes for `row`: `row` itself, or, for a row whose
+/// `start` holds `exhausts`, the row with the script's result for a `MemoryError` outside its
+/// handler: an empty standard output, the traceback on standard error, exit 1 and no file.
+/// Such a row records a limit under which the script completes and the tool's parsed form of
+/// the row's document exceeds the limit.
+fn owed(row: &Object) -> Object {
+    let start = row.get("start").and_then(object).expect("a row's start");
+    if start.get("exhausts").is_none() {
+        return row.clone();
+    }
+    let mut owed = with_exit(&with_text(row, "stdout", ""), 1);
+    let traceback = "Traceback (most recent call last):\nMemoryError\n";
+    owed.insert("stderr", Value::String(traceback.into()));
+    owed.insert("written", Value::Array(Vec::new()));
     owed
 }
 
@@ -268,11 +271,8 @@ fn differences(document: &Document, row: &Object, since: &str) -> Vec<String> {
     let before = snapshot(&tree.root);
     let adapt = |row: &Object, part: Part<'_>, recorded: String, gave: &[u8]| match part {
         Part::File(_) => receipt(row, tool_of(row), &recorded, gave, since),
-        Part::Stderr if recorded.contains(TRACEBACK) => {
-            let last = recorded.trim_end_matches('\n').rsplit('\n').next();
-            Ok(format!("{}\n", last.expect("a traceback's last line")))
-        }
-        Part::Stdout | Part::Stderr => Ok(recorded),
+        Part::Stderr => Ok(unframed(&recorded)),
+        Part::Stdout => Ok(recorded),
     };
     started(&tree, row).differs(&tree, &before, &owed, &adapt)
 }
@@ -389,44 +389,30 @@ fn an_altered_line_and_an_altered_exit_make_the_limit_replay_fail() {
     );
 }
 
-fn kept_rows(document: &Document) -> Vec<&Object> {
-    let rows = document.rows();
-    rows.filter(|row| row.get("kept").is_some()).collect()
+#[test]
+fn each_row_holds_the_script_s_result_and_no_other() {
+    let (document, _) = document(NAME);
+    let other: Vec<&str> = document
+        .rows()
+        .filter(|row| row.get("kept").is_some())
+        .map(|row| text_of(row, "id"))
+        .collect();
+    assert_eq!(other, [""; 0]);
 }
 
 #[test]
-fn the_tool_is_held_to_the_kept_result_of_each_kept_row() {
-    let (document, _) = document(NAME);
-    let since = now();
-    let kept = kept_rows(&document);
-    assert_eq!(kept.len(), 3);
-    let row = kept[0];
-    assert_eq!(differences(&document, row, &since), [""; 0]);
-    let held = row.get("kept").and_then(object).expect("a kept result");
-    let mut altered = held.clone();
-    altered.insert("exit", row.get("exit").expect("a row's exit").clone());
-    let mut other = row.clone();
-    other.insert("kept", Value::Object(altered));
-    let found = differences(&document, &other, &since);
-    assert!(
-        found.iter().any(|one| one.starts_with("exit: ")),
-        "{found:?}"
-    );
-}
-
-#[test]
-#[should_panic(expected = "the kept result is the script's")]
-fn a_kept_result_that_is_the_script_s_is_refused() {
-    let (document, _) = document(NAME);
-    let row = kept_rows(&document)[0];
-    let mut own = Object::new();
-    for key in ["name", "reason"] {
-        own.insert(key, Value::String("a text".into()));
-    }
-    for key in RESULT {
-        own.insert(key, row.get(key).expect("a row's result").clone());
-    }
-    let mut same = row.clone();
-    same.insert("kept", Value::Object(own));
-    let _ = owed(&same);
+fn a_recorded_traceback_loses_its_frame_lines_and_keeps_every_other_line() {
+    let recorded = "Error processing line 1 of a.pth:\n\nFatal Python error: init\n\
+                    Traceback (most recent call last):\n  File \"a.py\", line 1, in <module>\n    \
+                    main()\n  File \"<frozen x>\", line 2, in f\nOSError: [Errno 12] no\n\n\
+                    During handling of the above exception, another exception occurred:\n\n\
+                    Traceback (most recent call last):\n  File \"b.py\", line 3, in g\n    \
+                    data = file.read(bound + 1)\nMemoryError\n";
+    let kept = "Error processing line 1 of a.pth:\n\nFatal Python error: init\n\
+                Traceback (most recent call last):\nOSError: [Errno 12] no\n\n\
+                During handling of the above exception, another exception occurred:\n\n\
+                Traceback (most recent call last):\nMemoryError\n";
+    assert_eq!(unframed(recorded), kept);
+    let line = "ks-row: cannot report the verdict: MemoryError\n";
+    assert_eq!(unframed(line), line);
 }

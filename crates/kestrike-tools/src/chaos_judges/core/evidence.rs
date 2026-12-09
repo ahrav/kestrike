@@ -23,7 +23,7 @@ use crate::python::hexdigest;
 use crate::text::text;
 use crate::tools::chaos_validate_contract::fallible;
 
-use super::interpreter::Point;
+use super::interpreter::{self, Point};
 use super::read::{Kind, class_of, listed_under, read_regular_at, words_of};
 use super::values::{cut, fault, quoted};
 use super::{
@@ -137,6 +137,7 @@ fn refused(name: &str, error: &ReadError, descriptor: usize) -> Verdict {
 
 fn unparsed(name: &str, error: &ParseError) -> Verdict {
     if error.memory() {
+        interpreter::exhaust();
         return fault("MemoryError: ");
     }
     unreadable(name, error.class(), &Text::from(error.to_string()))

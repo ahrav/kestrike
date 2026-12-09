@@ -21,6 +21,7 @@
 //! [`refused`] gives `false` in a process where no footprint is installed: before the first
 //! [`install`] and after [`clear`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The kibibytes by which the lowest limit past the ledger's read stood above the lowest limit
@@ -147,9 +148,29 @@ pub fn install(footprint: Footprint, room: u64) {
     *held() = Some((footprint, room));
 }
 
-/// `clear` removes what [`install`] stored, so [`refused`] gives `false` again.
+/// `clear` removes what [`install`] stored, so [`refused`] gives `false` again, and ends what
+/// [`exhaust`] recorded.
 pub fn clear() {
     *held() = None;
+    EXHAUSTED.store(false, Ordering::Release);
+}
+
+/// `EXHAUSTED` is true if [`exhaust`] has recorded a system refusal of the tool's reservation
+/// since the last [`clear`].
+static EXHAUSTED: AtomicBool = AtomicBool::new(false);
+
+/// `exhaust` records, in a process with an installed footprint, that the system refused the
+/// tool a reservation at a stage the footprint let the script's interpreter pass. The
+/// judgement then ends as the script ends at an uncaught `MemoryError`.
+pub fn exhaust() {
+    if held().is_some() {
+        EXHAUSTED.store(true, Ordering::Release);
+    }
+}
+
+/// `exhausted` returns true if [`exhaust`] has recorded a refusal since the last [`clear`].
+pub fn exhausted() -> bool {
+    EXHAUSTED.load(Ordering::Acquire)
 }
 
 /// `refused` holds where the installed room is below the installed footprint's limit past

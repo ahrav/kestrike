@@ -524,18 +524,32 @@ fn armed_with(
 /// The class of the exception the script's interpreter raises at a refused allocation.
 const MEMORY: &str = "MemoryError";
 
-/// The last line of the traceback the script's interpreter prints for a `MemoryError` that no
-/// handler of the script's `main` catches: one raised while it hashes the judge's sources at the
-/// start, while it opens the receipt's directory, or in the digest pass. The interpreter then
-/// exits 1.
-const UNCAUGHT: &str = "MemoryError\n";
+/// `UNCAUGHT` holds the traceback header and the exception line for a `MemoryError` that
+/// escapes the script's `main` while it hashes the judge's sources at the start, while it
+/// opens the receipt's directory, or in the digest pass.
+const UNCAUGHT: &str = "Traceback (most recent call last):\nMemoryError\n";
+
+/// `uncaught` writes [`UNCAUGHT`] on `err` and gives the interpreter's exit for an exception
+/// that escapes `main`: 1 if writing and flushing succeed or either fails with `EBADF`, the
+/// error of a standard error absent at the start, which the interpreter holds as `None`; 120
+/// for any other write or flush error, the interpreter's exit with text it cannot flush.
+fn uncaught(err: &mut dyn Write) -> u8 {
+    let written = err
+        .write_all(UNCAUGHT.as_bytes())
+        .and_then(|()| err.flush());
+    match written {
+        Err(error) if error.raw_os_error() != Some(libc::EBADF) => 120,
+        _ => 1,
+    }
+}
 
 /// `judge` runs one judgement of the row that `args` name and returns the exit code: the verdict's,
 /// 2 for a rejected start or a reporting failure, the exit of [`refused_usage`] for a command
 /// line the argument reader refuses, or 1 where a reservation for an evidence file's read
 /// fails in the digest pass ([`traced`]) or a reservation fails while the judges' sources are
 /// hashed at the start, which the script's interpreter ends with a traceback whose last line is
-/// `MemoryError`. `judge` reads the digest of the judges' sources under `start.top`
+/// `MemoryError`, or 120 if writing or flushing that traceback fails with an error other than
+/// `EBADF` ([`uncaught`]). `judge` reads the digest of the judges' sources under `start.top`
 /// ahead of the ledger: a failed read, and a digest other than the build's, end the start with
 /// `<row>: cannot read the judge: <class>: <words>` on `err` and exit 2. When `args` request a
 /// receipt, `judge` creates it exclusively, writes it
@@ -543,8 +557,8 @@ const UNCAUGHT: &str = "MemoryError\n";
 /// `out`. If any step fails after receipt creation, `judge` tries once to remove the receipt's name
 /// from the opened receipt directory and returns 2 whether or not the removal succeeds.
 ///
-/// In a process where a footprint is installed ([`interpreter::install`]), `judge` returns 1
-/// with `MemoryError` on `err` once the sources' digest is read where [`interpreter::refused`]
+/// In a process where a footprint is installed ([`interpreter::install`]), `judge` ends as
+/// [`uncaught`] once the sources' digest is read where [`interpreter::refused`]
 /// holds for [`Point::Sources`], and the ledger's read and each evidence read end as a refused
 /// reservation where it holds for their stage.
 ///
@@ -647,12 +661,9 @@ pub fn judge_hashed(
 
 /// The script's `main` catches `OSError` alone around the digests, so its interpreter ends a
 /// refused reservation there with a traceback, whose last line is `MemoryError`, and exit 1. For
-/// an `unread` of [`ReadError::Memory`], `traced` passes that line to `warn` and gives the exit.
-fn traced(unread: Option<&ReadError>, warn: &mut dyn FnMut(Text)) -> Option<u8> {
-    matches!(unread, Some(ReadError::Memory)).then(|| {
-        warn(Text::from("MemoryError"));
-        1
-    })
+/// an `unread` of [`ReadError::Memory`], `traced` gives the exit of [`uncaught`] on `err`.
+fn traced(unread: Option<&ReadError>, err: &mut dyn Write) -> Option<u8> {
+    matches!(unread, Some(ReadError::Memory)).then(|| uncaught(err))
 }
 
 /// `refused_usage` writes the usage block `block` and the error line `error` as the script's
@@ -738,7 +749,7 @@ fn judged(
             return exit;
         }
     };
-    let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
+    let warn = |err: &mut dyn Write, line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let row_id = locale::argument(values.get("row").expect("the row is required"));
     armed(arming, libc::STDERR_FILENO, UNCAUGHT, 1);
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
@@ -746,24 +757,20 @@ fn judged(
     // The script's `sources` raises for a judge directory it cannot list ahead of its first
     // reservation, and compares the digests behind its last one.
     if hashed_first.is_ok() && interpreter::refused(Point::Sources) {
-        warn(Text::from(MEMORY));
-        return 1;
+        return uncaught(err);
     }
     let loaded = match hashed_first {
         Ok(loaded) if loaded == compiled => loaded,
         Ok(_) => {
             let words = ": cannot read the judge: ValueError: the judge was not built from the \
                          sources its tree holds";
-            warn(text!(row_id, words));
+            warn(err, text!(row_id, words));
             return INVALID.exit();
         }
-        Err(unread) if unread.class == MEMORY => {
-            warn(Text::from(MEMORY));
-            return 1;
-        }
+        Err(unread) if unread.class == MEMORY => return uncaught(err),
         Err(unread) => {
             let head = ": cannot read the judge: ";
-            warn(text!(row_id, head, unread.class, ": ", unread.words));
+            warn(err, text!(row_id, head, unread.class, ": ", unread.words));
             return INVALID.exit();
         }
     };
@@ -776,7 +783,7 @@ fn judged(
             Ok((folder, name, depth)) => Some(((folder, name), depth)),
             Err(refused) => {
                 let head = ": refused the receipt path: ";
-                warn(text!(row_id, head, refused.class, ": ", refused.words));
+                warn(err, text!(row_id, head, refused.class, ": ", refused.words));
                 return INVALID.exit();
             }
         },
@@ -813,6 +820,11 @@ fn judged(
         armed_with(arming, descriptor, &faulted, exit, Some(cannot));
     }
     let verdict = decided(start, &row_id, directory, family, &mut parts, descriptors);
+    // The parsed form of a document the script's interpreter holds can exceed the tool's room.
+    // The tool then ends as the script ends at a `MemoryError` outside its handler.
+    if interpreter::exhausted() {
+        return uncaught(err);
+    }
     let (mut code, mut detail) = match verdict {
         Ok(decided) => decided,
         Err(verdict) => (verdict.code(), verdict.detail().clone()),
@@ -822,7 +834,7 @@ fn judged(
         .evidence
         .as_mut()
         .and_then(|evidence| evidence.digests().err());
-    if let Some(exit) = traced(unread.as_ref(), &mut warn) {
+    if let Some(exit) = traced(unread.as_ref(), err) {
         return exit;
     }
     if let Some(error) = &unread {
@@ -899,7 +911,7 @@ fn judged(
         if let Some(arming) = arming {
             arming(Stage::Settled);
         }
-        warn(text!(row_id, ": cannot report the verdict: ", class));
+        warn(err, text!(row_id, ": cannot report the verdict: ", class));
         return INVALID.exit();
     }
     code.exit()

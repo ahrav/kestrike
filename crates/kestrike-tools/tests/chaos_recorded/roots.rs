@@ -63,7 +63,7 @@ fn tool_of(row: &Object) -> &'static str {
 
 /// `end` gives the state the row's `start` names for the stream `name`: `closed`, `broken`,
 /// `full`, or the empty text for a stream that stays a file beside the tree.
-fn end<'a>(row: &'a Object, name: &str) -> &'a str {
+pub(super) fn end<'a>(row: &'a Object, name: &str) -> &'a str {
     let start = row.get("start").and_then(object);
     match start.and_then(|start| start.get(name)).map(string) {
         None => "",
@@ -91,7 +91,7 @@ fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
 /// `kept`, the writing end of a pipe whose reading end is closed, `/dev/full`, or the null
 /// device for a `closed` stream. The second member is `Some(kept.join(name))` for a new file
 /// and `None` for a pipe or device.
-fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<std::path::PathBuf>) {
+pub(super) fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<std::path::PathBuf>) {
     match end(row, name) {
         "broken" => {
             let (reader, writer) = std::io::pipe().expect("a pipe is made");
@@ -116,7 +116,7 @@ fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<std::path::Pat
     }
 }
 
-fn read(path: Option<&Path>) -> Vec<u8> {
+pub(super) fn read(path: Option<&Path>) -> Vec<u8> {
     path.map_or_else(Vec::new, |path| {
         fs::read(path).expect("a stream's file reads")
     })
