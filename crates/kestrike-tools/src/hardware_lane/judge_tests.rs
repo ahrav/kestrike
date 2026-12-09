@@ -1,7 +1,12 @@
 //! The cases hold [`judge`] and [`judge_launch`] to the rows of `judge_recorded.json`, which the
-//! lane script gave over the receipts of its own runs. Each case writes the row's manifest and
+//! lane script gave over the receipts of its own runs. The document's first member names the commit,
+//! the interpreter's release, the machine, the recording command, the blob ID of each file the recorder
+//! lays in its scratch tree and the recorder's program text. Each case writes the row's manifest and
 //! receipts into a scratch directory and uses the registry answer the document records for that
 //! manifest.
+//!
+//! A change that departs by intent from a rule these rows decide retires those rows in the same pull
+//! request and names them there with the reason. The retired rows stay in the repository's history.
 
 use std::cell::{Cell, RefCell};
 use std::error::Error as _;
@@ -16,6 +21,7 @@ use std::sync::LazyLock;
 use super::{LaunchError, judge, judge_launch};
 use crate::args::Kind;
 use crate::hardware_lane::Error;
+use crate::hardware_lane::recorded::{exception_words, fault_words, provenance};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::{hexdigest, repr};
@@ -220,7 +226,6 @@ fn differing(name: &str) -> &'static str {
         "a receipt of null" => {
             "rejected input: a receipt: null stands where an object is read by key\n"
         }
-        "no profile" => "the following arguments are required: --profile",
         "a receipt behind a later option"
         | "a receipt ahead of the options and one behind them" => {
             "unrecognized arguments: /recorded/judged/receipt-paired-client.json"
@@ -230,15 +235,67 @@ fn differing(name: &str) -> &'static str {
     }
 }
 
-/// The script's usage of `judge`, as its parser writes it under Python 3.9.
-const USAGE: &str = concat!(
-    "usage: hardware-lane.py judge [-h] [--manifest MANIFEST] --profile PROFILE\n",
-    "                              [--revision REVISION]\n",
-    "                              receipts [receipts ...]",
-);
+/// The script's usage of `judge`: the recorded standard error of the row that names no profile, up to
+/// its error line.
+fn usage() -> &'static str {
+    let stderr = string(member(judge_row("no profile"), "stderr"));
+    let (usage, said) = stderr
+        .split_once("\nhardware-lane.py judge: error: ")
+        .expect("the row's standard error holds the usage and an error line");
+    assert_eq!(said, "the following arguments are required: --profile\n");
+    assert!(usage.starts_with("usage: hardware-lane.py judge [-h] "));
+    usage
+}
 
 fn refusal(said: &str) -> String {
-    format!("{USAGE}\nhardware-lane.py judge: error: {said}\n")
+    format!("{}\nhardware-lane.py judge: error: {said}\n", usage())
+}
+
+/// `tied` holds the recorded streams of a row that states a difference to `library`, the library's
+/// line or usage message for it with each scratch path written as `/recorded/judged`. Where the
+/// script's top parser refuses an argument, its error line names the argument the library's message
+/// names. Where the script prints a system error, the library's line names the same path and error.
+/// Where it prints a JSON error, the library's line names the same position. Where it prints another
+/// exception, the library's line ends with the words [`exception_words`] gives for the class and
+/// message.
+fn tied(name: &str, stdout: &str, stderr: &str, library: &str) {
+    if stdout.is_empty() {
+        let said = format!("\nhardware-lane.py: error: {library}\n");
+        assert!(
+            stderr.starts_with("usage: hardware-lane.py [-h] "),
+            "{name}"
+        );
+        assert!(stderr.ends_with(&said), "{name}: {stderr}");
+        return;
+    }
+    assert_eq!(stderr, "", "{name}");
+    let printed = stdout
+        .strip_prefix("rejected input: ")
+        .and_then(|printed| printed.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{name} records a rejection, not {stdout}"));
+    let (class, message) = printed.split_once(": ").expect("a class and a message");
+    let words = match class {
+        "FileNotFoundError" => {
+            let path = message
+                .strip_prefix("[Errno 2] No such file or directory: ")
+                .unwrap_or_else(|| panic!("{name} records a missing file, not {message}"));
+            format!(" {path} cannot be read: No such file or directory (os error 2)")
+        }
+        "JSONDecodeError" => {
+            let position = message
+                .strip_prefix("Expecting property name enclosed in double quotes: line 1 column ")
+                .and_then(|position| position.strip_suffix(')'))
+                .and_then(|position| position.split_once(" (char "))
+                .unwrap_or_else(|| panic!("{name} records a position, not {message}"));
+            format!(
+                " is no JSON document: expected a key at byte {}",
+                position.1
+            )
+        }
+        class => exception_words(class, message, None),
+    };
+    let line = library.strip_suffix('\n').expect("the library's line ends");
+    assert!(line.ends_with(&words), "{name}: {library} against {words}");
 }
 
 /// `at_scratch` writes each `/recorded/judged/<name>` of `line` as the path `scratch` joined with
@@ -347,9 +404,11 @@ fn an_isolated_call_runs_in_an_empty_directory_of_its_own() {
 }
 
 fn each_judge_row(root: &Path) {
+    let mut counts = [0_usize; 4];
     for row in rows("judge") {
         let name = string(member(row, "name"));
-        let line = string(member(row, "line"));
+        let line = string(member(row, "stdout"));
+        let stderr_of_script = string(member(row, "stderr"));
         let mut written = Written::under(root);
         let recorded: Vec<&str> = array(member(row, "args")).iter().map(string).collect();
         let args: Vec<OsString> = recorded.iter().map(|token| written.token(token)).collect();
@@ -365,22 +424,29 @@ fn each_judge_row(root: &Path) {
         let usage = judged.err.starts_with("usage: hardware-lane.py judge [-h]");
         let placed = |line: &str| at_scratch(line, &written.scratch.0);
         match row.get("differs") {
-            None => assert_eq!(
-                (judged.out.as_str(), judged.err.as_str()),
-                (line, ""),
-                "{name}"
-            ),
+            None => {
+                assert_eq!(
+                    (judged.out.as_str(), judged.err.as_str()),
+                    (line, stderr_of_script),
+                    "{name}"
+                );
+                counts[usize::from(judged.code)] += 1;
+            }
             Some(_) if usage => {
                 assert_eq!((judged.out.as_str(), line), ("", ""), "{name}");
+                tied(name, line, stderr_of_script, differing(name));
                 let refused = placed(&refusal(differing(name)));
                 assert_eq!(judged.err, refused, "{name}");
+                counts[3] += 1;
             }
             Some(_) => {
+                tied(name, line, stderr_of_script, differing(name));
                 assert_eq!(
                     (judged.out.as_str(), judged.err.as_str()),
                     (placed(differing(name)).as_str(), ""),
                     "{name}"
                 );
+                counts[3] += 1;
             }
         }
         let unread = recorded
@@ -398,6 +464,17 @@ fn each_judge_row(root: &Path) {
         let read = judged.code < 2 || line.contains("git rev-parse HEAD");
         assert_eq!(revisions.get(), usize::from(read && !given), "{name}");
     }
+    assert_eq!(counts, [4, 6, 7, 9]);
+}
+
+#[test]
+fn the_recorded_file_names_the_commit_and_the_blobs_of_its_recording() {
+    let read = [
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
+    ];
+    assert_eq!(provenance(&DOCUMENT, "judge_recorded.json", &read), Ok(()));
 }
 
 fn launch_row(name: &str) -> &'static Object {
@@ -471,8 +548,12 @@ fn texts(value: &Value) -> Vec<Text> {
         .collect()
 }
 
+/// A row that records `raised` records the exception's `message`; its fault is the sentence
+/// `fault_of` names, which ends with the words [`fault_words`] gives for the class and message. The
+/// count of rows of each outcome is pinned, so a removed row fails the test.
 #[test]
 fn each_launch_row_gives_the_script_s_reasons_refusal_or_fault() {
+    let mut counts = [0_usize; 3];
     for row in rows("judge_launch") {
         let name = string(member(row, "name"));
         let (judged, calls) = launch(row);
@@ -490,6 +571,7 @@ fn each_launch_row_gives_the_script_s_reasons_refusal_or_fault() {
         ) {
             (Ok(reasons), Some(recorded), None, None) => {
                 assert_eq!(reasons, texts(recorded), "{name}");
+                counts[0] += 1;
             }
             (
                 Err(
@@ -499,20 +581,26 @@ fn each_launch_row_gives_the_script_s_reasons_refusal_or_fault() {
                 None,
                 Some(refused),
                 None,
-            ) => assert_eq!(said, Text::from(string(refused)), "{name}"),
-            (Err(LaunchError::Manifest(Error::System(_))), None, None, Some(raised)) => {
-                assert_eq!(string(raised), "FileNotFoundError", "{name}");
+            ) => {
+                assert_eq!(said, Text::from(string(refused)), "{name}");
+                counts[1] += 1;
             }
-            (Err(LaunchError::Fault(fault)), None, None, Some(raised)) => {
-                assert!(
-                    ["TypeError", "KeyError", "AttributeError"].contains(&string(raised)),
-                    "{name}"
-                );
+            (Err(LaunchError::Manifest(Error::System(error))), None, None, Some(raised)) => {
+                assert_eq!(string(raised), "FileNotFoundError", "{name}");
+                let absent = "[Errno 2] No such file or directory: '/recorded/judged/@absent.json'";
+                assert_eq!(string(member(row, "message")), absent, "{name}");
+                assert_eq!(error.raw_os_error(), Some(libc::ENOENT), "{name}");
+                counts[2] += 1;
+            }
+            (Err(LaunchError::Fault(fault)), None, None, Some(_)) => {
                 assert_eq!(fault, Text::from(fault_of(name)), "{name}");
+                assert!(fault_of(name).ends_with(&fault_words(row)), "{name}");
+                counts[2] += 1;
             }
             (other, ..) => panic!("{name}: {other:?}"),
         }
     }
+    assert_eq!(counts, [17, 2, 16]);
 }
 
 fn reasons_of(name: &str) -> Vec<String> {
@@ -740,7 +828,7 @@ fn the_reader_s_revision_judges_the_receipts_without_a_given_revision() {
             assert_eq!(judged.code.to_string(), code, "{given:?}");
             assert_eq!(
                 (judged.out.as_str(), judged.err.as_str()),
-                (string(member(row, "line")), ""),
+                (string(member(row, "stdout")), ""),
                 "{given:?}"
             );
             assert_eq!(revisions.get(), 1);
@@ -923,7 +1011,7 @@ fn paired_revision() -> &'static str {
 #[test]
 fn an_attached_double_dash_is_the_option_s_value() {
     let row = judge_row("host-pair: another revision");
-    let line = string(member(row, "line")).replace(&"f".repeat(40), "--");
+    let line = string(member(row, "stdout")).replace(&"f".repeat(40), "--");
     let mut written = Written::new();
     let words = [
         "--profile",

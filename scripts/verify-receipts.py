@@ -37,8 +37,8 @@ under `if: always()`. A job the workflow lacks, or `rust-gate` itself, is
 `missing-job`; a job outside `rust-gate`'s needs or with a weaker structure is
 `gate-structure`; a job with a credit step, or a Loom module in the inventory,
 that no record names is `uncovered-lane`. The `admit` command also checks the
-atomic-site census against the catalog and inventory through
-scripts/classify-atomics.py, refuses each census refusal as `census` and
+atomic-site census against the catalog and inventory through the tool
+`bash scripts/tool.sh classify-atomics check`, refuses each census refusal as `census` and
 reports the census's needs-kernel obligations, which admission credits as nothing, under
 `census_needs_kernel`; the top-level `credited` speaks for catalog admission.
 The `admit` command also judges the intake register `verification/intake/`,
@@ -385,6 +385,7 @@ without a report.
 import argparse
 import atexit
 import collections
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -401,6 +402,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from functools import cache, partial
@@ -613,11 +615,12 @@ def scan_tool_binary():
 SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(64 << 20))
 
 
-def scan_tool_document(tool, words, accepted=(0,)):
+def scan_tool_document(tool, words, accepted=(0,), decode=None):
     """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
     process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`.
     Both output pipes are read together for at most twice the start's seconds; past that the pipe is closed, which
-    ends the start, and the start is killed where it runs 10 seconds more."""
+    ends the start, and the start is killed where it runs 10 seconds more. `decode` reads the document, `strict_json`
+    where the caller names none."""
     done, last, binary = None, "", scan_tool_binary()
     if isinstance(binary, Crash): raise binary
     try:
@@ -637,7 +640,7 @@ def scan_tool_document(tool, words, accepted=(0,)):
                 held.close()
         last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
         if done.returncode in accepted and not err:
-            return done.returncode, strict_json(out.decode("utf-8"))
+            return done.returncode, (decode or strict_json)(out.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         raise Crash(f"{tool} gave no JSON document: {error}; {last}") from error
     raise Crash(f"{tool} exited {done.returncode}: {last}")
@@ -1292,11 +1295,99 @@ def catalog_refusals(catalog, inventory, jobs):
 
 def census_judgment(catalog, inventory):
     """Return the atomic-site census's refusals against this catalog's shape-valid records and the inventory, each
-    under the code `census`, and the needs-kernel obligations it reports. `admit` reports the malformed records."""
-    classify = load_script("classify_atomics", ROOT / "scripts/classify-atomics.py")
-    admitted = {**catalog, "records": [r for r in catalog.get("records", []) if check_shape(r) is None]}
-    refusals, _, reported = classify.Census(admitted, inventory, control_text).judge(read_json(classify.CENSUS))
-    return [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in refusals], reported
+    under the code `census`, and the needs-kernel obligations it reports, as the tool `classify-atomics` judges them.
+    `admit` reports the malformed records."""
+    admitted = {"records": [{"id": r["id"], "job": r["job"], "tests": r["tests"], "controls": [{"test": c["test"]} for c in r["controls"]]}
+                            for r in catalog.get("records", []) if check_shape(r) is None]}
+    document = tool_document("classify-atomics", ["check"], {"catalog": admitted, "inventory": inventory})
+    refusals = [{"code": "census", "record": r["surface"], "reason": f"{r['code']}: {r['reason']}"} for r in document["refusals"]]
+    return refusals, document["reported"]
+
+
+TOOL_SECONDS = 60
+TOOL_BYTES = 1 << 20
+
+
+def tool_document(tool, words, inputs):
+    """Return the JSON object that `bash scripts/tool.sh <tool> <words>` of this checkout writes on standard output,
+    with `--<name> FILE` for each member of `inputs`, FILE a new file of a new private directory that holds the
+    member's value as JSON. The object holds the lists `refusals` and `reported`, and the tool exits 1 exactly where
+    `refusals` holds an entry. Any other end raises `Crash` with the command and the tool's error: the error text of
+    the document an exit 2 writes, else the last line of standard error. The directory and its files are removed
+    on every return and every raise; a SIGTERM or SIGHUP that reaches the main thread while the call runs stops
+    and reaps the child, removes the directory and then ends the process by that signal."""
+    shown = " ".join(["bash scripts/tool.sh", tool, *words])
+    with terminations_raised():
+        directory = None
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP})
+        try:
+            try:
+                directory = tempfile.mkdtemp(prefix=f"{tool}-")
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            arguments = []
+            for name, value in inputs.items():
+                path = os.path.join(directory, f"{name}.json")
+                with open(path, "x", encoding="utf-8") as file:
+                    file.write(json.dumps(value))
+                arguments += [f"--{name}", path]
+            command = ["bash", str(ROOT / "scripts/tool.sh"), "bounded-start", "--seconds", str(TOOL_SECONDS),
+                       "--bytes", str(TOOL_BYTES), "--", tool, *words, *arguments]
+            requester, held = os.pipe()
+            try:
+                run = subprocess.run(command, stdin=requester, capture_output=True, check=False)
+            except OSError as error:
+                raise Crash(f"{shown} cannot start: {error}") from error
+            finally:
+                os.close(requester)
+                os.close(held)
+        finally:
+            if directory is not None:
+                shutil.rmtree(directory, ignore_errors=True)
+    try:
+        document = json.loads(run.stdout.decode("utf-8"))
+    except ValueError:
+        document = None
+    lines = run.stderr.decode("utf-8", "replace").splitlines()
+    last = lines[-1] if lines else ""
+    if run.returncode in (0, 1) and isinstance(document, dict) and all(
+            isinstance(document.get(key), list) for key in ("refusals", "reported")) \
+            and (run.returncode == 1) == bool(document["refusals"]):
+        return document
+    if run.returncode == 2 and isinstance(document, dict) and isinstance(document.get("error"), str):
+        raise Crash(f"{shown} exited 2: {document['error']}")
+    raise Crash(f"{shown} exited {run.returncode}: {last}")
+
+
+class Terminated(BaseException):
+    """A termination signal raised in the main thread; no handler of `LANE_FAULTS` catches it."""
+
+
+@contextlib.contextmanager
+def terminations_raised():
+    """Raise `Terminated` for a SIGTERM or SIGHUP inside the block, and behind the block's cleanup restore the
+    previous handlers and send the signal again, so the process ends with the status the signal gives. Off the main
+    thread, where no handler can be installed, the block runs under the dispositions it has."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def terminated(number, _frame):
+        raise Terminated(number)
+    previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGHUP)}
+    caught = [number for number, handler in previous.items() if handler not in (signal.SIG_IGN, None)]
+    for number in caught:
+        signal.signal(number, terminated)
+    try:
+        yield
+    except Terminated as ending:
+        for number in caught:
+            signal.signal(number, previous[number])
+        signal.raise_signal(ending.args[0])
+        raise
+    finally:
+        for number in caught:
+            signal.signal(number, previous[number])
 
 
 SOURCE_BYTES = 8 << 20
@@ -3995,7 +4086,7 @@ SCAN_FIELDS = ("credited", "sha256", "sites", "machine")
 
 def judged_scan(evidence):
     """Return the scan fields the tool's `judge` derives from the lane's `extents.json` and the committed declaration, or None with the reason no judgment ran: an extents record that is missing, is no JSON or holds a malformed extent."""
-    _, document = scan_tool_document("scan-barriers", ["judge", f"--extents={evidence / 'extents.json'}"], accepted=(0, 1, 2))
+    _, document = scan_tool_document("scan-barriers", ["judge", f"--extents={evidence / 'extents.json'}"], accepted=(0, 1, 2), decode=json.loads)
     if not isinstance(document, dict) or "refused" in document:
         raise Crash(str(document["refused"] if isinstance(document, dict) else "scan-barriers judge printed no JSON object"))
     return (None, f"the lane holds no extents.json to judge its scan from: {document['unread']}" if "unread" in document else "extents.json is malformed: " + (f"{shape['class']}({shape['sentence']!r})" if "sentence" in shape else f"{shape['class']}: {shape['statement']}")) if "unread" in document or (shape := document.get("malformed")) else (document, None)
@@ -4257,7 +4348,7 @@ def contained(call, what, seconds=None):
     return result["value"]
 
 
-def ingest(evidence, expected, selected):
+def ingest(evidence, expected, selected, judge=True):
     """Read one lane artifact for aggregation: the artifact under `lane_guards`' checks, then the judgment of a `selected`
     barrier lane, which derives its receipt, or the saved receipt, whose refusals `recredit` gives later. Return
     `{"refused": reason}` for an artifact left unread, `{"unread": True}` for one without a receipt, or the receipt
@@ -4270,7 +4361,13 @@ def ingest(evidence, expected, selected):
     present = (evidence / "receipt.json").is_file()
     saved = read_json(evidence / "receipt.json") if present else None
     barrier = evidence.name.startswith("evidence-barriers-") or dict_of(saved).get("job") == "barriers"
-    if barrier and selected and (evidence / "report.json").is_file():
+    try:
+        reported = stat.S_ISREG(os.lstat(evidence / "report.json").st_mode)
+    except FileNotFoundError:
+        reported = False
+    if barrier and selected and reported and not judge:
+        return {"scan": True}
+    if barrier and selected and reported:
         receipt, refusals = barrier_judgment(evidence, expected["revision"], saved)
         if (gap := receipt_shape_gap(receipt)) is not None:
             return {"refused": f"the receipt derived from the barrier lane's evidence: {gap}"}
@@ -4333,20 +4430,27 @@ def aggregate(lanes, event, expected, inventory):
         scan_tool_binary.seconds = min(900, ends - time.monotonic())
         return scan_tool_binary() is not None
 
-    def scanned(path):
-        return ("barriers", None) in domains and path.name.startswith("evidence-barriers-")
-    for evidence in sorted((path for path in lanes.iterdir() if path.is_dir()), key=lambda path: (scanned(path), path)) if lanes.is_dir() else []:
+    queue = [(path, False) for path in (sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else [])]
+    while queue:
+        evidence, judge = queue.pop(0)
         left = ends - time.monotonic()
         if left <= 0:
             refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
             continue
         try:
-            if scanned(evidence) and not evidence.is_symlink() and (evidence / "report.json").is_file():
+            if judge:
                 built(ends)
-            read = contained(lambda evidence=evidence: ingest(evidence, expected, ("barriers", None) in domains), f"reading {evidence.name}",
-                             min(REJUDGE_SECONDS, left))
+                left = ends - time.monotonic()
+                if left <= 0:
+                    refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
+                    continue
+            read = contained(lambda evidence=evidence, judge=judge: ingest(evidence, expected, ("barriers", None) in domains, judge),
+                             f"reading {evidence.name}", min(REJUDGE_SECONDS, left))
         except Crash as error:
             refused[evidence.name] = str(error)
+            continue
+        if "scan" in read:
+            queue.append((evidence, True))
             continue
         if "refused" in read:
             refused[evidence.name] = read["refused"]

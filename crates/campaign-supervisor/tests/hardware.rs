@@ -180,8 +180,12 @@ impl Case {
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        let lane = root.join("fake controller.py");
-        create(&lane, FAKE);
+        create(&root.join("fake controller.py"), FAKE);
+        let lane = root.join("fake launcher.sh");
+        create(
+            &lane,
+            "shift\nexec python3 \"${0%/*}/fake controller.py\" \"$@\"\n",
+        );
         let fis = root.join("fake fis controller.sh");
         create(&fis, FAKE_FIS);
         let manifest = root.join("hardware.json");

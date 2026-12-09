@@ -16,6 +16,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 use crate::text::Text;
+use crate::verus::commits_support::{OBJECTS, blob_at};
 use crate::verus::source_names;
 
 /// The largest file a row's `parts` spell, in bytes.
@@ -1412,21 +1413,55 @@ fn a_script_is_read_as_a_regular_file_or_found_absent() {
     }
 }
 
-/// `committed_blob` is the blob id of the bytes `git cat-file blob` prints for `script` at `commit` in
-/// the checkout, run with replace objects off and `PATH` alone in its environment.
 pub(in crate::verus) fn committed_blob(commit: &str, script: &str) -> String {
-    let shown = std::process::Command::new("git")
-        .arg("--no-replace-objects")
-        .arg("-C")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .args(["cat-file", "blob", &format!("{commit}:{script}")])
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("git starts");
-    assert!(shown.status.success(), "{commit}:{script}: {shown:?}");
-    blob_id::<Sha1>(&shown.stdout)
+    blob_at(OBJECTS, commit, script).unwrap_or_else(|fault| panic!("{commit}:{script}: {fault}"))
+}
+
+#[test]
+fn the_objects_fix_each_script_s_blob_and_a_changed_object_fails_the_lookup() {
+    let blob = |objects: &str, commit: &str, path: &str| blob_at(objects, commit, path);
+    assert_eq!(
+        SCRIPTS.map(|script| blob(OBJECTS, RECORDED_AT, script)),
+        [
+            Ok("d6910c58708ad5207449b7c8a6c921ebf93de044".to_owned()),
+            Ok("760007728e15658de02779c576dee08de4b85a9a".to_owned())
+        ]
+    );
+    let off = RECORDED_AT.replacen('a', "b", 1);
+    assert_eq!(blob(OBJECTS, &off, CUT), Err(format!("no commit {off}")));
+    let absent = "0".repeat(40);
+    assert!(blob(OBJECTS, &absent, CUT).is_err());
+    let lines: Vec<&str> = OBJECTS.lines().collect();
+    assert!(lines[0].starts_with("commit ") && lines[1].starts_with("tree "));
+    let altered = |line: usize| {
+        let mut lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+        let last = lines[line].pop().expect("a line holds digits");
+        lines[line].push(if last == '0' { '1' } else { '0' });
+        lines.join("\n")
+    };
+    for line in 0..3 {
+        assert!(
+            blob(&altered(line), RECORDED_AT, CUT).is_err_and(|fault| fault.starts_with("no ")),
+            "line {line}"
+        );
+    }
+    let cut = &OBJECTS[..OBJECTS.find('\n').expect("a line ends") - 1];
+    assert_eq!(
+        blob(cut, RECORDED_AT, CUT),
+        Err("line 1: an odd count of digits".to_owned())
+    );
+    let twice = format!("{OBJECTS}{}\n", lines[0]);
+    assert!(blob(&twice, RECORDED_AT, CUT).is_err_and(|fault| fault.ends_with("stands twice")));
+    for (path, fault) in [
+        (
+            "scripts/judge-verus.p",
+            "a tree holds no entry judge-verus.p",
+        ),
+        ("scripts", "scripts is no regular file"),
+        ("scripts/judge-verus.py/x", "judge-verus.py is no directory"),
+    ] {
+        assert_eq!(blob(OBJECTS, RECORDED_AT, path), Err(fault.to_owned()));
+    }
 }
 
 /// Each recorded blob is the blob of its path at the commit the head names. While

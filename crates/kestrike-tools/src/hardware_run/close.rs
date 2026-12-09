@@ -3,17 +3,17 @@
 use std::io;
 use std::time::Duration;
 
-use super::controller::ask;
+use super::controller::ask_marked;
 use super::held::{Held, held};
 use super::{Case, Error, Lane, Supervised};
-use crate::hardware_host::{Clocks, Leader, POLL, group_alive, send, stopped};
+use crate::hardware_host::{Clocks, Leader, POLL, group_dumping, send, stop_proved, stopped};
 use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
 use crate::python::{repr, repr_float};
 use crate::text::{Text, strip_str, text};
 
-const KILL_WAIT_SECONDS: f64 = 10.0;
+const KILL_SECONDS: f64 = 20.0;
 
 impl<C: Clocks> Lane<'_, C> {
     /// After a supervision stop or withheld kill, a declared close gets SIGTERM and its grace
@@ -76,7 +76,10 @@ impl<C: Clocks> Lane<'_, C> {
         if exit == Some(0) && !self.survivors(child, entry)? {
             return Ok(());
         }
-        self.contain_group(case, entry, child, controller, seconds)
+        if self.contain_group(case, entry, child, controller, seconds)? {
+            supervised.keep_in_custody();
+        }
+        Ok(())
     }
 
     /// Stops the group after a natural exit with survivors. For a supervision stop or withheld kill,
@@ -114,7 +117,10 @@ impl<C: Clocks> Lane<'_, C> {
             )));
         }
         supervised.claim_close(case, entry)?;
-        self.contain_group(case, entry, child, controller, seconds)
+        if self.contain_group(case, entry, child, controller, seconds)? {
+            supervised.keep_in_custody();
+        }
+        Ok(())
     }
 
     fn contain_group(
@@ -124,7 +130,12 @@ impl<C: Clocks> Lane<'_, C> {
         child: &std::process::Child,
         controller: Option<&Text>,
         seconds: f64,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
+        *self
+            .gate
+            .closing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         status(child.id())?;
         let leader = Leader::new(child).map_err(Error::Custody)?;
         send(&leader, libc::SIGSTOP).map_err(Error::Custody)?;
@@ -135,28 +146,12 @@ impl<C: Clocks> Lane<'_, C> {
             &mut self.clocks,
         )
         .map_err(Error::Custody)?;
+        let dumped = group_dumping(leader.pid(), &self.proc).map_err(Error::Processes)?;
+        let proved = stop_proved(&running, &dumped, "the controller was asked");
+        entry.insert("stopped", Value::String(proved.clone()));
         let (containment, acknowledged) = if running.is_empty() {
-            entry.insert(
-                "stopped",
-                Value::String(Text::from(
-                    "every member stopped before the controller was asked",
-                )),
-            );
             self.contain(case, &leader, controller, seconds)
         } else {
-            let members = repr(&Value::Array(
-                running.into_iter().map(Value::Integer).collect(),
-            ));
-            entry.insert(
-                "stopped",
-                Value::String(text!(
-                    "members ",
-                    members,
-                    " still running ",
-                    repr_float(STOP_SECONDS),
-                    " s after SIGSTOP"
-                )),
-            );
             (
                 report(
                     Value::Null,
@@ -170,17 +165,41 @@ impl<C: Clocks> Lane<'_, C> {
         if acknowledged {
             status(child.id())?;
             send(&leader, libc::SIGKILL).map_err(Error::Custody)?;
-            wait(&mut self.clocks, KILL_WAIT_SECONDS, POLL, || {
+            let proc = self.proc.clone();
+            let gone = wait(&mut self.clocks, KILL_SECONDS, POLL, || {
                 Ok((status(child.id())?.is_some()
-                    && !group_alive(&leader, &self.proc).map_err(Error::Processes)?)
+                    && super::kill::members_of(&proc, leader.pid())?.is_empty())
                 .then_some(()))
             })?;
+            let members = self.members(leader.pid())?;
+            if gone.is_none() && !members.is_empty() {
+                let left = text!(
+                    "members ",
+                    repr(&Value::Array(members)),
+                    " of process group ",
+                    leader.pid().to_string(),
+                    " alive ",
+                    repr_float(KILL_SECONDS),
+                    " s after the SIGKILL of their acknowledged containment"
+                );
+                entry.insert("stopped", Value::String(text!(proved, "; ", &left)));
+                let pid = leader.pid();
+                self.leave_killed(entry, pid, &left)?;
+                return Ok(true);
+            }
         }
-        Ok(())
+        Ok(false)
+    }
+
+    pub(super) fn left(&mut self, left: super::controller::Left) {
+        if let Some(failure) = left.failure {
+            self.fail(failure);
+        }
+        self.held.push((0, left.custody));
     }
 
     fn contain(
-        &self,
+        &mut self,
         case: &Case,
         leader: &Leader<'_>,
         controller: Option<&Text>,
@@ -198,16 +217,29 @@ impl<C: Clocks> Lane<'_, C> {
         request.insert("restoration", case.restoration.clone());
         let (ack, answer) = match controller.filter(|cmd| !cmd.is_empty()) {
             None => (false, Text::from("no controller")),
-            Some(cmd) => match ask(cmd.clone(), seconds, Text::from("contain"), request.clone()) {
-                (None, reason) => (false, Text::from(reason)),
-                (Some(code), out) => {
-                    let answer = Text::from(strip_str(&out));
-                    (
-                        code == 0 && answer == text!("contained ", &case.id),
-                        text!("exit ", code.to_string(), ": ", answer),
-                    )
+            Some(cmd) => {
+                let asked = ask_marked(
+                    cmd.clone(),
+                    seconds,
+                    Text::from("contain"),
+                    request.clone(),
+                    &self.marks,
+                    None,
+                );
+                if let Some(left) = asked.left {
+                    self.left(left);
                 }
-            },
+                match asked.code {
+                    None => (false, Text::from(asked.out)),
+                    Some(code) => {
+                        let answer = Text::from(strip_str(&asked.out));
+                        (
+                            code == 0 && answer == text!("contained ", &case.id),
+                            text!("exit ", code.to_string(), ": ", answer),
+                        )
+                    }
+                }
+            }
         };
         (report(Value::Object(request), ack, answer), ack)
     }
