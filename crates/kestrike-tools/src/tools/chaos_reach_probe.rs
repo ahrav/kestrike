@@ -3,7 +3,9 @@
 pub const NAME: &str = "chaos-reach-probe";
 
 /// `run` ignores SIGXFSZ ahead of the probe, so a write past the soft file size limit fails with
-/// `EFBIG`, and gives the probe the process's own environment.
+/// `EFBIG`, and gives the probe the process's own environment. Where standard error was closed
+/// when the process started, a cause line goes to standard output, where the script's `print`
+/// writes it.
 #[cfg(target_os = "linux")]
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     use std::io;
@@ -17,7 +19,11 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
     let environ: crate::environ::Environ = std::env::vars_os().collect();
-    crate::chaos_harness::reach::probe(
+    let probe = crate::chaos_harness::reach::probe;
+    if crate::chaos_harness::closed_at_start(2) {
+        return probe(NAME, args, &environ, &mut io::stdout(), &mut io::stdout());
+    }
+    probe(
         NAME,
         args,
         &environ,

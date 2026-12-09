@@ -8,6 +8,7 @@ use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use sha2::{Digest as _, Sha256};
 
@@ -16,13 +17,53 @@ use crate::chaos_replay::opened_at;
 use crate::fixtures::close;
 use crate::json::{Text, Value};
 use crate::python::{self, hex};
-use crate::python_errors::os_error_text;
+use crate::python_errors::{os_error_class, os_error_text};
 use crate::text::text;
 
 use super::sweep::Fault;
 
 /// The harness reads at most the last `TAIL_BYTES` bytes of a command's capture file.
 pub const TAIL_BYTES: u64 = 8000;
+
+/// Bit `n` is set where descriptor `n` of 0, 1 and 2 was closed when the C library ran the
+/// program's initializers, ahead of the Rust runtime, which opens each closed one on the null
+/// device.
+static CLOSED: AtomicU8 = AtomicU8::new(0);
+
+extern "C" fn note_closed() {
+    for descriptor in 0..3_u8 {
+        // SAFETY: `fcntl` with `F_GETFD` takes two integers and reads no memory of the caller.
+        if unsafe { libc::fcntl(descriptor.into(), libc::F_GETFD) } == -1 {
+            CLOSED.fetch_or(1 << descriptor, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The C library calls each function of `.init_array` once, before `main`.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static NOTE_CLOSED: extern "C" fn() = note_closed;
+
+/// `closed_at_start` holds where standard stream `descriptor`, one of 0, 1 and 2, was closed when
+/// the process started. The script's interpreter gives such a stream no file object.
+pub fn closed_at_start(descriptor: u8) -> bool {
+    descriptor < 3 && CLOSED.load(Ordering::SeqCst) & (1 << descriptor) != 0
+}
+
+/// `unflushed` gives the two lines the script's interpreter writes on standard error when the
+/// flush of its UTF-8 standard output at shutdown fails with `error`: a fixed first line, then
+/// the error's class and words.
+pub(super) fn unflushed(error: &io::Error) -> String {
+    let class = error.raw_os_error().map_or("OSError", os_error_class);
+    let words = match error.raw_os_error() {
+        Some(code) => os_error_text(code, None),
+        None => error.to_string(),
+    };
+    format!(
+        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n\
+         {class}: {words}\n"
+    )
+}
 
 /// A record the run needs is unreadable. `RunError` holds the sentence that names the record and
 /// the cause.

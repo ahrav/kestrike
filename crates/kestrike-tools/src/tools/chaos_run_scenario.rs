@@ -14,7 +14,8 @@ mod harness {
     use std::path::Path;
 
     use super::NAME;
-    use crate::chaos_harness::run::run_scenario_on;
+    use crate::chaos_harness::closed_at_start;
+    use crate::chaos_harness::run::{Streams, run_scenario_on};
     use crate::chaos_harness::{Judge, Start};
     use crate::judges;
     use crate::process::ignore_file_size_signal;
@@ -39,7 +40,8 @@ mod harness {
     /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
     /// signal at its default action, and each judge as `/proc/self/exe` with the resolved `top` and
     /// the judge tool's name. The usage and the help wrap for the terminal on standard output
-    /// where `COLUMNS` names no width, as the script's argument reader wraps them.
+    /// when `COLUMNS` is unset or fails to specify a positive integer. `run` passes the harness
+    /// the startup closure status of standard output and standard error separately.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
         let refused = |line: String| emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
         if let Err(error) = ignore_file_size_signal() {
@@ -71,11 +73,16 @@ mod harness {
             program: &program,
         };
         let environ: crate::environ::Environ = std::env::vars_os().collect();
+        let streams = Streams {
+            terminal: terminal(),
+            output_closed: closed_at_start(1),
+            error_closed: closed_at_start(2),
+        };
         run_scenario_on(
             &start,
             args,
             &environ,
-            terminal(),
+            streams,
             &mut io::stdout().lock(),
             &mut io::stderr().lock(),
         )

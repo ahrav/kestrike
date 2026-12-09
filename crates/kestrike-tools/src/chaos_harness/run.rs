@@ -28,7 +28,7 @@ use crate::python;
 use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
-use super::files::{at, quoted, replace_file, sha256};
+use super::files::{at, quoted, replace_file, sha256, unflushed};
 use super::judging::{JUDGE_WAIT, Judges, Places, RECEIPT_BYTES, Sources, result, tree_sources};
 use super::settings::{Judge, Settings};
 use super::stopper::{self, POLL, STOP_WAIT, Stopper};
@@ -513,24 +513,37 @@ pub fn run_scenario(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    run_scenario_on(start, args, environ, None, out, err)
+    run_scenario_on(start, args, environ, Streams::default(), out, err)
 }
 
-/// `run_scenario_on` is [`run_scenario`] with `terminal`, the columns of the terminal on
-/// standard output, which the usage and the help wrap for where `COLUMNS` names no whole number
-/// above 0.
+/// What a tool's root reads of its standard streams ahead of a run.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Streams {
+    /// The columns of the terminal on standard output, which the usage and the help wrap for
+    /// where `COLUMNS` names no whole number above 0.
+    pub terminal: Option<u16>,
+    /// Standard output was closed when the process started. The script's argument reader then
+    /// writes its help on standard error.
+    pub output_closed: bool,
+    /// Standard error was closed when the process started. The script's argument reader then
+    /// writes the usage block of a refused command line on standard output, without its error
+    /// line.
+    pub error_closed: bool,
+}
+
+/// [`run_scenario`] calls `run_scenario_on` with `Streams::default()`.
 pub fn run_scenario_on(
     start: &Start<'_>,
     args: &[OsString],
     environ: &Environ,
-    terminal: Option<u16>,
+    streams: Streams,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
     let host = Host {
         open: Root::open,
         sources: tree_sources,
-        terminal,
+        streams,
     };
     run_with(start, args, environ, &host, out, err)
 }
@@ -538,7 +551,7 @@ pub fn run_scenario_on(
 struct Host {
     open: fn(&OsStr) -> Result<Root, Text>,
     sources: Sources,
-    terminal: Option<u16>,
+    streams: Streams,
 }
 
 /// `run_under` is [`run_scenario`] with `open` opening the delegated cgroup root a name gives, for
@@ -556,7 +569,7 @@ pub fn run_under(
     let host = Host {
         open,
         sources,
-        terminal: None,
+        streams: Streams::default(),
     };
     run_with(start, args, environ, &host, out, err)
 }
@@ -587,20 +600,37 @@ fn harness(
     err: &mut dyn Write,
 ) -> Result<u8, Refused> {
     let tool = start.tool;
-    let (open, sources) = (host.open, host.sources);
-    let width = width(environ, host.terminal);
+    let (open, sources, streams) = (host.open, host.sources, host.streams);
+    let width = width(environ, streams.terminal);
     let usage = usage(tool, width);
     let help = help(&usage, width);
     let reader = Reader::new(tool, &usage, &help, Prefixes::Refuse, &OPTIONS);
+    let put = |stream: &mut dyn Write, text: &str| {
+        let written = stream.write_all(text.as_bytes());
+        written.and_then(|()| stream.flush())
+    };
     let values = match reader.parse(args) {
         Parsed::Run(values) => values,
         Parsed::Help(text) => {
-            let _ = out.write(format!("{text}\n").as_bytes());
-            return Ok(2);
+            let text = format!("{text}\n");
+            return Ok(match (streams.output_closed, streams.error_closed) {
+                (false, _) => match put(out, &text) {
+                    Ok(()) => 2,
+                    Err(error) => {
+                        let _ = put(err, &unflushed(&error));
+                        120
+                    }
+                },
+                (true, false) => put(err, &text).map_or(120, |()| 2),
+                (true, true) => 2,
+            });
         }
         Parsed::Refused { text, .. } => {
-            let _ = err.write(text.as_bytes());
-            return Ok(2);
+            return Ok(match (streams.error_closed, streams.output_closed) {
+                (false, _) => put(err, &text).map_or(120, |()| 2),
+                (true, false) => put(out, &format!("{usage}\n")).map_or(120, |()| 2),
+                (true, true) => 2,
+            });
         }
     };
     let given = |name: &str| values.get(name).filter(|value| !value.is_empty());
