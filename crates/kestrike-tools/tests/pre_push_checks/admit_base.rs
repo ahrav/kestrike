@@ -3,6 +3,7 @@ use std::process::Command;
 use kestrike_tools::hook::{Failure, Plan};
 use kestrike_tools::text::Text;
 
+use super::chaos_checks::{CONTROLS, JUDGES_RAN, JUDGES_TEST, contract};
 use super::lines::{fixture, line};
 use super::push::{
     Fixture, Run, STUB, VERUS_PACKAGE, ZERO, executable, fresh, reconcile_line, top, which,
@@ -440,4 +441,37 @@ fn the_checkouts_admission_script_holds_the_quoted_option_the_tool_reads() {
          admission; the row of crates/kestrike-tools/src/hook/reads.rs in the table Rules held twice \
          of docs/agents/tools.md pairs the two files"
     );
+}
+
+#[test]
+fn the_admission_alone_gets_the_hook_s_running_image() {
+    let fx = Fixture::new();
+    let image = |fx: &Fixture| {
+        let env =
+            std::fs::read_to_string(fx.logged(".env")).expect("the check logs its environment");
+        env.lines()
+            .filter_map(|line| line.strip_prefix(&format!("{}=", kestrike_tools::hook::IMAGE)))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let admitting = fx.commit(&[(SCRIPT, &format!("# env\n{STUB}"))]);
+    let run = fx.push(&[(&admitting, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let named = image(&fx);
+    assert_eq!(named.len(), 1, "{named:?}");
+    let pid = named[0]
+        .strip_prefix("/proc/")
+        .and_then(|rest| rest.strip_suffix("/exe"))
+        .unwrap_or_else(|| panic!("{named:?}"));
+    assert!(pid.parse::<u32>().is_ok_and(|pid| pid > 1), "{named:?}");
+
+    fx.clear();
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
+    contract(&fx);
+    let judged = fx.commit(&[(JUDGES_TEST, &format!("# env\n{STUB}"))]);
+    let calibrated = fx.commit(&[(CONTROLS, "depth, n and k\n")]);
+    let run = fx.push(&[(&calibrated, &judged)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [JUDGES_RAN]);
+    assert_eq!(image(&fx), Vec::<String>::new());
 }

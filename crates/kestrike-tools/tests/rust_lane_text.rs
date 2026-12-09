@@ -1210,13 +1210,18 @@ fn rc11_requires_the_provisioned_checker_and_complete_receipt() {
         )
     };
     assert!(body.contains(&install("always()", "Judge build")), "{body}");
-    let credit = "Obligation receipt and credit\n        if: always() && steps.checkout.outcome == 'success'";
+    let join = jobs.get("quint");
     assert!(
-        jobs.get("quint").contains(&install(
+        join.contains(&install(
             "always() && steps.checkout.outcome == 'success'",
-            credit
+            "Judge all Quint shards"
         )),
-        "the quint job installs the pinned toolchain ahead of its credit"
+        "the quint job installs the pinned toolchain ahead of its judge step"
+    );
+    assert_eq!(
+        join.matches("rustup toolchain install").count(),
+        1,
+        "one install serves the judge step and the credit behind it"
     );
     let needs = matched(r"needs: \[([^\]]+)\]", jobs.get("rust-gate"));
     assert!(needs[1].split(", ").any(|name| name == "rc11"));

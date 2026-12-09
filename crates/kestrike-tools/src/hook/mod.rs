@@ -25,7 +25,7 @@ pub use members::Members;
 pub use plan::{Plan, Skipped};
 pub(crate) use reads::ADMIT_TARGET;
 pub use reads::{Probe, SENT_LIMIT, destination_refs, ignored_tests};
-pub use table::{Check, Held, LAUNCHER, ORDER, Row, TOOLS_TARGET, checks_for};
+pub use table::{Check, Held, IMAGE, LAUNCHER, ORDER, Row, TOOLS_TARGET, checks_for};
 
 pub(crate) use failure::{argument, short};
 use failure::{form, shown};
