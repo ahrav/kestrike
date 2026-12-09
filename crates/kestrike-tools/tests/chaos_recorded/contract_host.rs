@@ -39,7 +39,7 @@ use crate::scratch_support::scratch_root;
 
 use super::support::{COMMIT, PYTHON};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+pub(super) const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("contract_host_rows.json");
 const LEDGER: &str = include_str!("../chaos_contract_streams/ledger.json");
 const PROJECT: &str = include_str!("../chaos_contract_streams/project.yaml");
@@ -83,12 +83,12 @@ const GIT: [(&str, &str); 9] = [
     ("GIT_COMMITTER_DATE", "2026-11-20T00:00:00Z"),
 ];
 
-fn member<'a>(row: &'a Object, name: &str) -> &'a Value {
+pub(super) fn member<'a>(row: &'a Object, name: &str) -> &'a Value {
     row.get(name)
         .unwrap_or_else(|| panic!("a row holds {name}"))
 }
 
-fn text(value: &Value) -> &str {
+pub(super) fn text(value: &Value) -> &str {
     match value {
         Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
         other => panic!("{other:?} is no text"),
@@ -102,7 +102,7 @@ fn count(value: &Value) -> usize {
     }
 }
 
-fn unhex(digits: &str) -> Vec<u8> {
+pub(super) fn unhex(digits: &str) -> Vec<u8> {
     assert!(digits.len().is_multiple_of(2), "{digits}: whole bytes");
     (0..digits.len())
         .step_by(2)
@@ -111,18 +111,18 @@ fn unhex(digits: &str) -> Vec<u8> {
 }
 
 /// The scratch directory of the replay. The drop removes it.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
     fn at(&self, name: &[u8]) -> PathBuf {
         self.0.join(OsString::from_vec(name.to_vec()))
     }
 
-    fn write(&self, name: &[u8], data: impl AsRef<[u8]>) {
+    pub(super) fn write(&self, name: &[u8], data: impl AsRef<[u8]>) {
         fs::write(self.at(name), data).expect("an input is written");
     }
 
-    fn directory(&self, name: &[u8]) {
+    pub(super) fn directory(&self, name: &[u8]) {
         fs::create_dir(self.at(name)).expect("a directory is made");
     }
 
@@ -156,7 +156,7 @@ impl Drop for Scratch {
 /// two-byte sequences of GB2312. The repository's single commit includes `one/r\xe9.txt`, whose
 /// name contains a byte invalid in UTF-8, and `two/\xd0\xb1.txt`, whose name contains U+0431
 /// encoded in UTF-8.
-fn planted() -> (Scratch, String) {
+pub(super) fn planted() -> (Scratch, String) {
     let scratch = Scratch(fresh(scratch_root(), "chaos-contract-host-"));
     let systems = [
         ("ledger.json", "kestrike-simulated"),
@@ -331,7 +331,7 @@ fn ran(row: &Object, scratch: &Path) -> (Vec<u8>, Vec<u8>, Option<i32>) {
 /// `finished` polls `child` for exit, then reads each output pipe it holds to its end, standard
 /// output before standard error. If `try_wait` fails or reports a running child at or after
 /// [`LIMIT`], `finished` attempts to kill and reap `child`, then panics.
-fn finished(mut child: Child, label: &str) -> (Vec<u8>, Vec<u8>, Option<i32>) {
+pub(super) fn finished(mut child: Child, label: &str) -> (Vec<u8>, Vec<u8>, Option<i32>) {
     let begun = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -445,7 +445,11 @@ fn tool(scratch: &Scratch, args: &[&str]) -> Command {
 
 /// `differences` names each of `streams`, pairs of a row's member and the bytes the run gave
 /// for it, and the exit that differ from what `row` holds.
-fn differences(row: &Object, streams: &[(&str, &[u8])], code: Option<i32>) -> Vec<String> {
+pub(super) fn differences(
+    row: &Object,
+    streams: &[(&str, &[u8])],
+    code: Option<i32>,
+) -> Vec<String> {
     let mut differences: Vec<String> = streams
         .iter()
         .filter(|(stream, written)| !same(row, stream, written))
@@ -496,14 +500,14 @@ fn the_tool_reads_and_writes_by_the_codec_of_its_locale_as_the_script_does() {
     settled(&differing, rows.len());
 }
 
-fn noted(differing: &mut Vec<String>, row: &Object, differences: Vec<String>) {
+pub(super) fn noted(differing: &mut Vec<String>, row: &Object, differences: Vec<String>) {
     if !differences.is_empty() {
         let id = text(member(row, "id"));
         differing.push(format!("{id}: {}", differences.join("; ")));
     }
 }
 
-fn settled(differing: &[String], rows: usize) {
+pub(super) fn settled(differing: &[String], rows: usize) {
     assert!(
         differing.is_empty(),
         "{} of {rows} rows differ:\n{}",
