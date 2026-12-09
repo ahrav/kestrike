@@ -412,6 +412,13 @@ fn raw_end(text: &[u8], at: usize) -> Option<usize> {
     if glued(text, at) {
         return None;
     }
+    raw_body(text, at)
+}
+
+/// `raw_body` returns the closing delimiter's final byte offset for a
+/// complete raw string whose prefix starts at `at`, whatever bytes stand
+/// before it.
+fn raw_body(text: &[u8], at: usize) -> Option<usize> {
     let r = at + usize::from(text[at] != b'r');
     if text.get(r) != Some(&b'r') {
         return None;
@@ -433,35 +440,72 @@ fn raw_end(text: &[u8], at: usize) -> Option<usize> {
 /// bytes before it start: an identifier, a lifetime, a literal's suffix or
 /// a raw identifier's name.
 fn glued(text: &[u8], at: usize) -> bool {
-    let word_byte = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80;
+    if quoted(text, at) {
+        return raw_closes(text, at);
+    }
+    joined(text, at)
+}
+
+/// `quoted` marks a possible raw closing delimiter before `at`, which
+/// [`raw_closes`] confirms.
+fn quoted(text: &[u8], at: usize) -> bool {
     let marks = text[..at]
         .iter()
         .rev()
         .take_while(|&&byte| byte == b'#')
         .count();
+    marks > 0
+        && at
+            .checked_sub(marks + 1)
+            .is_some_and(|quote| text[quote] == b'"')
+}
+
+/// `joined` checks whether the candidate prefix at `at` continues an
+/// identifier, a lifetime or a literal suffix, or starts a raw
+/// identifier's name.
+fn joined(text: &[u8], at: usize) -> bool {
+    let word_byte = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80;
     let behind = |back: usize| at.checked_sub(back).map(|offset| text[offset]);
     match behind(1) {
         Some(b'\'' | b'"') => true,
-        Some(b'#') if behind(marks + 1) == Some(b'"') => raw_closes(text, at),
-        Some(b'#') => marks == 1 && behind(2) == Some(b'r') && !behind(3).is_some_and(word_byte),
+        Some(b'#') => {
+            behind(2) == Some(b'r')
+                && !behind(3).is_some_and(|byte| word_byte(byte) || matches!(byte, b'\'' | b'"'))
+        }
         Some(byte) => word_byte(byte),
         None => false,
     }
 }
 
-/// `raw_closes` is true when a walk of `text` from its start passes a raw
-/// string whose last byte stands just before `at`.
+/// `raw_closes` is true when a walk of `text` from its start ends a raw
+/// string just before `at`. At a prefix behind a quote and marks, the walk
+/// compares the preceding byte's offset with the last raw string's final
+/// byte offset.
 fn raw_closes(text: &[u8], at: usize) -> bool {
     let head = &text[..at];
-    let mut from = 0;
+    let (mut from, mut raw) = (0, None);
     while from < at {
-        let end = skip(head, from);
-        if end + 1 == at {
-            return end > from && matches!(head[from], b'b' | b'c' | b'r');
+        let end = match head[from] {
+            b'b' | b'c' | b'r' => {
+                let glued = if quoted(head, from) {
+                    raw == Some(from - 1)
+                } else {
+                    joined(head, from)
+                };
+                if glued {
+                    from
+                } else {
+                    raw_body(head, from).unwrap_or(from)
+                }
+            }
+            _ => skip(head, from),
+        };
+        if end > from && matches!(head[from], b'b' | b'c' | b'r') {
+            raw = Some(end);
         }
         from = end + 1;
     }
-    false
+    raw == Some(at - 1)
 }
 
 /// The offset of the bracket that closes the one at `open`.
@@ -1472,6 +1516,7 @@ fn a_raw_string_is_one_literal() {
         (r##"(r#"a"#r"\"")"##, vec![(1, 6), (8, 11)], 12),
         (r#"(#r"\")"#, vec![(2, 5)], 6),
         (r##"("a"#r"\")"##, vec![(1, 3), (5, 8)], 9),
+        (r##"("a"r#r"\")"##, vec![(1, 3), (6, 9)], 10),
         (r##"(cr#"a"r"b"#, 0)"##, vec![(1, 11)], 15),
         (r##"(/* r#" */ r#"x"#, y)"##, vec![(1, 9), (11, 16)], 20),
         (r#"(/* a /* b */ " */ x)"#, vec![(1, 17)], 20),
@@ -1491,6 +1536,11 @@ fn a_raw_string_is_one_literal() {
     ] {
         assert_eq!(passed(text), literals, "{text}");
     }
+    let groups = "\"a\"#r\"x\" ".repeat(64);
+    let literals: Vec<_> = (0..64)
+        .flat_map(|group| [(group * 9, group * 9 + 2), (group * 9 + 4, group * 9 + 7)])
+        .collect();
+    assert_eq!(passed(&groups), literals);
 }
 
 /// A file a `#[path]` attribute declares is its declarer's child module,
