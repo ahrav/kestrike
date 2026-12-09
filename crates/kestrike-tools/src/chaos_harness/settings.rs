@@ -230,7 +230,7 @@ impl Settings {
         })?;
         let parsed = parsed(&data).map_err(|error| match unparsed(error) {
             Ok(error) => {
-                let (class, words) = raised(&data, &error);
+                let (class, words) = raised(&data, &error, 0);
                 unread((class, Text::from(words)))
             }
             Err(fault) => failed(fault),

@@ -28,8 +28,8 @@ use crate::text::text;
 
 use super::cgroup::{LOCK_HELD, Root};
 use super::files::{
-    RunError, absent, at, create_new, hashed, open_regular, os_words, parsed, read_json, sha256,
-    text_of, unparsed, write_new,
+    RunError, absent, at, create_new, hashed, open_regular, os_words, parsed_below, read_json,
+    read_json_below, sha256, text_of, unparsed, walked, write_new,
 };
 use super::listing::{Line, parse_listing};
 use super::settings::Settings;
@@ -41,6 +41,15 @@ pub const CHECKPOINT_BYTES: u64 = 1 << 24;
 pub const LINE_BYTES: u64 = 1 << 24;
 /// The most bytes the harness reads of one command's JSON output.
 pub const OUTPUT_BYTES: u64 = 1 << 28;
+/// The script's calls between its read of the ledger and its reads of the status and of one
+/// line of `suspects.jsonl`.
+const STATUS_CALLS: usize = 4;
+const LINE_CALLS: usize = 5;
+/// The call levels at which the script's `sweep`, `copied` and `copy_line` stand when each
+/// copies a document without its wall-clock members.
+const SWEEP_CALLER: usize = 5;
+const STATUS_CALLER: usize = 6;
+const LINE_CALLER: usize = 8;
 
 /// A fault ends a run early. `Named` holds a failed system call with the quoted path or the
 /// descriptor's number its words name, and `Shape` holds a class and its words.
@@ -190,15 +199,19 @@ pub fn stage(source: &Path, target: &Path, digest: &str) -> Result<(), Fault> {
 }
 
 /// `copy_line` returns one complete line of `suspects.jsonl` with wall-clock members removed and
-/// sorted member names. If [`parsed`] refuses the input, `copy_line` returns the input bytes followed
+/// sorted member names. If [`parsed_below`] refuses the input, or [`walked`] refuses its value at
+/// the script's call level of `copy_line`, `copy_line` returns the input bytes followed
 /// by a line feed.
 ///
 /// # Errors
 ///
 /// `copy_line` returns `MemoryError` if the parser cannot reserve memory.
 pub fn copy_line(line: &[u8]) -> Result<Vec<u8>, Fault> {
-    let mut copy = match parsed(line) {
-        Ok(value) => json::line_sorted(&without_wall_clock(&value)).into_bytes(),
+    let mut copy = match parsed_below(line, LINE_CALLS) {
+        Ok(value) if walked(&value, LINE_CALLER).is_ok() => {
+            json::line_sorted(&without_wall_clock(&value)).into_bytes()
+        }
+        Ok(_) => line.to_vec(),
         Err(error) => unparsed(error).map(|_| line.to_vec())?,
     };
     copy.push(b'\n');
@@ -380,6 +393,7 @@ impl Sweep<'_, '_> {
             return Ok(false);
         }
         let findings = read_json(&scratch.join("findings.out"), OUTPUT_BYTES)?;
+        walked(&findings, SWEEP_CALLER)?;
         let copy = indented(&without_wall_clock(&findings));
         write_new(&out.join("findings.json"), &copy)?;
         Ok(true)
@@ -449,9 +463,11 @@ impl Sweep<'_, '_> {
     /// elapsed time as printed.
     fn copied(&mut self, swept: &mut Swept) -> Result<Value, Fault> {
         let plan = self.plan;
-        let printed = read_json(&plan.scratch.join("sweep-status.out"), OUTPUT_BYTES)?;
+        let status = plan.scratch.join("sweep-status.out");
+        let printed = read_json_below(&status, OUTPUT_BYTES, STATUS_CALLS)?;
         let elapsed = member(&printed, "elapsed_s").clone();
         swept.sweep_elapsed_s = Some(elapsed.clone());
+        walked(&printed, STATUS_CALLER)?;
         let status = without_wall_clock(&printed);
         write_new(&plan.out.join("sweep-status.json"), indented(&status))?;
         let suspects = plan.root.join("suspects.jsonl");

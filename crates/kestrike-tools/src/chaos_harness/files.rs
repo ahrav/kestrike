@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use sha2::{Digest as _, Sha256};
 
-use crate::chaos_judges::core::{LEVELS, ParseError, parse};
+use crate::chaos_judges::core::{LEVELS, ParseError, WALL_CLOCK_KEYS, parse, parse_within};
 use crate::chaos_replay::opened_at;
 use crate::fixtures::close;
 use crate::json::{Text, Value};
@@ -179,6 +179,62 @@ pub fn parsed(data: &[u8]) -> Result<Value, ParseError> {
     parse(data)
 }
 
+/// The call levels the script's interpreter allows.
+const CALLS: usize = 1000;
+/// The script's calls that stand between its read of the ledger and its reads of a command's
+/// output and of the root's checkpoint in `sweep`.
+const SWEEP_CALLS: usize = 3;
+
+/// `parsed_below` reads `data` as [`parsed`] does, with `calls` fewer levels of arrays and
+/// objects: the script's reads that stand `calls` calls below its read of the ledger take that
+/// many fewer.
+pub(super) fn parsed_below(data: &[u8], calls: usize) -> Result<Value, ParseError> {
+    parse_within(data, LEVELS.saturating_sub(calls))
+}
+
+/// `enclosed` gives the most arrays and objects that enclose one value of `value`, among the
+/// values a copy without wall-clock members visits: `value` itself, each item of a visited array
+/// and each member of a visited object that [`WALL_CLOCK_KEYS`] leaves.
+fn enclosed(value: &Value) -> usize {
+    let below = |value: &Value| enclosed(value).saturating_add(1);
+    match value {
+        Value::Object(object) => {
+            let wall = |name: &Text| {
+                WALL_CLOCK_KEYS
+                    .iter()
+                    .any(|key| name.as_bytes() == key.as_bytes())
+            };
+            let kept = object.iter().filter(|(name, _)| !wall(name));
+            kept.map(|(_, member)| below(member)).max().unwrap_or(0)
+        }
+        Value::Array(items) => items.iter().map(below).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// `walked` returns `Ok(())` when the script's `without_wall_clock` can finish processing `value`
+/// and its caller
+/// stands at call level `caller`. The script's walk takes two call levels for each array and
+/// object that encloses a value and one more for a test of the value's kind.
+///
+/// # Errors
+///
+/// `walked` returns a `RecursionError` fault when the walk exceeds [`CALLS`], with the
+/// words of a call where a test of a value's kind is the level past the limit, else those of a
+/// frame.
+pub(super) fn walked(value: &Value, caller: usize) -> Result<(), Fault> {
+    let first = caller.saturating_add(1);
+    let deepest = first.saturating_add(enclosed(value).saturating_mul(2));
+    if deepest < CALLS {
+        return Ok(());
+    }
+    let words = match (CALLS - first.min(CALLS)) % 2 {
+        0 => "maximum recursion depth exceeded while calling a Python object",
+        _ => "maximum recursion depth exceeded",
+    };
+    Err(Fault::Shape("RecursionError", Text::from(words)))
+}
+
 /// `unparsed` separates the parse errors a reader of the harness words from the one it lets pass: a
 /// failed reservation of memory is the fault `MemoryError` with no words.
 pub(super) fn unparsed(error: ParseError) -> Result<ParseError, Fault> {
@@ -188,14 +244,16 @@ pub(super) fn unparsed(error: ParseError) -> Result<ParseError, Fault> {
     }
 }
 
-/// `raised` gives the class and the words of `error`, which [`parse`] returned for `data`. Nesting
-/// past [`LEVELS`] is the interpreter's `RecursionError`, worded for the array or the object whose
-/// opening first exceeds [`LEVELS`]. For `ParseError::Deep` with all openings within [`LEVELS`],
+/// `raised` gives the class and the words of `error`, which [`parsed_below`] returned for `data`
+/// and `calls`. Nesting past its levels is the interpreter's `RecursionError`, worded for the
+/// array or the object whose opening first exceeds them. For `ParseError::Deep` with all
+/// openings within the levels,
 /// `raised` returns `("RecursionError", "maximum recursion depth exceeded")`.
-pub(super) fn raised(data: &[u8], error: &ParseError) -> (&'static str, String) {
+pub(super) fn raised(data: &[u8], error: &ParseError, calls: usize) -> (&'static str, String) {
     if !matches!(error, ParseError::Deep) {
         return (error.class(), error.to_string());
     }
+    let levels = LEVELS.saturating_sub(calls);
     let head = "maximum recursion depth exceeded";
     let (mut open, mut quoted, mut escaped) = (0_usize, false, false);
     for &byte in data {
@@ -203,7 +261,7 @@ pub(super) fn raised(data: &[u8], error: &ParseError) -> (&'static str, String) 
             (true, _) if escaped => escaped = false,
             (true, b'\\') => escaped = true,
             (_, b'"') => quoted = !quoted,
-            (false, b'[' | b'{') if open >= LEVELS => {
+            (false, b'[' | b'{') if open >= levels => {
                 let kind = if byte == b'[' { "array" } else { "object" };
                 let words = format!("{head} while decoding a JSON {kind} from a unicode string");
                 return ("RecursionError", words);
@@ -234,17 +292,23 @@ pub fn read_bounded(path: &Path, bound: u64) -> Result<Vec<u8>, Fault> {
 }
 
 /// `read_json` reads one JSON document of at most `bound` bytes whose objects name each member
-/// once.
+/// once, nested as far as the script's reads in `sweep` take one.
 ///
 /// # Errors
 ///
 /// The errors of [`read_bounded`], `cannot read <path>: <class>: <words>` with the first 200
 /// code points of the parse error's words, and the fault `MemoryError` for a failed reservation.
 pub fn read_json(path: &Path, bound: u64) -> Result<Value, Fault> {
+    read_json_below(path, bound, SWEEP_CALLS)
+}
+
+/// `read_json_below` is [`read_json`] for a read that stands `calls` calls below the script's
+/// read of the ledger.
+pub(super) fn read_json_below(path: &Path, bound: u64, calls: usize) -> Result<Value, Fault> {
     let data = read_bounded(path, bound)?;
-    parsed(&data).or_else(|error| {
+    parsed_below(&data, calls).or_else(|error| {
         let error = unparsed(error)?;
-        let (class, words) = raised(&data, &error);
+        let (class, words) = raised(&data, &error, calls);
         let words: String = words.chars().take(200).collect();
         Err(RunError(text!("cannot read ", path, ": ", class, ": ", words)).into())
     })

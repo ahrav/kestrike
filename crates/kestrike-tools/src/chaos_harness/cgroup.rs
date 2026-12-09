@@ -116,35 +116,63 @@ fn repr(name: &Text) -> String {
     python::repr_3_9(&Value::String(name.clone()))
 }
 
+/// The call level of the script's `groups_under` at which its listing of a group passes the
+/// interpreter's limit of 1,000 call levels.
+const WALK_CALLS: usize = 998;
+/// The call levels at which the script's walks start: `elsewhere` at the run's end, `elsewhere`
+/// at the root's admission, and `restore` and `attempts_left`.
+const END_CALLER: usize = 5;
+const ADMISSION_CALLER: usize = 6;
+const SWEEP_CALLER: usize = 7;
+
+/// The fault of a walk that reaches a group at [`WALK_CALLS`], in the interpreter's words.
+fn deep() -> Fault {
+    let words = "maximum recursion depth exceeded while calling a Python object";
+    Fault::Shape("RecursionError", Text::from(words))
+}
+
 /// `groups_under` opens the group `name` under `parent` and every group under it, and appends them
 /// to `found`, each descendant before its ancestor, a group's children in the directory's order.
 /// The walk skips a group if opening it returns `NotFound`. It records other failures in `errors`
-/// and goes on.
+/// and goes on. `call` is the call level of the script's walk of this group, one more than its
+/// parent's.
+///
+/// # Errors
+///
+/// [`deep`] for a group that opens on the root's mount at a `call` of [`WALK_CALLS`] or more;
+/// the walk ends there.
 fn groups_under(
     parent: &Rc<File>,
     name: &Text,
     device: u64,
+    call: usize,
     found: &mut Vec<Group>,
     errors: &mut Vec<Text>,
-) {
+) -> Result<(), Fault> {
     let handle = match open_at(Some(parent.as_fd()), &named(name), DIRECTORY) {
         Ok(handle) => handle,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
             let cause = os_words(&error, Some(&repr(name)));
-            return errors.push(text!("cannot open the group ", name, ": ", cause));
+            errors.push(text!("cannot open the group ", name, ": ", cause));
+            return Ok(());
         }
     };
     let status = match handle.metadata() {
         Ok(status) => status,
         Err(error) => {
             let cause = os_words(&error, None);
-            return errors.push(text!("cannot open the group ", name, ": ", cause));
+            errors.push(text!("cannot open the group ", name, ": ", cause));
+            return Ok(());
         }
     };
     if status.dev() != device {
         let rule = " lies on another mount than the cgroup root";
-        return errors.push(text!("the group ", name, rule));
+        errors.push(text!("the group ", name, rule));
+        return Ok(());
+    }
+    if call >= WALK_CALLS {
+        return Err(deep());
     }
     let handle = Rc::new(handle);
     let below = children(&handle).unwrap_or_else(|error| {
@@ -153,7 +181,14 @@ fn groups_under(
         Vec::new()
     });
     for (child, _) in &below {
-        groups_under(&handle, child, device, found, errors);
+        groups_under(
+            &handle,
+            child,
+            device,
+            call.saturating_add(1),
+            found,
+            errors,
+        )?;
     }
     found.push(Group {
         handle,
@@ -161,6 +196,7 @@ fn groups_under(
         parent: Rc::clone(parent),
         inode: status.ino(),
     });
+    Ok(())
 }
 
 /// `processes_in` counts the process ids in the first [`PROCS_BYTES`] bytes of the `cgroup.procs`
@@ -215,17 +251,23 @@ fn kill_group(group: &File) -> io::Result<()> {
 }
 
 /// `walked` returns the groups it opened under `base` for `names`, each descendant before its
-/// ancestor, with the traversal errors.
+/// ancestor, with the traversal errors. `caller` is the call level of the script's function
+/// that starts the walk.
 ///
 /// # Errors
 ///
 /// `walked` returns an error, ahead of any open of a group, for a `base` whose metadata it cannot
-/// read.
-fn walked(base: &Rc<File>, names: &[Text]) -> Result<(Vec<Group>, Vec<Text>), Fault> {
+/// read, and the fault of [`groups_under`].
+fn walked(
+    base: &Rc<File>,
+    names: &[Text],
+    caller: usize,
+) -> Result<(Vec<Group>, Vec<Text>), Fault> {
     let device = base.metadata()?.dev();
     let (mut groups, mut errors) = (Vec::new(), Vec::new());
+    let first = caller.saturating_add(1);
     for name in names {
-        groups_under(base, name, device, &mut groups, &mut errors);
+        groups_under(base, name, device, first, &mut groups, &mut errors)?;
     }
     Ok((groups, errors))
 }
@@ -243,11 +285,12 @@ fn processes<'a>(groups: impl IntoIterator<Item = &'a Group>) -> Result<u64, Fau
 ///
 /// # Errors
 ///
-/// `made` returns immediately if `walked` fails. Otherwise, the first process-count error takes
+/// `made` propagates a `walked` fault before updating `counted`, counting processes, or
+/// calling `kill_group`. Otherwise, the first process-count error takes
 /// precedence over the first group traversal error. `made` calls `kill_group` on every collected
 /// group before returning a count or traversal error.
 fn made(base: &Rc<File>, names: &[Text], counted: &mut BTreeSet<u64>) -> Result<u64, Fault> {
-    let (groups, errors) = walked(base, names)?;
+    let (groups, errors) = walked(base, names, SWEEP_CALLER)?;
     counted.extend(groups.iter().map(|group| group.inode));
     let left = processes(&groups);
     for group in &groups {
@@ -344,11 +387,14 @@ impl Root {
         }
         let held = root.pens().and_then(|pens| {
             let left: BTreeSet<u64> = pens.into_values().collect();
-            root.elsewhere(&left)
+            root.elsewhere_from(&left, ADMISSION_CALLER)
         });
-        let held = held.map_err(|fault| {
-            let head = "cannot read the groups under the cgroup root ";
-            text!(head, path, ": ", fault.words())
+        let held = held.map_err(|fault| match fault {
+            Fault::Shape("RecursionError", _) => text!("the harness failed: ", fault.shown()),
+            fault => {
+                let head = "cannot read the groups under the cgroup root ";
+                text!(head, path, ": ", fault.words())
+            }
         })?;
         if held > 0 {
             let rule = " listed in the cgroup.procs files under it, outside the worker groups of an \
@@ -471,18 +517,24 @@ impl Root {
     }
 
     /// `elsewhere` counts the processes in every group under the root whose inode `counted` lacks,
-    /// and leaves those processes untouched.
+    /// and leaves those processes untouched. Its walk stands at the call level of the script's
+    /// count at a run's end.
     ///
     /// # Errors
     ///
     /// `elsewhere` returns an error for a root without `cgroup.procs`, a group it cannot open or
-    /// list, and a count it cannot make.
+    /// list, a count it cannot make, and the fault `RecursionError` for groups nested past the
+    /// script's walk.
     pub fn elsewhere(&self, counted: &BTreeSet<u64>) -> Result<u64, Fault> {
+        self.elsewhere_from(counted, END_CALLER)
+    }
+
+    fn elsewhere_from(&self, counted: &BTreeSet<u64>, caller: usize) -> Result<u64, Fault> {
         if open_regular(Some(self.handle.as_fd()), Path::new("cgroup.procs"))?.is_none() {
             let rule = "the cgroup root holds no cgroup.procs at the run's end";
             return Err(RunError::new(rule).into());
         }
-        let (groups, errors) = walked(&self.handle, &self.listed()?)?;
+        let (groups, errors) = walked(&self.handle, &self.listed()?, caller)?;
         if let Some(error) = errors.into_iter().next() {
             return Err(RunError::new(error).into());
         }

@@ -516,3 +516,74 @@ fn a_count_reads_the_first_bytes_of_a_procs_file_up_to_its_bound() {
     );
     assert!(tree.killed("root/sweep/pen-1"));
 }
+
+/// `nested` admits the root when `sweep` is its only child group. After admission, `nested`
+/// creates a chain of `groups` directories named `g` below `under`.
+fn nested(under: &str, groups: usize) -> (Tree, Root) {
+    let tree = Tree::new();
+    tree.group("root/sweep", 0);
+    let root = tree.root().expect("the root");
+    let mut below = String::from(under);
+    for _ in 0..groups {
+        below.push_str("/g");
+        tree.group(&below, 0);
+    }
+    (tree, root)
+}
+
+/// Each frozen-script walk's nesting limit depends on its call depth. One additional group
+/// triggers `RecursionError`. The limits are: `elsewhere` at the
+/// run's end 992, `elsewhere` at the root's admission 991, `restore` and `attempts_left` 990.
+/// The script's functions ran on the same plain trees under `python3 -I -B`.
+#[test]
+fn a_walk_ends_in_the_scripts_recursion_error_at_the_nesting_the_scripts_walk_ends_at() {
+    let name = "a_walk_ends_in_the_scripts_recursion_error_at_the_nesting_the_scripts_walk_ends_at";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    // SAFETY: this process runs the case alone; the calls read and set its limit of open
+    // descriptors through a `rlimit` that outlives them.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = limit.rlim_max.min(8192);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+    let deep = || {
+        let words = "maximum recursion depth exceeded while calling a Python object";
+        Fault::Shape("RecursionError", Text::from(words))
+    };
+    let walks = move || {
+        let (_tree, root) = nested("root/sweep", 991);
+        assert_eq!(root.elsewhere(&BTreeSet::new()), Ok(0), "992 groups");
+        let (_tree, root) = nested("root/sweep", 992);
+        assert_eq!(root.elsewhere(&BTreeSet::new()), Err(deep()), "993 groups");
+        let (tree, root) = nested("root/sweep", 990);
+        drop(root);
+        assert!(tree.root().is_ok(), "991 groups at the admission");
+        let (tree, root) = nested("root/sweep", 991);
+        drop(root);
+        let head = "the harness failed: RecursionError: maximum recursion depth exceeded";
+        let refused = refusal(tree.root());
+        assert_eq!(refused, format!("{head} while calling a Python object"));
+        let (tree, root) = nested("root/sweep", 990);
+        let mut counted = BTreeSet::new();
+        assert_eq!(root.restore(&BTreeMap::new(), &mut counted), Ok(Some(0)));
+        assert!(tree.killed("root/sweep/g") && counted.len() == 990);
+        let (tree, root) = nested("root/sweep", 991);
+        let mut counted = BTreeSet::new();
+        assert_eq!(root.restore(&BTreeMap::new(), &mut counted), Err(deep()));
+        assert!(!tree.killed("root/sweep/g") && counted.is_empty());
+        let (tree, root) = nested("root", 990);
+        let mut counted = BTreeSet::new();
+        assert_eq!(root.attempts_left(&mut counted), Ok(0));
+        assert!(tree.killed("root/g") && counted.len() == 990);
+        let (tree, root) = nested("root", 991);
+        let mut counted = BTreeSet::new();
+        assert_eq!(root.attempts_left(&mut counted), Err(deep()));
+        assert!(!tree.killed("root/g") && counted.is_empty());
+    };
+    let stack = std::thread::Builder::new().stack_size(256 << 20);
+    let walked = stack.spawn(walks).expect("the thread starts").join();
+    assert!(walked.is_ok(), "the walks' assertions hold");
+}

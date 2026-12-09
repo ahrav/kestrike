@@ -1092,10 +1092,8 @@ fn the_usage_and_the_help_wrap_at_the_width_columns_names_as_the_script_wraps_th
     };
     let said = |columns: &str, word: &str| {
         let named = (OsString::from("COLUMNS"), OsString::from(columns));
-        let environ: Environ = Some(named)
-            .filter(|_| columns != "unset")
-            .into_iter()
-            .collect();
+        let named = (columns != "unset").then_some(named);
+        let environ: Environ = named.into_iter().collect();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let args = [OsString::from(word)];
         let built = crate::chaos_harness::tests::built;
@@ -1142,4 +1140,165 @@ fn the_width_is_the_terminals_where_columns_names_no_whole_number_above_0() {
     assert_eq!(width(&columns(" 6_0 "), None), 58);
     let huge = "9".repeat(40);
     assert_eq!(width(&columns(&huge), None), i64::MAX - 2);
+}
+
+/// `deep` runs the harness with one document of the stand-in campaign nested `depth` levels and
+/// returns the normalized `error` string, sorted evidence filenames, and `"as it stood"` if the
+/// copied `suspects.jsonl` matches the input or `"sorted"` otherwise.
+/// `shape` is `empty` for arrays alone, `scalar` for arrays around a number and `object` for
+/// objects around a number.
+fn deep(site: &str, shape: &str, depth: usize) -> (String, Vec<String>, String) {
+    let bench = Bench::new();
+    let nested = match shape {
+        "object" => format!("{}1{}", r#"{"a":"#.repeat(depth), "}".repeat(depth)),
+        "scalar" => format!("{}1{}", "[".repeat(depth), "]".repeat(depth)),
+        _ => format!("{}{}", "[".repeat(depth), "]".repeat(depth)),
+    };
+    let listing = r#"{"capabilities": "profile: upload class=live\n""#;
+    let status = r#"{"elapsed_s": 5, "profiles": {"upload": {"next": 3}}"#;
+    let (mut suspects, mut checkpoint) = (String::new(), String::from(r#"{"build": "b"}"#));
+    match site {
+        "listing" => bench.set("out.listing", &format!(r#"{listing}, "x": {nested}}}"#)),
+        "status" => bench.set("out.sweep-status", &format!(r#"{status}, "x": {nested}}}"#)),
+        "confirm" => {
+            let report = format!(r#"{{"dispatch": "queue_empty", "x": {nested}}}"#);
+            bench.set("out.confirm", &report);
+        }
+        "findings" => bench.set("out.findings", &format!(r#"{{"findings": {nested}}}"#)),
+        "checkpoint" => checkpoint = format!(r#"{{"build": "b", "x": {nested}}}"#),
+        _ => suspects = format!("{nested}\n"),
+    }
+    bench.set("suspects", &suspects);
+    bench.set("checkpoint", &checkpoint);
+    let sweep = r#"/usr/bin/mkdir "$3"; /usr/bin/cp "$HOME/suspects" "$3/suspects.jsonl"
+/usr/bin/cp "$HOME/checkpoint" "$3/sweep.json""#;
+    bench.set("act.sweep", sweep);
+    bench.run(&[]);
+    let error = bench.record().get("error").map(python::str_3_9);
+    let scratch = bench.at("roots/run-1");
+    let error = error.map(|error| {
+        error
+            .to_string()
+            .replace(&*scratch.to_string_lossy(), "<R>")
+    });
+    let listed = fs::read_dir(bench.at("top/chaos/runs/run-1")).expect("the evidence");
+    let named = |entry: io::Result<fs::DirEntry>| entry.ok()?.file_name().into_string().ok();
+    let mut evidence: Vec<String> = listed.filter_map(named).collect();
+    evidence.sort();
+    let copied = bench.file("top/chaos/runs/run-1/suspects.jsonl");
+    let kept = match copied == suspects {
+        true => String::from("as it stood"),
+        false => String::from("sorted"),
+    };
+    (error.unwrap_or_default(), evidence, kept)
+}
+
+/// Each row gives a document's place, its shape, the deepest nesting at which the frozen script
+/// ran on with no error, and the record's `error` one level deeper. The script ran whole under
+/// `python3 -I -B` with a stand-in campaign binary that printed the same documents.
+#[test]
+fn a_document_nested_past_the_scripts_walks_ends_the_run_with_the_scripts_error() {
+    let name = "a_document_nested_past_the_scripts_walks_ends_the_run_with_the_scripts_error";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let frame = "RecursionError: maximum recursion depth exceeded";
+    let call = "RecursionError: maximum recursion depth exceeded while calling a Python object";
+    let array = " while decoding a JSON array from a unicode string";
+    let unread =
+        |file: &str, words: &str| format!("RunError: cannot read <R>{file}: {frame}{words}");
+    let all = [
+        "findings.json",
+        "history.jsonl",
+        "run.json",
+        "suspects.jsonl",
+        "sweep-status.json",
+    ];
+    let rows = [
+        ("status", "empty", 496, frame.to_owned(), &all[2..3]),
+        ("status", "scalar", 495, frame.to_owned(), &all[2..3]),
+        ("status", "object", 495, frame.to_owned(), &all[2..3]),
+        ("findings", "empty", 496, call.to_owned(), &all[1..]),
+        ("findings", "scalar", 495, call.to_owned(), &all[1..]),
+        ("findings", "object", 495, call.to_owned(), &all[1..]),
+        (
+            "listing",
+            "empty",
+            988,
+            unread(".harness/listing.out", array),
+            &all[2..3],
+        ),
+        (
+            "listing",
+            "object",
+            987,
+            unread(".harness/listing.out", ""),
+            &all[2..3],
+        ),
+        (
+            "confirm",
+            "scalar",
+            988,
+            unread(".harness/confirm.out", array),
+            &all[1..],
+        ),
+        (
+            "confirm",
+            "object",
+            987,
+            unread(".harness/confirm.out", ""),
+            &all[1..],
+        ),
+        (
+            "checkpoint",
+            "empty",
+            988,
+            unread("/sweep.json", array),
+            &all[2..3],
+        ),
+        (
+            "checkpoint",
+            "object",
+            987,
+            unread("/sweep.json", ""),
+            &all[2..3],
+        ),
+    ];
+    for (site, shape, taken, error, evidence) in rows {
+        let (said, files, _) = deep(site, shape, taken);
+        assert_eq!(
+            (said.as_str(), files.join(" ")),
+            ("None", all.join(" ")),
+            "{site} {shape} {taken}"
+        );
+        let (said, files, _) = deep(site, shape, taken + 1);
+        assert_eq!(
+            (said, files.join(" ")),
+            (error, evidence.join(" ")),
+            "{site} {shape} {}",
+            taken + 1
+        );
+    }
+    let read = (frame.to_owned(), vec![String::from("run.json")]);
+    let (said, files, _) = deep("status", "empty", 987);
+    assert_eq!(
+        (said, files),
+        read,
+        "the status's read takes 988 levels of arrays"
+    );
+    let (said, _, _) = deep("status", "empty", 988);
+    assert_eq!(said, unread(".harness/sweep-status.out", array));
+    let (said, _, _) = deep("status", "object", 986);
+    assert_eq!(said, frame);
+    let (said, _, _) = deep("status", "object", 987);
+    assert_eq!(said, unread(".harness/sweep-status.out", ""));
+    for (depth, kept) in [(495, "sorted"), (496, "as it stood"), (1200, "as it stood")] {
+        let (said, files, copied) = deep("suspects", "object", depth);
+        assert_eq!(
+            (said.as_str(), files.join(" ")),
+            ("None", all.join(" ")),
+            "{depth}"
+        );
+        assert_eq!(copied, kept, "a suspects line of {depth} objects");
+    }
 }
