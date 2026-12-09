@@ -4,7 +4,7 @@
 use std::fs;
 
 use super::catalog::{Catalog, workflow_jobs};
-use super::quint_cases_tests::listing;
+use super::quint_cases_tests::{case, listing};
 use crate::json::{self, Integer, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -275,12 +275,13 @@ fn a_violation_that_holds_a_lone_surrogate_is_absent_from_every_control() {
 }
 
 /// A control's test id that holds a lone surrogate names no item, whatever its other parts name:
-/// its violation is absent, where the text of the crate's one item `t` holds it. The control arm
-/// names `t` itself and is refused nothing.
+/// its violation is absent, where the text of the crate's one item `t` holds it, and it is no
+/// `#[test]` function of the crate, where `t` is one. The control arm names `t` itself and is
+/// refused under neither code.
 #[test]
 fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
     let inventory = INVENTORY.replace(r#""m::u"]"#, r#""m::u", "t", "\ud800", "m::\ud800"]"#);
-    let missing = |tests: &str| {
+    let refused = |wanted: &str, tests: &str| {
         let controls: Vec<String> = tests
             .split(' ')
             .map(|test| format!(r#"{{"test": "{test}", "violation": "assert"}}"#))
@@ -290,7 +291,7 @@ fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
             record(
                 "a",
                 "workspace",
-                r#"["m::t"]"#,
+                r#"["t"]"#,
                 &format!("[{}]", controls.join(", ")),
                 "r"
             )
@@ -301,17 +302,43 @@ fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
             &catalog,
         )
         .into_iter()
-        .filter(|(code, ..)| code == "missing-violation")
+        .filter(|(code, ..)| code == wanted)
         .map(|(_, _, reason)| reason)
         .collect::<Vec<_>>()
     };
-    assert_eq!(missing("t"), Vec::<String>::new());
-    let refused = missing(r"\ud800 m::\ud800");
-    assert_eq!(refused.len(), 2, "{refused:?}");
-    for (reason, test) in refused.iter().zip([r"\ud800", r"m::\ud800"]) {
+    for code in ["missing-violation", "nonexistent-test"] {
+        assert_eq!(refused(code, "t"), Vec::<String>::new(), "{code}");
+    }
+    let ids = [r"\ud800", r"m::\ud800"];
+    let missing = refused("missing-violation", &ids.join(" "));
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    for (reason, test) in missing.iter().zip(ids) {
         let head = "'assert' is absent from the attributes and body of ";
         assert!(reason.contains(head) && reason.contains(test), "{reason}");
     }
+    let undeclared = refused("nonexistent-test", &ids.join(" "));
+    assert_eq!(undeclared.len(), 2, "{undeclared:?}");
+    for (reason, test) in undeclared.iter().zip(ids) {
+        let tail = " is no #[test] fn under its module path in the k sources";
+        assert!(reason.contains(tail) && reason.contains(test), "{reason}");
+    }
+}
+
+/// The listing holds a case named by the empty text. A Quint control's test id that holds a lone
+/// surrogate names no case, so its text is empty, where the empty name reads that case's
+/// outcome.
+#[test]
+fn a_quint_control_s_test_id_that_holds_a_lone_surrogate_names_no_listed_case() {
+    let top = Scratch::new("catalog-quint-surrogate");
+    let cases = format!("[{}]", case("", "suffix", r#""invariant": "Safety""#));
+    let quint = listing(&top, &cases);
+    let inventory = json::parse(INVENTORY).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let any = Text::from("*");
+    let mut outcome = |test: Text| judge.control_text(&test, "quint", &any).unwrap();
+    assert_eq!(outcome(Text::from("")), "ok Safety");
+    let lone = Text::from_code_points([0xd800]).unwrap();
+    assert_eq!(outcome(lone), "");
 }
 
 #[test]
