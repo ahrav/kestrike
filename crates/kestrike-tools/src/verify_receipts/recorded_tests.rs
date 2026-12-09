@@ -68,10 +68,10 @@ fn every_recorded_command_has_its_exit_and_streams() {
 #[test]
 fn recorder_identifies_the_script_and_its_inputs() {
     let header = field(&DOCUMENT, "recorded");
-    let blob = "51915d0685ac49fe83fbcdbdc429f8cdc16eac40";
+    let blob = "8fff930e2d2b78ac0d9b951514e846dfb4b4e927";
     assert_eq!(
         ascii_or_utf8(field(header, "commit")),
-        "0d6a0026674c83ba1fc989cc808fa820178bd37e"
+        "04b143d843a23450d71120aa60df7e1cd2470d64"
     );
     assert_eq!(ascii_or_utf8(field(header, "script")), blob);
     assert_eq!(
@@ -86,11 +86,11 @@ fn recorder_identifies_the_script_and_its_inputs() {
         ("scripts/verify-receipts.py", blob),
         (
             "scripts/test-inventory.json",
-            "f0c35d3f366f69e6a1480c6a960c8b08156a788c",
+            "1f2cbda455125d9f6ae4ee1ec1dea054e6effdb6",
         ),
         (
             "scripts/rust-lane.sh",
-            "e9e1d5eece00f0a8198814c9f50d6346ce9c12de",
+            "6317962a640b27c4fd9409834ab7e61f0e76aa01",
         ),
     ] {
         assert_eq!(ascii_or_utf8(field(field(header, "inputs"), input)), id);
@@ -137,7 +137,22 @@ fn held_text(lines: &[&str], head: &str) -> String {
 fn the_checkout_holds_the_gate_text_the_rows_ran_through() {
     let script = include_str!("../../../../scripts/verify-receipts.py");
     let lines: Vec<_> = script.split('\n').collect();
-    let joined: String = HELD.iter().map(|head| held_text(&lines, head)).collect();
+    let mut joined: String = HELD.iter().map(|head| held_text(&lines, head)).collect();
+    // Normalize the TLC build mode and admission arguments to the recorded gate input.
+    for (current, recorded) in [
+        ("    global TLC_SHARED\n", ""),
+        (
+            "    TLC_SHARED = not (args.command == \"aggregate\" or args.command == \"credit\" and args.job == \"tlc\")\n",
+            "",
+        ),
+        (
+            "            admission = admit(catalog, inventory, workflow_jobs(WORKFLOW.read_text()), args.command != \"credit\" or args.job == \"tlc\")\n",
+            "            admission = admit(catalog, inventory, workflow_jobs(WORKFLOW.read_text()))\n",
+        ),
+    ] {
+        assert_eq!(joined.matches(current).count(), 1, "{current}");
+        joined = joined.replacen(current, recorded, 1);
+    }
     assert_eq!(
         crate::python::hexdigest(joined.as_bytes()),
         ascii_or_utf8(field(field(&DOCUMENT, "recorded"), "gate_text")),

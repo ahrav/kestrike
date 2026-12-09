@@ -6,9 +6,8 @@ use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
@@ -16,7 +15,8 @@ use kestrike_tools::python;
 use crate::judge_tlc::fixture::{
     BINARY, Fixture, REVISION, Ran, checkout, int, member, parsed, ran, text, texts,
 };
-use crate::restart::{executable, nonblocking, read_once, waitable};
+use crate::restart::{bounded, executable, shell_word};
+use crate::scratch_support::executable_on;
 
 /// The bytes a planted link's target holds before `judge` runs.
 const PLANTED: &[u8] = b"bytes the link's target holds\n";
@@ -126,23 +126,27 @@ fn made(path: &Path) {
 }
 
 /// `builder` makes `<root>/<label>` and writes to it, through the writer child, a stand-in `bash`
-/// with `body` below its `#!/bin/sh` line. If the caller supplies `tool`, `builder` writes `tool` to
-/// `<root>/<label>/tool`, and `bash` first links `$3/host/debug/kestrike-tools` to that file, `$3`
-/// being the directory the launcher's `--fresh-build` names. `builder` returns `<root>/<label>`,
-/// which belongs first on the verifier's `PATH`. The stand-in runs census checks with the test build.
+/// that stands in for the verifier's build of the tools binary alone: a start whose second word is
+/// `--fresh-build` runs `body`, and every other start, the verifier's census start among them, runs
+/// the `bash` this process's `PATH` names, by its whole path, with the same words. If the caller
+/// supplies `tool`, `builder` writes `tool` to `<root>/<label>/tool`, and the build first links
+/// `$3/host/debug/kestrike-tools` to that file, `$3` being the directory the launcher's
+/// `--fresh-build` names. `builder` returns `<root>/<label>`, which belongs first on the verifier's
+/// `PATH`.
 fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> PathBuf {
     let dir = fixture.scratch(label);
     made(&dir);
+    let bash = executable_on("bash", &env::var_os("PATH").expect("PATH is set"));
     let mut script = format!(
-        "#!/bin/sh\nif [ \"$2\" = bounded-start ] && [ \"$8\" = classify-atomics ]; then\n    top=${{1%/scripts/tool.sh}}\n    shift\n    exec {} \"$top\" \"$@\"\nfi\n[ \"$2\" = --fresh-build ] && [ \"$4\" = scan-tag-compare ] && [ \"$5\" = limits ] || exit 66\n",
-        quoted(Path::new(BINARY)),
+        "#!/bin/sh\n[ \"$2\" = --fresh-build ] || exec {} \"$@\"\n",
+        shell_word(&bash)
     );
     if let Some(tool) = tool {
         let path = dir.join("tool");
         executable(&path, &format!("#!/bin/sh\n{tool}\n"));
         script.push_str(&format!(
             "mkdir -m 700 \"$3/host\" \"$3/host/debug\" && ln -s {} \"$3/host/debug/kestrike-tools\" || exit 1\n",
-            quoted(&path)
+            shell_word(&path)
         ));
     }
     script.push_str(body);
@@ -154,11 +158,14 @@ fn builder(fixture: &Fixture, label: &str, tool: Option<&str>, body: &str) -> Pa
 /// `credit` runs `python3 scripts/verify-receipts.py credit` on the fixture's receipt for the module
 /// `scheduled` from the checkout's top. The child's environment unsets `GITHUB_STEP_SUMMARY`, sets
 /// `TMPDIR` to a new directory under the fixture's root, and puts `bin` first on `PATH` when
-/// supplied. Dropping the fixture removes its temporary directory. The verifier keeps its fresh
-/// build under the checkout's target directory and removes it on exit.
-/// The child's standard output and standard error are pipes. If the child exceeds
-/// [`VERIFIER_WITHIN`], `credit` kills and reaps the child, then panics.
+/// supplied. Dropping the fixture removes that directory and any builds the verifier leaves there.
+/// The child's standard output and standard error are pipes. [`bounded`] runs the child in a process
+/// group of its own and stops that group past [`VERIFIER_WITHIN`].
 fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
+    capture(credit_command(fixture, label, bin), VERIFIER_WITHIN)
+}
+
+fn credit_command(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Command {
     let temp = fixture.scratch(&format!("tmp-{label}"));
     made(&temp);
     let receipt = fixture.evidence.join("receipt.json");
@@ -188,64 +195,16 @@ fn credit(fixture: &Fixture, label: &str, bin: Option<&Path>) -> Ran {
         }
         command.env("PATH", path);
     }
-    capture(&mut command, VERIFIER_WITHIN)
-}
-
-pub(crate) fn capture(command: &mut Command, limit: Duration) -> Ran {
     command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    waitable().unwrap_or_else(|reason| panic!("the command is not started: {reason}"));
-    let mut child = command.spawn().expect("the command starts");
-    let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
-    nonblocking(stdout.as_ref().unwrap()).expect("stdout is nonblocking");
-    nonblocking(stderr.as_ref().unwrap()).expect("stderr is nonblocking");
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let deadline = Instant::now() + limit;
-    let mut ended = None;
-    let status = loop {
-        read_once(&mut stdout, &mut out).expect("stdout reads");
-        read_once(&mut stderr, &mut err).expect("stderr reads");
-        if ended.is_none() {
-            ended = child.try_wait().expect("the command is waited on");
-        }
-        if let Some(status) = ended
-            && stdout.is_none()
-            && stderr.is_none()
-        {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            if ended.is_none() {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
-            panic!("the command ends and closes its streams within {limit:?}");
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!(child.wait().expect("the child is reaped"), status);
+}
+
+pub(crate) fn capture(command: Command, limit: Duration) -> Ran {
+    let output = bounded(command, limit);
     Ran {
-        code: status.code(),
-        stdout: out,
-        stderr: err,
+        code: output.status.code(),
+        stdout: output.stdout,
+        stderr: output.stderr,
     }
-}
-
-#[test]
-#[should_panic(expected = "the command ends and closes its streams")]
-fn a_pipe_held_after_exit_stops_capture_at_its_deadline() {
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", "/bin/sleep 1 & exit 0"]);
-    capture(&mut command, Duration::from_millis(100));
-}
-
-/// `quoted` panics where `path` holds a single quote, which would end the shell's quoted word.
-fn quoted(path: &Path) -> String {
-    let path = path.to_str().expect("UTF-8");
-    assert!(!path.contains('\''), "{path} holds no single quote");
-    format!("'{path}'")
 }
 
 fn tlc_records() -> Vec<String> {
@@ -321,10 +280,83 @@ fn a_failed_build_of_the_tool_is_the_verifier_s_crash() {
     );
 }
 
+/// `stopped` starts the verifier on a stand-in build that writes its process id and sleeps 8
+/// seconds, waits for the id, sends `number` to the verifier it holds unreaped, reaps it, and
+/// returns whether the stand-in's process stands then.
+fn stopped(number: libc::c_int) -> bool {
+    let fixture = judged_scheduled();
+    let label = format!("stopped-{number}");
+    let marker = fixture.scratch(&format!("{label}.pid"));
+    let bin = builder(
+        &fixture,
+        &label,
+        None,
+        &format!("echo $$ > {}\nexec sleep 8", shell_word(&marker)),
+    );
+    let mut command = credit_command(&fixture, &label, Some(&bin));
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::restart::waitable().unwrap_or_else(|reason| panic!("no verifier starts: {reason}"));
+    let mut child = command.spawn().expect("the verifier starts");
+    let deadline = std::time::Instant::now() + VERIFIER_WITHIN;
+    let pid = loop {
+        if let Some(pid) = fs::read_to_string(&marker)
+            .ok()
+            .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
+        {
+            break pid;
+        }
+        if std::time::Instant::now() >= deadline || child.try_wait().ok().flatten().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the stand-in build writes no process id");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let verifier = libc::pid_t::try_from(child.id()).expect("a process id");
+    // SAFETY: `verifier` is the id of `child`, which this process holds unreaped.
+    assert_eq!(
+        unsafe { libc::kill(verifier, number) },
+        0,
+        "the signal is sent"
+    );
+    child.wait().expect("the verifier is reaped");
+    let standing = running(pid);
+    while std::time::Instant::now() < deadline && running(pid) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    standing
+}
+
+/// `running` reads whether `pid` names a process that has not exited. A zombie counts as exited:
+/// this test process adopts orphans while another case holds it as a child subreaper, and reaps
+/// none of them.
+fn running(pid: libc::pid_t) -> bool {
+    // SAFETY: a signal of 0 checks that `pid` names a process and sends nothing.
+    let named = unsafe { libc::kill(pid, 0) } == 0;
+    named
+        && !fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('Z'))
+        })
+}
+
+/// A verifier handling SIGTERM or SIGINT during a build kills the build's process group and reaps
+/// the launcher, so the stand-in is gone once the verifier is; the control arm ends the verifier by
+/// SIGKILL, which no handler sees, and finds the stand-in standing.
+#[test]
+fn a_verifier_ended_by_sigterm_or_sigint_stops_its_build_and_one_killed_leaves_it() {
+    assert!(!stopped(libc::SIGTERM), "SIGTERM");
+    assert!(!stopped(libc::SIGINT), "SIGINT");
+    assert!(stopped(libc::SIGKILL), "SIGKILL");
+}
+
 #[test]
 fn a_start_credits_only_at_exit_0_with_an_empty_standard_error_and_one_document() {
     let fixture = judged_scheduled();
-    let binary = quoted(Path::new(BINARY));
+    let binary = shell_word(Path::new(BINARY));
     let rows = [
         (
             "byte",
@@ -359,7 +391,7 @@ fn a_start_credits_only_at_exit_0_with_an_empty_standard_error_and_one_document(
 #[test]
 fn credit_refuses_a_runner_document_that_is_not_one_clean_typed_line() {
     let fixture = judged_scheduled();
-    let binary = quoted(Path::new(BINARY));
+    let binary = shell_word(Path::new(BINARY));
     for (label, planted, expected) in [
         ("failure", "exit 125", "exited 125"),
         (
@@ -401,7 +433,7 @@ fn credit_refuses_a_missing_or_changed_runner_source_digest() {
     let bin = builder(
         &fixture,
         "source-builder",
-        Some(&format!("exec {} \"$@\"", quoted(Path::new(BINARY)))),
+        Some(&format!("exec {} \"$@\"", shell_word(Path::new(BINARY)))),
         "exit 0",
     );
     let control = credit(&fixture, "source-control", Some(&bin));

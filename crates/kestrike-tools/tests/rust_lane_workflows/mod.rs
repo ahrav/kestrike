@@ -451,7 +451,7 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
                 "#!/bin/sh\n[ \"$1\" = -q ] && [ \"$2\" = -- ] && [ -d \"$3\" ]",
             );
         }
-        let run = capture(&mut command, Duration::from_secs(10));
+        let run = capture(command, Duration::from_secs(10));
         assert_ne!(run.code, Some(0), "{kind}: {run}");
         assert!(run.err().contains(expected), "{kind}: {run}");
         for name in ["tlc/results.json", "report.json"] {
@@ -526,7 +526,7 @@ fn tlc_startup_failure(fail_lock: bool) {
     };
     let mut command = lane.lane(&top, &top.join("scripts/rust-lane.sh"), &["tlc", "pr"]);
     command.env("HOME", home);
-    let run = capture(&mut command, Duration::from_secs(15));
+    let run = capture(command, Duration::from_secs(15));
     assert_ne!(run.code, Some(0), "{run}");
     assert!(run.out().contains(expected), "{run}");
     for name in old {
@@ -559,7 +559,7 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             "name: Every selected Rust lane succeeded",
             "name: This attempt's lane evidence",
             "name: Pinned toolchain",
-            "name: TLC judge prebuild",
+            "name: Pinned toolchain and the judge-tlc build",
             "name: Every selected lane credited its declared domain",
             "name: Pinned toolchain",
             "name: The Verus trust inventory matches its sources",
@@ -574,14 +574,17 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             .all(|step| step.contains(guard)),
         "{steps:?}"
     );
-    let prebuild = steps[6];
-    assert_in(
-        "always() && (github.event_name == 'schedule' ||\n          github.event_name == 'workflow_dispatch')",
-        prebuild,
-    );
-    assert_in(
-        "exec timeout --kill-after=30s 5m\n          bash scripts/tool.sh judge-tlc -h > /dev/null",
-        prebuild,
+    let toolchain = "if: >-\n          always() && (github.event_name == 'schedule' ||\n          \
+                     github.event_name == 'workflow_dispatch')\n        run: |\n          \
+                     rustup toolchain install \"$STABLE\" --profile minimal\n          \
+                     bash scripts/tool.sh judge-tlc -h > /dev/null";
+    assert!(steps[6].ends_with(toolchain), "{}", steps[6]);
+    assert!(
+        steps[6].starts_with(
+            "name: Pinned toolchain and the judge-tlc build\n        timeout-minutes: 10\n"
+        ),
+        "{}",
+        steps[6]
     );
     assert_in("    timeout-minutes: 25\n    steps:", gate);
     let [install, reconcile] = [steps[8], steps[9]];

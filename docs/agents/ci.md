@@ -904,9 +904,12 @@ when the step's test selection or the nightly pin changes.
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
   pins; `quint/check.py` and
   `scripts/judge-quint.py` state the cases and the credit rule. The lane starts
-  the runner as `bash scripts/tool.sh quint-check`, which replaces its own
-  process with `quint/check.py` and the same operands, so the lane's
-  deadline signals the script as before, and the judge credits a run
+  the runner as `bash scripts/tool.sh quint-check`, which runs each case of a
+  family in its run table in its own process and each other case in a
+  `python3` child that loads `quint/check.py`. The lane's deadline signals
+  the tool: where a case is running, the tool stops that case's processes
+  and writes `results.json`, and a deadline that ends the launcher's build
+  or the tool's start leaves no record. The judge credits a run
   recorded under that command alone; the first start of the launcher builds
   the tool inside that deadline. Schedule and dispatch split every declared case
   between two jobs on the Linux heavy registrations and preserve each case's
@@ -3673,13 +3676,14 @@ require:
   preserve their source blob identifiers. The cases replay made inputs; the live
   declaration and the lane judge the current models and cases.
 
-  The runner and judge libraries, their tool roots and their test paths select the
+  The runner and judge libraries, their tool roots, their test paths and the restart helper select the
   row at any tip. At a tip that holds the runner module, the four base
   configurations select it because the generated-configuration case checks the
   registry from those bases. The eight model files select it because the judge
   reads the committed model set and checks registered safety conjuncts.
   `verification/tlc/expected.json` declares the case catalog and binds the lane,
-  and the runner’s recovery test reads `verification/obligations.json`. These
+  and the runner’s recovery test reads `verification/obligations.json`. The
+  verifier cases start `scripts/verify-receipts.py` and `scripts/tool.sh`. These
   files select the row at tips that hold the runner module. A failure includes
   the command and which evidence to check. On other platforms the hook reports
   that the row runs on Linux.

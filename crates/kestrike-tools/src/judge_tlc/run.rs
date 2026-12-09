@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::registry::{Model, model_digests, read_evidence, read_json};
 use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, tool_failure};
@@ -194,21 +194,28 @@ fn recorded(
     digests: &mut BTreeMap<&'static str, String>,
 ) -> Result<(Vec<Text>, crate::json::Integer), String> {
     let argv = strict(read(evidence, "tlc.argv", digests)?)?.splitlines();
-    let exit = strict(read(evidence, "tlc.exit", digests)?)?;
+    let exit = strict(read(evidence, "tlc.exit", digests)?)?.strip();
     let digits = Text::from(python::ascii_digits(&exit.to_string()));
-    let exit = python::int(&Value::String(digits.strip()))
-        .or_else(|_| python::int(&Value::String(exit.strip())))?;
+    let exit =
+        python::int(&Value::String(digits)).or_else(|_| python::int(&Value::String(exit)))?;
     Ok((argv, exit))
 }
 
-fn resolved(path: &Text) -> Result<PathBuf, Error> {
+fn encoded(path: &Text) -> Result<std::ffi::OsString, Error> {
     let bytes = path
         .to_os()
         .ok_or_else(|| Error::Value(format!("{} holds a lone surrogate", path.repr())))?;
     if bytes.as_bytes().contains(&0) {
         return Err(Error::Value("embedded null byte".to_owned()));
     }
-    paths::resolve(Path::new(&bytes)).map_err(Error::Os)
+    Ok(bytes)
+}
+
+/// `spelled` resolves `path` to a text that keeps each component's spelling, so a jar named once with
+/// a character and once with the `\udcXX` escapes of its UTF-8 bytes resolves to two unequal texts.
+fn spelled(path: &Text) -> Result<Text, Error> {
+    encoded(path)?;
+    paths::resolve_spelled_text(path).map_err(Error::Os)
 }
 
 fn last_name(path: &Text) -> Text {
@@ -322,17 +329,17 @@ fn operands(argv: &[Text], jar: &Value, output: &Text, host: bool) -> Result<boo
         )),
         other => other,
     };
-    let recorded = resolved(&argv[JAR]).map_err(unresolved)?;
+    let recorded = spelled(&argv[JAR]).map_err(unresolved)?;
     let Value::String(jar) = jar else {
         return Err(Error::Type(format!(
             "the record's jar path is a {}",
             python::type_name(jar)
         )));
     };
-    if recorded != resolved(jar).map_err(unresolved)? {
+    if recorded != spelled(jar).map_err(unresolved)? {
         return Ok(false);
     }
-    Ok(resolved(&argv[OUTPUT]).map_err(unresolved)? == resolved(output).map_err(unresolved)?)
+    Ok(spelled(&argv[OUTPUT]).map_err(unresolved)? == spelled(output).map_err(unresolved)?)
 }
 
 fn exit_rule(exit: &crate::json::Integer) -> Result<(), Error> {

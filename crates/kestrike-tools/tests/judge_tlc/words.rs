@@ -313,6 +313,33 @@ fn derive_prints_a_refused_run_s_report_at_exit_0() {
     assert_eq!(member(receipt, "executed"), &Value::Array(Vec::new()));
 }
 
+#[test]
+fn derive_reads_an_evidence_path_that_is_a_file_as_holding_no_optional_input() {
+    let fixture = Fixture::new();
+    let file = fixture.scratch("evidence-file");
+    fs::write(&file, b"x").expect("the file is written");
+    let words = fixture.words_at("derive", &file);
+    let words: Vec<&str> = words
+        .iter()
+        .map(|word| word.to_str().expect("UTF-8"))
+        .collect();
+    let pair = derived(&fixture, &words);
+    let (report, receipt) = (member(&pair, "report"), member(&pair, "receipt"));
+    assert_eq!(member(report, "code"), &int(2));
+    let inputs = member(receipt, "inputs");
+    for name in [
+        "verification/tlc/expected.json",
+        "verification/obligations.json",
+    ] {
+        assert!(super::fixture::get(inputs, name).is_some(), "{name}");
+    }
+    let reason = kestrike_tools::python::str_of(member(report, "reason")).to_string();
+    assert!(
+        !reason.contains("a receipt input is unreadable"),
+        "{reason}"
+    );
+}
+
 fn printed_lines(fixture: &Fixture, words: &[&str]) -> Vec<String> {
     let printed = run(fixture, words);
     assert_eq!((printed.code, printed.err()), (Some(0), String::new()));

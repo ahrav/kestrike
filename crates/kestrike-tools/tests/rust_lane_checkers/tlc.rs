@@ -54,7 +54,7 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
     written(&entry.join("tla2tools.jar"), "");
     let sleep = tool("sleep");
     let launcher = format!(
-        "#!/bin/bash\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\nesac\nexec {} \"$@\"\n",
+        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\nesac\nexec {} \"$@\"\n",
         tool("bash")
     );
     let timer = format!(

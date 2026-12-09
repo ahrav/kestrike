@@ -404,18 +404,19 @@ const SUITE_READS: [&str; 3] = [
 const TLA_RUNNER: &str = "crates/kestrike-tools/src/tla_check/";
 
 /// A change to a TLC library, tool root or case selects the runner, judge and verifier tests.
-const TLA_CHECK_OWN: [&str; 7] = [
+const TLA_CHECK_OWN: [&str; 8] = [
     "crates/kestrike-tools/src/judge_tlc/",
     TLA_RUNNER,
     "crates/kestrike-tools/src/tools/judge_tlc.rs",
     "crates/kestrike-tools/src/tools/tla_check.rs",
     "crates/kestrike-tools/tests/judge_tlc/",
     "crates/kestrike-tools/tests/tla_check.rs",
+    "crates/kestrike-tools/tests/restart/",
     "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
 /// The TLC tests read these declarations, modules and configurations from the working tree.
-const TLA_CHECK_READS: [&str; 14] = [
+const TLA_CHECK_READS: [&str; 16] = [
     "tla/Device.cfg",
     "tla/Device.tla",
     "tla/DeviceMC.tla",
@@ -430,6 +431,8 @@ const TLA_CHECK_READS: [&str; 14] = [
     "tla/RecoveryMC.tla",
     "verification/obligations.json",
     "verification/tlc/expected.json",
+    "scripts/tool.sh",
+    "scripts/verify-receipts.py",
 ];
 
 /// `tla_check_own` holds for a path at or under a directory of [`TLA_CHECK_OWN`], a change to which

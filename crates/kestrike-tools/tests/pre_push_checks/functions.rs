@@ -391,6 +391,7 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tools/judge_tlc.rs",
         "crates/kestrike-tools/tests/judge_tlc",
         "crates/kestrike-tools/tests/judge_tlc/mod.rs",
+        "crates/kestrike-tools/tests/restart/bounded.rs",
         "crates/kestrike-tools/tests/verify_tlc",
         "crates/kestrike-tools/tests/verify_tlc/mod.rs",
     ] {
@@ -420,7 +421,6 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/tools/judge_tlc/mod.rs",
         "crates/kestrike-tools/tests/judge_tlc.rs",
         "crates/kestrike-tools/tests/verify_tlc_other/mod.rs",
-        "scripts/test-judge-tlc.py",
     ] {
         assert!(
             !selected(path, Held::default()).contains(&Check::TlaCheck),
@@ -571,9 +571,9 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
     for path in own {
         let expected: &[Check] = if path.starts_with("crates/kestrike-tools/src/") {
             &[Check::Links, Check::HostStop]
-        } else if path.starts_with("crates/kestrike-tools/tests/restart/")
-            || path.starts_with("crates/kestrike-tools/tests/process_support/")
-        {
+        } else if path.starts_with("crates/kestrike-tools/tests/restart/") {
+            &[Check::LinksSelfTest, Check::HostStop, Check::TlaCheck]
+        } else if path.starts_with("crates/kestrike-tools/tests/process_support/") {
             &[Check::LinksSelfTest, Check::HostStop]
         } else {
             &[Check::HostStop]

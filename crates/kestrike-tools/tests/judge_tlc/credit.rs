@@ -387,3 +387,33 @@ fn the_host_credits_recorded_paths_that_resolve_to_the_judged_ones() {
     named(&mut fixture, 4, &other);
     fixture.refused(2, "the lane ran");
 }
+
+/// On the host an output named with two leading slashes, through a link's target or as written,
+/// resolves to the evidence's `tlc`. The host credits that run and refuses a run whose output
+/// resolves elsewhere.
+#[test]
+fn the_host_credits_an_output_spelled_with_two_leading_slashes() {
+    let mut fixture = Fixture::new();
+    let output = fixture.evidence.join("tlc");
+    let twice = format!("/{}", output.to_str().expect("UTF-8"));
+    let linked = fixture.scratch("twice");
+    symlink(&twice, &linked).expect("the output's link is made");
+    let mut named = |path: &str| {
+        let argv = fixture
+            .argv
+            .as_mut()
+            .expect("the fixture records a command");
+        argv[kestrike_tools::judge_tlc::OUTPUT] = path.to_owned();
+        fixture.judge()
+    };
+    credited(&named(linked.to_str().expect("UTF-8")));
+    credited(&named(&twice));
+    let elsewhere = fixture.scratch("elsewhere");
+    symlink(fixture.scratch("other"), &elsewhere).expect("the other link is made");
+    let argv = fixture
+        .argv
+        .as_mut()
+        .expect("the fixture records a command");
+    argv[kestrike_tools::judge_tlc::OUTPUT] = elsewhere.to_str().expect("UTF-8").to_owned();
+    fixture.refused(2, "the lane ran");
+}

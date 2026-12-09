@@ -6,12 +6,12 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::Path;
 
-use kestrike_tools::json::{Integer, Value};
+use kestrike_tools::json::{self, Integer, Value};
 use kestrike_tools::judge_tlc::READ_BOUND;
 use kestrike_tools::python::hexdigest;
 
 use super::fixture::{
-    Fixture, Row, checkout, member, member_mut, object, put, refused_rows, text, texts,
+    Fixture, Row, checkout, member, member_mut, object, parsed, put, refused_rows, text, texts,
 };
 
 const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -160,6 +160,29 @@ fn the_recorded_command_is_held_to_the_lane_s_command() {
     assert!(reason.starts_with("the lane's command ["), "{reason}");
     let resolve = format!("names a path that does not resolve: symlink loop from {output}");
     assert!(reason.ends_with(&resolve), "{reason}");
+}
+
+/// A record's jar path that holds a lone surrogate behind a link loop is malformed evidence, code 2,
+/// because the lookup of the whole path encodes every component. The same loop ahead of an encodable
+/// name is a path that does not resolve.
+#[test]
+fn a_link_loop_ahead_of_a_lone_surrogate_in_the_record_s_jar_is_malformed_evidence() {
+    let mut fixture = Fixture::new();
+    let looped = fixture.scratch("loop");
+    symlink(&looped, &looped).expect("the loop is made");
+    let spelled = json::line(&text(looped.to_str().expect("UTF-8")));
+    let mut jar = |tail: &str| {
+        let path = parsed(format!("{}/{tail}\"", spelled.trim_end_matches('"')).as_bytes());
+        *member_mut(member_mut(&mut fixture.identity, "jar"), "path") = path;
+        fixture.refused(2, "").reason()
+    };
+    let malformed = jar(r"\ud800");
+    assert!(malformed.starts_with("malformed evidence: "), "{malformed}");
+    let unresolved = jar("x");
+    assert!(
+        unresolved.contains("names a path that does not resolve: "),
+        "{unresolved}"
+    );
 }
 
 /// The runner's exit 124, 130 or 143 is an interrupted run, incomplete with the completion `timeout`;

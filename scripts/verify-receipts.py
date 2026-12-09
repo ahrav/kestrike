@@ -325,13 +325,30 @@ receipt, the barrier report included, must record a nonempty revision, run
 and attempt equal to them, or the lane is incomplete with a reason naming
 the component, an advisory lane's gap staying advisory. The barrier report's
 embedded build identity must also equal the lane's `identity.json`.
-Aggregation rejudges selection and fuzz from raw evidence under the saved receipt's run identity, without reading `credit.json` or running admission.
-Barrier verdicts come from `scan-barriers judge` on `extents.json` and the committed declaration, and caller gaps from `scan-tag-compare callers-gaps`.
-A refused scan stays refused and a differing positive report is `raw-scan-mismatch`. Credit and import apply the same judgment.
-RC11, GenMC, Kani and TLC use the recorded toolchain identity and command paths. GenMC invokes `judge-genmc derive` from the shared build and TLC invokes `judge-tlc derive` from the fresh build.
-`scan-tag-compare derive` rejudges tag comparison. Unreadable evidence and differing saved reports or receipts are `unbound-input`.
-Quint rejudges the join's `shards/`. Admission lists the Quint records refused as `saved-join-only` while the workflow uploads only the saved join.
-A job with no judge yields `unbound-lane`. `same_json` compares values and types at every level on import and aggregation, so `false` differs from `0`, `1` from `true`, and `1.0` from `1`.
+The credit of a lane whose `report.json` `select-tests.py run` writes is judged again in this process from its
+evidence, with no catalog admission: the receipt derived from the evidence, under the run identity the saved receipt
+records, must equal the saved one, or it is `unbound-input`; evidence that cannot be read or judged is that lane's
+`unbound-input`, and its saved `credit.json` is left unread. The barrier lane's credited flag and site verdicts come
+from the tool `scan-barriers`' `judge` on its `extents.json` and the committed declaration, and the
+gaps of its declared callers' run from the tool scan-tag-compare's `callers-gaps`: a saved report that refused stays
+refused, a saved positive report that differs from the judgment is `raw-scan-mismatch`, a missing or malformed
+`extents.json` is `unbound-input`, and so is a `receipt.json` other than the receipt derived from the evidence.
+`credit --job barriers` writes and judges that receipt the same way, and `credit --job barriers --receipt R` judges
+an imported one. A checker lane's credit is judged again by its judge with host false, in this process or, for GenMC, by
+the started `judge-genmc derive` from the shared binary under `target/tools`, or by the tool `judge-tlc`'s `derive` from the fresh binary for
+TLC, as an imported checker receipt's is: the
+RC11, GenMC, Kani and TLC judges then check the toolchain identity from the
+record alone and take the lane's recorded command paths by their names. A tag comparison lane's judge is the tool
+scan-tag-compare, whose `derive` prints the report and receipt the evidence supports. The lane's `report.json` must
+be the report that judgment produces and its receipt the derived one, or it is `unbound-input`, and the credit is
+`credit`'s over the derived receipt. A fuzz lane's receipt and credit are derived again from its `fuzz.json` and raw
+logs as a selection lane's are. Neither reads its saved `credit.json`. A quint lane is judged from the join's shard
+runs under `shards/` in its artifact; an artifact without them holds only the join's saved report and manifest and
+is `saved-join-only`. While the committed workflow's `evidence-quint` upload leaves out `shards/`, `admit` reports,
+under `saved-join-only`, the quint records whose lane aggregation therefore refuses. A lane of a job no judge here
+derives is `unbound-lane`. A saved receipt, report or scan field is the derived one only as `same_json` compares
+them: equal and of one type at every level, so `false` for a derived `0`, `1` for `true` or `1.0` for `1` differs,
+on import and at aggregation alike.
 Aggregation reads and judges each lane in a child process bounded
 by `REJUDGE_SECONDS` and `REJUDGE_BYTES`, and reads a lane's artifact only
 under the guard `scripts/acceptance.py` and credit read lane evidence under,
@@ -580,13 +597,33 @@ def scan_tool_binary():
         atexit.register(lambda maker=os.getpid(): os.getpid() == maker and shutil.rmtree(built, ignore_errors=True))
         with tempfile.TemporaryFile() as log, subprocess.Popen(["bash", str(ROOT / "scripts/tool.sh"), "--fresh-build", str(built), "scan-tag-compare",
                                                                 "limits"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True) as done:
-            group = done.pid
+            group, maker = done.pid, os.getpid()
+
+            def stop():
+                if os.getpid() == maker and done.poll() is None:
+                    os.killpg(group, signal.SIGKILL)
+                    try:
+                        done.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        pass
+
+            def ended(number, frame):
+                stop()
+                signal.signal(number, held[number])
+                os.kill(os.getpid(), number)
+
+            atexit.register(stop)
+            held = {number: signal.signal(number, ended) or signal.SIG_DFL for number in (signal.SIGTERM, signal.SIGINT)
+                    if signal.getsignal(number) is not signal.SIG_IGN}
             try:
                 seconds = getattr(scan_tool_binary, "seconds", 900)
                 done.wait(timeout=seconds if TOOL_DEADLINE is None else min(seconds, TOOL_DEADLINE - time.monotonic()))
             except subprocess.TimeoutExpired:
                 os.killpg(group, signal.SIGKILL)
                 done.wait()
+            finally:
+                for number, prior in held.items():
+                    signal.signal(number, prior)
             log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
             tail = log.read()
         binary = next(built.glob("*/debug/kestrike-tools"), None)
@@ -597,11 +634,12 @@ def scan_tool_binary():
     return binary
 
 
+# The bounds of one start, far above a judgment's measured cost: under a second and about 10 KB of output.
 SCAN_TOOL_LIMITS = ("--seconds", "60", "--bytes", str(64 << 20))
 
 
-def scan_tool_document(tool, words, accepted=(0,), decode=None, limits=SCAN_TOOL_LIMITS):
-    """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `limits` from this
+def scan_tool_document(tool, words, accepted=(0,), decode=None):
+    """Return the exit and the one JSON document of TOOL WORDS, run by `bounded-start` under `SCAN_TOOL_LIMITS` from this
     process's own build with standard input a pipe this process holds until the start ends; anything else is `Crash`.
     Both output pipes are read together for at most twice the start's seconds; past that the pipe is closed, which
     ends the start, and the start is killed where it runs 10 seconds more. `decode` reads the document, `strict_json`
@@ -609,11 +647,11 @@ def scan_tool_document(tool, words, accepted=(0,), decode=None, limits=SCAN_TOOL
     done, last, binary = None, "", scan_tool_binary()
     if isinstance(binary, Crash): raise binary
     try:
-        with subprocess.Popen([str(binary), str(ROOT), "bounded-start", *limits, "--", tool, *words],
+        with subprocess.Popen([str(binary), str(ROOT), "bounded-start", *SCAN_TOOL_LIMITS, "--", tool, *words],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as done:
             held, done.stdin = done.stdin, None
             try:
-                out, err = done.communicate(timeout=2 * int(limits[1]))
+                out, err = done.communicate(timeout=2 * int(SCAN_TOOL_LIMITS[1]))
             except subprocess.TimeoutExpired as error:
                 held.close()
                 try:
@@ -733,12 +771,15 @@ def genmc_cases(profile, declared):
 
 
 def judge_tlc(*words):
-    return scan_tool_document("judge-tlc", words, limits=("--seconds", "60", "--bytes", str(1 << 20)))[1]
+    """Return the JSON document the tool `judge-tlc` prints for `words`, started by `scan_tool_document`."""
+    return scan_tool_document("judge-tlc", [str(word) for word in words])[1]
 
 
 def judge_tlc_names(*words):
+    """Return the strings of the JSON array `judge_tlc(*words)` prints; any other document is a `Crash`."""
     names = judge_tlc(*words)
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names): raise Crash(f"judge-tlc {words[0]} printed no array of strings")
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise Crash(f"judge-tlc {words[0]} printed no array of strings")
     return names
 
 
@@ -768,15 +809,20 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     if job in TAG_COMPARE:
         return (document := scan_tool_document("scan-tag-compare", ["derive", f"--evidence={evidence}", *([f"--revision={revision}"] if revision is not None else [])])[1])["receipt"], \
             same_json(document["report"], read_json(Path(evidence) / "report.json"))
-    if job in ("genmc", "tlc"):
-        derive = genmc_json if job == "genmc" else judge_tlc
-        pair = derive("derive", f"--profile={module}", f"--evidence={evidence}", f"--revision={revision or ''}")
+    if job == "genmc":
+        pair = genmc_json("derive", f"--profile={module}", f"--evidence={evidence}", f"--revision={revision or ''}")
         if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
-            raise Crash(f"judge-{job} derive printed {pair!r}, which is no report and receipt")
+            raise Crash(f"judge-genmc derive printed {pair!r}, which is no report and receipt")
         return pair["receipt"], same_json(pair["report"], read_json(Path(evidence) / "report.json"))
-    judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-    report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
-                                   **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
+    if job == "tlc":
+        pair = judge_tlc("derive", "--profile", module, f"--evidence={evidence}", f"--revision={revision}")
+        if not isinstance(pair, dict) or pair.keys() != {"receipt", "report"}:
+            raise Crash("judge-tlc derive printed no report and receipt pair")
+        report, derived = pair["report"], pair["receipt"]
+    else:
+        judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
+        report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
+                                       **({"host": False} if job in HOSTED else {"run": ci} if job == "quint" else {}))
     return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
@@ -788,9 +834,8 @@ def credited_modules(job, module):
     if module not in expected["profiles"] and not (
             job == "tlc" and module in tla_document("profiles")):
         return {module}
-    judged = set(genmc_cases(module, expected) if job == "genmc" else
-                 judge_tlc_names("profile-cases", "--profile", module) if job == "tlc" else
-                 judge_call(job, lambda judge: judge.profile_cases(expected, module)))
+    judged = (set(judge_tlc_names("profile-cases", "--profile", module)) if job == "tlc" else
+              set(genmc_cases(module, expected) if job == "genmc" else judge_call(job, lambda judge: judge.profile_cases(expected, module))))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
 
 
@@ -2181,7 +2226,7 @@ def history_names():
 
 
 @cache
-def model_runner(root):
+def model_runner():
     try:
         return load_script("judge_quint", CHECKER_JUDGES["quint"]).runner()
     except Crash:
@@ -2271,7 +2316,7 @@ def quint_properties(file, text):
     """Return the properties the Quint runner checks in a passing `tlc` or `simulate` case on committed text, each a
     definition of the model `file`: the case's invariant or temporal property and the conjuncts it reaches. A case of
     family F checks `F.qnt`, and a `join` case its projection's module of `joins.qnt`."""
-    runner, source, code = model_runner("quint"), file.parent, quint_code(text)
+    runner, source, code = model_runner(), file.parent, quint_code(text)
     found = set()
     for case in runner.cases():
         if case.command not in ("tlc", "simulate") or case.expected != "ok" or not (
@@ -4439,19 +4484,10 @@ def ingest(evidence, expected, selected, judge=True):
 
 
 def rejudged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
-    global TOOL_DEADLINE
+    """Recredit one lane in a bounded child; a missing result is the lane's own `unbound-input`."""
     if seconds is not None and seconds <= 0:
         return [{"code": "unbound-input", "record": None, "reason": f"the aggregate's {AGGREGATE_SECONDS} s ran out before the lane was judged"}]
     try:
-        if receipt.get("job") == "tlc":
-            previous, TOOL_DEADLINE = TOOL_DEADLINE, time.monotonic() + min(REJUDGE_SECONDS, REJUDGE_SECONDS if seconds is None else seconds)
-            try:
-                scan_tool_binary()
-                seconds = TOOL_DEADLINE - time.monotonic()
-            finally:
-                TOOL_DEADLINE = previous
-            if seconds <= 0:
-                raise Crash("the aggregate deadline ran out while building the TLC verifier tool")
         return contained(lambda: recredit(select, catalog, inventory, receipt, evidence, expected), f"judging {evidence.name}",
                          None if seconds is None else min(REJUDGE_SECONDS, seconds))
     except (Crash, OSError) as error:
@@ -4475,7 +4511,7 @@ def aggregate(lanes, event, expected, inventory):
     lane_guards()
     if lanes.is_symlink():
         raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
-    tools = TAG_COMPARE
+    tools = ("tlc", *TAG_COMPARE)
 
     def built(ends):
         """Cache the tools build or failure in the parent within the remaining aggregate budget."""

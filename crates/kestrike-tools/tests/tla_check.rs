@@ -116,7 +116,7 @@ fn the_runner_root_dispatches_the_help_and_document_words() {
             .arg("tla-check")
             .args(args)
             .env_remove("TLA_TOOLS_JAR");
-        let status = capture(&mut binary, Duration::from_secs(10));
+        let status = capture(binary, Duration::from_secs(10));
         assert_eq!(status.code, Some(code), "{args:?}");
         let (read, empty) = if code == 0 {
             (&status.stdout, &status.stderr)

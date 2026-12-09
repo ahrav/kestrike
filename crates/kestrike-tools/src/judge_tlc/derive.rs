@@ -2,12 +2,13 @@
 //! static contract and the evidence in that order, and builds the report and the receipt of a run.
 
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use super::case::{Judged, evidence_rules};
 use super::contract::contract;
-use super::registry::{Model, REGISTRY, model_digests, read_evidence, read_json, registry};
+use super::registry::{
+    Model, REGISTRY, missing, model_digests, read_evidence, read_json, registry,
+};
 use super::report::span_report;
 use super::run::identity_rules;
 use crate::environ::{self, Environ};
@@ -146,7 +147,7 @@ fn text(words: &str) -> Value {
 
 fn present(directory: &Path, below: &str) -> Result<Option<Vec<u8>>, String> {
     match fs::symlink_metadata(directory.join(below)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if missing(&error) => Ok(None),
         Err(error) => Err(SystemError::of(&error, &[&directory.join(below)]).to_string()),
         Ok(_) => read_evidence(directory, Path::new(below)).map(Some),
     }

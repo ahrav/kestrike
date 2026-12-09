@@ -74,9 +74,7 @@ block every line that holds the word `state` is a candidate, so a step whose
 action, field or value names the word reads as no step; in the traces of the
 registered cases the word stands in state headers alone, since no registered
 case names it in an identifier or a string. The definition tests check this
-for every registered case. The
-checker numbers a
-trace's states from 1 with no gap: a block whose first header is another
+for every registered case. The checker numbers a trace's states from 1 with no gap: a block whose first header is another
 line than `State 1: <Initial predicate>`, whose steps do not carry 2, 3
 and so on in order, or that holds a header candidate that is no step, gives
 no step, and both checks refuse it. So does a block with a line that
@@ -108,10 +106,13 @@ conjuncts of each model that defines `Safety` and of no other model,
 `uncontrolled` lists the conjuncts no mutation case kills, and `type_kills`
 lists the mutation cases whose outcome is the `TypeOK` violation. The
 `profiles` lists stay beside the map. The judge applies this static contract
-on every judgment, and the case
+on every judgment, and the receipt verifier applies it through
+`credited_modules` where it credits a TLC receipt. Both run in the `tlc` job
+on schedule and on a manual start. The case
 `the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case` of
 `crates/kestrike-tools/src/judge_tlc/contract_tests.rs` applies it to the
-committed tree on every pull request. It checks in this order and refuses the first breach as drift,
+committed tree on every pull request. The contract checks in this order and
+refuses the first breach as drift,
 by case or conjunct name: each runner case named once, in a tier a profile
 runs; an entry per case;
 every `.cfg` the base of a case and every base and mutation target present;
@@ -324,8 +325,10 @@ The unreached span report has these limits:
   cases list, and the judge reads each log once, up to 1 GiB. The time limits of the lane's
   step and job bound it on the lane: a log with enough span lines to run past
   them ends the lane with no credit. At aggregation, `verify-receipts.py`
-  judges the lane again in a child process limited to `REJUDGE_SECONDS`, and a
-  judgment past it leaves the lane incomplete as `unbound-input`.
+  judges the lane again in a child process limited to `REJUDGE_SECONDS`, in which
+  each start of the tool `judge-tlc` is bounded to 60 seconds and 64 MiB of
+  output, and a judgment past either bound leaves the lane incomplete as
+  `unbound-input`.
 - Coverage is blind where a model has no state: session identity and replay
   are outside Lifecycle.
 - It describes the model-checking cases at their finite bounds and says

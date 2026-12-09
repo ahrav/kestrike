@@ -1284,12 +1284,13 @@ jobs:
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
-      - name: TLC judge prebuild
+      - name: Pinned toolchain and the judge-tlc build
+        timeout-minutes: 10
         if: >-
           always() && (github.event_name == 'schedule' ||
           github.event_name == 'workflow_dispatch')
-        run: >-
-          exec timeout --kill-after=30s 5m
+        run: |
+          rustup toolchain install "$STABLE" --profile minimal
           bash scripts/tool.sh judge-tlc -h > /dev/null
       - name: Every selected lane credited its declared domain
         if: >-
