@@ -13,6 +13,19 @@
 //!   devices are never bound.
 //!   Every check runs again immediately before the controller leaves its
 //!   kernel driver.
+//! - The controller's `unbind` is written only behind a claim of the
+//!   namespace that read the soft block size a first open sets. But for an
+//!   open afresh between the binder's two claims, or a set of that size by
+//!   another process there, that claim's open found no open file of the
+//!   block device, nor of a partition, outside the binder. The kernel
+//!   judges that at the open
+//!   (`count`): an open file counts wherever its references stand, in a
+//!   descriptor table, a table copied for a task the host has yet to
+//!   enter, a ring's registered files, a socket's queue or a mapping. A
+//!   process that opens the namespace afresh behind the binder's close of
+//!   its first claim is not counted, and the namespace's two character
+//!   devices are no open files of the block device, so the checks' walk
+//!   alone guards them.
 //! - The controller moves only through its own `driver_override` and the
 //!   explicit unbind and bind files; no global `new_id` is written. The VFIO
 //!   posture must be the observed one: `vfio-pci` loaded, IOMMU mode with a
@@ -122,6 +135,9 @@ mod capture_closing_tests;
 mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
+mod count;
+#[cfg(test)]
+mod count_cut_tests;
 #[cfg(test)]
 mod cut_tests;
 #[cfg(test)]
@@ -137,6 +153,8 @@ mod entering_ring_tests;
 mod entering_task_tests;
 #[cfg(test)]
 mod expected_identity_tests;
+#[cfg(test)]
+mod fake_disk;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]

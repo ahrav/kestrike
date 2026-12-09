@@ -1354,6 +1354,26 @@ impl Kernel for Partial {
     fn group_status(&self, group: &fs::File) -> io::Result<u32> {
         self.real.group_status(group)
     }
+
+    fn open_device(&self, node: &Path, claim: bool) -> io::Result<fs::File> {
+        self.real.open_device(node, claim)
+    }
+
+    fn device_geometry(&self, device: &fs::File) -> io::Result<(u32, u64)> {
+        self.real.device_geometry(device)
+    }
+
+    fn block_size(&self, device: &fs::File) -> io::Result<u32> {
+        self.real.block_size(device)
+    }
+
+    fn set_block_size(&self, device: &fs::File, size: u32) -> io::Result<()> {
+        self.real.set_block_size(device, size)
+    }
+
+    fn sync_device(&self, device: &fs::File) -> io::Result<()> {
+        self.real.sync_device(device)
+    }
 }
 
 /// A batch that stops after the MTU under the enumerated name, a rename by

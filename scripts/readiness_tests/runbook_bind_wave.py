@@ -161,27 +161,92 @@ class Runbooks(RunbookCase):
                 (self.row(name, "Entry conditions"),
                  ("every service that opens the volume's namespace on that host is stopped and stays stopped until "
                   "step 3 returns",)),
-                (self.row(name, "Highest effect and overlays"), ("IRREVERSIBLE (step 3,",)),
+                (self.row(name, "Highest effect and overlays"),
+                 ("IRREVERSIBLE (step 3,",
+                  "where a process that holds the namespace open stores to it through a mapping while the tool's "
+                  "count sets the block size: the kernel can drop that store with no error")),
                 (self.row(name, "Global abort"), ("Step 2 prints a line behind its two headings.",)),
                 (self.row(name, "Verification"), ("printed no line behind its two headings",)),
                 (part("## The precondition", "## What the code does"),
                  ("Ahead of a bind, 0 processes hold the volume's namespace open.",
-                  "The tool's own check is a second guard and no proof")),
+                  "The tool's own check is a second guard and no proof",
+                  "That count judges one instant: a process that opens the namespace afresh in the tool's last "
+                  "calls is not counted.",
+                  "It does not read the namespace's two character devices, and a set of the block size by another "
+                  "process in that instant hides an open file from it.",
+                  "Nor is the count free for a holder it finds: its set of the block size can drop a store that "
+                  "holder makes meanwhile")),
                 (part("## What the code does", "## What a miss costs"),
                  ("each by its device number", "counts by the last part of its name",
                   "It does not keep out a plain open.",
-                  "Nothing between that answer and that write reads a process again.",
+                  "the tool holds an exclusive open of the namespace, but for one instant: the count, below, closes "
+                  "the check's open and takes the exclusive open again",
+                  "In the instant between the two, nothing keeps out a mount, a swap area or an exclusive open.",
+                  "the kernel refuses the tool's second exclusive open, and the tool answers "
+                  "`Identity(InUse(...))` and writes no driver attribute",
+                  "It holds no open of the device then and sets no size again",
+                  "One that came and ended inside the instant is the open afresh that the count does not judge",
+                  "the tool has the kernel count the namespace's open files",
+                  "sets the device's soft block size at an open that finds that count at 0, and at no other open",
+                  "(512 bytes on a volume of 512-byte blocks)",
+                  "The size a first open sets shows that no open file stood at that open, unless a process opened "
+                  "the namespace afresh, or another process set that size, in the instant between the two "
+                  "exclusive opens",
+                  "Behind a count that read the size a first open sets the tool syncs the device",
+                  "reads that size back through a second open, closes both, takes the exclusive open again and "
+                  "reads the size",
+                  "refuses with `Identity(OpenFile(...))` and writes no driver attribute",
+                  "among a ring's registered files, in a socket's queue or in a mapping",
+                  "The set of the size takes `CAP_SYS_ADMIN`",
+                  "A process that holds the namespace open through a set can lose a store to it",
+                  "the tool syncs the device, and then writes `vfio-pci`",
+                  "Nothing between the count's last open and that write reads a process or the count again.",
+                  "a process that opens the namespace afresh behind the tool's close of its first exclusive open",
+                  "which are no open files of the block device",
+                  "an open file that stood throughout, where another process sets the device's block size in the "
+                  "instant between the tool's two exclusive opens to the size a first open sets",
+                  "Where what the holder holds is one of the two character devices, the count refuses none of "
+                  "them.",
+                  "Where it is an open file of the block device or of a partition, the count refuses each of them "
+                  "but the first while the holder's open file stands at the count's last open, unless another "
+                  "process set the block size in the instant between the two exclusive opens:",
                   "behind the check's last read of its table", "later than 100 ms after it copied the table",
                   "no task holds the ring as a descriptor", "the check reads no mapping",
                   "in flight between two processes over a socket")),
                 (part("## What a miss costs", "### Step 1:"),
-                 ("every buffered write that had returned success and that the kernel had not yet written to the "
+                 ("the check answered, and the count did not judge that holder",
+                  "or it holds one of the two character devices, which the count does not read, or another process "
+                  "set the block size in the count's instant between its two exclusive opens",
+                  "For a process that holds one of the two character devices the last point holds as well.",
+                  "every buffered write that had returned success and that the kernel had not yet written to the "
                   "volume is dropped", "The `write` reported no error.",
                   "every later write through the descriptor fails",
                   "passes to the process that drives the controller through `vfio-pci`",
                   "This is by a reading of the kernel's source", "No run on a controller has shown it")),
+                (part("## What the count costs a holder", "## What has been run"),
+                 ("At each set that changes the block size the kernel first writes the device's dirty pages back "
+                  "and then drops every page of the device's page cache.",
+                  "once more where it then refuses with a descriptor of the device in hand, as it does for "
+                  "`Identity(OpenFile(...))`",
+                  "a store through a shared mapping that lands behind the write-back of its page and ahead of "
+                  "that page's drop is dropped with the page",
+                  "a later `msync` or `fsync` returns no error",
+                  "a buffered `write` is kept on Linux v6.18",
+                  "A kernel before v6.15 takes that lock in neither",
+                  "whether the tool then refuses or, where that holder closed before the count's last open, binds",
+                  "This is by a reading of the kernel's source",
+                  "No stable branch was read for a backport of that lock.",
+                  "No run has shown a dropped store.")),
                 (part("## What has been run", "### Step 1:"),
                  ("No bind has been made by this runbook", "0 runs on a controller.",
+                  "What the count costs a holder: a reading of the kernel's source, as that section says. 0 runs",
+                  "ran as root on one loop device of 64 MiB with 512-byte blocks and one partition",
+                  "31 steps, each with its expected line written ahead of it, 31 as expected.",
+                  "it refused with `OpenFile` and left the size as found",
+                  "behind the ring's holder at the third try",
+                  "it left 512 bytes on the device while that file stood",
+                  "0 runs of the count on an NVMe namespace, on a device of 4,096-byte blocks or ahead of a "
+                  "controller's move.",
                   "one run of the walk a bind makes ahead of the driver move, over a fixture file",
                   "held the file by a shared mapping and no descriptor the walk answered that no process holds it",
                   "0 cases ran on a block device.",
@@ -211,7 +276,9 @@ class Runbooks(RunbookCase):
                   "A holder that is not listed gives no error",
                   "`kestrike-bind` tests the same four and binds nothing where one fails.")),
                 (self.row(name, "Required access"),
-                 ("in the host's PID namespace and user namespace, with `CAP_SYS_PTRACE`",)),
+                 ("in the host's PID namespace and user namespace, with `CAP_SYS_PTRACE`",
+                  "`CAP_SYS_ADMIN`, `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` "
+                  "(step 3)")),
                 (field(2, "Deviation", "Retry or reconcile"),
                  ("`must run in the host's user namespace` or `must hold CAP_SYS_PTRACE`, take the required access",
                   "Do not bind on an exit 2.")),
@@ -263,7 +330,10 @@ class Runbooks(RunbookCase):
                  ("a process that opens the namespace after the read", "a task the host is still starting",
                   "a ring that no task holds as a descriptor", "a descriptor in flight between two processes")),
                 (field(3, "Effect", "Precondition"),
-                 ("IRREVERSIBLE where a process holds the namespace open and the tool's check misses it",)),
+                 ("IRREVERSIBLE where a process holds the namespace open and the tool's check and its count both "
+                  "miss it",
+                  "and where a process that holds the namespace open stores to it through a mapping while the "
+                  "tool's count sets the block size; otherwise REVERSIBLE by a release")),
                 (field(3, "Precondition", "Target proof"),
                  ("step 2, made by the operator who binds, right before this step, printed no line",)),
                 (field(3, "Precondition", "Target proof"), ("printed no line behind its two headings",)),
@@ -280,23 +350,55 @@ class Runbooks(RunbookCase):
                 (bind.partition("**Rollback or roll-forward:**")[2],
                  ("`--other-state-dir {other_state_dir}` for each other owner as in the bind",)),
                 (field(3, "Deviation", "Retry or reconcile"),
-                 ("`Identity(InUse(...))`", "`Identity(Unverifiable(\"processes\"))`")),
+                 ("`Identity(InUse(...))`: the tool found a use, in its check or at the count's second exclusive "
+                  "open, and left the controller on `nvme`", "`Identity(Unverifiable(\"processes\"))`",
+                  "`Identity(OpenFile(...))`: the kernel counted an open file of the namespace or of one of its "
+                  "partitions at the tool's last open",
+                  "no driver attribute was written, the tool's record is removed and the device has the block "
+                  "size the tool found",
+                  "The refusal is not without effect on that holder: the tool set the block size twice, and a "
+                  "store the holder made through a mapping meanwhile can be lost with no error",
+                  "have the data of each holder it names checked by the procedure of the service that holder "
+                  "belongs to before the service uses the volume again",
+                  "or a file the kernel has yet to release behind a process that ended a moment ago, as it "
+                  "releases a ring's registered files",
+                  "`Identity(Unverifiable(\"canary\"))`: the kernel refused the tool's set of the block size, as "
+                  "it does without `CAP_SYS_ADMIN`")),
                 (bind.partition("**Rollback or roll-forward:**")[2],
                  ("`kestrike-bind --release --state-dir {bind_state_dir}`",
-                  "It returns nothing that a process lost to a miss."))):
+                  "It returns nothing that a process lost to a miss.",
+                  "Nor does it return a store that the count's set of the block size dropped."))):
             for mark in marks:
                 with self.subTest("the runbook's text", mark=mark):
                     self.assertIn(mark, where)
         source = ROOT / "crates/kestrike/src"
         code = {path: " ".join((source / path).read_text(encoding="utf-8").split())
-                for path in ("bind/binder.rs", "bind/identity.rs", "bind/walk.rs", "bind/rings.rs", "bind/host.rs",
-                             "bin/kestrike-bind.rs")}
+                for path in ("bind/binder.rs", "bind/count.rs", "bind/identity.rs", "bind/walk.rs", "bind/rings.rs",
+                             "bind/host.rs", "bin/kestrike-bind.rs")}
         for path, pinned in (
                 ("bind/binder.rs", "self.preflight(volume, request.posture, true) })?; if again != controller || "
                                    "state != original { return Err(BindError::Changed); } self.host "
-                                   ".check_wc_loaded(request.wc) .map_err(BindError::Wc)?; "
-                                   "moved.push(controller.bdf.clone()); self.move_to_vfio(&controller.bdf, "
-                                   "KERNEL_DRIVER, Some(claim))?;"),
+                                   ".check_wc_loaded(request.wc) .map_err(BindError::Wc)?;"),
+                ("bind/binder.rs", "let claim = recount(&self.kernel, &node, &controller.namespace, claim) "
+                                   ".map_err(BindError::Identity)?; moved.push(controller.bdf.clone()); "
+                                   "self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim))?;"),
+                ("bind/binder.rs", "Self::Identity(IdentityError::OpenFile(namespace)) => write!( f, \"{self:?}: "
+                                   "the kernel counts an open file of {namespace} or of one of its \\ partitions "
+                                   "that the check's readings did not show\" ),"),
+                ("bind/count.rs", "let canary = if first > logical { logical } else { canary }; kernel "
+                                  ".set_block_size(&claim, canary) .map_err(unverifiable(\"canary\"))?;"),
+                ("bind/count.rs", "match kernel.block_size(&control) { Ok(size) if size == canary => Ok(()), _ => "
+                                  "Err(IdentityError::Unverifiable(\"control\")), }"),
+                ("bind/count.rs", "drop(claim); let claim = kernel .open_device(node, true) .map_err(|_| "
+                                  "IdentityError::InUse(namespace.to_owned()))?;"),
+                ("bind/count.rs", "Ok(size) if size == first => {} Ok(size) if size == canary => { return "
+                                  "Err(restored( &claim, IdentityError::OpenFile(namespace.to_owned()), )); }"),
+                ("bind/count.rs", "kernel.sync_device(&claim).map_err(unverifiable(\"sync\"))?; Ok(claim)"),
+                ("bind/count.rs", "while size < page && bytes & u64::from(size) == 0 { size <<= 1; }"),
+                ("bind/count.rs", "let restored = |device: &File, refusal| { let _ = kernel.set_block_size(device, "
+                                  "as_found); refusal };"),
+                ("bind/count.rs", "if let Err(refusal) = control() { return Err(restored(&claim, refusal)); }"),
+                ("bind/identity.rs", "OpenFile(String),"),
                 ("bind/binder.rs", "VFIO, )?; self.write(\"unbind\", bdf, self.host.unbind_file(driver), bdf)?; "
                                    "drop(claim); self.write(\"bind\", bdf, self.host.bind_file(VFIO), bdf)?;"),
                 ("bind/binder.rs", "other => write!(f, \"{other:?}\"),"),
