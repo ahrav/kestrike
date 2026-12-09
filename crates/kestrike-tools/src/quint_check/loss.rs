@@ -2,8 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::Read as _;
+use std::io;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
@@ -1473,12 +1472,16 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         source.as_os_str().as_bytes(),
         b"loss.qnt",
     ))));
-    let failed = |e: std::io::Error| Refusal(format!("{}: {e}", path.display()));
-    let mut file = File::open(&path).map_err(failed)?;
-    let mut text = String::new();
-    let read = file.read_to_string(&mut text);
+    let failed = |e: io::Error| Refusal(format!("{}: {e}", path.display()));
+    let file = super::traces::open_for_read(&path).map_err(failed)?;
+    let bytes = super::traces::whole(&file, &path);
     crate::fixtures::close(file).map_err(failed)?;
-    read.map_err(failed)?;
+    let text = String::from_utf8(bytes?).map_err(|_| {
+        failed(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        ))
+    })?;
     let model = forms::mutate(case, newlines(text))?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();

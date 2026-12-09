@@ -36,13 +36,20 @@ pub enum Refused {
 }
 
 /// The session model's values a judgment reads, taken from the text of one load.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionModel {
     actions: Vec<String>,
     witnesses: Vec<String>,
 }
 
 impl SessionModel {
+    pub(super) fn no_session() -> Self {
+        Self {
+            actions: Vec::new(),
+            witnesses: Vec::new(),
+        }
+    }
+
     /// `new` takes the actions and witness names from `text`, the session model's text with normalized
     /// line endings, from the same load that lists the cases.
     ///
@@ -255,7 +262,7 @@ fn nests_past(value: &Value) -> bool {
     false
 }
 
-fn verdict(
+pub(super) fn verdict(
     case: &Case,
     log: &str,
     status: &Value,
@@ -278,6 +285,12 @@ fn verdict(
     let passed = *code == small(0);
     let value = |refusal: Refusal| Refused::Value(refusal.0);
     let session_family = family.map_err(value)?;
+    if session_family
+        && matches!(f.command, Command::Replay | Command::Simulate)
+        && session.actions.is_empty()
+    {
+        refuse! { Value, f.name, "the session model declares no replay actions" }
+    }
     if f.command == Command::Typecheck {
         if !passed || error_word(log) {
             refuse! { Mismatch, f.name, "the model does not typecheck" }

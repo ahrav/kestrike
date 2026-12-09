@@ -224,7 +224,11 @@ fn isolated_native(
     if string(row, "label") == Some("self-test-119-loss-replay") {
         fs::create_dir(root.0.join("_apalache-out")).unwrap();
     }
-    super::native(document, row, case, loaded, &model_source)
+    super::native(document, row, case, loaded, &model_source, || ())
+}
+
+fn isolated(name: &str) -> bool {
+    super::isolated_in(module_path!(), name)
 }
 
 fn replay(
@@ -348,6 +352,9 @@ fn loss_replay_refuses_a_linked_live_model_before_starting_a_case() {
 
 #[test]
 fn loss_replay_counts_a_row_by_its_one_start() {
+    if !isolated("loss_replay_counts_a_row_by_its_one_start") {
+        return;
+    }
     let twice = replay(DOCUMENT, |_, start| {
         start();
         Some(start())
@@ -378,6 +385,9 @@ fn loss_replay_counts_a_row_by_its_one_start() {
 
 #[test]
 fn loss_replay_detects_a_missing_native_output() {
+    if !isolated("loss_replay_detects_a_missing_native_output") {
+        return;
+    }
     let result = replay(DOCUMENT, |case, start| {
         let (end, mut found) = start();
         assert_eq!(case.fields().name, "loss-typecheck");
@@ -395,6 +405,9 @@ fn loss_replay_detects_a_missing_native_output() {
 
 #[test]
 fn loss_replay_detects_a_changed_expected_verdict_after_native_execution() {
+    if !isolated("loss_replay_detects_a_changed_expected_verdict_after_native_execution") {
+        return;
+    }
     let unchanged = changed(DOCUMENT, |_, _| {});
     assert_eq!(
         json::parse_unique(&unchanged).unwrap(),
@@ -417,6 +430,9 @@ fn loss_replay_detects_a_changed_expected_verdict_after_native_execution() {
 
 #[test]
 fn loss_native_cases_match_frozen_python_verdicts_and_files() {
+    if !isolated("loss_native_cases_match_frozen_python_verdicts_and_files") {
+        return;
+    }
     assert_eq!(
         replay(DOCUMENT, |_, start| Some(start())),
         Ok((ROWS, 159, 36))

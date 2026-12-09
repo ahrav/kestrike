@@ -14,6 +14,8 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::red_green::tree::blob_id;
 
+#[path = "run_live_tests.rs"]
+mod live;
 #[path = "run_native_tests.rs"]
 mod native;
 

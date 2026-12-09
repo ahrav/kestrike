@@ -559,6 +559,34 @@ fn the_dispatch_refuses_a_setting_that_names_no_constant_and_any_setting_on_a_ty
 }
 
 #[test]
+fn the_loss_model_read_requires_a_bounded_regular_file() {
+    let scratch = Scratch::new("loss-model-file");
+    let model = scratch.0.join("loss.qnt");
+    let target = scratch.0.join("target");
+    let case = forms::typecheck("loss").unwrap();
+    std::fs::write(&target, "module loss {}\n").unwrap();
+    std::os::unix::fs::symlink(&target, &model).unwrap();
+    let refusal = inputs(&case, &scratch.0).unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .starts_with(&format!("{}: ", model.display()))
+    );
+    std::fs::remove_file(&model).unwrap();
+    std::fs::File::create_new(&model)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    let refusal = inputs(&case, &scratch.0).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!("{} holds more than 67108864 bytes", model.display())
+    );
+    std::fs::write(&model, "module loss {}\r\n").unwrap();
+    assert_eq!(inputs(&case, &scratch.0).unwrap()[0].1, "module loss {}\n");
+}
+
+#[test]
 fn the_instance_imports_the_cases_bound_or_nine_and_each_mutation_needs_one_target() {
     let root = Scratch::new("loss-inputs");
     let missing = made(CaseFields {
