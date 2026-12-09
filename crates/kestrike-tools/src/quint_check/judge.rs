@@ -36,7 +36,7 @@ pub enum Refused {
 }
 
 /// The session model's values a judgment reads, taken from the text of one load.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionModel {
     actions: Vec<String>,
     witnesses: Vec<String>,
