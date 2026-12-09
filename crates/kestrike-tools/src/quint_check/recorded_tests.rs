@@ -925,9 +925,13 @@ fn each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its
 fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
     let documents = [
         ("burst", include_str!("burst_recorded.json"), 33),
+        ("custody", include_str!("custody_recorded.json"), 40),
+        ("escrow", include_str!("escrow_recorded.json"), 43),
         ("gate", include_str!("gate_recorded.json"), 39),
         ("grace", include_str!("grace_recorded.json"), 36),
         ("lookup", include_str!("lookup_recorded.json"), 35),
+        ("marklog", include_str!("marklog_recorded.json"), 33),
+        ("mempool", include_str!("mempool_recorded.json"), 26),
     ];
     let dir = Scratch::new("retired-module");
     let quint = dir.0.join("quint");
