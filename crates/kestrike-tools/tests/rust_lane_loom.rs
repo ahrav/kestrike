@@ -199,9 +199,6 @@ fn every_documented_loom_command_names_the_lanes_unit_count() {
     // Git searches this source too; the fragments put the complete pattern only in the binary.
     let pattern = concat!("RUSTFLAGS=", r#""--cfg loom" .*cargo test .*--release"#);
     git.current_dir(top())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .args(["grep", "-n", "-E", pattern, "--", "crates"]);
     let found = lane.run(git);
     assert_eq!(found.code, Some(0), "{found:?}");
@@ -242,6 +239,11 @@ fn every_tool_that_builds_the_library_test_target_in_release_names_one_unit_coun
         python_units(path, "LIBRARY_TEST_UNITS"),
         units,
         "the unit count of {path}"
+    );
+    assert_eq!(
+        kestrike_tools::test_run::LIBRARY_TEST_UNITS,
+        units,
+        "the unit count of the tool reproduce-test"
     );
     let release = compiled(&format!("{SPACE}--release{SPACE}"));
     let mut releasing: Vec<(&str, &str)> =

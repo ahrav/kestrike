@@ -7,14 +7,16 @@
 //! caller's toolchains.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::pre_push_checks::push::top;
-use crate::restart::bounded;
-use crate::rust_lane::suite::first;
+use crate::restart::{bounded, executable, shell_word};
+use crate::rust_lane::suite::{first, made};
 use crate::rust_lane_workflows::workflow::{WORKFLOW, read};
 
 /// The bound of the launcher's call, which can hold a cold build of the tools' binary.
@@ -61,6 +63,32 @@ pub(crate) fn homes() -> [(&'static str, PathBuf); 2] {
     })
 }
 
+pub(crate) fn peak_binary(host: &str) -> PathBuf {
+    top().join(format!("target/tools/{host}/debug/kestrike-tools"))
+}
+
+pub(crate) fn stand_in_peak(root: &Path, host: &str, prober: Option<(&Path, u64)>) {
+    made(root);
+    let scripts = root.join("scripts");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&scripts)
+        .expect("create a private directory for the launcher");
+    let holds = prober.map_or_else(String::new, |(path, seconds)| {
+        format!(
+            "if [ \"$#\" = 3 ] && [ \"$2\" = holds ]; then exec {} \"$3\" {seconds} pause; fi\n",
+            shell_word(path)
+        )
+    });
+    executable(
+        &scripts.join("tool.sh"),
+        &format!(
+            "#!/bin/bash\n[ \"${{1-}}\" = peak-rss ] || exit 97\n{holds}exec {} . \"$@\"\n",
+            shell_word(&peak_binary(host))
+        ),
+    );
+}
+
 fn found() -> Found {
     let mut launcher = Command::new("bash");
     launcher
@@ -68,6 +96,7 @@ fn found() -> Found {
         .args(["peak-rss", "run", "true"])
         .current_dir(top())
         .env("PEAK_RSS_RECORD", "/dev/null")
+        .env_remove("PEAK_RSS_HOLD")
         .env("RUSTUP_AUTO_INSTALL", "0")
         .envs(homes())
         .stdin(Stdio::null());
