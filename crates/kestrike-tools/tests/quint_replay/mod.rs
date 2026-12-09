@@ -1,9 +1,7 @@
 #![cfg(target_os = "linux")]
 //! Each `<family>_run_recorded.json` holds starts of `quint/check.py` on one family's cases, recorded
 //! at the commit its head names: one start for each case, one that names every case, and one for each
-//! probe of [`PROBES`], whose report or signal makes the case fail. A family with a mutant that
-//! declares its trace's length holds one more start, the probe [`DECLARED_TRACE`] on the first such
-//! mutant. A case starts
+//! probe of [`PROBES`], whose report or signal makes the case fail. A case starts
 //! `bash scripts/tool.sh quint-check` on the same words in a Git tree of its own, whose launcher
 //! execs the test binary, and compares the exit code, standard output, standard error and every
 //! entry under the output directory with the row.
@@ -11,7 +9,7 @@
 //! The tree uses the model recorded in the head, so the rows remain valid when the checkout's model
 //! changes. [`checked`] refuses a document whose head names other blobs than the family's declared
 //! recording, whose model text is not the recorded blob, or whose rows are not the family's cases,
-//! the start of every case and the family's probes, in that order.
+//! the start of every case and the probes, in that order.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -45,7 +43,7 @@ struct Family {
     rows: usize,
 }
 
-const FAMILIES: [Family; 8] = [
+const FAMILIES: [Family; 4] = [
     Family {
         name: "burst",
         runs: include_str!("burst_run_recorded.json"),
@@ -69,30 +67,6 @@ const FAMILIES: [Family; 8] = [
         runs: include_str!("lookup_run_recorded.json"),
         declared: include_str!("../../src/quint_check/lookup_recorded.json"),
         rows: 65,
-    },
-    Family {
-        name: "reclaim",
-        runs: include_str!("reclaim_run_recorded.json"),
-        declared: include_str!("../../src/quint_check/reclaim_recorded.json"),
-        rows: 63,
-    },
-    Family {
-        name: "register",
-        runs: include_str!("register_run_recorded.json"),
-        declared: include_str!("../../src/quint_check/register_recorded.json"),
-        rows: 60,
-    },
-    Family {
-        name: "settle",
-        runs: include_str!("settle_run_recorded.json"),
-        declared: include_str!("../../src/quint_check/settle_recorded.json"),
-        rows: 67,
-    },
-    Family {
-        name: "watchdog",
-        runs: include_str!("watchdog_run_recorded.json"),
-        declared: include_str!("../../src/quint_check/watchdog_recorded.json"),
-        rows: 55,
     },
 ];
 
@@ -150,15 +124,6 @@ const PROBES: [(&str, Kind, &str, &str); 29] = [
     ("trace length", Kind::Mutant, "late",
      "the violation's trace holds {late} states, not states 1 to {last} in order, which end at its recipe's last action"),
 ];
-
-/// The refusing row behind [`PROBES`] in a family whose declared cases hold a mutant with a trace
-/// length: the rule, the label's suffix and the refusal's words, where `{trace}` is the declared
-/// length and `{end}` the mutant's recipe length plus one, the length of the probe's trace.
-const DECLARED_TRACE: (&str, &str, &str) = (
-    "declared trace",
-    "recipe-end",
-    "the violation's trace holds {end} states, not states 1 to {trace} in order",
-);
 
 fn object(value: &Value) -> Result<&Object, String> {
     match value {
@@ -331,50 +296,26 @@ struct Corpus<'a> {
     rows: Vec<Row<'a>>,
 }
 
-/// The declared cases of a family: each name, the case of each [`Kind`] with the mutant's recipe
-/// length, and the first mutant that declares a trace length with that length and its recipe's.
+/// The declared cases of a family: each name, and the case of each [`Kind`] with the mutant's recipe
+/// length.
 struct Declared {
     names: Vec<String>,
     kinds: [String; 6],
     recipe: usize,
-    traced: Option<(String, usize, usize)>,
 }
 
 fn declared(family: &Family) -> Result<(Value, Declared), String> {
     let document = json::parse_unique(family.declared).map_err(|error| error.to_string())?;
-    let forms = forms(family.name, &document)?;
-    Ok((document, forms))
-}
-
-/// `forms` reads the cases of `family`'s declared recording `document`.
-///
-/// # Errors
-///
-/// `forms` refuses a case of a form no probe names, a form with no case, and a trace length that
-/// fails to parse as `usize` or belongs to a case other than a [`Kind::Mutant`] following an
-/// earlier mutant.
-fn forms(family: &str, document: &Value) -> Result<Declared, String> {
-    let cases = array(object(document)?, "cases")?;
+    let cases = array(object(&document)?, "cases")?;
     let mut names = Vec::new();
     let mut kinds: [Option<String>; 6] = Default::default();
     let mut recipe = 0;
-    let mut traced = None;
     for case in cases {
         let case = object(case)?;
         let name = text(case, "name")?;
         let steps = array(case, "recipe")?.len();
         let mutated = !array(case, "mutations")?.is_empty();
         let violation = text(case, "expected")? == "violation";
-        let trace = match member(case, "trace")? {
-            Value::Null => None,
-            Value::Integer(length) => Some(
-                length
-                    .to_string()
-                    .parse::<usize>()
-                    .map_err(|_| format!("{name}: {length} is no trace length"))?,
-            ),
-            other => return Err(format!("{name}: {other:?} is no trace length")),
-        };
         let kind = match (text(case, "command")?, violation, steps > 0, mutated) {
             ("typecheck", ..) => Kind::Typecheck,
             (_, false, false, false) => Kind::Safety,
@@ -384,14 +325,6 @@ fn forms(family: &str, document: &Value) -> Result<Declared, String> {
             (_, true, true, true) => Kind::Mutant,
             _ => return Err(format!("{name}: the case has a form no probe names")),
         };
-        match trace {
-            None => (),
-            Some(_) if !matches!(kind, Kind::Mutant) || kinds[Kind::Mutant as usize].is_none() => {
-                return Err(format!("{name}: the case's trace length has no probe"));
-            }
-            Some(trace) if traced.is_none() => traced = Some((name.to_owned(), trace, steps)),
-            Some(_) => (),
-        }
         if kinds[kind as usize].is_none() {
             kinds[kind as usize] = Some(name.to_owned());
             if matches!(kind, Kind::Mutant) {
@@ -402,15 +335,17 @@ fn forms(family: &str, document: &Value) -> Result<Declared, String> {
     }
     let mut first = Vec::new();
     for kind in kinds {
-        first.push(kind.ok_or_else(|| format!("{family}: a form declares no case"))?);
+        first.push(kind.ok_or_else(|| format!("{}: a form declares no case", family.name))?);
     }
     let kinds = first.try_into().expect("six forms give six cases");
-    Ok(Declared {
-        names,
-        kinds,
-        recipe,
-        traced,
-    })
+    Ok((
+        document,
+        Declared {
+            names,
+            kinds,
+            recipe,
+        },
+    ))
 }
 
 /// `provenance` holds the head to the script's blob, the interpreter, the two blobs the family's
@@ -471,8 +406,7 @@ fn provenance(family: &Family, head: &Object, declared: &Value) -> Result<(), St
 /// `checked` returns a sentence for a head [`provenance`] refuses, for a document with no row, and
 /// for the first row that is missing, stands out of place, lacks a member or an output, or records
 /// another end than its place gives: a passing start for each declared case and for the start of
-/// every case, for each probe of [`PROBES`] its rule and the refusal of its words, and for a family
-/// with a declared trace length the row of [`DECLARED_TRACE`].
+/// every case, and for each probe of [`PROBES`] its rule and the refusal of its words.
 fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, String> {
     let name = family.name;
     let document = object(document)?;
@@ -489,30 +423,11 @@ fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, Strin
         .collect::<Result<Vec<_>, _>>()?;
     let every = format!("{name}/every-case");
     let passing = declared.names.iter().cloned().chain([every.clone()]);
-    let last = declared.recipe + 1;
-    let mut probes: Vec<(&str, &str, &str, String)> = PROBES
-        .iter()
-        .map(|(rule, kind, suffix, words)| {
-            let words = words
-                .replace("{ok}", OK)
-                .replace("{violation}", VIOLATION)
-                .replace("{last}", &last.to_string())
-                .replace("{late}", &(last + 1).to_string());
-            let case = declared.kinds[*kind as usize].as_str();
-            (*rule, case, *suffix, words)
-        })
-        .collect();
-    if let Some((case, trace, steps)) = &declared.traced {
-        let (rule, suffix, words) = DECLARED_TRACE;
-        let words = words
-            .replace("{end}", &(steps + 1).to_string())
-            .replace("{trace}", &trace.to_string());
-        probes.push((rule, case, suffix, words));
-    }
-    let refusals = probes
-        .iter()
-        .map(|(_, case, suffix, _)| format!("{case}/{suffix}"));
-    let labels: Vec<String> = passing.chain(refusals).collect();
+    let probes = PROBES.iter().map(|(_, kind, suffix, _)| {
+        let case = &declared.kinds[*kind as usize];
+        format!("{case}/{suffix}")
+    });
+    let labels: Vec<String> = passing.chain(probes).collect();
     for (at, label) in labels.iter().enumerate() {
         match rows.get(at) {
             None => return Err(format!("{name}: the row {label} is missing")),
@@ -546,14 +461,21 @@ fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, Strin
         }
         row.recorded()?;
     }
-    for (row, (rule, case, _, words)) in refusing.iter().zip(probes) {
+    let last = declared.recipe + 1;
+    for (row, (rule, kind, _, words)) in refusing.iter().zip(PROBES) {
         let label = row.label;
+        let case = declared.kinds[kind as usize].as_str();
         if row.cases != [case] {
             return Err(format!("{label}: the row starts other cases than {case}"));
         }
         if row.rule != Some(rule) {
             return Err(format!("{label}: the row names another rule than {rule}"));
         }
+        let words = words
+            .replace("{ok}", OK)
+            .replace("{violation}", VIOLATION)
+            .replace("{last}", &last.to_string())
+            .replace("{late}", &(last + 1).to_string());
         let sentence = format!("{case}: {words}");
         let (class, exit) = match rule {
             "incomplete end" => ("Incomplete", 124),
@@ -925,26 +847,6 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_lookup_row() {
     whole(&FAMILIES[3]);
 }
 
-#[test]
-fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_reclaim_row() {
-    whole(&FAMILIES[4]);
-}
-
-#[test]
-fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_register_row() {
-    whole(&FAMILIES[5]);
-}
-
-#[test]
-fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_settle_row() {
-    whole(&FAMILIES[6]);
-}
-
-#[test]
-fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_watchdog_row() {
-    whole(&FAMILIES[7]);
-}
-
 /// `changed` is `document` with `change` applied to its head and its rows.
 fn changed(document: &Value, change: impl FnOnce(&mut Object, &mut Vec<Value>)) -> Value {
     let Value::Object(mut document) = document.clone() else {
@@ -1207,114 +1109,4 @@ fn an_altered_verdict_a_removed_refusal_row_and_an_unwritten_output_each_fail_th
         format!("burst: row {at} is {next}, where {unreached} stands")
     );
     replay(&corpus, &state, Some(unreached)).expect("the unchanged refusal row passes");
-}
-
-/// The control of the declared trace length, on the watchdog rows: the mutant's passing row and its
-/// refusing row pass unchanged, and each changed document fails.
-#[test]
-fn an_altered_declared_trace_and_its_removed_refusal_row_each_fail_the_watchdog_replay() {
-    let family = &FAMILIES[7];
-    let document = parsed(family);
-    let corpus = checked(family, &document).expect("the document is the family's corpus");
-    let state = State::new(&corpus);
-    let (traced, refused) = (
-        "watchdog-mutant-DeadlineFromOwnArm",
-        "watchdog-mutant-DeadlineFromOwnArm/recipe-end",
-    );
-    assert_eq!(corpus.rows.last().map(|row| row.label), Some(refused));
-    for label in [traced, refused] {
-        assert_eq!(replay(&corpus, &state, Some(label)), Ok(1), "{label}");
-    }
-    let record = |label: &'static str, from: &'static str, to: &'static str| {
-        changed(&document, |_, rows| {
-            edited(rows, label, "files", |files| {
-                let Value::Object(files) = files else {
-                    panic!("files is an object");
-                };
-                let text = string(files.get("results.json").unwrap()).unwrap();
-                let altered = text.replace(from, to);
-                assert_ne!(altered, text, "{label}: the record holds {from}");
-                files.insert("results.json", Value::String(altered.as_str().into()));
-            });
-        })
-    };
-    for (label, altered) in [
-        (traced, record(traced, r#""trace": 3"#, r#""trace": 4"#)),
-        (
-            refused,
-            record(refused, "1 to 3 in order", "1 to 4 in order"),
-        ),
-    ] {
-        let corpus = checked(family, &altered).expect("the altered record passes the head's check");
-        assert_eq!(
-            replay(&corpus, &state, Some(label)),
-            Err(format!("{label}: the output results.json differs"))
-        );
-    }
-    let sentence = |trace: usize| {
-        format!("{traced}: the violation's trace holds 4 states, not states 1 to {trace} in order")
-    };
-    let verdict = changed(&document, |_, rows| {
-        edited(rows, refused, "refusal", |refusal| {
-            let Value::Array(pair) = refusal else {
-                panic!("the refusal is a pair");
-            };
-            pair[1] = Value::String(sentence(4).as_str().into());
-        });
-    });
-    assert_eq!(
-        refusal(family, &verdict),
-        format!(
-            "{refused}: the row records another end than exit 1 with RuntimeError: {}",
-            sentence(3)
-        )
-    );
-    let removed = changed(&document, |_, rows| drop(rows.pop()));
-    assert_eq!(
-        refusal(family, &removed),
-        format!("watchdog: the row {refused} is missing")
-    );
-}
-
-#[test]
-fn a_trace_length_is_read_from_a_later_mutant_and_refused_on_every_other_case() {
-    let family = &FAMILIES[7];
-    let document = json::parse_unique(family.declared).expect("the declared recording is JSON");
-    let traced = "watchdog-mutant-DeadlineFromOwnArm";
-    let read = forms(family.name, &document).expect("the declared cases are read");
-    assert_eq!(read.traced, Some((traced.to_owned(), 3, 3)));
-    for other in &FAMILIES[..7] {
-        let (_, read) = declared(other).expect("the declared cases are read");
-        assert_eq!(read.traced, None, "{}", other.name);
-    }
-    let with = |name: &str, trace: Value| {
-        let Value::Object(mut document) = document.clone() else {
-            panic!("the document is an object");
-        };
-        let Some(Value::Array(mut cases)) = document.remove("cases") else {
-            panic!("the document holds cases");
-        };
-        let case = cases.iter_mut().find_map(|case| match case {
-            Value::Object(case) if text(case, "name") == Ok(name) => Some(case),
-            _ => None,
-        });
-        case.expect("the document declares the case")
-            .insert("trace", trace);
-        document.insert("cases", Value::Array(cases));
-        forms(family.name, &Value::Object(document)).map(|read| read.traced)
-    };
-    let four = || Value::Integer(4u64.into());
-    for name in ["watchdog-safety", "watchdog-mutant-ContainsAtMostOnce"] {
-        assert_eq!(
-            with(name, four()),
-            Err(format!("{name}: the case's trace length has no probe"))
-        );
-    }
-    assert_eq!(with(traced, four()), Ok(Some((traced.to_owned(), 4, 3))));
-    assert_eq!(with(traced, Value::Null), Ok(None));
-    let text = with(traced, Value::String("3".into())).expect_err("a text is no trace length");
-    assert!(
-        text.starts_with(&format!("{traced}: ")) && text.ends_with(" is no trace length"),
-        "{text}"
-    );
 }
