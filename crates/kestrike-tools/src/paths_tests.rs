@@ -1095,6 +1095,19 @@ fn resolve_naming_resolves_as_resolve_does_and_names_the_path_of_a_loop() {
     );
 }
 
+#[test]
+fn the_limit_counts_the_links_under_resolution_and_frees_a_link_at_its_end() {
+    let scratch = tree();
+    let base = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    let behind = resolve_naming(&base.join("link/../down/x"), 1).map_err(|(error, _)| error);
+    assert_eq!(behind.expect("two links in turn"), base.join("real/deep/x"));
+    let (nested, _) = resolve_naming(&base.join("real/up/x"), 1).expect_err("a link in a link");
+    let inner = nested.get_ref().expect("a nesting error");
+    assert!(inner.is::<super::Nested>(), "{nested}");
+    let within = resolve_naming(&base.join("real/up/x"), 2).map_err(|(error, _)| error);
+    assert_eq!(within.expect("two nested links"), base.join("real/x"));
+}
+
 /// `/proc/1/cwd` is a link whose `readlink` the kernel denies a user who may not inspect the
 /// process with PID 1. The test runs its assertions when `lstat` identifies the symlink and
 /// `readlink` fails with `EACCES`, and prints that it skipped elsewhere.
