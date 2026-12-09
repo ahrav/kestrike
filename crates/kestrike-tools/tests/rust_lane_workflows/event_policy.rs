@@ -134,6 +134,9 @@ const FORK: &str = "github.event_name == 'pull_request' && \
 const OWN_REPOSITORY: &str = "github.event_name != 'pull_request' || \
                               github.event.pull_request.head.repo.full_name == github.repository";
 
+const GATE: &str = "python3 scripts/verify-receipts.py gate --event \"$GITHUB_EVENT_NAME\" \
+                    --action \"$EVENT_ACTION\"";
+
 fn fork_refusal(gate: &str) -> Result<(), String> {
     if job_keys(gate)?.find("continue-on-error").is_some() {
         return Err("the gate job holds continue-on-error".into());
@@ -165,10 +168,7 @@ fn fork_refusal(gate: &str) -> Result<(), String> {
     if results.find("if") != Some(OWN_REPOSITORY) {
         return Err("the verifier step lacks the same-repository condition".into());
     }
-    if !results
-        .find("run")
-        .is_some_and(|run| run.contains("python3 scripts/verify-receipts.py gate"))
-    {
+    if results.find("run") != Some(GATE) {
         return Err("the verifier step does not run the gate".into());
     }
     let always = format!("always() && ({OWN_REPOSITORY})");
@@ -311,6 +311,33 @@ fn a_folded_command_broken_by_an_empty_or_a_deeper_line_is_read_with_its_line_fe
         "        run: >-\n          exit\n          1\n\n",
     );
     assert_eq!(fork_refusal(&whole), Ok(()));
+}
+
+#[test]
+fn a_verifier_step_whose_command_is_not_the_gate_alone_is_refused() {
+    let jobs = workflow_jobs(&read(WORKFLOW));
+    let gate = jobs.get("rust-gate");
+    let command = "          python3 scripts/verify-receipts.py gate\n";
+    let last = "          --action \"$EVENT_ACTION\"\n";
+    for (from, to) in [
+        (
+            command,
+            "          echo python3 scripts/verify-receipts.py gate\n".to_owned(),
+        ),
+        (
+            command,
+            "          : python3 scripts/verify-receipts.py gate\n".to_owned(),
+        ),
+        (command, format!("          # disabled\n{command}")),
+        (command, format!("{command}\n")),
+        (last, format!("{last}          || true\n")),
+    ] {
+        assert_eq!(
+            fork_refusal(&planted(gate, from, &to)),
+            Err("the verifier step does not run the gate".into()),
+            "{to:?}"
+        );
+    }
 }
 
 #[test]
