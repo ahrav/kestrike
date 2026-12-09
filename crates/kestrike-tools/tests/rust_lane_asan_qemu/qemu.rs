@@ -215,11 +215,12 @@ fn suite(fx: &Fixture) {
     ), exe));
 }
 
-fn run(fx: &Fixture, case: Case) -> (Run, Value, Value) {
+fn run(fx: &Fixture, case: Case) -> (Run, Value, Value, Option<Vec<u8>>) {
     fx.native(false, false);
     let measured = measured(fx, case);
     let host = member(&measured, "host");
     let mut env = guest_inputs(fx, case, string(host, "accel"));
+    let inputs = std::fs::read(fx.lane.path(INPUTS)).ok();
     suite(fx);
     env.extend([
         ("STUB_LIST", fx.lane.path("stub-list.txt").into()),
@@ -234,7 +235,7 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value, Value) {
     command.envs(env.iter().cloned());
     let lane = fx.lane.run_within(command, Duration::from_secs(180));
     let credit = fx.credit("qemu", i32::from(case != Case::Pass), &env);
-    (lane, credit, measured)
+    (lane, credit, measured, inputs)
 }
 
 fn lane_minutes() -> [u64; 2] {
@@ -323,7 +324,7 @@ fn assert_initrd(fx: &Fixture, envelope: &Value, record: &Value) {
 #[test]
 fn the_qemu_lane_credits_the_guest_domain_from_the_harness_record_and_the_envelope() {
     let fx = Fixture::new();
-    let (lane, credit, measured) = run(&fx, Case::Pass);
+    let (lane, credit, measured, inputs) = run(&fx, Case::Pass);
     success(&lane);
     refusal_codes(&credit, &[], "QEMU pass");
     let catalog = parsed(&file(top().join("verification/obligations.json")));
@@ -373,9 +374,15 @@ fn the_qemu_lane_credits_the_guest_domain_from_the_harness_record_and_the_envelo
     let kernel = fx.lane.run(uname);
     success(&kernel);
     assert_eq!(string(host, "kernel"), kernel.stdout.trim_end());
+    let inputs = inputs.expect("the fixture wrote the guest inputs");
     assert_eq!(
         string(member(envelope, "inputs"), "sha256"),
-        hexdigest(&fx.lane.bytes(&fx.lane.path(INPUTS)))
+        hexdigest(&inputs)
+    );
+    assert_eq!(
+        fx.lane.bytes(&fx.lane.path(INPUTS)),
+        inputs,
+        "the lane left the guest inputs as the fixture wrote them"
     );
     let reports = strings(member(record, "reports"));
     let last = format!(
@@ -531,7 +538,7 @@ fn the_qemu_lane_refuses_missing_inputs_an_unmeasured_runner_a_foreign_artifact_
         ),
     ] {
         let fx = Fixture::new();
-        let (lane, credit, _) = run(&fx, case);
+        let (lane, credit, _, _) = run(&fx, case);
         assert_ne!(lane.code, Some(0), "{lane:?}");
         if let Some(failure) = failure {
             contains(&fx.lane.read("evidence/failure.txt"), failure);
