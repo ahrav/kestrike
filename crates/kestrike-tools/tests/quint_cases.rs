@@ -123,7 +123,10 @@ fn a_missing_model_ends_the_listing_with_the_library_s_sentence_and_exit_2() {
     assert!(listing.stdout.is_empty(), "{listing:?}");
     let error = String::from_utf8_lossy(&listing.stderr);
     let place = top.0.to_str().expect("the scratch path is text");
-    assert_eq!(error.replace(place, "{top}"), "?");
+    assert_eq!(
+        error.replace(place, "{top}"),
+        "{top}/quint/session.qnt: No such file or directory (os error 2)\n"
+    );
 }
 
 #[test]
