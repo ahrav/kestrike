@@ -320,7 +320,10 @@ fn a_fis_host_without_an_operator_contract_is_red() {
 #[test]
 fn a_fis_host_naming_no_platform_row_is_red_before_the_build() {
     for row in [None, Some("no-such-row")] {
-        let fis = Fis::new("exit 99\n");
+        let fis = Fis::new(concat!(
+            "[ \"$1 $2\" != 'hardware-lane platform' ] || { echo 'no platform row' >&2; exit 1; }\n",
+            "exit 99\n",
+        ));
         let mut command = fis.command(&fis.root);
         if let Some(row) = row {
             command.env("KESTRIKE_HARDWARE_PLATFORM", row);
@@ -436,15 +439,13 @@ impl Fis {
         let lane = Lane::new();
         let root = lane.path("root");
         lane_copy(&root, swaps);
-        for name in [
-            "hardware-profiles.json",
-            "hardware-lane.py",
-            "reproduce-test.py",
-            "select-tests.py",
-        ] {
-            let path = Path::new("scripts").join(name);
-            new_file(&root.join(&path), &fs::read(top().join(path)).unwrap());
-        }
+        let path = Path::new("scripts/hardware-profiles.json");
+        new_file(&root.join(path), &fs::read(top().join(path)).unwrap());
+        let tool = if tool.contains("platform") {
+            tool.to_owned()
+        } else {
+            format!("[ \"$1 $2\" != 'hardware-lane platform' ] || exit 0\n{tool}")
+        };
         new_file(&root.join("scripts/tool.sh"), tool.as_bytes());
         new_file(&lane.path("run"), BUILD.as_bytes());
         Self { lane, root }
@@ -500,13 +501,10 @@ fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
         new_dir(&evidence);
         new_file(&evidence.join("toolchains.txt"), b"installed\n");
         let mut command = fis.command(&cwd);
-        command
-            .env("EVIDENCE", &evidence)
-            .env_remove("PYTHONDONTWRITEBYTECODE");
+        command.env("EVIDENCE", &evidence);
         let step = fis.lane.run(command);
         let log = fis.lane.read_path(&fis.root.join("evidence/fis.txt"));
         assert_eq!(step.code, Some(i32::from(stray)), "{step:?}; {log:?}");
-        assert!(!fis.root.join("scripts/__pycache__").exists());
         let expected = if stray {
             "stray [evidence/fis-build.txt\nevidence/fis.txt\nevidence/toolchains.txt]\n"
         } else {

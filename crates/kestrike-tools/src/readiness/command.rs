@@ -60,7 +60,7 @@ pub struct OwningKeys {
     /// key stands for, in that order.
     pub judges: [(&'static str, &'static str); 7],
     /// Each key names the file `scripts/<key>`.
-    pub scripts: [&'static str; 4],
+    pub scripts: [&'static str; 3],
     /// The game-day judge's key.
     pub tool: &'static str,
 }
@@ -76,12 +76,7 @@ pub const OWNING: OwningKeys = OwningKeys {
         ("select-tests", "selector"),
         ("sizing-worksheet", "sizing_worksheet"),
     ],
-    scripts: [
-        "verify-receipts.py",
-        "hardware-lane.py",
-        "reproduce-test.py",
-        "select-tests.py",
-    ],
+    scripts: ["verify-receipts.py", "reproduce-test.py", "select-tests.py"],
     tool: gameday_judge::NAME,
 };
 
@@ -418,8 +413,8 @@ fn judged(
     let mut constants = Constants::new();
     let command = [OsString::from(LAUNCHER[0]), root.join(LAUNCHER[1]).into()];
     let target = root.join("target");
-    let (python, limit) = (sources.python().to_owned(), sources.limit());
-    let registry = |profiles: &Value| registry_rows(&python, &environ, limit, root, profiles);
+    let python = sources.python().to_owned();
+    let registry = |profiles: &Value| registry_rows(root, profiles).map(drop);
     let adapters = Adapters::new(
         &committed,
         &profile_lane,

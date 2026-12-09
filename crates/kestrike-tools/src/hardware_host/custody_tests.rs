@@ -538,6 +538,55 @@ fn a_zombie_leader_with_running_threads_counts_as_ended() {
     }
 }
 
+/// A leader that reads `Z` holds its marker while a task under its `task` directory reads a state
+/// outside `Z` and `X`. Custody removes the marker when every task record reads `Z` or `X`.
+#[test]
+fn a_zombie_leader_holds_its_marker_while_one_of_its_task_records_runs() {
+    for (task, held) in [("R", true), ("T", true), ("Z", false), ("X", false)] {
+        let one = One::new("custody-tasks", &group(300, r#""300": 8000"#));
+        threaded(&one.proc(), "300", "z", "Z", 300, 8000, 2);
+        let directory = one.proc().join("300/task/301");
+        fs::create_dir_all(&directory).expect("the task directory is made");
+        fs::write(
+            directory.join("stat"),
+            record("301", "z", task, 300, 8000, 2),
+        )
+        .expect("the task record is written");
+        let judged = one.judged().expect("judged");
+        assert_eq!(!judged.is_empty(), held, "a task in {task}");
+        assert_eq!(one.stands(), held, "a task in {task}");
+    }
+}
+
+/// A marker with a null `pgid` names its nonempty text `release` as the condition of its removal,
+/// and the case's containment where `release` is absent, empty or no text.
+#[test]
+fn a_marker_with_no_group_names_its_release_condition() {
+    for (release, condition) in [
+        (
+            r#", "release": "no process that `c contain` started is left on the host""#,
+            "no process that `c contain` started is left on the host",
+        ),
+        ("", "its case is contained"),
+        (r#", "release": """#, "its case is contained"),
+        (r#", "release": 7"#, "its case is contained"),
+    ] {
+        let marker = format!(r#"{{{WHERE}, "pgid": null, "boot": "{BOOT}"{release}}}"#);
+        let one = One::new("custody-release", &marker);
+        let judged = one.judged().expect("judged");
+        let [line] = judged.as_slice() else {
+            panic!("one held line, not {judged:?}")
+        };
+        let line = line.to_string();
+        assert!(
+            line.starts_with("an unknown group of p/r (episode e): c; remove "),
+            "{line}"
+        );
+        assert!(line.ends_with(&format!(" once {condition}")), "{line}");
+        assert!(one.stands(), "{release}");
+    }
+}
+
 /// A `stat` record that fails to read for a reason other than an absent process, a directory at its
 /// name here, counts as no process: a marker whose one live member's record so fails is removed, while
 /// the same member with a readable record holds it.
