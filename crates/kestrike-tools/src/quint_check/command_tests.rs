@@ -1185,7 +1185,7 @@ fn a_planted_run_table_routes_one_case_to_each_side_in_roster_order() {
         .collect();
     assert!(
         matches!(selected.as_slice(), [Planned::Native(left), Planned::Legacy(right)]
-        if left.fields().name == native.name && right.name == "bridge-probe")
+        if left.fields().name == native.name && right.key().0 == "bridge-probe")
     );
     let named = roster(&loaded, &args[1..], false, &table, || {
         panic!("native selection opened the bridge")

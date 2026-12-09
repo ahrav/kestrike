@@ -151,6 +151,18 @@ pub(super) fn finished(
     }
 }
 
+pub(crate) fn read_opened(file: &mut File, name: &Path, bound: u64) -> Result<Vec<u8>, Error> {
+    let name = Text::from_os(name.as_os_str());
+    let status = file.metadata().map_err(Error::Os)?;
+    if !status.is_file() {
+        return Err(tool_failure(format!("{name} is no regular file")));
+    }
+    io::Seek::rewind(file).map_err(Error::Os)?;
+    read_sized(file, status.len(), bound, || {
+        tool_failure(format!("{name} is larger than {bound} bytes"))
+    })
+}
+
 /// `read_sized` returns `larger()` for a `size` above `bound` before it reads a byte. It reserves
 /// `size` bytes, reads up to `size` bytes into the buffer, and then reads any bytes past `size` in
 /// chunks of at most 8,192 bytes, each asking for no more than one byte past `bound`, until EOF. It

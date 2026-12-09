@@ -13,7 +13,7 @@ use super::{Case, Command, End, Expected, LoadedCases, Refused};
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::json::{Integer, Object, Value};
-use crate::judge_quint::read_bounded;
+use crate::judge_quint::{read_bounded, read_opened};
 use crate::process::{self, GroupStop, GroupStopped, Interrupt, Leader, POLL};
 use crate::text::{Text, newlines, text};
 use crate::{python, shell, test_run};
@@ -25,8 +25,8 @@ mod tests;
 pub(crate) const CASE_SECONDS: u64 = 1100;
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(10);
 const PORT_DRAWS: usize = 128;
-const WORKING_LOG_LIMIT: u64 = 256 * 1024 * 1024;
-const WORKING_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
+pub(super) const WORKING_LOG_LIMIT: u64 = 256 * 1024 * 1024;
+pub(super) const WORKING_INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Bounded {
@@ -113,7 +113,7 @@ pub(super) fn bounded(
 }
 
 fn case_stop(grace: Duration) -> GroupStop<'static> {
-    GroupStop::new(grace, None, Some(KILL_GRACE), POLL)
+    GroupStop::new(grace, None, Some(KILL_GRACE), POLL).with_leader_kill()
 }
 
 fn stop_session(child: &mut Child, grace: Duration) -> Result<(), ProcessError> {
@@ -150,11 +150,28 @@ fn free_port() -> io::Result<u16> {
         .map(|addr| addr.port())
 }
 
-fn claim_port(draw: impl Fn() -> io::Result<u16>) -> io::Result<(u16, UdpSocket)> {
+#[derive(Debug)]
+enum PortClaim {
+    Claimed(u16, UdpSocket),
+    Stopped(i32),
+}
+
+fn claim_port(draw: impl Fn() -> io::Result<u16>, interrupt: &Interrupt) -> io::Result<PortClaim> {
     for _ in 0..PORT_DRAWS {
-        let port = draw()?;
-        match UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
-            Ok(socket) => return Ok((port, socket)),
+        if let Some(signal) = interrupt.recorded() {
+            return Ok(PortClaim::Stopped(signal));
+        }
+        let port = draw();
+        if let Some(signal) = interrupt.recorded() {
+            return Ok(PortClaim::Stopped(signal));
+        }
+        let port = port?;
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, port));
+        if let Some(signal) = interrupt.recorded() {
+            return Ok(PortClaim::Stopped(signal));
+        }
+        match socket {
+            Ok(socket) => return Ok(PortClaim::Claimed(port, socket)),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
             Err(error) => return Err(error),
         }
@@ -163,6 +180,18 @@ fn claim_port(draw: impl Fn() -> io::Result<u16>) -> io::Result<(u16, UdpSocket)
         io::ErrorKind::AddrInUse,
         "no loopback port could be claimed",
     ))
+}
+
+fn incomplete(status: i32) -> bool {
+    status < 0 || [124, 130, 137, 143].contains(&status)
+}
+
+fn stopped(name: &str, signal: i32) -> Result<End, String> {
+    signal
+        .checked_add(128)
+        .and_then(|code| u8::try_from(code).ok())
+        .map(End::Stopped)
+        .ok_or_else(|| format!("{name}: invalid signal {signal}"))
 }
 
 fn deadline(given: Option<&Integer>, default_seconds: u64) -> Result<Duration, String> {
@@ -308,10 +337,16 @@ impl<'a> Runner<'a> {
         }
         let config = format!("{{\"workers\": {workers}}}\n");
         write_new(&directory.join("tlc.json"), config.as_bytes(), false)?;
-        let claim = (f.command == Command::Tlc)
-            .then(|| claim_port(free_port))
-            .transpose()
-            .map_err(|e| format!("{}: cannot claim a loopback port: {e}", f.name))?;
+        let claim = if f.command == Command::Tlc {
+            match claim_port(free_port, self.interrupt)
+                .map_err(|e| format!("{}: cannot claim a loopback port: {e}", f.name))?
+            {
+                PortClaim::Claimed(port, socket) => Some((port, socket)),
+                PortClaim::Stopped(signal) => return stopped(&f.name, signal),
+            }
+        } else {
+            None
+        };
         let port = claim.as_ref().map(|(port, _)| *port);
         let argv = loaded
             .command(case, quint, &directory, port)
@@ -344,7 +379,8 @@ impl<'a> Runner<'a> {
         line(self.out, format_args!("RUN  {}", f.name))?;
         let log_name = Path::new("quint.log");
         let log_path = directory.join(log_name);
-        let log = OpenOptions::new()
+        let mut log = OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&log_path)
@@ -358,29 +394,29 @@ impl<'a> Runner<'a> {
             self.grace,
             self.interrupt,
         );
+        let retained = if let Ok(Bounded::Exited(status)) = &ended
+            && !incomplete(*status)
+        {
+            read_opened(&mut log, log_name, WORKING_LOG_LIMIT)
+        } else {
+            Ok(Vec::new())
+        };
         close(log).map_err(|e| at(&log_path, e))?;
         drop(claim);
         let status = match ended.map_err(|e| format!("{}: {e}", f.name))? {
-            Bounded::Stopped(signal) => {
-                let code = signal
-                    .checked_add(128)
-                    .and_then(|code| u8::try_from(code).ok())
-                    .ok_or_else(|| format!("{}: invalid signal {signal}", f.name))?;
-                return Ok(End::Stopped(code));
-            }
+            Bounded::Stopped(signal) => return stopped(&f.name, signal),
             Bounded::Deadline => 124,
             Bounded::Exited(status) => status,
         };
         clean_apalache(&directory)?;
-        if status < 0 || [124, 130, 137, 143].contains(&status) {
+        if incomplete(status) {
             return Ok(End::Incomplete(format!(
                 "{}: incomplete command exit {status}",
                 f.name
             )));
         }
-        let log = read_bounded(&directory, log_name, WORKING_LOG_LIMIT, close)
-            .map_err(|e| at(&log_path, e))?;
-        let log = newlines(String::from_utf8(log.into_bytes()).map_err(|e| at(&log_path, e))?);
+        let log = retained.map_err(|e| at(&log_path, e))?;
+        let log = newlines(String::from_utf8(log).map_err(|e| at(&log_path, e))?);
         let status = Value::Integer(Integer::from(
             u64::try_from(status).map_err(|e| e.to_string())?,
         ));
@@ -391,7 +427,7 @@ impl<'a> Runner<'a> {
                     .ok_or_else(|| format!("{}: the load holds no session model", f.name))?;
                 super::SessionModel::new(model).map_err(|e| e.0)?
             }
-            _ => super::SessionModel::default(),
+            _ => super::SessionModel::no_session(),
         };
         let facts = super::judge(dispatch, case, &log, &status, &session).map_err(|e| match e {
             Refused::Mismatch(reason)
