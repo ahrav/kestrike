@@ -42,7 +42,8 @@ struct Place {
 /// `git` returns the standard output of `git args` started in `top` with the null device as its
 /// standard input and `GIT_NO_REPLACE_OBJECTS=1` in its environment, as the blob batch of
 /// `base_tree` runs, so the diff, the merge base, the listing and the blobs come from the objects
-/// the ids name.
+/// the ids name. `GIT_GRAFT_FILE` is empty, a path that names no file, so the merge base and the
+/// diff follow each commit's stored parents in a checkout that holds a graft file.
 ///
 /// # Errors
 ///
@@ -53,6 +54,7 @@ fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         .current_dir(top)
         .args(args)
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", "")
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("git {} cannot start: {error}", args.join(" ")))?;
