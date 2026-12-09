@@ -20,8 +20,9 @@ Pull requests and pushes to `main` run, in dependency order:
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the build
    of the test binaries in four steps, their two listings, the ordinary
-   test suite, the atomic-site census self-test
-   `scripts/test-classify-atomics.py`, which runs
+   test suite, the atomic-site census check
+   `bash scripts/tool.sh classify-atomics check`, built ahead of `clippy`
+   by a first call of the tool's help, which runs
    here because the `mc-atomic-classification` record's credit needs the
    census the lane's witness tests validate, the bound on the library test
    process's peak resident memory, and the simulation worker's
@@ -259,7 +260,8 @@ Pull requests and pushes to `main` run, in dependency order:
    deadline it ran under, as `build took 618 s of its 28m deadline`. A
    step's own output stays in its evidence file, so these lines are what
    a job's log holds of a step's time on the runner that ran it. In
-   this lane only `step` writes the line. The suite runs from `judge`
+   this lane `step` writes the line, and the build of the census tool
+   ahead of `clippy` writes its own. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
    job's log holds no line for those 60.5 of the lane's 204.5 minutes
@@ -303,7 +305,7 @@ not run yet is named as one, with the commands it takes.
 
 | Job | Judgment | Cover |
 | --- | --- | --- |
-| `workspace` | the atomic-site census self-test | every landing: `python3 scripts/test-classify-atomics.py` |
+| `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
@@ -1280,7 +1282,7 @@ the tools crate's cases of the lane's library, under
 `crates/kestrike-tools/src/hardware_host/`,
 `crates/kestrike-tools/src/hardware_lane/` and
 `crates/kestrike-tools/src/hardware_run/`. The jobs of `hardware.yml` are outside the gate. The hardware job runs
-`scripts/hardware-lane.py sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
+`bash scripts/tool.sh hardware-lane sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
 `bash scripts/tool.sh fis-controller campaign` over the profiles
 `KESTRIKE_FIS_PROFILES` names from `scripts/fis-profiles.json`, after the
@@ -1292,20 +1294,11 @@ The controller's cases with the `aws` stand-in cover that guard; they are no har
 provider qualification. A campaign lists the other mode's profiles as unrun,
 so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
-header of `scripts/hardware-lane.py`
-states its envelope, custody markers, exit codes, and operator procedure.
+module comments of `crates/kestrike-tools/src/hardware_run/` and
+`crates/kestrike-tools/src/hardware_host/`
+state its envelope, custody markers, exit codes, and operator procedure.
 
-Until the change that makes the tool `hardware-lane` startable lands,
-`scripts/hardware-lane.py` stands with no self-test, and no job runs its
-`run`, `sweep` or `judge` over stand-ins. In that span no landing changes the
-script or the `source.blob` member of
-`crates/kestrike-tools/src/hardware_run/inputs_recorded.json`.
-`hardware_run::entry::tests::the_recorded_document_names_the_blob_of_the_script`
-compares the tree's script with that member alone, so a change of both passes
-it with no run of the script, and the rule is one for review. Every other
-recorded document of the lane's library names the commit it was recorded at.
-One rule has no case in the span: the tool `recovery-packages` judging a
-receipt the lane wrote. Two rules of the gate that read product source stand
+Two rules of the gate that read product source stand
 as cases of the tools crate:
 `hardware_host::launch::tests::the_mappings_facts_read_the_keys_the_binder_writes`
 holds the mapping keys `nvme.bdf`, `eni.bdf`, `nvme.volume` and `eni.ipv4` of
@@ -1357,7 +1350,7 @@ account's IAM policy holds through the fault.
 
 The campaign supervisor's episode starts `bash <--fis> fis-controller episode`
 with the controller's options, so `--fis` names the launcher,
-`scripts/tool.sh` by default; a sweep still starts `python3` with the lane.
+`scripts/tool.sh` by default; a sweep starts `bash <--lane> hardware-lane sweep`.
 Once the hardware store opens and admits the earlier runs, a fleet target
 (`--fleet`) is refused with exit 2 before the supervisor allocates a run,
 stages the fleet document or starts a process, because the lane holds no
@@ -1422,7 +1415,7 @@ simulated-device proxy and its unrun legs, with the repeat, restoration and
 stop contract every repeat follows. The lane checks only that the object is an
 object and binds its bytes through the manifest digest every receipt records;
 the tool `recovery-packages` validates its fields. Each repeat runs as its
-own lane run under a fresh observer log (`hardware-lane.py run --observer DIR
+own lane run under a fresh observer log (`hardware-lane run --observer DIR
 --episode <run identity>`; a sweep qualifies only with `KESTRIKE_EPISODE`
 set to the run identity on a host that runs the package role alone), since the
 judge reads the case's start event and its observed lines from the receipt and
@@ -1730,11 +1723,14 @@ campaigns go in that file, since the acceptance record owns them), a lane
 whose receipt names the judged revision through `scripts/verify-receipts.py credit --receipt --read-only`
 (a lane receipt of another revision reads STALE with no run of `credit`), a hit-gate
 campaign through the hit gate of `crates/kestrike-tools/src/hit_gate/` and a fault-injection episode's lane
-receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`; `scripts/hardware-lane.py`
-is loaded only by a child of the Python command that checks the manifest's registry rows. `judge` starts
-that child at the first judgment that reaches the manifest and keeps a manifest the lane admits; behind a
-refusal or a fault of that check the next judgment that reaches the manifest starts the child again, so
-one `judge` can start more than one. A HELD episode verifies only when
+receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `judge` checks the
+manifest's registry rows in its own process, through `registry_rows` of
+`crates/kestrike-tools/src/hardware_host/registry.rs` and the loaders of
+`crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
+manifest the check admits; behind a
+refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
+The limit of 600 seconds that bounded the check's Python child bounds no step of it; the selector's
+reader bounds each read. A HELD episode verifies only when
 it names the SHA-256 of that lane receipt, the digest of its pinned profile
 row and the SHA-256 of the pinned `scripts/fis-profiles.json` bytes, which
 `crates/kestrike-tools/src/fis_controller/` records in a credited episode, and when
@@ -1789,7 +1785,7 @@ function that confirms its run record by the judge's rerun. A run record reads
 VERIFIED only through that function, so a package gains a judge in the field
 and in the grader's rerun together. The receipt's `owning_judges_sha256`
 holds the build-time digest of each of the seven judge modules of `OWNING`, the SHA-256
-of each of the four files of `OWNING.scripts` and, under `gameday-judge`, the
+of each of the three files of `OWNING.scripts` and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
 rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
@@ -1820,7 +1816,7 @@ the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
 open gate and no lift the evidence contradicts. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files, the committed
-evidence and the four files of `OWNING.scripts` from the tree it runs in, so it runs in
+evidence and the three files of `OWNING.scripts` from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
 commit or with a tracked file that differs from that commit. Untracked files,
 such as the inputs, the evidence and the receipt, are admitted. It runs by
@@ -2556,6 +2552,20 @@ command judges job results and its `aggregate` command judges receipts. Run
 the event matrix, fail-closed cases, and catalog admission before publishing a
 change. A skipped proof lane is not proof credit.
 
+### The census tool behind admit and credit
+
+Each start of `scripts/verify-receipts.py` that judges the atomic-site census, `admit` and every `credit`,
+starts `bash scripts/tool.sh classify-atomics check` of its own checkout through the tool `bounded-start`, under
+60 seconds and 1 MiB of standard output, with the catalog cut to its
+shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
+path. The start needs `rustup` with the workflow's pinned stable, so the `rc11` job installs it ahead of
+its oracle step and the `quint` job ahead of its credit step, each under `always()`; without it the launcher exits 127 and the verifier reports a crash with the
+launcher's last line. The first start in a checkout builds the tools binary into `target/tools`: from an
+empty `target/tools` on an aarch64 worker of 32 processors that build took 53.1 s, 54.7 s and 55.1 s at two
+Cargo jobs and 37.0 s, 36.7 s and 36.7 s at four; a hosted runner's own time is read once the workflow is
+enabled. A built tool's `check` over the committed census takes about 5 s. A pre-push run that selects the
+admission pays that one cold build in the pushed tip's worktree.
+
 ## Pre-push checks
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
@@ -3022,7 +3032,12 @@ require:
   or registry, the test selector (`crates/kestrike-tools/src/selector/`), the receipt scripts and their judges
   (`scripts/judge-*.py`), the obligation catalog and
   `verification/control-less.json`, a checker's `expected.json`, a file under
-  `verification/intake/`, the atomic census and its classifier, the TLC and
+  `verification/intake/`, the atomic census, the census tool's sources (at or
+  under `crates/kestrike-tools/src/classify_atomics/` and
+  `crates/kestrike-tools/src/control_text/`, and the files
+  `crates/kestrike-tools/src/tools/classify_atomics.rs`,
+  `crates/kestrike-tools/src/production_text.rs` and
+  `crates/kestrike-tools/src/rust_text.rs`), the TLC and
   Quint runners, a file at or under the Quint runner's library
   `crates/kestrike-tools/src/quint_check/`, the Verus inventory, `.github/workflows/agent-checks.yml`, or
   a Rust change to an `#[ignore]` or `cfg_attr(.., ignore)` attribute or to the
