@@ -136,6 +136,11 @@ fn ended(
         child
     });
     assert!(child > 0, "the fork");
+    exit_of(child)
+}
+
+/// `exit_of` waits for `child` and gives its exit status, or `None` where a signal ended it.
+fn exit_of(child: libc::pid_t) -> Option<i32> {
     let mut status = 0;
     loop {
         // SAFETY: `waitpid` writes one integer behind the pointer, which points to `status`.
@@ -206,4 +211,126 @@ fn an_armed_allocator_whose_line_cannot_be_written_ends_120() {
         ended(&full, libc::STDERR_FILENO, &[], Entry::Alloc),
         Some(120)
     );
+}
+
+/// `judged` forks under a limit of 256 bytes. The child puts `out` on descriptor 1 and `err` on
+/// descriptor 2, calls `arming`, and asks a [`Refusing`] for a page. `judged` gives the child's
+/// exit status: the armed ending's, 97 if either `dup2` fails, 98 if the allocator returns
+/// null, or 99 if it returns a non-null pointer.
+fn judged(
+    out: &impl std::os::fd::AsRawFd,
+    err: &impl std::os::fd::AsRawFd,
+    arming: impl Fn(),
+) -> Option<i32> {
+    let heap = Refusing(Registered);
+    let (out, err) = (out.as_raw_fd(), err.as_raw_fd());
+    // SAFETY: the child of the fork calls `dup2`, `arming`, the allocator, which handles the
+    // over-limit request on the armed refusal path before it reaches the system allocator, and
+    // `_exit`. The page's layout has a nonzero size.
+    let child = limited(256, || unsafe {
+        let child = libc::fork();
+        if child == 0 {
+            if libc::dup2(out, 1) != 1 || libc::dup2(err, 2) != 2 {
+                libc::_exit(97);
+            }
+            arming();
+            let got = heap.alloc(page());
+            libc::_exit(if std::hint::black_box(got).is_null() {
+                98
+            } else {
+                99
+            });
+        }
+        child
+    });
+    assert!(child > 0, "the fork");
+    exit_of(child)
+}
+
+fn unwritable() -> [(&'static str, std::fs::File); 2] {
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let broken = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+    [("full", full.expect("/dev/full opens")), ("broken", broken)]
+}
+
+fn null() -> std::fs::File {
+    let null = std::fs::OpenOptions::new().write(true).open("/dev/null");
+    null.expect("the null device opens")
+}
+
+const VERDICT: &str = "i-one: invalid: judge fault: MemoryError: \n";
+
+const CANNOT: &str = "i-one: cannot report the verdict: ";
+
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` writes a start line and a
+/// `cannot report the verdict` line with `warn`, one `os.write` whose `OSError` it suppresses,
+/// and exits 2 with standard error on `/dev/full` or on a pipe with no reader (rows
+/// `armed.decision.stdout-full.stderr-full` and `armed.decision.stdout-broken.stderr-broken`
+/// of `roots_command_recorded.json`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judge_line_of_status_2_that_cannot_be_written_ends_2() {
+    for (name, sink) in unwritable() {
+        let line = "i-one: cannot report the verdict: MemoryError\n";
+        let exit = judged(&null(), &sink, || {
+            super::arm_on(libc::STDERR_FILENO, line, 2)
+        });
+        assert_eq!(exit, Some(2), "{name}");
+    }
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    let line = "i-one: cannot report the verdict: MemoryError\n";
+    let exit = judged(&null(), &writer, || {
+        super::arm_on(libc::STDERR_FILENO, line, 2);
+    });
+    assert_eq!(exit, Some(2));
+    drop(writer);
+    assert_eq!(read(reader), line);
+}
+
+/// Under Python 3.9.25, the interpreter exits 120 where it cannot write the traceback of a
+/// `MemoryError` raised in the script's digest pass on standard error, and 1 where it can (rows
+/// `armed.digest.stderr-full` and `armed.digest.stderr-broken`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judge_line_of_status_1_that_cannot_be_written_ends_120() {
+    for (name, sink) in unwritable() {
+        let exit = judged(&null(), &sink, || {
+            super::arm_on(libc::STDERR_FILENO, "MemoryError\n", 1);
+        });
+        assert_eq!(exit, Some(120), "{name}");
+    }
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    let exit = judged(&null(), &writer, || {
+        super::arm_on(libc::STDERR_FILENO, "MemoryError\n", 1);
+    });
+    assert_eq!(exit, Some(1));
+    drop(writer);
+    assert_eq!(read(reader), "MemoryError\n");
+}
+
+/// Under Python 3.9.25, the script whose `report` cannot write the verdict line of a judge
+/// fault writes `<row>: cannot report the verdict: OSError` on standard error for `/dev/full`
+/// and `BrokenPipeError` for a pipe with no reader, and exits 2 (rows
+/// `armed.decision.stdout-full` and `armed.decision.stdout-broken`). With standard error
+/// unwritable too it exits 2.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_verdict_line_that_cannot_be_written_is_reported_on_descriptor_2_and_ends_2() {
+    let reported = || super::arm_reported(VERDICT, 2, CANNOT);
+    for ((name, sink), class) in unwritable().into_iter().zip(["OSError", "BrokenPipeError"]) {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        assert_eq!(judged(&sink, &writer, reported), Some(2), "{name}");
+        drop(writer);
+        assert_eq!(read(reader), format!("{CANNOT}{class}\n"), "{name}");
+        let [(_, other), _] = unwritable();
+        assert_eq!(judged(&sink, &other, reported), Some(2), "{name}");
+    }
+    let (verdict, out) = std::io::pipe().expect("a pipe");
+    let (report, err) = std::io::pipe().expect("a pipe");
+    assert_eq!(judged(&out, &err, reported), Some(2));
+    drop((out, err));
+    assert_eq!(read(verdict), VERDICT);
+    assert_eq!(read(report), "");
 }
