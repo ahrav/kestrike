@@ -18,13 +18,14 @@ fn instance(bindings: &[(&str, &str)]) -> Settings {
 }
 
 #[rustfmt::skip]
-pub static CONSTANTS: LazyLock<Settings> = LazyLock::new(|| instance(&[
+pub const CONSTANT_BINDINGS: &[(&str, &str)] = &[
     ("BOUND", "7"), ("SHARDS", "Set(1, 2)"), ("HOSTS", "Set(1, 2, 3)"), ("CAP", "1"),
     ("OWNER", "Map(1 -> 1, 2 -> 2)"), ("STANDBY", "Map(1 -> 0, 2 -> 0)"),
     ("PAIRED", "Map(1 -> Set(1, 2, 3), 2 -> Set(2, 3))"), ("LOST", "Set()"), ("ATTACH", "9"),
     ("USED", "Map(1 -> 0, 2 -> 0, 3 -> 0)"), ("ROLES", "9"), ("LOSSES", "1"),
     ("SUSPECTS", "1"), ("OCCUPY", "0"), ("GMAX", "2"),
-]));
+];
+pub static CONSTANTS: LazyLock<Settings> = LazyLock::new(|| instance(CONSTANT_BINDINGS));
 #[rustfmt::skip]
 pub static S2H: LazyLock<Settings> = LazyLock::new(|| instance(&[
     ("CAP", "2"), ("STANDBY", "Map(1 -> 2, 2 -> 1)"), ("PAIRED", "Map(1 -> Set(1, 2), 2 -> Set(2, 1))"),
