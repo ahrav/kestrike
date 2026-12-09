@@ -7,6 +7,7 @@ use crate::json::{self, Object, Text, UniqueError, Value};
 use crate::python::hexdigest;
 use crate::python_errors::unicode_decode_text;
 use crate::stream::Unbuffered;
+use crate::tools::chaos_validate_contract::fallible;
 
 use super::decode::{self, Fault};
 
@@ -308,8 +309,13 @@ pub fn parse(data: &[u8]) -> Result<Value, ParseError> {
 /// [`ParseError::Raised`] for a `JSONDecodeError` and for an integer of more than 4,300 digits,
 /// [`ParseError::Deep`] for nesting past `levels`, and [`ParseError::Repeated`] for a member named
 /// twice in an object that has closed.
-/// A failed memory reservation is an error for which [`ParseError::memory`] holds.
+/// A failed memory reservation is an error for which [`ParseError::memory`] holds: the read runs
+/// inside [`fallible`], so an armed allocator returns the refused reservation to the reader.
 pub fn parse_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
+    fallible(|| parsed_within(data, levels))
+}
+
+fn parsed_within(data: &[u8], levels: usize) -> Result<Value, ParseError> {
     let Ok(text) = std::str::from_utf8(data) else {
         let words = unicode_decode_text(data).unwrap_or_default();
         return Err(ParseError::Raised("UnicodeDecodeError", words));

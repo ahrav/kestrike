@@ -21,6 +21,40 @@ fn refused(run: &Run) -> (super::super::Code, String) {
     told(&run.open().expect_err("the opening is refused"))
 }
 
+/// Under Python 3.9.25, `chaos/judges/core/validity.py` whose `run.json` became a directory
+/// between the listing of the evidence directory and the record's read printed
+/// `run.json is unreadable: IsADirectoryError: [Errno 21] Is a directory: 4` behind the row
+/// without `--receipt`, and the same line with descriptor 5 with a receipt's directory open,
+/// one and two directories below `chaos/receipts`.
+#[test]
+fn a_record_that_turns_into_a_directory_behind_the_listing_names_the_script_s_descriptor() {
+    for (descriptor, opens) in [(4, None), (4, Some(4)), (5, Some(5))] {
+        let run = Run::new("r-one");
+        run.write("run.json", b"{}");
+        let directory = run.directory();
+        let mut evidence = match opens {
+            None => Evidence::open(&directory).expect("the directory opens"),
+            Some(number) => Evidence::listed_as(&directory, number).expect("the listing"),
+        };
+        if opens.is_none() {
+            evidence.objects.clear();
+        }
+        fs::remove_file(directory.join("run.json")).expect("the record leaves");
+        fs::create_dir(directory.join("run.json")).expect("a directory takes its name");
+        let read = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD));
+        let line = format!(
+            "run.json is unreadable: IsADirectoryError: [Errno 21] Is a directory: {descriptor}"
+        );
+        let told = told(&read.expect_err("a directory is no record"));
+        assert_eq!(told, (INVALID, line), "{opens:?}");
+    }
+    let run = Run::new("r-one");
+    run.write("run.json", br#"{"k": 1}"#);
+    let under = Evidence::open_under(&run.directory(), 5).expect("the directory opens");
+    assert_eq!(*under.run(), object(r#"{"k": 1}"#));
+    assert_eq!(under.file_descriptor, 5);
+}
+
 #[test]
 fn a_missing_directory_and_a_directory_without_a_record_are_incomplete() {
     let run = Run::new("r-one");

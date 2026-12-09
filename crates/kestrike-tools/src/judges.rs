@@ -454,8 +454,15 @@ fn held(root: &Path, below: &Path) -> Result<(), TreeError> {
     Ok(())
 }
 
+/// The most bytes one read of a hashed file asks for: one more than the bound the frozen chaos
+/// judges set for a judge file, `SOURCE_BYTES` of `chaos/judges/core/common.py`.
+const READ_BYTES: usize = (1 << 22) + 1;
+
 /// `file_sha256` opens `path` once, and the open fails on a symbolic link at the last component. It
-/// requires the opened file to be regular and hashes what it reads from that descriptor.
+/// requires the opened file to be regular and hashes what it reads from that descriptor. It
+/// reserves [`READ_BYTES`] bytes at once ahead of the first read, as the frozen judges'
+/// `read_regular` asks its whole bound, and hashes a longer file in reads of that size. A refused
+/// reservation is a [`TreeError::Io`] of kind `OutOfMemory` without a system error number.
 fn file_sha256(path: &Path) -> Result<String, TreeError> {
     let failed = |error| TreeError::Io {
         path: path.to_owned(),
@@ -473,12 +480,16 @@ fn file_sha256(path: &Path) -> Result<String, TreeError> {
         });
     }
     let mut hasher = Sha256::new();
-    let mut buffer = vec![0; 1 << 16];
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(READ_BYTES)
+        .map_err(|_| failed(io::ErrorKind::OutOfMemory.into()))?;
+    let most = u64::try_from(READ_BYTES).unwrap_or(u64::MAX);
     loop {
-        match file.read(&mut buffer) {
+        buffer.clear();
+        match (&mut file).take(most).read_to_end(&mut buffer) {
             Ok(0) => return Ok(hex(&hasher.finalize())),
-            Ok(read) => hasher.update(&buffer[..read]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Ok(_) => hasher.update(&buffer),
             Err(error) => return Err(failed(error)),
         }
     }

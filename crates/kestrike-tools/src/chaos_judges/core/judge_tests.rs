@@ -1150,6 +1150,54 @@ fn the_judges_digest_of_the_judged_tree_is_checked_at_the_start_and_behind_the_d
     let line = "i-one: cannot report the verdict: PermissionError\n";
     assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line));
     assert_eq!(filed, None);
+
+    // Under Python 3.9.25, `chaos/judges/core/validity.py` whose `sources` raised `MemoryError`
+    // at the start ended with its interpreter's traceback, whose last line is `MemoryError`,
+    // exit 1, no verdict line and no receipt. When `sources` raised `MemoryError`
+    // after the decision, the script wrote `<row>: cannot report the verdict: MemoryError` on
+    // standard error, no verdict line and no receipt, and exited 2.
+    let (exit, out, err, filed, calls) = judged(&[Err("MemoryError")], "f.json");
+    assert_eq!((exit, out.as_str(), err.as_str()), (1, "", "MemoryError\n"));
+    assert_eq!((filed, calls), (None, 1));
+    let (exit, out, err, filed, _) = judged(&[Ok(compiled), Err("MemoryError")], "g.json");
+    let line = "i-one: cannot report the verdict: MemoryError\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, "", line));
+    assert_eq!(filed, None);
+}
+
+/// Under Python 3.9.25 with an address space limit that refused the 2^22 + 1 bytes `sources`
+/// requests to read a judge file at startup, `chaos/judges/core/validity.py` ended with its
+/// interpreter's traceback, whose last line is `MemoryError`, and exit 1, with no verdict line
+/// and no receipt. The tool's hasher asks the same count for each source file of the checkout.
+#[test]
+fn a_refused_reservation_of_the_source_hasher_ends_the_start_as_the_script_s_traceback_ends() {
+    let tree = Tree::sound();
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let start = Start {
+        top: &top,
+        tool: "the-judge",
+    };
+    let args: Vec<OsString> = vec![
+        "i-one".into(),
+        "--evidence".into(),
+        tree.run.directory().into(),
+        "--receipt".into(),
+        tree.receipt("refused.json").into(),
+    ];
+    let judged = |limit: usize| {
+        let mut family = Fixed::new(Section::Invariants, HELD, "d");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = crate::heap::limited(limit, || {
+            super::judge(&start, &args, &mut family, &mut out, &mut err)
+        });
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+        (exit, text(out), text(err), family.decided)
+    };
+    let refused = (1, String::new(), "MemoryError\n".to_owned(), 0);
+    assert_eq!(judged(1 << 22), refused);
+    assert!(!tree.receipt("refused.json").exists());
+    let (exit, out, err, _) = judged((1 << 22) + 1);
+    assert_ne!((exit, err.as_str()), (1, "MemoryError\n"), "{out}");
 }
 
 /// Under Python 3.9.25, `chaos/judges/core/validity.py` beside a source file it cannot open

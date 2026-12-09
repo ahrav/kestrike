@@ -99,8 +99,10 @@ const MEMBERS: [&str; 10] = [
 /// campaign binary under a delegated cgroup, `<cgroup>`, with the signal the row names sent once
 /// the named file exists. At startup, the harness ignores each signal listed in `ignored`. The
 /// run's times stand as `<time>` and `<seconds>`, the digest of a file the run wrote as
-/// `<sha256:path>`, and a written file above 16,384 bytes as its digest and size.
-pub const DOCUMENTS: [(&str, &str, usize); 14] = [
+/// `<sha256:path>`, and a written file above 16,384 bytes as its digest and size. A row of
+/// `judges_limit_command_recorded.json` starts a judge under the address space limit its `start`
+/// names, which the `limits` module replays.
+pub const DOCUMENTS: [(&str, &str, usize); 15] = [
     (
         "contract_recorded.json",
         include_str!("contract_recorded.json"),
@@ -170,6 +172,11 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
         "judges_command_recorded.json",
         include_str!("judges_command_recorded.json"),
         528,
+    ),
+    (
+        "judges_limit_command_recorded.json",
+        include_str!("judges_limit_command_recorded.json"),
+        33,
     ),
 ];
 
