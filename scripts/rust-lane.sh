@@ -526,7 +526,7 @@ preflight() {
 listings() {
   step list "${LIST[@]}" -- --list
   step ignored "${LIST[@]}" -- --list --ignored
-  python3 scripts/select-tests.py listing "$@" --list "$EVIDENCE/list.txt" \
+  bash scripts/tool.sh select-tests listing "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" > "$EVIDENCE/selection.json"
 }
 
@@ -562,7 +562,7 @@ judge() {
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi
-  python3 scripts/select-tests.py run "$@" --list "$EVIDENCE/list.txt" \
+  bash scripts/tool.sh select-tests run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
     > "$EVIDENCE/report.json"
 }
@@ -826,17 +826,15 @@ print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/bu
 # reuses the workspace lane's target cache when it
 # runs on the same host.
 qualified() {
-  local lane=$1 spec crate target ignored ids selector threads
+  local lane=$1 spec harness crate target ignored ids selector threads
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  mapfile -t spec < <(python3 -c 'import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
-select = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(select)
+  harness=$(bash scripts/tool.sh select-tests harness --module "$lane")
+  mapfile -t spec < <(python3 -c 'import json, sys
 lane = json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]
-print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", "libtest" if select.libtest_lane(lane) else "custom",
-      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane")
+print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", json.loads(sys.argv[2])["harness"],
+      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane" "$harness")
   crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:4}")
   selector=(--test "$target") threads=()
   [ "$target" != "${crate//-/_}" ] || selector=(--lib)
@@ -1305,7 +1303,7 @@ print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
     printf '     Running unittests src/lib.rs (%s)\n' "$executable"
     [ -z "$record" ] || [ ! -f "$(dirname "$record")/console.log" ] || cat "$(dirname "$record")/console.log"
   } > "$EVIDENCE/run.txt"
-  python3 scripts/select-tests.py run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
+  bash scripts/tool.sh select-tests run --cfg qemu --list "$EVIDENCE/list.txt" --ignored "$EVIDENCE/ignored.txt" \
     --output "$EVIDENCE/run.txt" --exit "$code" > "$EVIDENCE/report.json"
 }
 
@@ -2218,12 +2216,12 @@ build_target_features() {
 
 # The AArch64 barrier scan: one library-test build under the workspace
 # profile with v0 symbol names, the barrier callers run by exact ID, then
-# scripts/scan-barriers.py checks each site in verification/barriers/expected.json
+# the tool scan-barriers checks each site in verification/barriers/expected.json
 # for sufficient fences in its linked function extent.
 barriers() {
   local exe code callers features
   summary "### Barrier scan limits"
-  python3 scripts/scan-barriers.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-barriers limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = aarch64 ] || fail "the barrier scan needs a native AArch64 host, not $(uname -m)"
   demangler
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_LTO=false
@@ -2237,7 +2235,7 @@ barriers() {
   deadline 40m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the library-test build exited $code"; }
-  exe=$(python3 scripts/scan-barriers.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-barriers select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/barriers/expected.json)
@@ -2247,12 +2245,12 @@ barriers() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the barrier callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-barriers.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-barriers identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-barriers.py scan --executable "$exe" --output "$EVIDENCE/report.json" \
+  bash scripts/tool.sh scan-barriers scan --executable "$exe" --output "$EVIDENCE/report.json" \
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
     2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
@@ -2279,14 +2277,14 @@ PY
 # The tag comparison inspection on lane $1's native host: one library-test
 # build with the release profile at LIBRARY_TEST_UNITS codegen units, without
 # LTO and with v0 symbol names, the declared callers run
-# by exact ID, then scripts/scan-tag-compare.py decodes each site of
+# by exact ID, then the tool scan-tag-compare decodes each site of
 # verification/tag-compare/expected.json with the pinned LLVM objdump and
 # judges its dependency on the two tags; the judgment writes the receipt the
 # credit step reads.
 tag_compare() {
   local lane=$1 arch=${1#tag-compare-} exe code callers features objdump version
   summary "### Tag comparison inspection limits"
-  python3 scripts/scan-tag-compare.py limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+  bash scripts/tool.sh scan-tag-compare limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = "${arch/x86-64/x86_64}" ] || fail "$lane inspects $arch code; this host is $(uname -m)"
   demangler
   objdump=$(command -v "llvm-objdump-${LLVM%%.*}") \
@@ -2305,7 +2303,7 @@ tag_compare() {
   deadline 50m "${STABLE_CARGO[@]}" test --locked --release -p kestrike --lib --no-run --message-format=json \
     > "$EVIDENCE/build.json" 2> "$EVIDENCE/build.txt" || code=$?
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the release library-test build exited $code"; }
-  exe=$(python3 scripts/scan-tag-compare.py select --cargo-json "$EVIDENCE/build.json") \
+  exe=$(bash scripts/tool.sh scan-tag-compare select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
   mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
     verification/tag-compare/expected.json)
@@ -2315,12 +2313,12 @@ tag_compare() {
   grep -q "^test result: ok. ${#callers[@]} passed; 0 failed; 0 ignored;" "$EVIDENCE/callers.txt" \
     || fail "the tag comparison callers did not report ${#callers[@]} passed, 0 failed, 0 ignored"
   features=$(build_target_features)
-  python3 scripts/scan-tag-compare.py identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
+  bash scripts/tool.sh scan-tag-compare identity --cargo-json "$EVIDENCE/build.json" --target-features "$features" \
     --pins "$EVIDENCE/pins.txt" --output "$EVIDENCE/identity.json" 2> "$EVIDENCE/identity.txt" \
     || fail "the build identity was refused; see identity.txt"
   lock_check
   code=0
-  python3 scripts/scan-tag-compare.py scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
+  bash scripts/tool.sh scan-tag-compare scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
     --demangler "$DEMANGLER" 2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the inspection exited $code before writing report.json; see scan.txt"
   python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
@@ -2343,7 +2341,7 @@ PY
 
 # Runs the hardware roles this host is provisioned for, each case once by exact
 # ID; every other role is listed unrun. The lane stays outside the Rust gate:
-# a profile credits only through `hardware-lane.py judge` over every role's
+# a profile credits only through `hardware-lane judge` over every role's
 # receipt.
 hardware() {
   local code=0
@@ -2354,7 +2352,7 @@ hardware() {
   # An interruption still summarizes the roles the sweep reported.
   trap 'summary "### Hardware: interrupted" "$(cat "$EVIDENCE/hardware.txt")"; on_signal' TERM INT
   # The step allows 240 minutes; the budget leaves ten for the build and the summary.
-  python3 scripts/hardware-lane.py sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
+  bash scripts/tool.sh hardware-lane sweep --artifacts "$EVIDENCE" --budget-seconds 13800 \
     > "$EVIDENCE/hardware.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### Hardware: provisioned roles by exact ID" "$(cat "$EVIDENCE/hardware.txt")"
@@ -2369,9 +2367,10 @@ hardware() {
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
 # effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
-# the seconds of the build timer, which runs from the start of the kestrike library's test build
-# to the end of the `fis-controller` tool's build through `scripts/tool.sh`. That set fits the
-# budget while the timer counts at most 480 s. The checks ahead of the library's build and the
+# the seconds of the build timer, which runs from the start of the platform check, whose launcher
+# builds the tools binary, to the end of the `fis-controller` tool's build through
+# `scripts/tool.sh`. That set fits the
+# budget while the timer counts at most 480 s. The operator check ahead of the platform check and the
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
 # 120 s and FIS_LEAST_BUDGET_SECONDS, and the tool's build gets what the library's build leaves
@@ -2396,26 +2395,13 @@ fis() {
     summary "### FIS: unrun"
     fail "this kestrike-fis host carries no operator contract; set KESTRIKE_FIS_OPERATOR"
   fi
-  local refusal
-  if ! refusal=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("lane", "scripts/hardware-lane.py")
-lane = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(lane)
-try:
-    platforms = lane.read_manifest(lane.MANIFEST)[0]
-except (lane.Stop, OSError) as error:
-    sys.exit(str(error))
-row = os.environ.get("KESTRIKE_HARDWARE_PLATFORM")
-if row not in platforms:
-    sys.exit(lane.platform_refusal(row, "KESTRIKE_HARDWARE_PLATFORM"))
-' 2>&1); then
+  local refusal begun=$SECONDS budget
+  if ! refusal=$(bash scripts/tool.sh hardware-lane platform 2>&1); then
     summary "### FIS: unrun"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir fis
-  local begun=$SECONDS budget
   # The build is bounded by the allowance the step leaves it, so a hung compile fails here rather than run the
   # step to its timeout.
   deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
@@ -2449,7 +2435,6 @@ quarantine() {
   target_dir quarantine
   python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
 import importlib.util, json, os, platform, shlex, signal, subprocess, sys
-from datetime import date
 from pathlib import Path
 
 evidence, summary = Path(sys.argv[1]), sys.argv[2]
@@ -2470,22 +2455,24 @@ def load(name, path):
 def recipe_key(recipe, env):
     if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
         return None
-    out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
     try:
+        out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
         key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
-    except ValueError:
+    except (OSError, ValueError):
         return None
     return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
 
 
-select = load("select_tests", "scripts/select-tests.py")
+listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "registry"], capture_output=True, text=True, check=False)
 try:
-    registry = select.load_registry(select.REGISTRY, select.load_inventory(select.INVENTORY)["baseline"])
-except select.Refusal as refusal:
-    say("### Quarantine: red", f"- the registry was refused: {refusal}")
-    print(f"::error::the registry was refused: {refusal}")
+    document = json.loads(listed.stdout) if listed.returncode == 0 and not listed.stderr else None
+    rows = [row for row in document["rows"] if row["class"] == "flaky-quarantine"]
+except (TypeError, ValueError, KeyError):
+    refusal = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[0].removeprefix("select-tests: ")
+    kind = "the registry was refused" if listed.returncode == 2 and listed.stderr.startswith("select-tests: ") else "the selector did not start"
+    say("### Quarantine: red", f"- {kind}: {refusal}")
+    print(f"::error::{kind}: {refusal}")
     sys.exit(1)
-rows = [row for row in registry.values() if row["class"] == "flaky-quarantine"]
 ordinary = {(row["target"], row["id"]) for row in rows if row["cfg"] == "ordinary"}
 twins = [row for row in rows if row["cfg"] != "ordinary" and (row["target"], row["id"]) in ordinary]
 rows = [row for row in rows if row not in twins]
@@ -2501,7 +2488,9 @@ say(f"### Quarantine: {len(rows)} flaky-quarantine row(s) by exact ID",
     "expiry is a reported finding",
     "- results are reports: none closes a ticket or lifts a quarantine, and a pass "
     "or `not reproduced` is not evidence of a fix",
-    *([f"- policy gap: {gap}" for gap in select.policy_gaps(rows, date.today())] or ["- policy gaps: none"]),
+    *([f"- policy gap: {gap['gap']}" for gap in document["policy_gaps"]
+       if any((gap["cfg"], gap["target"], gap["id"]) == (row["cfg"], row["target"], row["id"]) for row in rows)]
+      or ["- policy gaps: none"]),
     *(f"- `{row['id']}` ({row['cfg']}): reproduced through its ordinary row" for row in twins))
 profile_env = {
     "RUSTUP_TOOLCHAIN": os.environ["STABLE"],
@@ -2786,7 +2775,7 @@ PY
 
 report() {
   python3 - "$1" "$EVIDENCE" "${2:-}" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-import importlib.util, json, os, re, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 
 lane, evidence, module = sys.argv[1:4]
@@ -2944,10 +2933,12 @@ if lane == "quint":
     if pins.exists():
         print(pins.read_text().rstrip())
     sys.exit()
-spec = importlib.util.spec_from_file_location("select_tests", "scripts/select-tests.py")
-select = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(select)
-inventory = select.load_inventory(select.INVENTORY)
+listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "inventory"], capture_output=True, text=True)
+if listed.returncode != 0:
+    reason = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[-1]
+    print(f"### {lane}: red\n- revision {revision}\n- reason: {failure or 'the declared inventory was not read: ' + reason}")
+    sys.exit(1)
+inventory = json.loads(listed.stdout)
 if lane in ("fuzz", "fuzz-smoke"):
     title = "Frame, campaign and parser fuzz" + (" smoke" if lane == "fuzz-smoke" else "")
     seconds = {row["target"]: row["seconds"] for row in inventory["qualified"][lane]["rows"]}

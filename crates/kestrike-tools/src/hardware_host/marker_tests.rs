@@ -1,6 +1,11 @@
-//! The cases read `stop_recorded.json`, whose first member names the commit, the interpreter's release
-//! and the recorder's command. The recorder writes `<custody>` for its custody directory and `<boot>`
+//! The cases read `stop_recorded.json`, whose first member names the commit, the interpreter's release,
+//! the recorder's command and the blob of each file the recorder loaded, and holds the recorder's
+//! program. The recorder writes `<custody>` for its custody directory and `<boot>`
 //! for the path of its boot identity; each case writes its own boot identity in a scratch directory.
+//!
+//! A change that departs by intent from a rule the recorded script held removes the rows that rule
+//! decides in the same change and names them there with its reason; the repository's history keeps
+//! the rows.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -157,7 +162,7 @@ fn a_write_without_a_boot_identity_of_the_kernel_s_shape_is_refused_and_makes_no
     }
 }
 
-fn decoded(hex: &str) -> Vec<u8> {
+pub(crate) fn decoded(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hexadecimal"))
@@ -181,13 +186,18 @@ fn every_recorded_dead_supervisor_leaves_the_script_s_files_and_line() {
             Some(Value::Integer(pid)) => pid.to_string().parse::<u32>().expect("a pid"),
             other => panic!("the row's supervisor is an integer, not {other:?}"),
         };
-        if let Some(Value::String(hex)) = row.get("content") {
-            let sentinel = custody.join(format!("starting-{supervisor}.json"));
-            fs::write(sentinel, decoded(hex.to_str().expect("UTF-8"))).expect("written");
+        match row.get("content") {
+            Some(Value::String(hex)) => {
+                let sentinel = custody.join(format!("starting-{supervisor}.json"));
+                fs::write(sentinel, decoded(hex.to_str().expect("UTF-8"))).expect("written");
+            }
+            Some(Value::Null) => {}
+            other => panic!("the row's content is a text or null, not {other:?}"),
         }
         let boot = match row.get("readable") {
             Some(Value::Bool(true)) => boot(&scratch),
-            _ => scratch.0.join("no-boot"),
+            Some(Value::Bool(false)) => scratch.0.join("no-boot"),
+            other => panic!("the row's readable is a boolean, not {other:?}"),
         };
         let line = mark_dead_supervisor(
             &custody,
