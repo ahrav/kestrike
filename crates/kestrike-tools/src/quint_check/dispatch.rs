@@ -130,6 +130,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
     ("standbys", &super::standbys::FAMILY),
+    ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
     ("watermark", &super::watermark::FAMILY),
