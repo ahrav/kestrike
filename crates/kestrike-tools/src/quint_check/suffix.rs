@@ -423,6 +423,7 @@ fn run_cases(
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }
 
+/// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&paths::join(

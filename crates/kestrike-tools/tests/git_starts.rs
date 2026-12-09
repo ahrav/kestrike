@@ -32,7 +32,7 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 33] = [
+const MAKERS: [(&str, &str); 34] = [
     ("src/process.rs", "started_by"),
     ("src/git.rs", "prepared"),
     ("src/fixtures/quint.rs", "start"),
@@ -51,6 +51,7 @@ const MAKERS: [(&str, &str); 33] = [
     ("src/plants/child.rs", "logged"),
     ("src/quint_check/bridge.rs", "response"),
     ("src/quint_check/bridge.rs", "run"),
+    ("src/quint_check/bridge_case.rs", "exchange"),
     ("src/red_green/legs.rs", "run_leg"),
     ("src/test_run/supervise.rs", "start_opened"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
@@ -103,7 +104,7 @@ fn close(t: &[Token], open: usize) -> usize {
 
 /// The test rejects calls with these names inside the arguments of `spawned` and of
 /// `git_spawned`, regardless of the receiver.
-const BARRED: [&str; 12] = [
+const BARRED: [&str; 13] = [
     "spawn",
     "output",
     "status",
@@ -111,6 +112,7 @@ const BARRED: [&str; 12] = [
     "arg0",
     "env_clear",
     "pre_exec",
+    "session",
     "before_exec",
     "uid",
     "gid",
