@@ -419,8 +419,7 @@ const LARGE_ARRAY: usize = 1 << 16;
 
 /// `item_room` reserves room for one more item of an open array. A full array of fewer than
 /// [`LARGE_ARRAY`] items grows as `Vec::try_reserve` grows it; a longer one grows by an eighth
-/// of its length, so a long array's reservation stays within nine eighths of its items. The
-/// reader gives a closed array of [`LARGE_ARRAY`] items or more the capacity of its length.
+/// of its length, so a long array's reservation stays within nine eighths of its items.
 fn item_room(items: &mut Vec<Value>) -> Result<(), Unfit> {
     if items.len() < items.capacity() || items.len() < LARGE_ARRAY {
         return room(items, 1);
@@ -957,12 +956,7 @@ impl<'a> Reader<'a> {
                     break;
                 }
                 value = match open.pop() {
-                    Some(Open::Array(mut items)) => {
-                        if items.len() >= LARGE_ARRAY {
-                            items.shrink_to_fit();
-                        }
-                        Value::Array(items)
-                    }
+                    Some(Open::Array(items)) => Value::Array(items),
                     Some(Open::Object(object)) => {
                         // The parser defers the first duplicate-key error until the object closes.
                         if let Some(name) = object.repeated {
