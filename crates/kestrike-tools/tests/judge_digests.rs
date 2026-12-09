@@ -11,6 +11,7 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 
+use kestrike_tools::json::Text;
 use kestrike_tools::judges::{self, NAMES};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind, LiteralKind, Tokens};
@@ -1421,6 +1422,16 @@ fn the_table_names_the_ten_judges_with_ordered_paths_under_each() {
         assert_eq!(judges::digest(other), None, "{other:?}");
         assert_eq!(judges::files(other), None, "{other:?}");
         assert_eq!(judges::inputs(other), None, "{other:?}");
+        assert_eq!(judges::absent(other), None, "{other:?}");
+    }
+    for judge in NAMES {
+        let absent = judges::absent(judge).expect("each name of NAMES has the list");
+        if judges::SHARING.contains(&judge) {
+            assert_eq!(absent, ["../../.cargo/config"], "{judge}");
+            assert_eq!(judges::below_top(absent[0]), ".cargo/config");
+        } else {
+            assert!(absent.is_empty(), "{judge}");
+        }
     }
 }
 
@@ -2515,23 +2526,41 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
             .map(|path| (*path).to_owned())
             .collect();
         let mut found = Vec::new();
+        let lists = "the case's INPUTS, the build script's CHAOS_INPUTS and frozen_paths of \
+                     chaos/project.yaml name the same build inputs";
         for path in reached.difference(&hashed) {
-            found.push(format!(
-                "{path}: a chaos tool reaches it and the build script leaves it out of {judge}; put it \
-                 on CHAOS_FILES, or on PRODUCTION under a directory of CHAOS_DIRECTORIES, or on \
-                 CHAOS_INPUTS where it begins with ../../, and add it to frozen_paths of \
-                 chaos/project.yaml"
-            ));
+            found.push(if path.starts_with("../") {
+                format!("{path}: INPUTS names it and CHAOS_INPUTS leaves it out; {lists}")
+            } else {
+                format!(
+                    "{path}: a chaos tool reaches it and the build script leaves it out of {judge}; \
+                     put it on CHAOS_FILES, or on PRODUCTION under a directory of \
+                     CHAOS_DIRECTORIES, and add it to frozen_paths of chaos/project.yaml"
+                )
+            });
         }
         for path in hashed.difference(&reached) {
-            found.push(format!(
-                "{path}: the build script hashes it for {judge} and no chaos tool reaches it; take it \
-                 off CHAOS_FILES or CHAOS_INPUTS, or put it on TEST_ONLY under a directory of \
-                 CHAOS_DIRECTORIES"
-            ));
+            found.push(if path.starts_with("../") {
+                format!("{path}: CHAOS_INPUTS names it and INPUTS leaves it out; {lists}")
+            } else {
+                format!(
+                    "{path}: the build script hashes it for {judge} and no chaos tool reaches it; \
+                     take it off CHAOS_FILES, or put it on TEST_ONLY under a directory of \
+                     CHAOS_DIRECTORIES"
+                )
+            });
         }
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
+}
+
+/// `frozen_in` reads the entries of `frozen_paths` from the text of a project file as the validator
+/// reads them.
+fn frozen_in(project: &str) -> Vec<String> {
+    kestrike_tools::chaos_contract::yaml_list(&Text::from(project), "frozen_paths", None)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// `frozen_paths` returns the entries of `frozen_paths` in `chaos/project.yaml` of this checkout.
@@ -2539,15 +2568,23 @@ fn frozen_paths() -> Vec<String> {
     let project = top().join("chaos/project.yaml");
     let text =
         fs::read_to_string(&project).unwrap_or_else(|error| panic!("chaos/project.yaml: {error}"));
-    let frozen: Vec<String> = text
-        .lines()
-        .skip_while(|line| *line != "frozen_paths:")
-        .skip(1)
-        .map_while(|line| line.strip_prefix("  - "))
-        .map(str::to_owned)
-        .collect();
+    let frozen = frozen_in(&text);
     assert!(frozen.len() >= 5, "{frozen:?}");
     frozen
+}
+
+/// `covers` applies the validator's rule: `entry` without its trailing slashes equals `below` or is a
+/// directory above it.
+fn covers(entry: &str, below: &str) -> bool {
+    kestrike_tools::chaos_contract::under(&Text::from(below), &[Text::from(entry)])
+}
+
+#[test]
+fn the_frozen_paths_are_read_and_matched_as_the_validator_does() {
+    let project = "scope:\n  - a/\nfrozen_paths:\n  - a/\n\n  # a note\n  - b/c.rs\n  -  d \nfreeze: x\n  - e\n";
+    assert_eq!(frozen_in(project), ["a/", "b/c.rs", "d"]);
+    assert!(covers("a/", "a/b") && covers("a", "a/b") && covers("a/", "a"));
+    assert!(!covers("a/", "ab") && !covers("a/b", "a") && !covers("b/c.rs", "b/c.rs.orig"));
 }
 
 /// `CONTRACT` exempts the contract's own files from the requirement that each `frozen_paths` entry
@@ -2557,9 +2594,6 @@ const CONTRACT: [&str; 2] = ["chaos/approval-policy.md", "chaos/project.yaml"];
 #[test]
 fn the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges() {
     let frozen = frozen_paths();
-    let covers = |entry: &str, below: &str| {
-        entry == below || (entry.ends_with('/') && below.starts_with(entry))
-    };
     let mut found = Vec::new();
     let mut hashed = BTreeSet::new();
     for judge in judges::SHARING {
@@ -2875,7 +2909,17 @@ fn a_tree_digest_stops_where_the_build_script_stops() {
     spelled.put(&format!("src/{judge}/a\\b.rs"), b"");
     entry_at(spelled.digest(judge), &spelled, &format!("{home}/a\\b.rs"));
 
-    for above in ["crates", package, &format!("{package}/src"), home.as_str()] {
+    let above = [
+        "crates",
+        package,
+        &format!("{package}/src"),
+        home.as_str(),
+        ".cargo",
+        ".github",
+        ".github/workflows",
+        "scripts",
+    ];
+    for above in above {
         let (moved, _) = planted(judge);
         let real = moved.0.join("real");
         fs::rename(moved.0.join(above), &real).expect("the directory moves");
@@ -2906,13 +2950,34 @@ fn a_tree_digest_stops_where_the_build_script_stops() {
         fs::create_dir(absent.0.join(&below)).expect("a directory");
         entry_at(absent.digest(judge), &absent, &below);
     }
-    for above in [".cargo", ".github", ".github/workflows", "scripts"] {
-        let (moved, _) = planted(judge);
-        let real = moved.0.join("real");
-        fs::rename(moved.0.join(above), &real).expect("the directory moves");
-        symlink(&real, moved.0.join(above)).expect("a link");
-        entry_at(moved.digest(judge), &moved, above);
-    }
+    let (lacking, _) = planted(judge);
+    fs::remove_dir_all(lacking.0.join("scripts")).expect("the directory is removed");
+    io_at(lacking.digest(judge), &lacking, "scripts", libc::ENOENT);
+
+    let legacy = ".cargo/config";
+    let (replaced, files) = planted(judge);
+    let at = replaced.0.join(legacy);
+    symlink("nowhere", &at).expect("a dangling link");
+    entry_at(replaced.digest(judge), &replaced, legacy);
+    fs::remove_file(&at).expect("the link is removed");
+    fs::create_dir(&at).expect("a directory");
+    entry_at(replaced.digest(judge), &replaced, legacy);
+    fs::remove_dir(&at).expect("the directory is removed");
+    assert_eq!(
+        replaced.digest(judge).expect("the planted tree again"),
+        digest_of(&files)
+    );
+    fs::write(&at, b"[build]\n").expect("a file");
+    entry_at(replaced.digest(judge), &replaced, legacy);
+    entry_at(replaced.digest("chaos_harness"), &replaced, legacy);
+    let (plain, files) = planted("selector");
+    plain.put("../../.cargo/config", b"[build]\n");
+    assert_eq!(
+        plain
+            .digest("selector")
+            .expect("a judge with no build input"),
+        digest_of(&files)
+    );
 }
 
 /// `inventory` returns one row for each hashed file of `judge`, in the order of the digest's lines: the
@@ -2929,7 +2994,7 @@ fn inventory(judge: &str) -> Vec<(&'static str, String)> {
 }
 
 #[test]
-fn a_listing_names_each_build_input_and_stops_at_an_entry_in_its_place() {
+fn a_listing_of_the_package_names_each_build_input() {
     let judge = "chaos_judges";
     let files = judges::files(judge).expect("a chaos judge has files");
     let package: Vec<(&[u8], bool)> = files
@@ -2938,45 +3003,57 @@ fn a_listing_names_each_build_input_and_stops_at_an_entry_in_its_place() {
         .map(|path| (path.as_bytes(), true))
         .collect();
     assert_eq!(package.len() + INPUTS.len(), files.len());
-    let listed = |more: &[(&'static str, bool)]| {
-        let more = more
-            .iter()
-            .map(|(path, regular)| (path.as_bytes(), *regular));
-        judges::listed_files(judge, package.iter().copied().chain(more))
-    };
-    assert_eq!(listed(&[]).expect("the package's listing"), files);
-    let whole: Vec<(&str, bool)> = INPUTS.iter().map(|input| (*input, true)).collect();
-    assert_eq!(listed(&whole).expect("a listing with the inputs"), files);
     assert_eq!(
-        listed(&[
-            ("../../README.md", false),
-            ("../../scripts/other.sh", false)
-        ])
-        .expect("entries beside the inputs"),
+        judges::listed_files(judge, package.iter().copied()).expect("the package's listing"),
         files
     );
-    for (entry, below) in [
-        ("../../Cargo.lock", "Cargo.lock"),
-        ("../../Cargo.lock/inner", "Cargo.lock"),
-        ("../../.cargo", ".cargo"),
-        ("../../.github", ".github"),
-        ("../../.github/workflows", ".github/workflows"),
-        ("../../scripts", "scripts"),
-        ("../../scripts/tool.sh", "scripts/tool.sh"),
-    ] {
-        match listed(&[(entry, false)]) {
-            Err(judges::TreeError::Entry { path, .. }) => {
-                assert_eq!(path, Path::new(below), "{entry}");
-            }
-            other => panic!("{entry}: {other:?}"),
-        }
-    }
+    let above = [
+        (b"../../Cargo.lock".as_slice(), false),
+        (b"../../scripts", false),
+        (b"../../README.md", true),
+    ];
+    assert_eq!(
+        judges::listed_files(judge, package.iter().copied().chain(above))
+            .expect("entries above the package"),
+        files
+    );
     let selector = judges::files("selector").expect("a judge has files");
     let plain = selector.iter().map(|path| (path.as_bytes(), true));
-    let inputs = INPUTS.iter().map(|input| (input.as_bytes(), false));
     assert_eq!(
-        judges::listed_files("selector", plain.chain(inputs)).expect("a judge with no inputs"),
+        judges::listed_files("selector", plain).expect("a judge with no inputs"),
         selector
+    );
+}
+
+#[test]
+fn the_build_script_watches_each_hashed_file() {
+    let output = Path::new(env!("OUT_DIR"))
+        .parent()
+        .expect("the script's output directory stands in its build directory")
+        .join("output");
+    let text =
+        fs::read_to_string(&output).unwrap_or_else(|error| panic!("{}: {error}", output.display()));
+    let watched: BTreeSet<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("cargo::rerun-if-changed="))
+        .collect();
+    let package = env!("CARGO_MANIFEST_DIR");
+    for judge in NAMES {
+        for path in judges::files(judge).expect("each name of NAMES has files") {
+            assert!(
+                watched.contains(format!("{package}/{path}").as_str()),
+                "{path}: the build script hashes it for {judge} and prints no watch line for it"
+            );
+        }
+    }
+    let configuration = Path::new(package)
+        .parent()
+        .and_then(Path::parent)
+        .expect("the package stands two levels below the top")
+        .join(".cargo");
+    assert!(
+        watched.contains(configuration.to_str().expect("a UTF-8 path")),
+        "the build script watches the directory where .cargo/config would stand"
     );
 }
 
@@ -3035,18 +3112,37 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
             "{named}: the chaos judges hash each build input"
         );
     }
-    let text = |path: &str| {
-        fs::read_to_string(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
-    };
     let workflow = ".github/workflows/agent-checks.yml";
-    let pins = text(workflow)
-        .lines()
-        .filter(|line| line.trim_start().starts_with("STABLE: \""))
+    let text = fs::read_to_string(top().join(workflow))
+        .unwrap_or_else(|error| panic!("{workflow}: {error}"));
+    let pins = text
+        .split(['\n', '\r'])
+        .filter_map(|line| {
+            line.trim_start_matches([' ', '\t'])
+                .strip_prefix("STABLE: \"")
+        })
+        .filter(|rest| rest.find('"').is_some_and(|end| end > 0))
         .count();
-    assert_eq!(pins, 1, "{workflow} pins the toolchain on one STABLE line");
-    assert!(
-        text("scripts/tool.sh").contains(&format!("workflow=$top/{workflow}\n")),
-        "scripts/tool.sh reads its toolchain pin from {workflow}"
+    assert_eq!(
+        pins, 1,
+        "{workflow} holds one STABLE line with a pin, which the launcher reads"
+    );
+    let launcher = fs::read_to_string(top().join("scripts/tool.sh"))
+        .unwrap_or_else(|error| panic!("scripts/tool.sh: {error}"));
+    let named: BTreeSet<&str> = launcher
+        .split(".github/workflows/")
+        .skip(1)
+        .map(|rest| {
+            let end = rest
+                .find(|byte: char| !(byte.is_ascii_alphanumeric() || "._-".contains(byte)))
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .collect();
+    assert_eq!(
+        named,
+        BTreeSet::from(["agent-checks.yml"]),
+        "scripts/tool.sh names one workflow, the hashed one; hash the file its pin stands in"
     );
     for (path, digest) in &rows {
         println!("{digest}  {path}");
@@ -3057,11 +3153,11 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
     }
 }
 
-/// The seven files `frozen_paths` gained with the build inputs, in the order of the fixture's project
-/// file.
+/// `FROZEN_INPUTS` lists build-input entries from `frozen_paths` in the order of the fixture's
+/// project file.
 #[cfg(target_os = "linux")]
 const FROZEN_INPUTS: [&str; 7] = [
-    ".cargo/config.toml",
+    ".cargo/",
     ".github/workflows/agent-checks.yml",
     "Cargo.lock",
     "Cargo.toml",
@@ -3073,7 +3169,7 @@ const FROZEN_INPUTS: [&str; 7] = [
 /// The commit of the fixture that `a_changed_build_input_is_reported_as_the_frozen_script_reports_it`
 /// builds.
 #[cfg(target_os = "linux")]
-const FREEZE: &str = "249b0023e2a35c6558dfff4fdfab6a0f7679d181";
+const FREEZE: &str = "c5d7af5236ba22b3fd1cda701ddb797c6e7753fb";
 
 /// The standard output of `chaos/tools/validate_contract.py` at commit `7592e8ab22ec` for that
 /// fixture, recorded under Python 3.9.25 started as `python3 -I -B`; the script wrote no byte to
@@ -3093,12 +3189,13 @@ project: no-telemetry: project.yaml needs at least one entry under telemetry
 project: no-budgets: project.yaml needs at least one entry under budgets
 project: no-trusted-base: project.yaml needs at least one entry under trusted_base
 project: policy-not-frozen: chaos/approval-policy.md must be listed under frozen_paths
-.cargo/config.toml: frozen-path-changed: the file differs from 249b0023e2a35c6558dfff4fdfab6a0f7679d181
-.github/workflows/agent-checks.yml: frozen-path-changed: the file differs from 249b0023e2a35c6558dfff4fdfab6a0f7679d181
-Cargo.lock: frozen-path-changed: the file differs from 249b0023e2a35c6558dfff4fdfab6a0f7679d181
-crates/kestrike-tools/src/lib.rs: frozen-path-changed: the file differs from 249b0023e2a35c6558dfff4fdfab6a0f7679d181
-crates/kestrike-tools/src/lib.rs/inner: frozen-path-changed: the file differs from 249b0023e2a35c6558dfff4fdfab6a0f7679d181
-scripts/tool.sh: frozen-path-changed: the file differs from 249b0023e2a35c6558dfff4fdfab6a0f7679d181
+.cargo/config: frozen-path-changed: the file differs from c5d7af5236ba22b3fd1cda701ddb797c6e7753fb
+.cargo/config.toml: frozen-path-changed: the file differs from c5d7af5236ba22b3fd1cda701ddb797c6e7753fb
+.github/workflows/agent-checks.yml: frozen-path-changed: the file differs from c5d7af5236ba22b3fd1cda701ddb797c6e7753fb
+Cargo.lock: frozen-path-changed: the file differs from c5d7af5236ba22b3fd1cda701ddb797c6e7753fb
+crates/kestrike-tools/src/lib.rs: frozen-path-changed: the file differs from c5d7af5236ba22b3fd1cda701ddb797c6e7753fb
+crates/kestrike-tools/src/lib.rs/inner: frozen-path-changed: the file differs from c5d7af5236ba22b3fd1cda701ddb797c6e7753fb
+scripts/tool.sh: frozen-path-changed: the file differs from c5d7af5236ba22b3fd1cda701ddb797c6e7753fb
 ";
 
 #[cfg(target_os = "linux")]
@@ -3117,13 +3214,18 @@ fn a_changed_build_input_is_reported_as_the_frozen_script_reports_it() {
     };
     let frozen = frozen_paths();
     let mut project = String::from("frozen_paths:\n");
-    for path in FROZEN_INPUTS {
+    for entry in FROZEN_INPUTS {
         assert!(
-            frozen.iter().any(|entry| entry == path),
-            "{path}: chaos/project.yaml freezes each file of the fixture"
+            frozen.iter().any(|listed| listed == entry),
+            "{entry}: chaos/project.yaml freezes each entry of the fixture"
         );
+        let path = if entry == ".cargo/" {
+            ".cargo/config.toml"
+        } else {
+            entry
+        };
         write(path, format!("{path}\n").as_bytes());
-        project.push_str(&format!("  - {path}\n"));
+        project.push_str(&format!("  - {entry}\n"));
     }
     project.push_str("  - chaos/project.yaml\n");
     write("chaos/ledger.json", b"{}\n");
@@ -3152,7 +3254,14 @@ fn a_changed_build_input_is_reported_as_the_frozen_script_reports_it() {
         );
         String::from_utf8(output.stdout).expect("git writes UTF-8")
     };
-    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "freeze"]);
     assert_eq!(
@@ -3163,6 +3272,7 @@ fn a_changed_build_input_is_reported_as_the_frozen_script_reports_it() {
 
     fs::remove_file(root.join(".cargo/config.toml")).expect("the configuration leaves");
     symlink("../Cargo.toml", root.join(".cargo/config.toml")).expect("a link");
+    write(".cargo/config", b"legacy\n");
     write(".github/workflows/agent-checks.yml", b"another pin\n");
     fs::remove_file(root.join("Cargo.lock")).expect("the lock file leaves");
     fs::set_permissions(

@@ -63,10 +63,11 @@ pub const TEST_ONLY: &[&str] = TEST_ONLY_PATHS;
 /// with the crate's root and the package's manifest, and the build inputs [`inputs`] gives.
 pub const SHARING: &[&str] = SHARING_JUDGES;
 
-/// `shared` gives the directories and the files outside `src/<judge>/` that the judge's digest covers,
-/// relative to the package's directory: both empty for a judge outside [`SHARING`], and `None` for a
-/// name outside [`NAMES`]. The build script hashes a directory's files by the rule of the judge's own
-/// directory and each file as it stands.
+/// `shared` gives the directories and the files of the package outside `src/<judge>/` that the judge's
+/// digest covers, relative to the package's directory: both empty for a judge outside [`SHARING`], and
+/// `None` for a name outside [`NAMES`]. The build script hashes a directory's files by the rule of the
+/// judge's own directory and each file as it stands. [`inputs`] gives the build inputs above the
+/// package, and [`files`] the whole ordered list.
 pub fn shared(judge: &str) -> Option<(Vec<&'static str>, &'static [&'static str])> {
     entry(judge)?;
     if !SHARING.contains(&judge) {
@@ -99,8 +100,22 @@ pub fn inputs(judge: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+/// `absent` gives the paths at which the build script stops on an entry of any kind for a judge of
+/// [`SHARING`]: `../../.cargo/config`, which Cargo reads in place of the hashed
+/// `.cargo/config.toml`. It gives none for another judge and `None` for a name outside [`NAMES`].
+/// Each path is relative to the package's directory, and [`below_top`] gives it below the
+/// repository's top.
+pub fn absent(judge: &str) -> Option<&'static [&'static str]> {
+    entry(judge)?;
+    Some(if SHARING.contains(&judge) {
+        SHARED_ABSENT
+    } else {
+        &[]
+    })
+}
+
 /// `below_top` gives `path`, a hashed path relative to the package's directory, as the path of the same
-/// file below the repository's top: the rest of a path of [`inputs`] behind its `../../`, and
+/// file below the repository's top: the rest of a path of [`inputs`] or [`absent`] behind its `../../`, and
 /// [`PACKAGE`], a slash and the path for every other.
 pub fn below_top(path: &str) -> String {
     match path.strip_prefix(ABOVE) {
@@ -158,6 +173,7 @@ const SPELLED: &str = "a hashed path is UTF-8 and holds no backslash, line feed 
                        no trailing whitespace";
 const EMPTY: &str = "the judge's directory holds no hashed file";
 const IRREGULAR: &str = "the hashed file is no regular file";
+const REPLACED: &str = "Cargo reads this entry in place of a file the chaos judges hash";
 
 /// `tree_digest` computes the judge's digest from the files under `root`, the top level of a
 /// repository's tree. The result equals what [`digest`] returns in a build of that tree when the
@@ -177,12 +193,16 @@ const IRREGULAR: &str = "the hashed file is no regular file";
 ///
 /// A name outside [`NAMES`] yields [`TreeError::Name`]. During the walk of a directory,
 /// `tree_digest` skips a listed entry whose status call returns `NotFound`. Every other failed status
-/// call, listing, open or read yields [`TreeError::Io`]; a shared file or a build input that the tree
-/// lacks fails at its open. [`TreeError::Entry`] names a condition at which the build script stops: a symbolic link
+/// call, listing, open or read yields [`TreeError::Io`]. An absent directory above a shared file or
+/// a build input fails at that directory's status call, and an absent file under its directories
+/// fails at its open. The open follows no link at the file's own name, so a symbolic link at the path
+/// of a shared file or a build input fails there with `ELOOP`. [`TreeError::Entry`] names a condition at which the build script stops: a symbolic link
 /// or other non-directory entry among the components of `PACKAGE` or the directories above a hashed
 /// file, an entry whose name does not begin with `.` and whose type is neither a regular file nor a
 /// directory, a hashed path with invalid UTF-8, a backslash, a line feed, a carriage return or trailing
-/// whitespace, a hashed file that is not regular, or a judge's directory with no hashed file.
+/// whitespace, a hashed file that opens as something other than a regular file, a judge's directory
+/// with no hashed file, or, for a judge of [`SHARING`], an entry of any kind at `.cargo/config` below
+/// `root`, which Cargo reads in place of the hashed `.cargo/config.toml`.
 pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
     let (shared_directories, shared_files) = shared(judge).ok_or(TreeError::Name)?;
     let inputs = inputs(judge).ok_or(TreeError::Name)?;
@@ -248,6 +268,19 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
         }
         hashed.push((*path).to_owned());
     }
+    for path in absent(judge).ok_or(TreeError::Name)? {
+        let at = root.join(below_top(path));
+        match fs::symlink_metadata(&at) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(TreeError::Io { path: at, error }),
+            Ok(_) => {
+                return Err(TreeError::Entry {
+                    path: at,
+                    reason: REPLACED,
+                });
+            }
+        }
+    }
     hashed.sort_unstable();
     let mut lines = String::new();
     for path in &hashed {
@@ -260,15 +293,16 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
 /// `listed_files` returns the judge's hashed paths from `tree`, relative to the package's directory
 /// and in the order of the digest's lines. `tree` holds every entry of a tree at or below the
 /// package's directory that is no directory: its path relative to the package's directory, and
-/// whether it is a regular file. `tree` may also hold the entry at the path of a build input of
-/// [`inputs`] or of a directory above one, under the input's own spelling from the package's
-/// directory. The result names the files [`tree_digest`] hashes in a checkout of that tree.
+/// whether it is a regular file. The result names the files [`tree_digest`] hashes in a checkout of
+/// that tree.
 ///
 /// The selection is the build script's. Under `src/<judge>/` and under each directory of [`shared`]
 /// it takes each regular file whose name ends in `.rs` or `.json` if `test_named` returns `false` and
 /// [`TEST_ONLY`] omits the path, plus each file on the build script's list `PRODUCTION`. It passes
 /// over an entry with a name beginning with `.` at or above it inside the directory. It names each
-/// file of [`shared`] and each build input of [`inputs`], whether the listing holds it or not. The
+/// file of [`shared`], whether the listing holds it or not, and each build input of [`inputs`], which
+/// stands above the package and so outside the listing: the caller reads an input's entry at the path
+/// [`below_top`] gives. The
 /// lists are those this binary was built with.
 ///
 /// # Errors
@@ -276,7 +310,7 @@ pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
 /// A name outside [`NAMES`] yields [`TreeError::Name`]. [`TreeError::Entry`] names a condition at
 /// which the build script stops, with the entry's path below the repository's top: an entry at the
 /// path of a walked directory or of a directory above a hashed file, an entry of a
-/// walked directory, a file of [`shared`] or a listed build input that is no regular file, a hashed path with invalid
+/// walked directory or a file of [`shared`] that is no regular file, a hashed path with invalid
 /// UTF-8, a backslash, a line feed, a carriage return or trailing whitespace, and a judge's directory
 /// with no hashed file, for which [`TreeError::unhashed`] holds. A directory of [`shared`] with no
 /// entry in `tree` yields [`TreeError::Io`] with `NotFound`, as [`tree_digest`] gives for a
@@ -286,11 +320,7 @@ pub fn listed_files<'a>(
     tree: impl IntoIterator<Item = (&'a [u8], bool)>,
 ) -> Result<Vec<String>, TreeError> {
     let (shared_directories, shared_files) = shared(judge).ok_or(TreeError::Name)?;
-    let shared_files: Vec<&str> = shared_files
-        .iter()
-        .chain(inputs(judge).ok_or(TreeError::Name)?)
-        .copied()
-        .collect();
+    let inputs = inputs(judge).ok_or(TreeError::Name)?;
     let home = format!("src/{judge}/");
     let walked: Vec<String> = std::iter::once(home.clone())
         .chain(
@@ -364,21 +394,21 @@ pub fn listed_files<'a>(
             error: io::Error::from(io::ErrorKind::NotFound),
         });
     }
-    hashed.extend(shared_files.iter().map(|path| (*path).to_owned()));
+    hashed.extend(
+        shared_files
+            .iter()
+            .chain(inputs)
+            .map(|path| (*path).to_owned()),
+    );
     hashed.sort_unstable();
     Ok(hashed)
 }
 
-/// `refused` reports the entry at `path`, a path relative to `package`, the package's directory in a
-/// tree. It reports a path of [`inputs`] and a directory above one under the tree's top, two levels
-/// above `package`.
 fn refused(package: &Path, path: &Path, reason: &'static str) -> TreeError {
-    let top = package.parent().and_then(Path::parent);
-    let path = match (path.strip_prefix(ABOVE), top) {
-        (Ok(below), Some(top)) => top.join(below),
-        _ => package.join(path),
-    };
-    TreeError::Entry { path, reason }
+    TreeError::Entry {
+        path: package.join(path),
+        reason,
+    }
 }
 
 /// `selected` applies the build script's selection to a regular file of a walked directory: `path`

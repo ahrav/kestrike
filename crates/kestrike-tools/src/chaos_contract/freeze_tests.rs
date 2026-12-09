@@ -14,12 +14,30 @@ fn digest_of_over_the_checkout_s_files_is_the_build_s_digest() {
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for library in ["chaos_harness", "chaos_judges"] {
         let files = crate::judges::files(library).expect("the build lists the library");
-        let read = |path: &str| std::fs::read(top.join(path)).ok();
+        let mut asked = Vec::new();
+        let read = |path: &str| {
+            asked.push(path.to_owned());
+            std::fs::read(top.join(path)).ok()
+        };
         assert_eq!(
             digest_of(files, read).as_deref(),
             crate::judges::digest(library),
             "{library}"
         );
+        assert_eq!(asked.len(), files.len());
+        assert!(
+            asked
+                .iter()
+                .all(|path| !path.split('/').any(|part| part == "..")),
+            "{asked:?}"
+        );
+        for below in [
+            "Cargo.lock",
+            "Cargo.toml",
+            "crates/kestrike-tools/Cargo.toml",
+        ] {
+            assert!(asked.iter().any(|path| path == below), "{below}");
+        }
         assert_eq!(
             crate::judges::tree_digest(library, &top).ok().as_deref(),
             crate::judges::digest(library),
@@ -42,7 +60,7 @@ fn built(library: &str) -> BTreeMap<Text, Listed> {
     let files = crate::judges::files(library).expect("the build lists the library");
     files
         .iter()
-        .map(|path| (Text::from(format!("{PACKAGE}/{path}")), entry("100644")))
+        .map(|path| (Text::from(crate::judges::below_top(path)), entry("100644")))
         .collect()
 }
 
@@ -210,7 +228,7 @@ fn a_frozen_build_is_the_digest_of_the_commit_s_own_hashed_files() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let files = crate::judges::files(library).expect("the build lists the harness");
     for path in files {
-        let to = root.join(PACKAGE).join(path);
+        let to = root.join(crate::judges::below_top(path));
         std::fs::create_dir_all(to.parent().expect("a hashed file stands in a directory"))
             .expect("the library's directory");
         std::fs::copy(package.join(path), &to).expect("a hashed file of the harness");
@@ -295,11 +313,37 @@ fn a_frozen_build_is_the_digest_of_the_commit_s_own_hashed_files() {
     let narrowed = digest_of(&wider, read).expect("each file reads");
     assert_eq!(frozen(&committed(root)), of(&narrowed));
 
-    let shared = files
-        .iter()
-        .find(|path| !path.starts_with("src/chaos_"))
-        .expect("a shared file outside the chaos directories");
-    std::fs::remove_file(root.join(PACKAGE).join(shared)).expect("the freeze lacks a shared file");
+    let locked = std::fs::read(&lock).expect("the lock file stands");
+    std::fs::remove_file(&lock).expect("the freeze lacks a build input");
+    assert_eq!(frozen(&committed(root)), None, "an absent build input");
+    std::fs::create_dir(&lock).expect("a directory at a build input");
+    std::fs::write(lock.join("inner"), b"inner\n").expect("a file in it");
+    assert_eq!(frozen(&committed(root)), None, "a directory at an input");
+    std::fs::remove_dir_all(&lock).expect("the directory leaves");
+    std::fs::write(&lock, locked).expect("the lock file stands again");
+    let (scripts, real) = (root.join("scripts"), root.join("real-scripts"));
+    std::fs::rename(&scripts, &real).expect("the launcher's directory moves");
+    std::os::unix::fs::symlink("real-scripts", &scripts).expect("a link above a build input");
+    assert_eq!(frozen(&committed(root)), None, "a link above an input");
+    std::fs::remove_file(&scripts).expect("the link leaves");
+    std::fs::rename(&real, &scripts).expect("the launcher's directory stands again");
+    assert_eq!(frozen(&committed(root)), of(&narrowed));
+    let legacy = root.join(".cargo/config");
+    std::fs::write(&legacy, b"[build]\n").expect("the name Cargo reads first");
+    let held = committed(root);
+    assert_eq!(frozen(&held), Some(Value::Null), "a file at .cargo/config");
+    let narrow = (held.0.clone(), BTreeMap::new());
+    assert_eq!(frozen(&narrow), Some(Value::Null), "with no frozen path");
+    std::fs::remove_file(&legacy).expect("the file leaves");
+    std::fs::create_dir(&legacy).expect("a directory at the name");
+    std::fs::write(legacy.join("inner"), b"inner\n").expect("a file in it");
+    assert_eq!(frozen(&committed(root)), Some(Value::Null));
+    std::fs::remove_dir_all(&legacy).expect("the directory leaves");
+    assert_eq!(frozen(&committed(root)), of(&narrowed));
+
+    assert!(files.contains(&"build.rs"));
+    std::fs::remove_file(root.join(PACKAGE).join("build.rs"))
+        .expect("the freeze lacks a shared file of the package");
     assert_eq!(frozen(&committed(root)), None);
 
     std::fs::remove_dir_all(root.join(PACKAGE).join(format!("src/{library}")))
@@ -317,7 +361,21 @@ fn a_library_is_kept_where_frozen_paths_cover_each_of_its_hashed_files() {
             .map(|path| Text::from(crate::judges::below_top(path)))
             .collect();
         assert!(kept(library, &every), "{library}");
-        assert!(!kept(library, &every[1..]), "{library}");
+        let inputs = crate::judges::inputs(library).expect("the build lists the inputs");
+        assert_eq!(inputs.len(), 5);
+        for left_out in inputs
+            .iter()
+            .chain(["build.rs", "Cargo.toml", "src/lib.rs"].iter())
+        {
+            let below = Text::from(crate::judges::below_top(left_out));
+            let rest: Vec<Text> = every
+                .iter()
+                .filter(|path| **path != below)
+                .cloned()
+                .collect();
+            assert_eq!(rest.len() + 1, every.len(), "{left_out}");
+            assert!(!kept(library, &rest), "{library}: {left_out}");
+        }
         assert!(!kept(library, &[]), "{library}");
     }
     let tops = [

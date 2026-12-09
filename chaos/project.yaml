@@ -181,7 +181,7 @@ frozen_paths:
   - crates/kestrike-tools/src/tools/chaos_run_scenario.rs
   - crates/kestrike-tools/src/tools/chaos_validate_contract.rs
   - crates/kestrike-tools/src/tools/mod.rs
-  - .cargo/config.toml
+  - .cargo/
   - .github/workflows/agent-checks.yml
   - Cargo.lock
   - Cargo.toml
