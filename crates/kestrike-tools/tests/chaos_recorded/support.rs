@@ -104,7 +104,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "contract_recorded.json",
         include_str!("contract_recorded.json"),
-        304,
+        462,
     ),
     (
         "contract_command_recorded.json",
@@ -124,7 +124,7 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "harness_run_recorded.json",
         include_str!("harness_run_recorded.json"),
-        103,
+        177,
     ),
     (
         "harness_run_command_recorded.json",
@@ -139,32 +139,32 @@ pub const DOCUMENTS: [(&str, &str, usize); 14] = [
     (
         "judge_core_invariant_recorded.json",
         include_str!("judge_core_invariant_recorded.json"),
-        417,
+        585,
     ),
     (
         "judge_core_validity_recorded.json",
         include_str!("judge_core_validity_recorded.json"),
-        367,
+        535,
     ),
     (
         "judge_ordering_figure_recorded.json",
         include_str!("judge_ordering_figure_recorded.json"),
-        391,
+        559,
     ),
     (
         "judge_ordering_validity_recorded.json",
         include_str!("judge_ordering_validity_recorded.json"),
-        337,
+        505,
     ),
     (
         "judge_reach_reach_recorded.json",
         include_str!("judge_reach_reach_recorded.json"),
-        450,
+        618,
     ),
     (
         "judge_reach_validity_recorded.json",
         include_str!("judge_reach_validity_recorded.json"),
-        354,
+        522,
     ),
     (
         "judges_command_recorded.json",

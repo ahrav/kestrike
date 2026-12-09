@@ -33,6 +33,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::chaos_contract::tools::judge_tools;
+use kestrike_tools::chaos_harness::judging::tree_sources;
 use kestrike_tools::chaos_harness::run::run_under;
 use kestrike_tools::chaos_harness::{Judge, Root, Start, on_cgroup2};
 use kestrike_tools::chaos_judges::core::forms::row_digest;
@@ -541,8 +542,9 @@ fn process(tree: &Tree, row: &Object, places: &Places) -> Ran {
 }
 
 /// `one` is the started process's part of [`process`]: it calls `run_under` with the judge table
-/// and the digests of the built tools, the built binary as the program that starts a judge, and
-/// `Root::open_directory` as the opener of the cgroup root.
+/// and the digests of the built tools, the built binary as the program that starts a judge,
+/// `Root::open_directory` as the opener of the cgroup root, and `tree_sources` as the reader of the
+/// judges' sources.
 fn one(place: &Path) {
     let top = PathBuf::from(words(place, "top").remove(0));
     let table: Vec<Judge<'_>> = judge_tools()
@@ -578,6 +580,7 @@ fn one(place: &Path) {
         &args,
         &environ,
         Root::open_directory,
+        tree_sources,
         &mut out,
         &mut err,
     );
