@@ -273,10 +273,15 @@ const CENSUS_DIRS: [&str; 2] = [
     "crates/kestrike-tools/src/control_text/",
 ];
 
-const CENSUS_READS: [&str; 3] = [
+/// The files outside [`CENSUS_DIRS`] that the census reads or starts through: the classifier's tool
+/// root, the two readers of Rust source, and the supervisor `bounded-start` with its tool root,
+/// through which the admission starts the classifier.
+const CENSUS_READS: [&str; 5] = [
     "crates/kestrike-tools/src/tools/classify_atomics.rs",
     "crates/kestrike-tools/src/production_text.rs",
     "crates/kestrike-tools/src/rust_text.rs",
+    "crates/kestrike-tools/src/bounded_start.rs",
+    "crates/kestrike-tools/src/tools/bounded_start.rs",
 ];
 
 const QUINT_CHECK_PREFIX: &str = "crates/kestrike-tools/src/quint_check/";

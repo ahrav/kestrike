@@ -490,6 +490,8 @@ fn each_admission_input_runs_its_checks() {
         "crates/kestrike-tools/src/tools/classify_atomics.rs",
         "crates/kestrike-tools/src/production_text.rs",
         "crates/kestrike-tools/src/rust_text.rs",
+        "crates/kestrike-tools/src/bounded_start.rs",
+        "crates/kestrike-tools/src/tools/bounded_start.rs",
     ] {
         let checks = selected(&[path], Some(&none), Some(&none));
         assert_eq!(
@@ -501,6 +503,7 @@ fn each_admission_input_runs_its_checks() {
     for path in [
         "crates/kestrike-tools/src/classify_atomics_x.rs",
         "crates/kestrike-tools/src/classes.rs",
+        "crates/kestrike-tools/src/bounded_start_tests.rs",
     ] {
         let checks = selected(&[path], Some(&none), Some(&none));
         assert_eq!(checks, [Check::Links], "{path:?}");
