@@ -1,3 +1,5 @@
+//! The module declares suffix recovery and planned-exit checks.
+//!
 //! A run is a recipe of model actions that restricts the scheduler to one schedule. Its safety case checks
 //! `safety` over the whole recipe and the run's outcome in its last state; its `-reached` twin shows the recipe
 //! ends in a state holding that outcome. A mutant replaces model text and declares a violating trace of its
@@ -339,6 +341,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
+// The safety depth counts the initial state and all drain turns.
 fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     let root: Vec<_> = DRAIN_ROOT.iter().copied().map(String::from).collect();
     let bound = DRAIN_ROOT.len() + DRAIN_TURNS;
@@ -424,7 +427,7 @@ fn run_cases(
 }
 
 /// `inputs` relies on the caller to trust `source` when opening `source/suffix.qnt`.
-fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
+pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
     let f = case.fields();
     let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&paths::join(
         source.as_os_str().as_bytes(),

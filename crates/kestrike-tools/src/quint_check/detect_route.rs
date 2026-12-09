@@ -139,7 +139,7 @@ fn nominate(fields: &str) -> String {
     format!(r#"nominate("a", {{ ...ready, {fields} }})"#)
 }
 
-type Recipes = Vec<(&'static str, Vec<String>)>;
+pub(crate) type Recipes = Vec<(&'static str, Vec<String>)>;
 
 /// `recipes` returns the reach recipes for `family` in case order, keyed by witness name.
 #[rustfmt::skip]
@@ -217,7 +217,7 @@ fn route_recipes() -> Recipes {
 }
 
 #[rustfmt::skip]
-fn fixture_recipes(family: &str) -> Recipes {
+pub(crate) fn fixture_recipes(family: &str) -> Recipes {
     if family == "detect" {
         let incident = [&NOMINATE[..], &[
             r#"nominate("a", { ...ready, answers: 0 })"#, r#"nominate("b", ready)"#,
@@ -250,7 +250,7 @@ fn fixture_recipes(family: &str) -> Recipes {
 
 /// `witness_recipes` keeps the detect reach recipes in order and replaces the final `NotSuspect` row
 /// with `ExhaustedThenSilent`.
-fn witness_recipes() -> Recipes {
+pub(crate) fn witness_recipes() -> Recipes {
     let mut rows: Recipes = recipes("detect")
         .into_iter()
         .filter(|(name, _)| *name != "NotSuspect")
@@ -513,6 +513,12 @@ fn prefixed(prefix: &[&str]) -> Result<String, Refusal> {
         "  action prefixed = any {{\n{branches}    all {{ turn >= {}, step }},\n  }}\n",
         prefix.len()
     ))
+}
+
+pub(crate) fn trace_case(family: &str, recipe: &[&str]) -> String {
+    let bindings = format!("BOUND = {}", recipe.len() + 1);
+    let extra = fixtures::case::grouped(Some(recipe));
+    fixtures::case::module("coreCase", family, &bindings, &extra)
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {

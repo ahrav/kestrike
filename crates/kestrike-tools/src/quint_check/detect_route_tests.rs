@@ -263,7 +263,7 @@ fn staged(top: &Path, rows: &[(&str, usize)]) -> PathBuf {
     let digest = python::hexdigest(MADE_MODEL);
     let made = made_dirs(top, "made");
     for &(row, steps) in rows {
-        let states = vec!["0"; steps + 1].join(",");
+        let states = vec!["{}"; steps + 1].join(",");
         let trace = format!(
             r##"{{"#meta":{{"k":{{"model_sha256":"{digest}","steps":{steps}}}}},"states":[{states}]}}"##
         );
@@ -518,4 +518,30 @@ fn a_case_with_no_property_a_repeated_target_or_an_unreadable_model_is_refused()
         DISPATCH.inputs(&joined, &crlf.0).unwrap()[0].1,
         "module detect {\n  val a = 4\n  val b = 2\n  val c = 3\n}\n"
     );
+}
+
+#[test]
+fn the_cases_texts_and_argv_of_both_families_are_the_rows_recorded_from_the_script_and_a_changed_row_fails()
+ {
+    let differ = "the cases differ from the recorded rows";
+    let argv = ": the argv differs from the recorded row";
+    let detect = [
+        [
+            r#""temporal": "declaredProgress""#,
+            r#""temporal": "progress""#,
+            differ,
+        ],
+        [r#""BOUND": "100""#, r#""BOUND": "10""#, differ],
+        [
+            r#""--temporal", "declaredProgress""#,
+            r#""--temporal", "progress""#,
+            argv,
+        ],
+    ];
+    recorded_tests::held(include_str!("detect_recorded.json"), "detect", 56, &detect);
+    let route = [
+        [r#""BOUND": "2""#, r#""BOUND": "3""#, differ],
+        [r#""--step", "recipe""#, r#""--step", "step""#, argv],
+    ];
+    recorded_tests::held(include_str!("route_recorded.json"), "route", 36, &route);
 }

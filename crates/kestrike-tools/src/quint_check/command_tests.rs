@@ -899,11 +899,16 @@ struct Refusing {
     from: &'static [u8],
     fault: Fault,
     seen: bool,
+    skip: usize,
 }
 
 impl Write for Refusing {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if !bytes.starts_with(self.from) {
+            return Ok(bytes.len());
+        }
+        if self.skip > 0 {
+            self.skip -= 1;
             return Ok(bytes.len());
         }
         self.seen = true;
@@ -927,6 +932,7 @@ fn refusing(from: &'static [u8], fault: Fault) -> Refusing {
         from,
         fault,
         seen: false,
+        skip: 0,
     }
 }
 
@@ -1013,6 +1019,84 @@ fn a_failed_or_short_write_of_a_stream_ends_with_120() {
             let (exit, _scratch, _top, _) =
                 ran_with(row(name), START_BOUND, &mut Vec::new(), &mut Vec::new());
             assert_ne!(exit, 120, "{name}: the control arm");
+        }
+    }
+}
+
+#[test]
+fn a_native_progress_fault_keeps_the_earlier_result_and_exits_120() {
+    for (fault, error) in [
+        (Fault::Error, "the stream is closed"),
+        (Fault::Short, "failed to write whole buffer"),
+        (Fault::Flush, "the stream is closed"),
+    ] {
+        for (prefix, started) in [
+            (&b"RUN "[..], "typecheck\n"),
+            (b"PASS ", "typecheck\nverify\n"),
+        ] {
+            let marks = Scratch::new("quint-progress-marks");
+            let marker = marks.0.join("started");
+            let marker_word = shell_word(&marker);
+            let row = with_standin(
+                "quint",
+                &format!(
+                    "#!/bin/sh\ncase \"$1\" in\n--version) echo 0.33.0;;\ntypecheck) echo typecheck >> {marker_word};;\nverify) echo verify >> {marker_word}; printf '%s\\n' '[ok] No violation found' 'Model checking completed. No error has been found.' '8 states generated, 5 distinct states found, 0 states left on queue';;\n*) exit 99;;\nesac\n"
+                ),
+            );
+            let (scratch, _top, _) = laid_out(&row);
+            let environ = environ_of(&row, &scratch);
+            let setting = Setting {
+                dispatch: &DISPATCH,
+                environ: &environ,
+                bound: START_BOUND,
+                now: reading,
+            };
+            let output = scratch.0.join("out");
+            let args = [
+                "--quint".into(),
+                scratch.0.join("quint").into_os_string(),
+                "--case".into(),
+                "typecheck".into(),
+                "--case".into(),
+                "safety".into(),
+                "--output".into(),
+                output.clone().into_os_string(),
+            ];
+            let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let mut out = refusing(prefix, fault);
+            out.skip = 1;
+            let mut err = Vec::new();
+            let exit = invoke(
+                &setting,
+                &top,
+                &args,
+                Execution {
+                    table: &["session"],
+                    callback: None,
+                },
+                &mut out,
+                &mut err,
+            );
+            assert!(out.seen);
+            assert_eq!(exit, 120);
+            assert_eq!(
+                err,
+                format!("quint-check: standard output: {error}\n").into_bytes()
+            );
+            assert_eq!(fs::read_to_string(marker).unwrap(), started);
+            let record =
+                parse_unique(&fs::read_to_string(output.join("results.json")).unwrap()).unwrap();
+            let record = object(&record);
+            assert_eq!(record.get("complete"), Some(&Value::Bool(false)));
+            let results = array(record.get("results").unwrap());
+            assert_eq!(results.len(), 1);
+            assert_eq!(text(object(&results[0]).get("case").unwrap()), "typecheck");
+            let failure = object(record.get("failure").unwrap());
+            assert_eq!(text(failure.get("case").unwrap()), "safety");
+            assert_eq!(
+                text(failure.get("reason").unwrap()),
+                format!("safety: standard output: {error}")
+            );
         }
     }
 }
@@ -1162,6 +1246,25 @@ fn a_failed_capture_ends_the_child_only_while_it_is_held() {
 }
 
 #[test]
+fn a_signal_after_the_last_result_refuses_run_completion() {
+    let interrupt = Interrupt::new();
+    let mut results = vec![Value::Bool(false), Value::Bool(true)];
+    assert!(before_publication(Some("last"), &mut results, &interrupt).is_none());
+    assert_eq!(results.len(), 2);
+    interrupt.record(libc::SIGTERM);
+    let end = before_publication(Some("last"), &mut results, &interrupt).unwrap();
+    assert_eq!(
+        end,
+        (
+            "last",
+            "last: the runner stopped on a signal (exit 143)".into(),
+            Ok(143)
+        )
+    );
+    assert_eq!(results, vec![Value::Bool(false)]);
+}
+
+#[test]
 fn a_planted_run_table_routes_one_case_to_each_side_in_roster_order() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = top.join("quint");
@@ -1185,7 +1288,7 @@ fn a_planted_run_table_routes_one_case_to_each_side_in_roster_order() {
         .collect();
     assert!(
         matches!(selected.as_slice(), [Planned::Native(left), Planned::Legacy(right)]
-        if left.fields().name == native.name && right.name == "bridge-probe")
+        if left.fields().name == native.name && right.key().0 == "bridge-probe")
     );
     let named = roster(&loaded, &args[1..], false, &table, || {
         panic!("native selection opened the bridge")

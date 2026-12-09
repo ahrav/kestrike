@@ -14,7 +14,7 @@ use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("sweep_recorded.json");
-const FROZEN_COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
+const FROZEN_COMMIT: &str = "89124748728a9a149164b043544583082d89f2f3";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
 static BLOBS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     recorded_tests::blobs(DOCUMENT)

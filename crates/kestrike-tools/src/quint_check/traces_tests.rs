@@ -294,6 +294,39 @@ fn a_directory_binds_or_is_refused_at_its_first_fault() {
     }
 }
 
+#[test]
+fn a_trace_requires_unique_members_and_an_array_of_state_objects() {
+    let scratch = Scratch::new("quint-trace-shape");
+    let model = b"module sample {}\n";
+    fs::write(scratch.0.join("sample.qnt"), model).unwrap();
+    let mut metadata = Object::new();
+    metadata.insert("steps", Value::Integer(1u64.into()));
+    let trace = Trace::new("case", "sample.qnt", metadata).unwrap();
+    let path = scratch.0.join("case.itf.json");
+    File::create_new(&path).unwrap();
+    let digest = python::hexdigest(model);
+    let head = format!(r##""#meta":{{"k":{{"steps":1,"model_sha256":"{digest}"}}}}"##);
+    let verify = |fields: &str| {
+        fs::write(&path, format!("{{{head},{fields}}}")).unwrap();
+        verify_fixtures(&scratch.0, &scratch.0, "k", std::slice::from_ref(&trace))
+    };
+    assert_eq!(verify(r#""states":[{},{}]"#), Ok(()));
+    for (fields, reason) in [
+        (
+            r#""states":"xx","states":[{},{}]"#,
+            "repeated member states",
+        ),
+        (r#""states":[{"x":0,"x":1},{}]"#, "repeated member x"),
+        (r#""states":"xx""#, "states is no array"),
+        (r#""states":[{},true]"#, "a state is no object"),
+    ] {
+        assert_eq!(
+            verify(fields),
+            Err(Refusal(format!("case: fixture is malformed: {reason}")))
+        );
+    }
+}
+
 thread_local! {
     static PATCH: RefCell<Option<(String, Object)>> = const { RefCell::new(None) };
     static READS: Cell<usize> = const { Cell::new(0) };
@@ -643,7 +676,18 @@ fn each_state_of_a_made_directory_gives_the_runner_s_result() {
     let mut held = 0;
     for row in &states {
         if let (Some(result), None) = (object(row).get("result"), difference(row)) {
-            assert_agrees(text(result), &Made::new(row).verify(), row);
+            let actual = Made::new(row).verify();
+            match text(get(row, "label")) {
+                "states that are an object" | "states that are a text" => {
+                    assert_eq!(text(result), "ok");
+                    assert_eq!(actual, "t: fixture is malformed: states is no array");
+                }
+                "a repeated key takes its last value" => {
+                    assert_eq!(text(result), "ok");
+                    assert_eq!(actual, "t: fixture is malformed: repeated member k");
+                }
+                _ => assert_agrees(text(result), &actual, row),
+            }
             held += 1;
         }
     }
