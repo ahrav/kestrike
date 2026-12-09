@@ -12,7 +12,7 @@ use crate::chaos_contract::locale;
 use crate::chaos_contract::python_text::{SYSTEM_CLASSES, system_at};
 use crate::chaos_contract::reads::{
     CHECK_LINKS, EVIDENCE_ROW_DEPTH, RECEIPT_DEPTH, RECORD_DEPTH, Refusal, document, memory,
-    resolved, row_digest_under, text_of, unread,
+    resolved, row_digest_under, text_at, unread,
 };
 use crate::chaos_contract::run::Run;
 use crate::chaos_contract::values::{Rows, as_dict, get, is_string, text};
@@ -116,8 +116,14 @@ impl Checker {
         let given = self.args.receipts.clone().unwrap_or_default();
         let name = locale::encode(&given).map_err(|raised| Refusal::raised_by(&raised))?;
         let base = resolved(Path::new(&name), CHECK_LINKS)?;
-        let (mut runs, probes) = self.receipt_tree(&base).map_err(|refusal| {
-            match refusal.raised().and_then(caught) {
+        // The script holds the resolved base as text, so each system call under it names the
+        // bytes the codec encodes that text to, which differ from a link target's own bytes where
+        // the codec decodes two byte sequences to one text.
+        let spelled = locale::encode(&locale::decode(base.as_os_str()))
+            .map_err(|raised| Refusal::raised_by(&raised));
+        let read = spelled.and_then(|base| self.receipt_tree(Path::new(&base)));
+        let (mut runs, probes) =
+            read.map_err(|refusal| match refusal.raised().and_then(caught) {
                 Some((class, said)) => {
                     let said = Text::from_code_points(said.code_points().skip(1).take(200))
                         .expect("the code points of a text");
@@ -131,8 +137,7 @@ impl Checker {
                     ))
                 }
                 None => refusal,
-            }
-        })?;
+            })?;
         let mut order: Vec<usize> = (0..runs.len()).collect();
         order.sort_by_cached_key(|&at| str_3_9(&runs[at].started));
         let mut seen: HashMap<Text, Text> = HashMap::new();
@@ -177,7 +182,7 @@ impl Checker {
                     continue;
                 };
                 let raised = |raised| Refusal::raised_by(&raised);
-                let source = text_of(&locale::decode(path.as_os_str())).map_err(raised)?;
+                let source = text_at(path.as_os_str()).map_err(raised)?;
                 let doc = match document(&source, RECEIPT_DEPTH).map_err(memory)? {
                     Ok(Value::Object(doc)) => doc,
                     Ok(_) => Object::new(),
@@ -347,7 +352,7 @@ impl Checker {
 ///
 /// `history` returns a `Refusal` if the file's read or the JSON reader fails to allocate memory.
 fn history(path: &Path) -> Result<Option<Text>, Refusal> {
-    let decoded = match text_of(&locale::decode(path.as_os_str())).map_err(unread) {
+    let decoded = match text_at(path.as_os_str()).map_err(unread) {
         Ok(decoded) => decoded,
         Err(Ok(refusal)) => return Err(refusal),
         Err(Err(_)) => return Ok(None),

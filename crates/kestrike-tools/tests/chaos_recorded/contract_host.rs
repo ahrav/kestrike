@@ -234,7 +234,7 @@ fn planted() -> (Scratch, String) {
 }
 
 /// `installed` holds where the C library builds a locale object for `name`.
-fn installed(name: &str) -> bool {
+pub(super) fn installed(name: &str) -> bool {
     let name = CString::new(name).expect("a locale name holds no NUL");
     // SAFETY: `newlocale` reads the NUL-terminated `name`, which lives through the call, and takes
     // a null base. A locale object it returns is freed once, here, and used nowhere else.
