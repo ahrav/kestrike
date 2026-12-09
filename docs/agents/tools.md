@@ -20,8 +20,9 @@ runs `bash scripts/tool.sh <tool> <arguments>` and changes nothing else. The sec
 for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
-[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests of the binder, detect, route
-and detect-witness replays start the binary that `KESTRIKE_REPLAY_TOOLS` names, as
+[The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, creation,
+detect, detect-witness, keyops, loss, route, standbys and tenure start the binary that
+`KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
 
@@ -419,8 +420,10 @@ families through `RUN_TABLE` and preserves the declaration order. The `cases` wo
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. A case whose family is outside the run table makes the listing refuse with exit 2.
 
-The Rust library and family CLI tests compare the declarations, outputs and refusals with
-recorded runs.
+The listing test in `crates/kestrike-tools/tests/quint_cases.rs` compares each case in order with
+the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded outputs and
+refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
+checks the frozen writer blob ID and the row counts.
 
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses

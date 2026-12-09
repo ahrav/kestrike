@@ -2378,7 +2378,7 @@ def model_properties(model):
     except Crash:
         raise
     except (Exception, SystemExit) as error:
-        raise Crash(f"{parts[0]}/check.py cannot list the properties of {file.name}: {error}") from error
+        raise Crash(f"judge-quint properties cannot list the properties of {file.name}: {error}") from error
 
 
 def model_gap(model, name):
