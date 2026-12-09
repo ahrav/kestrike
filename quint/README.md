@@ -5,9 +5,9 @@ client peers: HELLO, CHALLENGE, CONFIRM, READY, data frames under the active
 session, client reboots with fresh boot nonces, a client reopening beside its
 active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
-environment sets `stable`. [check.py](check.py) runs every case and refuses
-any outcome other than the one the case declares; the scheduled and manual
-`quint` lane runs it, and `scripts/judge-quint.py` credits the run.
+environment sets `stable`. The scheduled and manual `quint` lane starts
+`quint-check` to verify the declared outcomes. `scripts/judge-quint.py`
+credits the run.
 
 ## Handlers and the client rule
 
@@ -134,11 +134,14 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
-the toolchain the workflow pins, and the tool then replaces its own process
-with `python3 quint/check.py` and the operands it is given, so the script's
-exit is the run's and the script writes the output directory. The lane,
-`bash scripts/rust-lane.sh quint`, installs the pinned tools itself and
-starts the runner through the same command.
+the toolchain the workflow pins. A nonempty `RUN_TABLE` selects families for
+native execution. The tool runs legacy cases in interpreter children and owns
+the output directory, `results.json` and the exit. An explicit native-only
+selection uses the native roster. With an empty table the tool replaces itself
+with the script. The separate `cases` command lists the combined roster. See
+[the tools guide](../docs/agents/tools.md) for bridge details. The lane
+`bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
+runner through the same command.
 
 ### Registry, counts and the recipe step
 
