@@ -16,7 +16,10 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{LEDGER_BYTES, SOURCE_BYTES};
+/// The kibibytes by which the lowest limit past the ledger's read stood above the lowest limit
+/// past the sources' hash on each script the recorder measured it for. The two reservations
+/// differ by 12,288 KiB.
+const LEDGER_ABOVE_SOURCES: u64 = 12_200;
 
 /// The locale archive the C library maps whole, where the address space has room for it, for a
 /// locale other than `C` and `POSIX`.
@@ -79,14 +82,13 @@ impl Footprint {
     }
 
     /// `least` gives the lowest limit, in kibibytes, at which the script got past `point`. The
-    /// ledger's reservation follows the sources' at the same share of the interpreter, so its
-    /// limit is the sources' plus the difference of the two bounds.
+    /// ledger's limit is the sources' plus [`LEDGER_ABOVE_SOURCES`].
     pub const fn least(&self, point: Point) -> u64 {
         match point {
             Point::Start => self.start,
             Point::Load => self.load,
             Point::Sources => self.sources,
-            Point::Ledger => self.sources + (LEDGER_BYTES - SOURCE_BYTES) / 1024,
+            Point::Ledger => self.sources + LEDGER_ABOVE_SOURCES,
             Point::First => self.first,
             Point::Later => self.later,
         }
