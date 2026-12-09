@@ -1477,6 +1477,18 @@ class LaneCancellation(unittest.TestCase):
         budgets = [int(m) for m in re.findall(r"--kill-after=\d+s (\d+)m", workflow_jobs(WORKFLOW.read_text())["asan"])]
         self.assertGreaterEqual(budgets[1] - sum(nested), 5, (budgets, nested))
 
+    # The one process the stand-in suites of the cases below start for the library's unit tests, as the lane's
+    # `UNIT_TEST_PROCESSES` names it.
+    LIBRARY_PROCESS = "'kestrike-[0-9a-f]+'"
+
+    # The files the lane's listings leave in the evidence ahead of the lines the stand-in lane runs.
+    LISTINGS = ("list.txt", "ignored.txt", "selection.json")
+    # Files the lane's steps ahead of the listings leave there: the pins, the output of the last build step, and a
+    # file below a directory of the evidence.
+    EARLIER = ("pins.txt", "build.txt", "below/step.txt")
+    # The row a test process of the stand-in suite would put in place of the peak record: the library at 1 MiB.
+    PLANTED_ROW = "kestrike-0123abcd\texit 0\t1024\n"
+
     def suite_lane(self, attempts, preexec_fn=None, bound=32, watchdog="1m", stale=None, lacking=None, **environment):
         """Run the workspace lane's lines from `unheld_case` to the clearing of the record, the lines of `judge` ahead
         of its selection judge, which start the suite under `watchdog`, record its exit and end the copy of its
