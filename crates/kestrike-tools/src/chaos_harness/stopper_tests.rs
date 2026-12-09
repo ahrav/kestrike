@@ -327,6 +327,168 @@ fn a_signal_ahead_of_a_command_starts_none_and_makes_no_file() {
     );
 }
 
+/// `stopped_by` runs the command `body` under the handlers a run installs and returns its exit,
+/// the stopper, the bench, and the elapsed time for `bench.run`. The command sends this process
+/// its stop signals,
+/// so each case runs in a process of its own. `body` stands behind a trap that writes one line
+/// into `terms` for each SIGTERM and ahead of a loop that runs until SIGKILL.
+fn stopped_by(
+    body: &str,
+    deadline_s: u64,
+) -> (
+    Result<Option<i32>, Fault>,
+    Stopper<'static>,
+    Bench,
+    Duration,
+) {
+    let script = format!(
+        "trap 'echo term >> \"$PWD/terms\"' TERM\n{body}\nwhile :; do /usr/bin/sleep 0.05; done"
+    );
+    let bench = Bench::new(&script);
+    process::install_handlers().expect("the handlers");
+    record_last().expect("the last signal's action");
+    let wait = Duration::from_millis(1500);
+    let mut stopper = Stopper::within(&process::INTERRUPT, &seconds(deadline_s), wait);
+    let started = Instant::now();
+    let exit = bench.run(&mut stopper, "sweep");
+    (exit, stopper, bench, started.elapsed())
+}
+
+fn near(took: Duration, millis: u64) -> bool {
+    took >= Duration::from_millis(millis) && took < Duration::from_millis(millis + 700)
+}
+
+/// The frozen script's stopper gave for this command: exit -9, signal 1, no deadline fired, four
+/// lines in `terms` and SIGKILL 1.5 s behind the first signal.
+#[test]
+fn each_delivery_sends_one_sigterm_and_the_last_signal_is_the_runs_as_in_the_script() {
+    let name = "each_delivery_sends_one_sigterm_and_the_last_signal_is_the_runs_as_in_the_script";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
+    let spaced = r#"for s in INT HUP TERM HUP; do kill -$s "$PPID"; /usr/bin/sleep 0.25; done"#;
+    let (exit, stopper, bench, took) = stopped_by(spaced, 3600);
+    assert_eq!(exit, Ok(Some(-9)));
+    assert_eq!(stopper.signal(), Some(libc::SIGHUP));
+    assert!(!stopper.deadline_fired());
+    assert_eq!(bench.file("terms").lines().count(), 4);
+    assert_eq!(
+        stopper.reason().as_deref(),
+        Some("run_scenario: stopped by signal 1")
+    );
+    assert!(near(took, 1500), "SIGKILL came {took:?} behind the start");
+}
+
+/// The frozen script's stopper gave for this command under a deadline of 1 s: exit -9, signal 2,
+/// no deadline fired, one line in `terms` and SIGKILL 1.5 s behind the signal, 1.8 s behind the
+/// start.
+#[test]
+fn a_signal_ahead_of_the_deadline_keeps_the_deadline_unfired_as_in_the_script() {
+    let name = "a_signal_ahead_of_the_deadline_keeps_the_deadline_unfired_as_in_the_script";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
+    let (exit, stopper, bench, took) = stopped_by(r#"/usr/bin/sleep 0.3; kill -INT "$PPID""#, 1);
+    assert_eq!(exit, Ok(Some(-9)));
+    assert_eq!(stopper.signal(), Some(libc::SIGINT));
+    assert!(!stopper.deadline_fired());
+    assert_eq!(bench.file("terms").lines().count(), 1);
+    assert!(near(took, 1800), "SIGKILL came {took:?} behind the start");
+}
+
+/// The frozen script's stopper gave for this command under a deadline of 1 s: exit -9, the
+/// deadline fired, signal 1, two lines in `terms` and SIGKILL 1.5 s behind the deadline, 2.5 s
+/// behind the start.
+#[test]
+fn a_signal_behind_the_deadline_sends_a_second_sigterm_and_keeps_the_first_grace() {
+    let name = "a_signal_behind_the_deadline_sends_a_second_sigterm_and_keeps_the_first_grace";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
+    let (exit, stopper, bench, took) = stopped_by(r#"/usr/bin/sleep 1.3; kill -HUP "$PPID""#, 1);
+    assert_eq!(exit, Ok(Some(-9)));
+    assert_eq!(stopper.signal(), Some(libc::SIGHUP));
+    assert!(stopper.deadline_fired());
+    assert_eq!(bench.file("terms").lines().count(), 2);
+    assert_eq!(
+        stopper.reason().as_deref(),
+        Some("run_scenario: stopped by signal 1")
+    );
+    assert!(near(took, 2500), "SIGKILL came {took:?} behind the start");
+}
+
+/// Started with SIGUSR1 blocked, SIGUSR2, SIGPIPE and SIGXFSZ ignored and an inheritable
+/// descriptor 3 open, the frozen script's `Stopper.run` and its judge start gave a child the
+/// caller's blocked set, the caller's ignored set less SIGPIPE and SIGXFSZ, and the descriptors
+/// 0, 1 and 2 beside the listing's own, 3.
+#[test]
+fn a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_and_three_streams() {
+    let name = "a_child_starts_with_the_callers_mask_the_default_pipe_and_file_size_actions_and_three_streams";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new(
+        "if [ \"$1\" = fds ]; then exec /usr/bin/ls /proc/self/fd; fi\n\
+         exec /usr/bin/grep -E '^Sig(Ign|Blk)' /proc/self/status",
+    );
+    let extra = File::open("/dev/null").expect("a descriptor");
+    // SAFETY: this process runs the case alone. The calls set dispositions and the calling
+    // thread's mask, clear one descriptor's close-on-exec flag and read no other memory.
+    unsafe {
+        let mut blocked: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut blocked);
+        libc::sigaddset(&mut blocked, libc::SIGUSR1);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, std::ptr::null_mut()),
+            0
+        );
+        for signal in [libc::SIGUSR2, libc::SIGXFSZ, libc::SIGPIPE] {
+            assert_ne!(libc::signal(signal, libc::SIG_IGN), libc::SIG_ERR);
+        }
+        assert_eq!(
+            libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&extra), libc::F_SETFD, 0),
+            0
+        );
+    }
+    let sets = |status: &str| {
+        let set = |name: &str| {
+            let line = status.lines().find_map(|line| line.strip_prefix(name));
+            u64::from_str_radix(line.expect("the set's line").trim(), 16).expect("a hex set")
+        };
+        (set("SigBlk:"), set("SigIgn:"))
+    };
+    let bit = |signal: i32| 1_u64 << (signal - 1);
+    let own = fs::read_to_string("/proc/thread-self/status").expect("this thread's status");
+    let (blocked, ignored) = sets(&own);
+    assert_eq!(blocked & bit(libc::SIGUSR1), bit(libc::SIGUSR1));
+    let reset = bit(libc::SIGPIPE) | bit(libc::SIGXFSZ);
+    assert_eq!(
+        ignored & (reset | bit(libc::SIGUSR2)),
+        reset | bit(libc::SIGUSR2)
+    );
+    let recorded = (blocked, ignored & !reset);
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::new(&interrupt, &seconds(3600));
+    assert_eq!(bench.run(&mut stopper, "signals"), Ok(Some(0)));
+    assert_eq!(sets(&bench.file("signals.out")), recorded);
+    assert_eq!(bench.run(&mut stopper, "fds"), Ok(Some(0)));
+    assert_eq!(bench.file("fds.out"), "0\n1\n2\n3\n");
+    for word in ["signals", "fds"] {
+        let mut command = Command::new(bench.path("campaign"));
+        command
+            .arg(word)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let judge = started(command, &Vec::new(), false).expect("the start");
+        let output = judge.wait_with_output().expect("the child ends");
+        let output = String::from_utf8_lossy(&output.stdout).into_owned();
+        match word {
+            "fds" => assert_eq!(output, "0\n1\n2\n3\n"),
+            _ => assert_eq!(sets(&output), recorded),
+        }
+    }
+}
+
 #[test]
 fn a_deadline_past_the_clocks_range_names_its_seconds_and_sets_no_timer() {
     let bench = Bench::new("exit 0");

@@ -9,7 +9,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -18,19 +17,37 @@ use crate::chaos_judges::core::values::{held, member, object, string};
 use crate::chaos_judges::core::{BROKEN, Code, HELD, INCOMPLETE, INVALID, row_digest};
 use crate::environ::{self, Environ};
 use crate::json::{Object, Text, Value};
+use crate::judges;
 use crate::process;
 use crate::python;
 use crate::text::text;
 
 use super::files::{at, create_new, parsed, read_bounded, sha256, text_of, write_new};
 use super::settings::{Judge, Judged};
-use super::stopper::close_inherited;
+use super::stopper::{reaped_elsewhere, started};
 use super::sweep::Fault;
 
 pub use crate::chaos_replay::JUDGE_WAIT;
 
 /// The most bytes the harness reads of one receipt.
 pub const RECEIPT_BYTES: u64 = 1 << 24;
+/// The library of this package that holds every judge tool's sources.
+const LIBRARY: &str = "chaos_judges";
+
+/// A `Sources` reads the sources of a judge tool under the checkout's top and returns their
+/// digest, or the words of the read that failed.
+pub type Sources = fn(&Path, &Judge<'_>) -> Result<String, Text>;
+
+/// `tree_sources` hashes the judges' library under `top` as the build script hashes it, so the
+/// digest equals the one a judge of a build of that tree writes into its receipt.
+///
+/// # Errors
+///
+/// The words of `judges::tree_digest`'s error: a source that is a link or another entry than a
+/// regular file, and a listing, an open or a read that fails.
+pub fn tree_sources(top: &Path, _judge: &Judge<'_>) -> Result<String, Text> {
+    judges::tree_digest(LIBRARY, top).map_err(|error| Text::from(error.to_string()))
+}
 
 /// `Note` pairs a relay stream (1 for stdout, 2 for stderr) with text. Captured text can span
 /// multiple lines; the harness also sends judge-start errors to stream 2.
@@ -46,8 +63,11 @@ pub struct Judges<'a> {
     /// `started` uses the first element as the executable and passes the remaining elements before
     /// `row.tool`. An empty slice yields an `InvalidInput` error note.
     pub program: &'a [OsString],
-    /// Each judge tool of the caller with the digest a receipt of that tool names.
+    /// Each judge tool of the caller with the digest its build gives the judges' library.
     pub table: &'a [Judge<'a>],
+    /// `judge_all` reads each row's judge through `sources` ahead of its start and binds the
+    /// row's receipt to the digest it returns.
+    pub sources: Sources,
     /// Each judge receives `environ` in place of the inherited environment.
     pub environ: &'a Environ,
     /// The longest time one judge runs.
@@ -176,14 +196,13 @@ pub fn result(scenario: &str, codes: &[Decided]) -> u8 {
 }
 
 impl Judges<'_> {
-    /// `started` runs one judge to its end and returns its exit, negative for a signal.
+    /// `started` runs one judge to its end and returns its exit, negative for a signal, and 0
+    /// where the wait finds no child, as under an ignored SIGCHLD.
     ///
     /// # Errors
     ///
     /// On timeout, `started` kills and reaps the judge and returns an error note. `started` also
-    /// returns an error note if setup, spawning, waiting, or timeout cleanup fails. A wait that
-    /// fails with `ECHILD` makes `started` return the error note immediately because another waiter
-    /// reaped the judge.
+    /// returns an error note if setup, spawning, waiting, or timeout cleanup fails.
     fn started(&self, row: &Judged, places: &Places<'_>) -> Result<i32, Text> {
         let name = row.id.as_str();
         let unrun = |fault: Fault| {
@@ -196,33 +215,26 @@ impl Judges<'_> {
         let Some((program, leading)) = self.program.split_first() else {
             return Err(unrun(io::Error::from(io::ErrorKind::InvalidInput).into()));
         };
-        if let Err(refusal) = process::refuse_ignored_sigchld() {
-            let head = text!("run_scenario: cannot run the judge of ", name, ": ");
-            return Err(text!(head, refusal));
-        }
         let mut command = Command::new(program);
         command.args(leading).args([&row.tool, name, "--evidence"]);
         command.arg(places.evidence).arg("--receipt");
         command.arg(places.staged(name));
         command.env_clear().current_dir(self.top);
         command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
-        environ::give(&mut command, self.environ);
-        // SAFETY: the hook runs in the forked child before `exec` and calls
-        // `file_size_signal_default`, which its contract states is async-signal-safe.
-        unsafe {
-            command.pre_exec(process::file_size_signal_default);
-        }
-        close_inherited(&mut command);
-        let spawned = environ::check(self.environ)
-            .and_then(|()| process::exec_last(&mut command, process::Environment::Cleared))
-            .and_then(|()| command.spawn());
-        drop(command);
+        let spawned =
+            environ::check(self.environ).and_then(|()| started(command, self.environ, false));
         let mut child = at(spawned, Path::new(program)).map_err(unrun)?;
         let unrun = |error: io::Error| unrun(Fault::Os(error));
+        let gone = |error: &io::Error| {
+            reaped_elsewhere(error) || error.raw_os_error() == Some(libc::ESRCH)
+        };
         match process::exited_within(&mut child, self.wait, None) {
             Ok(Some(status)) => Ok(python::returncode(status)),
             Ok(None) => {
-                child.kill().and_then(|()| child.wait()).map_err(unrun)?;
+                match child.kill().and_then(|()| child.wait()) {
+                    Err(error) if !gone(&error) => return Err(unrun(error)),
+                    _ => {}
+                }
                 let seconds = self.wait.as_secs().to_string();
                 let head = text!(
                     "run_scenario: the judge of ",
@@ -231,10 +243,9 @@ impl Judges<'_> {
                 );
                 Err(text!(head, seconds, " s, and decided nothing"))
             }
+            Err(error) if reaped_elsewhere(&error) => Ok(0),
             Err(error) => {
-                if error.raw_os_error() != Some(libc::ECHILD) {
-                    let _ = child.kill().and_then(|()| child.wait());
-                }
+                let _ = child.kill().and_then(|()| child.wait());
                 Err(unrun(error))
             }
         }
@@ -294,9 +305,12 @@ impl Judges<'_> {
     }
 
     /// `judge_all` runs the judge of each row of `rows`, the scenario's first, against the binding
-    /// its receipt must name. It returns `Some(code)` for a row only when the judge's exit is 0–3 and
+    /// its receipt must name: the row, the digests of that row and the scenario row, and the
+    /// digest `sources` reads for the row's judge. It returns `Some(code)` for a row only when the judge's exit is 0–3 and
     /// the judge's receipt is accepted and kept; otherwise the row gets `None`, as does a row whose
-    /// tool `table` lacks. The second vector holds the lines to relay. `binding` holds the run's
+    /// tool `table` lacks and a row whose judge `sources` cannot read, which starts no judge and
+    /// adds the line `run_scenario: cannot read the judge of <row>: <words>`. The second vector
+    /// holds the lines to relay. `binding` holds the run's
     /// `scenario`, `mode`, `defect`, `system_build`, `harness`, `run_id` and `started`.
     ///
     /// # Errors
@@ -334,8 +348,17 @@ impl Judges<'_> {
             digests.insert(row.id.as_str(), texted(&row_digest(&row.row)));
             digests.insert(scenario.id.as_str(), texted(&row_digest(&scenario.row)));
             expected.insert("rows", Value::Object(digests));
+            let digest = match (self.sources)(self.top, tool) {
+                Ok(digest) => digest,
+                Err(words) => {
+                    let head = text!("run_scenario: cannot read the judge of ", row.id, ": ");
+                    said.push((2, text!(head, words)));
+                    codes.push((row.id.clone(), None));
+                    continue;
+                }
+            };
             let mut judge = Object::new();
-            judge.insert(row.tool.as_str(), texted(tool.digest));
+            judge.insert(row.tool.as_str(), texted(&digest));
             expected.insert("judge", Value::Object(judge));
             let control = row.row.get("control").filter(|_| scenario.id != row.id);
             let rule = control.and_then(|control| string(member(control, "expect")));
