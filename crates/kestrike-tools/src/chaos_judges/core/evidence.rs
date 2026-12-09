@@ -16,6 +16,7 @@ use crate::json::{Object, Text, Value};
 use crate::paths::{join, normalize, pure_os, split};
 use crate::python::hexdigest;
 use crate::text::text;
+use crate::tools::chaos_validate_contract::fallible;
 
 use super::read::{Kind, class_of, listed_under, words_of};
 use super::values::{cut, fault, quoted};
@@ -141,8 +142,7 @@ fn unparsed(name: &str, error: &ParseError) -> Verdict {
 fn listed(directory: &File) -> io::Result<Vec<(Text, Option<Kind>)>> {
     let read = listed_under(directory.as_fd())?;
     let mut entries: Vec<(Text, Option<Kind>)> = Vec::new();
-    entries
-        .try_reserve_exact(read.len())
+    fallible(|| entries.try_reserve_exact(read.len()))
         .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
     entries.extend(
         read.into_iter()
@@ -177,8 +177,25 @@ impl Evidence {
     /// `OutOfMemory` and no system error number, give the `INVALID` verdict of a judge fault.
     ///
     /// The evidence reads each file as deep as `chaos/judges/core/validity.py` does ([`FRAMES`])
-    /// until [`Evidence::read_as`] installs the depths of another family.
+    /// until [`Evidence::read_as`] installs the depths of another family. The
+    /// `IsADirectoryError` of an evidence file that is a directory names descriptor 4, the number
+    /// the script's interpreter opens the file as behind the evidence directory alone.
     pub fn open(directory: &Path) -> Result<Self, Verdict> {
+        Self::open_under(directory, 4)
+    }
+
+    /// `open_under` is [`Evidence::open`] where the script's interpreter opens each evidence file
+    /// as the descriptor `file_descriptor`, from the first read of `run.json` on: 5 where a
+    /// receipt's directory is open too.
+    pub(super) fn open_under(directory: &Path, file_descriptor: usize) -> Result<Self, Verdict> {
+        let mut evidence = Self::listed_as(directory, file_descriptor)?;
+        evidence.run = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD))?;
+        Ok(evidence)
+    }
+
+    /// `listed_as` opens and lists `directory` as [`Evidence::open_under`] does and gives the
+    /// evidence ahead of its first read, with an empty run record.
+    fn listed_as(directory: &Path, file_descriptor: usize) -> Result<Self, Verdict> {
         let missing = || Verdict::new(INCOMPLETE, NO_RECORD);
         let pure = pure_os(directory.as_os_str().as_bytes());
         let name = run_name(&pure, std::env::current_dir)?;
@@ -227,7 +244,7 @@ impl Evidence {
             let picked = entries.iter().filter(|entry| is(entry, kind));
             picked.map(|entry| entry.0.clone()).collect()
         };
-        let mut evidence = Self {
+        Ok(Self {
             directory,
             name,
             run: Rc::default(),
@@ -240,10 +257,8 @@ impl Evidence {
             lines: BTreeMap::new(),
             status: None,
             frames: FRAMES,
-            file_descriptor: 4,
-        };
-        evidence.run = evidence.json("run.json", INCOMPLETE, &Text::from(NO_RECORD))?;
-        Ok(evidence)
+            file_descriptor,
+        })
     }
 
     /// `read_as` installs `frames`, the depths of a family's script, for the reads that follow.
@@ -373,7 +388,7 @@ impl Evidence {
         let mut records = Vec::new();
         for frame in frames {
             let record = parse_within(frame, levels).map_err(|error| unparsed(name, &error))?;
-            records.try_reserve(1).map_err(|_| fault("MemoryError: "))?;
+            fallible(|| records.try_reserve(1)).map_err(|_| fault("MemoryError: "))?;
             records.push(record);
         }
         let kept = Rc::new(records);

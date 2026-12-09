@@ -10,8 +10,10 @@
 //! locale or names `C` or `POSIX`, the codec stays UTF-8.
 
 use std::alloc::{GlobalAlloc, Layout};
+use std::cell::Cell;
+use std::ffi::CStr;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use crate::chaos_contract::locale::Codec;
 
@@ -58,30 +60,141 @@ pub fn closed_at_start(fd: usize) -> bool {
 pub const EXHAUSTED: &str =
     "validate_contract: the check itself failed and decided nothing: MemoryError: \n";
 
-/// `ARMED` holds the line from the first call to [`arm`].
-static ARMED: OnceLock<&'static str> = OnceLock::new();
-
-/// `arm` makes each [`Refusing`] allocator of the process end the process at a failed allocation,
-/// after attempting to write `line` to the selected descriptor, if one exists. The first call
-/// sets the line for the process.
-pub fn arm(line: &'static str) {
-    let _ = ARMED.set(line);
+/// The record an arming call installs for [`refused`].
+struct Armed {
+    /// `None` selects the descriptor as the script's `print(file=sys.stderr)` does: descriptor 2,
+    /// descriptor 1 where the process started without descriptor 2, and none where it started
+    /// without both.
+    descriptor: Option<libc::c_int>,
+    line: &'static str,
+    code: libc::c_int,
+    /// The directory descriptor and the name of a file [`refused`] unlinks ahead of the line.
+    created: Option<(libc::c_int, &'static CStr)>,
 }
 
-/// `refused` returns while no tool has armed the allocator. Armed, it writes the line of [`arm`]
-/// where the script's `print(file=sys.stderr)` writes: on descriptor 2, on descriptor 1 where the
-/// process started without descriptor 2, and nowhere where it started without both. It then ends
-/// the process with status 2 after completing or skipping output. It retries `EINTR` and exits
-/// with status 120 if `write` returns zero or reports another error.
+/// `ARMED` points to the most recently installed [`Armed`] record, or is null while no tool has
+/// armed the allocator.
+static ARMED: AtomicPtr<Armed> = AtomicPtr::new(std::ptr::null_mut());
+
+thread_local! {
+    /// The number of [`fallible`] calls the thread is inside.
+    static EXEMPT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The record of the first [`arm`] call, which `arm` stores without asking the allocator.
+static FIRST: OnceLock<Armed> = OnceLock::new();
+
+/// `arm` makes each [`Refusing`] allocator of the process end the process at a failed allocation
+/// outside [`fallible`], after attempting to write `line` to the selected descriptor, if one
+/// exists. The first arming call sets the line; later `arm` calls preserve the installed record.
+/// `arm` allocates nothing.
+pub fn arm(line: &'static str) {
+    let armed = FIRST.get_or_init(|| Armed {
+        descriptor: None,
+        line,
+        code: 2,
+        created: None,
+    });
+    let _ = ARMED.compare_exchange(
+        std::ptr::null_mut(),
+        std::ptr::from_ref(armed).cast_mut(),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+}
+
+/// `arm_on` makes each [`Refusing`] allocator of the process end the process at a failed
+/// allocation outside [`fallible`], after attempting to write `line` on `descriptor`. The exit
+/// status is `code` for complete or empty output and 120 if `write` returns zero or reports an
+/// error other than `EINTR`. Each call replaces the installed record, so a tool arms once for
+/// each stage of its run with the line and the status the script gives a `MemoryError` raised in
+/// that stage. Each call leaks one record, which a failed allocation on another thread may still
+/// read.
+pub fn arm_on(descriptor: libc::c_int, line: &'static str, code: u8) {
+    install(descriptor, line, code, None);
+}
+
+/// `arm_removing` is [`arm_on`] with a file the allocator unlinks ahead of the line: `name` in
+/// the directory the descriptor `folder` holds, as the script removes a receipt it created when
+/// the verdict cannot be reported. The caller keeps `folder` open until it arms again or calls
+/// [`disarm`].
+pub fn arm_removing(
+    descriptor: libc::c_int,
+    line: &'static str,
+    code: u8,
+    folder: libc::c_int,
+    name: &'static CStr,
+) {
+    install(descriptor, line, code, Some((folder, name)));
+}
+
+fn install(
+    descriptor: libc::c_int,
+    line: &'static str,
+    code: u8,
+    created: Option<(libc::c_int, &'static CStr)>,
+) {
+    let armed = Box::new(Armed {
+        descriptor: Some(descriptor),
+        line,
+        code: libc::c_int::from(code),
+        created,
+    });
+    ARMED.store(Box::into_raw(armed), Ordering::Release);
+}
+
+/// `disarm` clears the installed record, so a failed allocation goes back to its caller as
+/// before the first arming call.
+pub fn disarm() {
+    ARMED.store(std::ptr::null_mut(), Ordering::Release);
+}
+
+/// `fallible` runs `work` with the calling thread exempt from the armed ending: an allocation
+/// that fails inside `work` returns null to its caller, so a reservation through `try_reserve`
+/// gives its error to the code that asked. An allocation that fails in infallible code inside
+/// `work` ends the process through the allocation error handler. Calls nest.
+pub fn fallible<T>(work: impl FnOnce() -> T) -> T {
+    /// `Leave` releases one exemption level when `work` returns or unwinds.
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            let _ = EXEMPT.try_with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+    EXEMPT.with(|depth| depth.set(depth.get().saturating_add(1)));
+    let _leave = Leave;
+    work()
+}
+
+/// `refused` returns if the allocator is unarmed or the calling thread is inside [`fallible`].
+/// Armed by [`arm`], it writes the line where the script's `print(file=sys.stderr)`
+/// writes: on descriptor 2, on descriptor 1 where the process started without descriptor 2, and
+/// nowhere where it started without both. Armed by [`arm_on`], it writes the line on that call's
+/// descriptor. It then ends the process with the arming's status, 2 for [`arm`], after completing
+/// or skipping output. It retries `EINTR` and exits with status 120 if `write` returns zero or
+/// reports another error.
 fn refused() {
-    let Some(line) = ARMED.get() else {
+    let armed = ARMED.load(Ordering::Acquire);
+    if armed.is_null() || EXEMPT.try_with(Cell::get).is_ok_and(|depth| depth > 0) {
         return;
+    }
+    // SAFETY: a non-null `ARMED` points to the record `arm` initialized in the static `FIRST` or
+    // to a record that `install` leaked from a `Box`, so it stays valid and unchanged for the
+    // rest of the process.
+    let armed = unsafe { &*armed };
+    if let Some((folder, name)) = armed.created {
+        // SAFETY: `name` is a NUL-terminated string that lives for the process, and `unlinkat`
+        // reads it and takes two integers.
+        unsafe { libc::unlinkat(folder, name.as_ptr(), 0) };
+    }
+    let stream = match armed.descriptor {
+        Some(descriptor) => Some(descriptor),
+        None => [libc::STDERR_FILENO, libc::STDOUT_FILENO]
+            .into_iter()
+            .find(|fd| !closed_at_start(usize::try_from(*fd).unwrap_or(usize::MAX))),
     };
-    let stream = [libc::STDERR_FILENO, libc::STDOUT_FILENO]
-        .into_iter()
-        .find(|fd| !closed_at_start(usize::try_from(*fd).unwrap_or(usize::MAX)));
-    let mut code = 2;
-    let mut rest = line.as_bytes();
+    let mut code = armed.code;
+    let mut rest = armed.line.as_bytes();
     while let Some(fd) = stream
         && !rest.is_empty()
     {
@@ -103,16 +216,19 @@ fn refused() {
 
 /// `Refusing` passes each call to the allocator it holds and returns that allocator's result. A
 /// null result of `alloc`, `alloc_zeroed` or `realloc` goes to [`refused`] first, which ends the
-/// process once a tool has called [`arm`], as the script ends at a `MemoryError`. The binary
-/// registers a `Refusing` over the system allocator.
+/// process once a tool has called [`arm`] or [`arm_on`], as the script ends at a `MemoryError`,
+/// and returns on a thread inside [`fallible`]. The binary registers a `Refusing` over the system
+/// allocator.
 pub struct Refusing<A>(pub A);
 
 // SAFETY: every method passes its arguments to the inner allocator unchanged and returns the inner
 // allocator's result, so the contract a caller must keep and the blocks a caller gets are the
 // inner allocator's. `refused` allocates nothing and does not unwind. `refused` returns
-// immediately if `ARMED` is unset. Otherwise, it checks descriptor 2 and checks descriptor 1 only
-// if descriptor 2 was closed at startup. `refused` calls `write` before `_exit` only if the line
-// is nonempty and a descriptor is available.
+// immediately if `ARMED` is null or the thread's `EXEMPT`, a thread-local `Cell` with a constant
+// initializer and no destructor, counts a call of `fallible`. Otherwise, it reads the leaked
+// record, selects the first descriptor open at startup from 2 and 1 when the record's
+// `descriptor` is `None`, and calls `write` before `_exit` only if the line is nonempty and a
+// descriptor is available.
 unsafe impl<A: GlobalAlloc> GlobalAlloc for Refusing<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let block = unsafe { self.0.alloc(layout) };

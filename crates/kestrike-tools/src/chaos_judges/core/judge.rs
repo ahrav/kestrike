@@ -15,8 +15,9 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsFd as _;
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer};
 use crate::fixtures::close;
@@ -333,9 +334,10 @@ fn decided(
         let words = "TypeError: expected str, bytes or os.PathLike object, not list";
         return Err(fault(words));
     };
-    let evidence = parts.evidence.insert(Evidence::open(directory)?);
+    let evidence = parts
+        .evidence
+        .insert(Evidence::open_under(directory, descriptors.1)?);
     evidence.read_as(family.frames());
-    evidence.file_descriptor = descriptors.1;
     let names = held(evidence.run(), "scenario").clone();
     let unhashable = match &names {
         Value::Array(_) => Some("list"),
@@ -415,12 +417,28 @@ pub(super) fn ascii(text: &Text) -> String {
 }
 
 /// `filed` resolves a relative `name` from `folder` and an absolute `name` from the root. After
-/// exclusive creation, `filed` sets `*created` to `true`,
+/// exclusive creation, `filed` sets `*created` to `true`. If [`arm_through`] has installed a
+/// handler, `filed` passes it a [`Fault`] directing the allocator to write `cannot` on descriptor
+/// 2 and remove the receipt. `filed` then
 /// writes `text` followed by a line feed and closes the file. If both operations fail, `filed` returns
 /// the write error.
-fn filed(folder: &File, name: &OsStr, text: &str, created: &mut bool) -> io::Result<()> {
+fn filed(
+    folder: &File,
+    name: &OsStr,
+    text: &str,
+    created: &mut bool,
+    cannot: &str,
+) -> io::Result<()> {
     let mut file = created_under(folder.as_fd(), name)?;
     *created = true;
+    if let Some(arm) = ARMING.get() {
+        arm(Fault {
+            descriptor: libc::STDERR_FILENO,
+            line: cannot.to_owned(),
+            exit: INVALID.exit(),
+            created: Some((folder.as_fd(), name)),
+        });
+    }
     let written = file.write_all(format!("{text}\n").as_bytes());
     let closed = close(file);
     written.and(closed)
@@ -434,10 +452,54 @@ pub struct Unhashed {
     pub words: Text,
 }
 
+/// On allocation failure, the armed allocator writes `line` on `descriptor` and, if `created` is
+/// `Some((folder, name))`, attempts to remove `name` from `folder`. It then exits with `exit` for
+/// complete or empty output, or 120 if the write returns zero or fails with an error other than
+/// `EINTR`.
+pub struct Fault<'a> {
+    pub descriptor: libc::c_int,
+    pub line: String,
+    pub exit: u8,
+    pub created: Option<(BorrowedFd<'a>, &'a OsStr)>,
+}
+
+/// [`arm_through`] installs the process-wide stage handler on its first call.
+static ARMING: OnceLock<fn(Fault<'_>)> = OnceLock::new();
+
+/// `arm_through` makes each judgement of the process pass `arm` the [`Fault`] of each stage it
+/// enters: the script's result for a `MemoryError` raised in that stage. The judge tool's root
+/// calls `arm_through` once to arm the binary's allocator. Judgements run unarmed until the
+/// first call installs the process-wide handler.
+pub fn arm_through(arm: fn(Fault<'_>)) {
+    let _ = ARMING.set(arm);
+}
+
+fn armed(descriptor: libc::c_int, line: String, exit: u8) {
+    if let Some(arm) = ARMING.get() {
+        arm(Fault {
+            descriptor,
+            line,
+            exit,
+            created: None,
+        });
+    }
+}
+
+/// The class of the exception the script's interpreter raises at a refused allocation.
+const MEMORY: &str = "MemoryError";
+
+/// The last line of the traceback the script's interpreter prints for a `MemoryError` that no
+/// handler of the script's `main` catches: one raised while it hashes the judge's sources at the
+/// start, while it opens the receipt's directory, or in the digest pass. The interpreter then
+/// exits 1.
+const UNCAUGHT: &str = "MemoryError\n";
+
 /// `judge` runs one judgement of the row that `args` name and returns the exit code: the verdict's,
 /// 2 for a rejected start or a reporting failure, the exit of [`refused_usage`] for a command
 /// line the argument reader refuses, or 1 where a reservation for an evidence file's read
-/// fails in the digest pass ([`traced`]). `judge` reads the digest of the judges' sources under `start.top`
+/// fails in the digest pass ([`traced`]) or a reservation fails while the judges' sources are
+/// hashed at the start, which the script's interpreter ends with a traceback whose last line is
+/// `MemoryError`. `judge` reads the digest of the judges' sources under `start.top`
 /// ahead of the ledger: a failed read, and a digest other than the build's, end the start with
 /// `<row>: cannot read the judge: <class>: <words>` on `err` and exit 2. When `args` request a
 /// receipt, `judge` creates it exclusively, writes it
@@ -471,6 +533,16 @@ pub fn judge_on(
 ) -> u8 {
     let hashed = || {
         judges::tree_digest(LIBRARY, start.top).map_err(|error| match error {
+            // A refused reservation of the hasher is an error of kind `OutOfMemory` without a
+            // number, which the script's interpreter raises as `MemoryError`.
+            judges::TreeError::Io { error, .. }
+                if error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none() =>
+            {
+                Unhashed {
+                    class: MEMORY,
+                    words: Text::from(""),
+                }
+            }
             judges::TreeError::Io { path, error } => Unhashed {
                 class: class_of(&error),
                 words: words_of(&error, Some(&Text::from_os(path.as_os_str()))),
@@ -580,6 +652,7 @@ pub fn judge_within(
     };
     let mut warn = |line: Text| drop(err.write(format!("{line}\n").as_bytes()));
     let row_id = Text::from_os(values.get("row").expect("the row is required"));
+    armed(libc::STDERR_FILENO, UNCAUGHT.to_owned(), 1);
     let compiled = judges::digest(LIBRARY).expect("the build hashes the judges' directory");
     let loaded = match hashed() {
         Ok(loaded) if loaded == compiled => loaded,
@@ -588,6 +661,10 @@ pub fn judge_within(
                          sources its tree holds";
             warn(text!(row_id, words));
             return INVALID.exit();
+        }
+        Err(unread) if unread.class == MEMORY => {
+            warn(Text::from(MEMORY));
+            return 1;
         }
         Err(unread) => {
             let head = ": cannot read the judge: ";
@@ -621,11 +698,20 @@ pub fn judge_within(
     let folder = folder.map(|(folder, _)| folder);
     let directory = Some(Path::new(directory)).filter(|path| path.as_os_str() != "--");
     let descriptors = (descriptor, file_descriptor);
+    let faulted = {
+        let detail = match family.scope() {
+            Some(scope) => text!("judge fault: MemoryError: ; ", scope),
+            None => Text::from("judge fault: MemoryError: "),
+        };
+        ascii(&text!(row_id, ": ", INVALID.word(), ": ", detail, "\n"))
+    };
+    armed(libc::STDOUT_FILENO, faulted, INVALID.exit());
     let verdict = decided(start, &row_id, directory, family, &mut parts, descriptors);
     let (mut code, mut detail) = match verdict {
         Ok(decided) => decided,
         Err(verdict) => (verdict.code(), verdict.detail().clone()),
     };
+    armed(libc::STDERR_FILENO, UNCAUGHT.to_owned(), 1);
     let unread = parts
         .evidence
         .as_mut()
@@ -633,6 +719,11 @@ pub fn judge_within(
     if let Some(exit) = traced(unread.as_ref(), &mut warn) {
         return exit;
     }
+    let cannot = format!(
+        "{}\n",
+        text!(row_id, ": cannot report the verdict: ", MEMORY)
+    );
+    armed(libc::STDERR_FILENO, cannot.clone(), INVALID.exit());
     if let Some(error) = &unread {
         let head = "an evidence file could not be read for the receipt's digest: ";
         (code, detail) = (INCOMPLETE, cut(&text!(head, error.sentence()), 600));
@@ -677,7 +768,7 @@ pub fn judge_within(
     let mut created = false;
     let filed = match folder.as_ref().zip(receipt.as_deref()) {
         Some(_) if rehashed.is_err() => Ok(()),
-        Some(((folder, name), text)) => filed(folder, name, text, &mut created),
+        Some(((folder, name), text)) => filed(folder, name, text, &mut created, &cannot),
         None => Ok(()),
     };
     // The script writes the receipt with sorted member names, and its `rows` map holds the judged

@@ -10,6 +10,7 @@ use crate::fixtures::close;
 use crate::json::Text;
 use crate::python_errors::{os_error_class, os_error_text};
 use crate::text::text;
+use crate::tools::chaos_validate_contract::fallible;
 
 #[derive(Debug)]
 pub enum ReadError {
@@ -200,9 +201,9 @@ pub(super) fn listed_under(directory: BorrowedFd<'_>) -> io::Result<Vec<(OsStrin
         let copied = named.and_then(|named| {
             let bytes = name.to_bytes();
             let mut copy = Vec::new();
-            copy.try_reserve_exact(bytes.len()).map_err(unreserved)?;
+            fallible(|| copy.try_reserve_exact(bytes.len())).map_err(unreserved)?;
             copy.extend_from_slice(bytes);
-            entries.try_reserve(1).map_err(unreserved)?;
+            fallible(|| entries.try_reserve(1)).map_err(unreserved)?;
             Ok((OsString::from_vec(copy), named))
         });
         match copied {
@@ -356,8 +357,7 @@ pub fn read_regular(
         let mut data = Vec::new();
         let most = bound.saturating_add(1);
         let reserved = usize::try_from(most).map_err(|_| ReadError::Memory)?;
-        data.try_reserve_exact(reserved)
-            .map_err(|_| ReadError::Memory)?;
+        fallible(|| data.try_reserve_exact(reserved)).map_err(|_| ReadError::Memory)?;
         let mut bounded = (&file).take(most);
         let mut block = [0u8; 1 << 16];
         loop {
