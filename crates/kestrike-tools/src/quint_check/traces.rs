@@ -268,9 +268,9 @@ fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(),
     let bytes = read(&path)?;
     let malformed = |reason: &str| Refusal(format!("{name}: fixture is malformed: {reason}"));
     let text = std::str::from_utf8(&bytes).map_err(|e| malformed(&e.to_string()))?;
-    let data = match json::try_parse(text) {
+    let data = match json::try_parse_unique(text) {
         Ok(Ok(data)) => data,
-        Ok(Err(e)) if e.reason() == json::DEPTH_REASON => {
+        Ok(Err(json::UniqueError::Syntax(e))) if e.reason() == json::DEPTH_REASON => {
             return Err(Refusal(format!("{}: {e}", path.display())));
         }
         Ok(Err(e)) => return Err(malformed(&e.to_string())),
@@ -308,8 +308,13 @@ fn parts<'d>(data: &'d Value, key: &str) -> Result<(&'d Object, usize), &'static
         return Err("#meta holds no object under the key");
     };
     let states = data.get("states").ok_or("the trace holds no states")?;
-    let states = python::len(states).ok_or("the states have no length")?;
-    Ok((recorded, states))
+    let Value::Array(states) = states else {
+        return Err("states is no array");
+    };
+    if !states.iter().all(|state| matches!(state, Value::Object(_))) {
+        return Err("a state is no object");
+    }
+    Ok((recorded, states.len()))
 }
 
 /// `listed` lists `.` for an empty `directory`.

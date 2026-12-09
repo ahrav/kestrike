@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(50);
+const REAP_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub enum Failure {
@@ -84,22 +85,52 @@ pub fn run(
         command.spawn()
     };
     let mut child = child.map_err(Failure::Start)?;
+    match observed(limit, || child.try_wait()).map_err(Failure::Wait)? {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(Failure::Exit(status)),
+        None => {
+            child.kill().map_err(Failure::Wait)?;
+            let status = observed(REAP_LIMIT, || child.try_wait()).map_err(Failure::Wait)?;
+            Err(Failure::Limit { limit, status })
+        }
+    }
+}
+
+fn observed(
+    limit: Duration,
+    mut read: impl FnMut() -> io::Result<Option<ExitStatus>>,
+) -> io::Result<Option<ExitStatus>> {
     let start = Instant::now();
     let mut pause = Duration::from_micros(500);
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(Failure::Exit(status)),
-            Ok(None) => {}
-            Err(error) => return Err(Failure::Wait(error)),
+        if let Some(status) = read()? {
+            return Ok(Some(status));
         }
         let elapsed = start.elapsed();
         if elapsed >= limit {
-            let _ = child.kill();
-            let status = child.wait().ok();
-            return Err(Failure::Limit { limit, status });
+            return Ok(None);
         }
         pause = (pause * 2).min(limit - elapsed).min(POLL);
         thread::sleep(pause);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_still_running_at_the_reap_limit_has_no_status() {
+        let mut reads = 0;
+        let limit = Duration::from_millis(2);
+        let at = Instant::now();
+        let status = observed(limit, || {
+            reads += 1;
+            assert!(at.elapsed() < Duration::from_secs(1));
+            Ok(None)
+        });
+        assert!(status.unwrap().is_none());
+        assert!(at.elapsed() >= limit);
+        assert!(reads >= 1);
     }
 }
