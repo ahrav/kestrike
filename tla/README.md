@@ -134,7 +134,8 @@ reachable keeps it, and so does an added fairness conjunct.
 After a lane run, print the entries of its cases with the commands below. The
 tool `judge-tlc` runs on Linux, and `bash scripts/tool.sh` builds it with
 `rustup` and the stable toolchain that `.github/workflows/agent-checks.yml`
-pins.
+pins. Before starting the lane locally, export `STABLE` with the exact value
+of the workflow's `STABLE` pin.
 
 ```sh
 GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr
@@ -468,7 +469,8 @@ The pinned jar is an exact copy of the tlaplus `v1.8.0` build of 2026-10-06
 repository's `tlc-tools-2026-10-06` release. Upstream replaces its `v1.8.0`
 asset on every master build, so the lane fetches this copy through the
 GitHub API, authenticated with `GH_TOKEN`. The workflow passes the job's
-read-only token to the TLC step; locally, run
+read-only token to the TLC step. Locally, export `STABLE` with the value pinned in
+`.github/workflows/agent-checks.yml`, then run
 `GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
 pin, publish a new release asset and update the declaration's URL, digest
 and version together. A new jar can change counts, so in the same change run

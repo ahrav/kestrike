@@ -910,8 +910,13 @@ a failed write.
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
-120 if a standard-stream write fails, and 130 or 143 on a caught interrupt or termination. A run
-interrupted before the evidence line has no `results.json`.
+120 if a standard-stream write fails, and 130 or 143 on a caught interrupt or termination. A signal
+recorded when a write fails takes precedence over exit 120. A run interrupted before the evidence
+line has no `results.json`.
+
+The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
+`EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT` lets the search try the next candidate. Other errors end
+it. When the search exhausts its candidates, any `EACCES` takes precedence over the last error.
 
 On supported Unix hosts, `profiles` prints ordered profile names and `cases` prints case names and outcomes in declaration
 order. `properties <name.tla>` reports the properties of a model that completing, unmutated cases
@@ -925,6 +930,12 @@ launcher started may continue. A fresh-build timeout names the retained build di
 lane-local refusal.
 
 ## The TLC judge
+
+The embedded recorder in `crates/kestrike-tools/src/judge_tlc/registry_recorded.json` reproduces the
+historical Python answers at the revision in its header. It writes neither the `library` overrides
+nor their `stated` reasons. Preserve those members separately when replaying the historical
+answers. The Rust registry tests check each override against the current library and keep it
+separate from the historical answer.
 
 ```sh
 bash scripts/tool.sh judge-tlc identity --java <java> --jar <jar> --evidence <directory>
