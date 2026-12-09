@@ -8,14 +8,15 @@ its header; this file holds the policy that chooses what runs where.
 
 Pull requests and pushes to `main` run, in dependency order:
 
-1. Comment policy, script contract tests, hardware smoke checks, lane
-   cancellation tests, and pinned stable rustfmt over every tracked Rust file,
+1. Comment policy, script contract tests, hardware smoke checks, the lane
+   script's Python cases, and pinned stable rustfmt over every tracked Rust file,
    including the Verus, GenMC, and fuzz sources outside the workspace. The
    review workflow's contract cases run in the workspace suite of step 3.
    The lane script's cases of the tools crate, under
    `crates/kestrike-tools/tests/rust_lane/` and the entries `rust_lane_*`
    beside it, run in the workspace suite of step 3, and the cases still in
-   `scripts/test-rust-lane.py` are step 1's lane cancellation tests.
+   `scripts/test-rust-lane.py`, those of the Quint lane and the case of the
+   aggregate's lanes, run in step 1.
 2. The small RC11 checker after step 1. Native preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the build
@@ -801,7 +802,7 @@ when the step's test selection or the nightly pin changes.
   other records do: a
   lineage names one build's archives, and the build script and the lanes
   refuse an install that measures other archives, the stub installs of
-  `scripts/test-rust-lane.py` and of
+  `crates/kestrike-tools/tests/rust_lane_asan_qemu/` and
   `crates/kestrike-tools/tests/rust_lane_native.rs` among them. `install.sh build` ends by writing
   its build's lineage into the checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again
