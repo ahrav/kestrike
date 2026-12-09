@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -1673,6 +1673,43 @@ fn a_line_outside_the_judges_form_is_refused() {
     assert_eq!(relayed(&two, "made"), Ok(vec![valid, other]));
 }
 
+#[test]
+fn a_sealed_tool_starts_with_only_standard_descriptors() {
+    let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_sealed_tool_starts_with_only_standard_descriptors";
+    in_a_child_this_process_reaps(id, || {
+        let scratch = Scratch::new();
+        let mut inputs = inputs(scratch.path());
+        inputs.top = "-c".into();
+        let inherited = File::open("/dev/null").unwrap();
+        // SAFETY: inherited is open. F_DUPFD returns a fresh descriptor without FD_CLOEXEC.
+        let fd = unsafe { libc::fcntl(inherited.as_raw_fd(), libc::F_DUPFD, 100) };
+        assert!(fd >= 100, "{}", io::Error::last_os_error());
+        // SAFETY: F_DUPFD gave the caller sole ownership of fd; OwnedFd::from_raw_fd takes that ownership.
+        let inherited = unsafe { OwnedFd::from_raw_fd(fd) };
+        let census = r#"for fd in /proc/$$/fd/*; do
+            if [ -L "$fd" ]; then printf '%s\n' "${fd##*/}"; fi
+        done"#;
+        let shell = sh();
+        for name in ["measure-tape", "measure-judge"] {
+            let words = [OsStr::new(census), OsStr::new(name)];
+            let (code, text) = tool(
+                (&inputs, &shell),
+                &words,
+                (name, 4096),
+                (&mut clock(), 5_000_000),
+            )
+            .unwrap();
+            assert_eq!(code, 0, "{name}");
+            assert_eq!(text, "0\n1\n2\n", "{name}: child descriptors");
+        }
+        // SAFETY: inherited stays open in the parent through this flag read.
+        assert_eq!(
+            unsafe { libc::fcntl(inherited.as_raw_fd(), libc::F_GETFD) },
+            0
+        );
+    });
+}
+
 fn digest_of(path: &str) -> String {
     sha256_of(&std::fs::read(path).unwrap())
 }
@@ -2015,8 +2052,20 @@ const CALLS: [&str; 16] = [
     "kept_threads",
 ];
 
+const MARK_EXEC_FDS: &str = "libc::syscall(libc::SYS_close_range, 3_i64, 0xffff_ffff_i64, libc::CLOSE_RANGE_CLOEXEC as i64, 0_i64, 0_i64, 0_i64,)";
+
 fn start_at(tokens: &[&str], at: usize) -> Option<String> {
     let word = tokens[at];
+    let mark_offset = match word {
+        "syscall" => at.checked_sub(2),
+        "SYS_close_range" => at.checked_sub(6),
+        _ => None,
+    };
+    if mark_offset.is_some_and(|first| {
+        tokens[first..].starts_with(&crate::oracle::guard_tests::tokens(MARK_EXEC_FDS))
+    }) {
+        return None;
+    }
     let before = |back: usize| at.checked_sub(back).map(|at| tokens[at]);
     let after = |ahead: usize| tokens.get(at + ahead).copied();
     let ends = matches!(word, "spawn" | "output" | "status");
@@ -2391,6 +2440,23 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
         let moved = "the scan reads no such start under a guard; where the start went under a helper, its row goes";
         assert!(read.iter().any(seen), "{path}: {start}: {moved}");
     }
+}
+
+#[test]
+fn the_start_scan_exempts_only_the_fixed_close_on_exec_call() {
+    let seen = |call: &str| {
+        let tree = [("made.rs".into(), format!("fn made() {{ {call}; }}"))];
+        let starts = starts(&tree);
+        unguarded(&starts)
+            .iter()
+            .map(|row| row.2.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(seen(MARK_EXEC_FDS).is_empty());
+    let closes = MARK_EXEC_FDS.replace("libc::CLOSE_RANGE_CLOEXEC as i64", "0_i64");
+    assert_eq!(seen(&closes), ["syscall", "SYS_close_range"]);
+    let unshares = MARK_EXEC_FDS.replace("libc::CLOSE_RANGE_CLOEXEC", "libc::CLOSE_RANGE_UNSHARE");
+    assert_eq!(seen(&unshares), ["syscall", "SYS_close_range"]);
 }
 
 #[test]

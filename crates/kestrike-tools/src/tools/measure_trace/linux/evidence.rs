@@ -1,0 +1,174 @@
+//! `record` requires exactly one `RECORD` line matching the checkout commit and the SHA-256 digests of `run.exe` and `run.tools`.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use sha2::{Digest, Sha256};
+
+use super::{Fault, Run};
+use crate::json::{Integer, Value, parse_strict};
+
+pub(super) struct Identity {
+    pub(super) commit: String,
+    pub(super) exe: String,
+    pub(super) tools: String,
+}
+
+impl Identity {
+    pub(super) fn read(run: &Run) -> Result<Self, Fault> {
+        let output = Command::new("/usr/bin/timeout")
+            .args([
+                "--kill-after=2s",
+                "15s",
+                "/usr/bin/git",
+                "rev-parse",
+                "--verify",
+                "HEAD",
+            ])
+            .current_dir(&run.checkout)
+            .stdin(Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            return Err(format!("git rev-parse: {}", output.status).into());
+        }
+        let output = std::str::from_utf8(&output.stdout)?;
+        let commit = output
+            .strip_suffix('\n')
+            .filter(|s| s.len() == 40 && crate::git::is_object_id(s))
+            .ok_or("git returned no commit id")?
+            .to_owned();
+        let (exe, tools) = (digest_file(&run.exe)?, digest_file(&run.tools)?);
+        write(
+            &run.out.join("identity.txt"),
+            format!("commit {commit}\nexecutable {exe}\ntools {tools}\n"),
+        )?;
+        Ok(Self { commit, exe, tools })
+    }
+}
+
+pub(super) fn create(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+pub(super) fn write(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
+    create(path)?.write_all(text.as_ref())
+}
+
+pub(super) fn text(path: &Path) -> Result<String, Fault> {
+    const LIMIT: u64 = 64 << 20;
+    let mut text = String::new();
+    File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > LIMIT {
+        return Err(format!("{path:?} exceeds {LIMIT} bytes").into());
+    }
+    Ok(text)
+}
+
+fn digest_file(path: &Path) -> Result<String, Fault> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    let limit = 1 << 30;
+    let info = file.metadata()?;
+    if !info.is_file() || info.len() > limit {
+        return Err(format!("{path:?} must be a regular file of at most {limit} bytes").into());
+    }
+    let (digest, read) = digest_reader((&mut file).take(limit + 1))?;
+    if read != info.len() {
+        return Err(format!("{path:?} changed length while being read").into());
+    }
+    Ok(digest)
+}
+
+pub(super) fn trees(run: &Run) -> Result<[String; 2], Fault> {
+    Ok([tree(&run.checkout)?, tree(&run.top)?])
+}
+
+pub(super) fn tree(root: &Path) -> Result<String, Fault> {
+    let mut tar = Command::new("/usr/bin/timeout")
+        .args(["--kill-after=2s", "120s", "/usr/bin/tar", "-C"])
+        .arg(root)
+        .args([
+            "--sort=name",
+            "--numeric-owner",
+            "--atime-preserve=system",
+            "--exclude=./.git",
+            "-cf",
+            "-",
+            ".",
+        ])
+        .env_remove("TAR_OPTIONS")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let read = digest_reader(tar.stdout.take().ok_or("tar stdout missing")?);
+    let status = tar.wait()?;
+    if !status.success() {
+        return Err(format!("tar of {root:?} exited {status}").into());
+    }
+    Ok(read?.0)
+}
+
+fn digest_reader(mut reader: impl Read) -> io::Result<(String, u64)> {
+    let mut hash = Sha256::new();
+    let mut bytes = [0; 65536];
+    let mut total = 0_u64;
+    loop {
+        let len = reader.read(&mut bytes)?;
+        if len == 0 {
+            break;
+        }
+        total = total
+            .checked_add(len as u64)
+            .ok_or_else(|| io::Error::other("digest size overflow"))?;
+        hash.update(&bytes[..len]);
+    }
+    let hex = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((hex, total))
+}
+
+pub(super) fn record(output: &str, id: &Identity) -> Result<(), Fault> {
+    let mut records = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("RECORD "));
+    let first = records.next().ok_or("measure printed no RECORD")?;
+    if records.next().is_some() {
+        return Err("measure printed multiple RECORDs".into());
+    }
+    let Value::Object(record) = parse_strict(first)? else {
+        return Err("RECORD is not an object".into());
+    };
+    let names = [
+        ("commit", &*id.commit),
+        ("executable_sha256", &id.exe),
+        ("tools_sha256", &id.tools),
+        ("kernel_read", "ok"),
+    ];
+    let string =
+        |key, expected: &str| matches!(record.get(key), Some(Value::String(s)) if *s == expected);
+    let clean = ["cut", "judge", "teardown", "release", "limit", "unstopped"]
+        .into_iter()
+        .all(|key| record.get(key) == Some(&Value::Null));
+    let attached = matches!(record.get("opens"), Some(Value::Array(rows)) if rows.iter().any(|row| {
+        matches!(row, Value::Object(open) if matches!(open.get("open"), Some(Value::String(s)) if *s == "cold" || *s == "warm") && matches!(open.get("session"), Some(Value::Integer(n)) if *n > Integer::from(0u64) && *n <= Integer::from(u64::MAX)))
+    }));
+    if !clean || !attached || !names.into_iter().all(|(key, value)| string(key, value)) {
+        return Err("the RECORD does not show a complete attached run of these executables".into());
+    }
+    Ok(())
+}
