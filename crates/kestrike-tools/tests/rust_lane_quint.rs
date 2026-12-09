@@ -44,7 +44,9 @@ exec "$STUB_PYTHON" "$@"
 
 const BASH: &str = r#"#!/bin/bash
 case "$1 $2 $3" in
-  "scripts/tool.sh judge-quint artifact") echo quint-shard-1-42-1; exit 0 ;;
+  "scripts/tool.sh judge-quint artifact")
+    [ -z "${STUB_ARTIFACT:-}" ] || { printf '%s\n' "$STUB_ARTIFACT" >&2; exit 2; }
+    echo quint-shard-1-42-1; exit 0 ;;
   "scripts/tool.sh judge-quint shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
   "scripts/tool.sh judge-quint identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
   "scripts/tool.sh judge-quint judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
@@ -74,6 +76,37 @@ exec /bin/bash "$@"
 const CURL: &str = "#!/bin/bash\necho curl >> \"$STUB_CALLS\"\nexit 22\n";
 
 const REACHED: &str = "identity\ntools\nrunner\n";
+
+/// A shard needs its artifact name to place its evidence under the correct run. The lane exits
+/// with status 1 and records the judge command followed by `refused: ` and the judge's diagnostic
+/// in `evidence/failure.txt`.
+#[test]
+fn a_quint_shard_whose_artifact_the_judge_refuses_ends_ahead_of_the_tools() {
+    let refusal = "judge-quint: Quint shards require a GitHub run and attempt";
+    for refused in [true, false] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let mut command = quint(&lane, &root, &["quint", "0"]);
+        if refused {
+            command.env("STUB_ARTIFACT", refusal);
+        }
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{refused}: {}", shown(&step));
+        if refused {
+            assert_eq!(calls(&lane), "", "{}", shown(&step));
+            let line =
+                format!("bash scripts/tool.sh judge-quint artifact --shard 0 refused: {refusal}");
+            assert!(
+                step.stdout.contains(&format!("::error::{line}\n")),
+                "{}",
+                shown(&step)
+            );
+            assert_eq!(lane.read("evidence/failure.txt"), format!("{line}\n"));
+        } else {
+            assert_eq!(calls(&lane), "curl\n", "{}", shown(&step));
+        }
+    }
+}
 
 #[test]
 fn a_quint_shard_whose_lock_changed_ends_ahead_of_its_exit_record() {
