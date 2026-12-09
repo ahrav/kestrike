@@ -178,6 +178,46 @@ fn the_pool_stops_claiming_after_failure_and_reports_the_first_declared_failure(
     );
 }
 
+#[test]
+fn a_later_spawn_failure_joins_a_panicking_worker_and_reports_the_start_error() {
+    use std::sync::mpsc;
+
+    let traces = ["first", "second", "third"]
+        .map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
+    let (entered, running) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let released = Mutex::new(released);
+    let mut starts = 0;
+    let result: Result<Vec<()>, _> = scheduled_with(
+        &traces,
+        3,
+        |trace| {
+            assert_eq!(trace.name(), "first");
+            entered.send(()).unwrap();
+            released
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            panic!("injected worker panic");
+        },
+        || {
+            starts += 1;
+            if starts == 1 {
+                return Ok(thread::Builder::new());
+            }
+            running.recv_timeout(Duration::from_secs(5)).unwrap();
+            release.send(()).unwrap();
+            Err(io::Error::other("injected worker start failure"))
+        },
+    );
+    assert_eq!(starts, 2);
+    assert_eq!(
+        result.unwrap_err(),
+        "a Quint worker did not start: injected worker start failure"
+    );
+}
+
 const QUINT: &str = r#"#!/bin/sh
 set -eu
 for entry in ../*.itf.json; do

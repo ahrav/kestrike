@@ -219,40 +219,49 @@ fn scheduled<T: Send>(
     jobs: usize,
     one: impl Fn(&Trace) -> Result<T, String> + Sync,
 ) -> Result<Vec<T>, String> {
+    scheduled_with(traces, jobs, one, || Ok(thread::Builder::new()))
+}
+
+fn scheduled_with<T: Send>(
+    traces: &[Trace],
+    jobs: usize,
+    one: impl Fn(&Trace) -> Result<T, String> + Sync,
+    mut worker: impl FnMut() -> io::Result<thread::Builder>,
+) -> Result<Vec<T>, String> {
     let queue = Mutex::new(Queue {
         pending: traces.iter().enumerate(),
         done: Vec::with_capacity(traces.len()),
         stopped: false,
     });
+    let run = || loop {
+        let next = queue.lock().expect("queue operations do not panic").claim();
+        let Some((at, trace)) = next else { return };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(trace)));
+        let result = match result {
+            Ok(result) => result,
+            Err(panic) => {
+                queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .stopped = true;
+                std::panic::resume_unwind(panic);
+            }
+        };
+        queue
+            .lock()
+            .expect("queue operations do not panic")
+            .complete(at, result);
+    };
     thread::scope(|scope| {
         let mut handles = Vec::new();
+        let mut start_failed = None;
         for _ in 0..jobs.min(traces.len()) {
-            match thread::Builder::new().spawn_scoped(scope, || {
-                loop {
-                    let next = queue.lock().expect("queue operations do not panic").claim();
-                    let Some((at, trace)) = next else { return };
-                    let result =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(trace)));
-                    let result = match result {
-                        Ok(result) => result,
-                        Err(panic) => {
-                            queue
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .stopped = true;
-                            std::panic::resume_unwind(panic);
-                        }
-                    };
-                    queue
-                        .lock()
-                        .expect("queue operations do not panic")
-                        .complete(at, result);
-                }
-            }) {
+            match worker().and_then(|builder| builder.spawn_scoped(scope, run)) {
                 Ok(handle) => handles.push(handle),
                 Err(error) => {
                     queue.lock().expect("queue operations do not panic").stopped = true;
-                    return Err(format!("a Quint worker did not start: {error}"));
+                    start_failed = Some(error);
+                    break;
                 }
             }
         }
@@ -260,7 +269,9 @@ fn scheduled<T: Send>(
         for handle in handles {
             panicked |= handle.join().is_err();
         }
-        if panicked {
+        if let Some(error) = start_failed {
+            Err(format!("a Quint worker did not start: {error}"))
+        } else if panicked {
             Err("a Quint worker panicked".to_owned())
         } else {
             Ok(())
