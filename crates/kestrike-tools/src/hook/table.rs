@@ -219,9 +219,12 @@ pub const ORDER: [Row; 12] = [
             "--package",
             "kestrike-tools",
             "--lib",
+            "--test",
+            "tools",
             "--",
             "tla_check::",
             "judge_tlc::",
+            "verify_tlc::",
         ],
         held: Some(TLA_CHECK),
         tools_target: true,
@@ -325,11 +328,14 @@ const LINKS_UNIT_CASES: &str = "crates/kestrike-tools/src/links_tests.rs";
 /// The `tools` tests use the helper in this directory to restart their test executable.
 const RESTART_CASES: &str = "crates/kestrike-tools/tests/restart/";
 
-/// The directories of the helper through which the library's unit cases start their test executable
-/// again: its module, and the helper of the `tools` test executable, six files of which the module
-/// takes by path. A row that runs the library's unit cases names both, since the library's test
-/// executable compiles them.
-const RESTART: [&str; 2] = ["crates/kestrike-tools/src/restart/", RESTART_CASES];
+const RESTART_CORE: &str = "crates/kestrike/src/restart/";
+
+/// The tools library’s restart module, the tools test executable’s restart module and their shared token code.
+const RESTART: [&str; 3] = [
+    "crates/kestrike-tools/src/restart/",
+    RESTART_CASES,
+    RESTART_CORE,
+];
 
 /// The directory of the tools crate's library sources, which holds the links module, its tool root and
 /// every crate module they call. A change at or under it runs the links check on the tip's tree.
@@ -371,7 +377,7 @@ const GAMEDAY_FIXTURES: &str = "scripts/gameday-fixtures/";
 /// These directories cover the host stop controller's Rust modules, tool root, cases, and test
 /// support, including the helper that launches the test executable. A change at or under any listed
 /// directory runs the host stop cases at any tip.
-const HOST_STOP_OWN: [&str; 11] = [
+const HOST_STOP_OWN: [&str; 12] = [
     "crates/kestrike-tools/src/host_stop/",
     "crates/kestrike-tools/src/host_stop_controller/",
     "crates/kestrike-tools/src/gameday/",
@@ -383,6 +389,7 @@ const HOST_STOP_OWN: [&str; 11] = [
     "crates/kestrike-tools/tests/process_support/",
     "crates/kestrike-tools/tests/fis_support/",
     RESTART_CASES,
+    RESTART_CORE,
 ];
 
 /// The files of the tree the host stop controller's cases read: its fixtures, the held fixture, the
@@ -409,20 +416,21 @@ const SUITE_READS: [&str; 3] = [
     "verification/obligations.json",
 ];
 
-/// The directories of the TLC runner's library module and of the TLC judge's, which hold their unit
-/// cases and the recorded documents they replay. A change at or under one runs the cases of both at any
-/// tip.
-const TLA_CHECK_OWN: [&str; 2] = [
+const TLA_CHECK_OWN: [&str; 7] = [
     "crates/kestrike-tools/src/judge_tlc/",
     "crates/kestrike-tools/src/tla_check/",
+    "crates/kestrike-tools/src/tools/judge_tlc.rs",
+    "crates/kestrike-tools/tests/judge_tlc/",
+    RESTART_CASES,
+    RESTART_CORE,
+    "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
-/// The files of the tree the cases of both modules read: the judge script and the runner script, whose
-/// blob ids the recorded documents name and the cases compare with the tree's, the four base
-/// configurations, the eight models named by the definitions recording, and the checker's declaration
-/// of its cases.
-const TLA_CHECK_READS: [&str; 15] = [
-    "scripts/judge-tlc.py",
+/// `TLA_CHECK_READS` holds the runner script `tla/check.py`, the models and configurations under
+/// `tla/`, the catalog, the registry `verification/tlc/expected.json`, and the launcher
+/// (`scripts/tool.sh`) and the receipt verifier (`scripts/verify-receipts.py`), both of which the
+/// receipt verifier's cases start.
+const TLA_CHECK_READS: [&str; 17] = [
     "tla/check.py",
     "tla/Device.cfg",
     "tla/Device.tla",
@@ -436,7 +444,10 @@ const TLA_CHECK_READS: [&str; 15] = [
     "tla/Recovery.cfg",
     "tla/Recovery.tla",
     "tla/RecoveryMC.tla",
+    "verification/obligations.json",
     "verification/tlc/expected.json",
+    "scripts/tool.sh",
+    "scripts/verify-receipts.py",
 ];
 
 /// `tla_check_own` holds for a path at or under a directory of [`TLA_CHECK_OWN`], a change to which

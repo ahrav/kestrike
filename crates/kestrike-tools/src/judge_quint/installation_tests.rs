@@ -771,7 +771,8 @@ fn the_recorded_blobs_of_the_scripts_are_the_blobs_in_the_tree() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => panic!("{path}: {error}"),
         };
-        assert_eq!(string(get(blobs, path)), blob_id::<Sha1>(&script), "{path}");
+        let wanted = super::live_script_blob(path, string(get(blobs, path)));
+        assert_eq!(wanted, blob_id::<Sha1>(&script), "{path}");
     }
 }
 

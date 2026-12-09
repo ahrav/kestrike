@@ -31,6 +31,7 @@ mod grace;
 mod identity;
 mod join;
 mod judge;
+mod keyops;
 #[cfg(target_os = "linux")]
 pub mod listing;
 mod lookup;
@@ -88,9 +89,15 @@ pub(crate) use binder::{fixture_recipes as binder_recipes, trace_case as binder_
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};
 #[cfg(target_os = "linux")]
 pub use command::{End, RunCase};
+pub(crate) use detect_route::{
+    Recipes, fixture_recipes as detect_route_recipes, trace_case as detect_route_trace_case,
+    witness_recipes as detect_witness_recipes,
+};
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
 pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions};
+pub(crate) use loss::{REPLAY_STYLE as LOSS_REPLAY_STYLE, replay_jobs as loss_replay_jobs};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
+pub(crate) use traces::LIMIT as FIXTURE_LIMIT;
 pub use traces::{Declaration, Trace, Traces, verify_fixtures};

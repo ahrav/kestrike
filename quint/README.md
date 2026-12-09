@@ -137,7 +137,8 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 
 The tool `quint-check` runs on Linux alone; `scripts/tool.sh` builds it with
 the toolchain the workflow pins. A nonempty `RUN_TABLE` selects families for
-native execution: burst, episode, gate, grace, identity, lookup and parked.
+native execution: burst, episode, gate, grace, identity, lookup, parked, reclaim,
+register, settle and watchdog.
 The tool runs legacy cases in interpreter children and owns
 the output directory, `results.json` and the exit. An explicit native-only
 selection uses the native roster. With an empty table the tool replaces itself
@@ -201,9 +202,10 @@ bash scripts/tool.sh judge-quint pins --evidence evidence
 ```
 
 `pins` applies every check of `judge` except the comparisons with the `cases`
-map, the reads of the receipt's inputs included, and prints each entry, with
-each count read from the case's log, only for a run those checks credit. It
-writes no report or receipt. For any other run it prints nothing on stdout,
+map, including the receipt's inputs and the build inputs of the replay writers
+`binder_fixtures`, `detect_route_fixtures` and `detect_witness_fixtures`. It prints
+each entry and its count from the case's log only for a run those checks credit.
+It writes no report or receipt. For any other run it prints nothing on stdout,
 writes the refusal to stderr and exits with the refusal's code. That is the
 code `judge` gives the same evidence when the `cases` map is current and each
 pinned count equals its log. A `cases` map that names other cases or outcomes
@@ -250,7 +252,10 @@ minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
-modified tracked file. The lane script reads the pinned toolchain's name from
+modified tracked file, and with no untracked or ignored file under the trace
+writer's sources (`crates/kestrike-tools`, `crates/kept-threads`,
+`crates/unit-test-attribute` and `scripts/tool.sh`): the lane ends at any
+such entry. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
 the script exports it first, and each host installs that toolchain. The replay
 cases build `kestrike`'s library tests, which link the pinned SPDK install, so
@@ -467,8 +472,9 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [detect_route_check.py](detect_route_check.py) declares legal reachability and
-control recipes and generates the four committed ITF fixtures. For each family,
-run `python3 quint/detect_route_check.py --quint /path/to/quint --family detect --output /path/to/new-directory`
+control recipes, and the tool `detect_route_fixtures` writes the four committed
+ITF fixtures. For each family, run
+`bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
 with `detect` or `route`. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with

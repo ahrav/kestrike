@@ -12,11 +12,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, IntoRawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use super::args::{self, Flag, Options};
+use super::args::{self, Choice, Flag, Options};
 use super::{case, quint};
 use crate::args::Parsed;
 use crate::json::{self, Integer, Object, Value};
@@ -64,13 +64,19 @@ pub enum Style {
     /// `<name>: recipe stopped before its final action` when the trace's state count differs from the count
     /// the recipe requires.
     Recipe,
+    /// Runs a recipe in `main` and keeps Quint's output. Adds the recipe record at `key` in Quint's
+    /// `#meta` object. A missing or non-object `#meta` is refused.
+    Kept {
+        key: &'static str,
+        main: &'static str,
+    },
 }
 
 impl Style {
     fn stdout(self) -> Stdio {
         match self {
             Self::Format | Self::FormatRecord => Stdio::null(),
-            Self::Record | Self::Recipe => Stdio::inherit(),
+            Self::Record | Self::Recipe | Self::Kept { .. } => Stdio::inherit(),
         }
     }
 }
@@ -80,13 +86,13 @@ const RECORD: [&str; 4] = ["model_sha256", "seed", "steps", "recipe"];
 
 pub struct Trace {
     name: String,
-    seed: u64,
-    steps: usize,
+    pub(super) seed: u64,
+    pub(super) steps: usize,
     declared: Option<usize>,
     recipe: Option<Vec<String>>,
-    case: String,
-    meta: Vec<(&'static str, Value)>,
     step: Option<&'static str>,
+    case: String,
+    pub(super) meta: Vec<(&'static str, Value)>,
     closing: Vec<(&'static str, Value)>,
     unreadable: bool,
 }
@@ -111,24 +117,49 @@ impl Trace {
         case: impl FnOnce(usize, Option<&[&str]>) -> String,
         meta: Vec<(&'static str, Value)>,
     ) -> Self {
+        let recipe = recipe.filter(|recipe| !recipe.is_empty());
+        let steps = recipe.map_or(steps, <[_]>::len);
+        let case = case(steps, recipe);
+        let recipe =
+            recipe.map(|actions| actions.iter().map(|&action| action.to_owned()).collect());
+        Self::from_parts(name, seed, steps, recipe, case, meta)
+    }
+
+    pub fn directed(
+        name: String,
+        seed: u64,
+        recipe: Vec<String>,
+        case: String,
+        meta: Vec<(&'static str, Value)>,
+    ) -> Self {
+        assert!(!recipe.is_empty(), "a directed trace needs a recipe");
+        Self::from_parts(name, seed, recipe.len(), Some(recipe), case, meta)
+    }
+
+    fn from_parts(
+        name: String,
+        seed: u64,
+        steps: usize,
+        recipe: Option<Vec<String>>,
+        case: String,
+        meta: Vec<(&'static str, Value)>,
+    ) -> Self {
         assert!(
             !matches!(name.as_str(), "" | "." | "..") && !name.contains(['/', '{', '}', '\0']),
             "a trace's name is one path component without a template: {name:?}"
         );
-        let recipe = recipe.filter(|recipe| !recipe.is_empty());
-        let steps = recipe.map_or(steps, <[_]>::len);
         for (key, _) in &meta {
             own(key);
         }
         Self {
-            case: case(steps, recipe),
             name,
             seed,
             steps,
             declared: None,
-            recipe: recipe.map(|recipe| recipe.iter().map(|&action| action.to_owned()).collect()),
-            meta,
+            recipe,
             step: None,
+            case,
+            meta,
             closing: Vec::new(),
             unreadable: false,
         }
@@ -148,8 +179,22 @@ impl Trace {
         self
     }
 
+    /// A seeded trace can name an action that runs its prefix before the model's free steps.
+    pub fn seeded_step(mut self, step: &'static str) -> Self {
+        assert!(
+            self.recipe.is_none(),
+            "a directed trace takes its step from the recipe"
+        );
+        self.step = Some(step);
+        self
+    }
+
     pub fn recipe(&self) -> Option<&[String]> {
         self.recipe.as_deref()
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn stepping(mut self, step: &'static str) -> Self {
@@ -227,8 +272,28 @@ pub fn write(
     traces: &[Trace],
     rewrite: Rewrite,
 ) -> u8 {
-    match options(model, args::parse(model.tool, model.about, args)) {
+    match options(model.tool, args::parse(model.tool, model.about, args)) {
         Ok(options) => written(model, top, &options, traces, rewrite),
+        Err(code) => code,
+    }
+}
+
+/// When `args::parse_chosen` returns `Parsed::Run`, `write_chosen` calls `build(chosen)` exactly once and
+/// writes its traces as [`write`] does.
+pub fn write_chosen(
+    tool: &'static str,
+    about: &str,
+    choice: &Choice,
+    top: &Path,
+    args: &[OsString],
+    build: impl FnOnce(&'static str) -> (Model, Vec<Trace>),
+    rewrite: Rewrite,
+) -> u8 {
+    match options(tool, args::parse_chosen(tool, about, choice, args)) {
+        Ok((options, chosen)) => {
+            let (model, traces) = build(chosen);
+            written(&model, top, &options, &traces, rewrite)
+        }
         Err(code) => code,
     }
 }
@@ -244,26 +309,11 @@ pub fn write_flagged(
     rewrite: Rewrite,
 ) -> u8 {
     match options(
-        model,
+        model.tool,
         args::parse_flagged(model.tool, model.about, flag, args),
     ) {
         Ok((options, set)) => written(model, top, &options, &traces(set), rewrite),
         Err(code) => code,
-    }
-}
-
-/// `options` returns the parsed options on success. For a help request or an argument error, `options`
-/// writes the corresponding message and returns the exit code.
-fn options<T>(model: &Model, parsed: crate::args::Parsed<T>) -> Result<T, u8> {
-    match parsed {
-        Parsed::Run(options) => Ok(options),
-        Parsed::Help(text) => Err(
-            match catch_file_size_signal().and_then(|()| emit(io::stdout().as_fd(), &text)) {
-                Ok(()) => 0,
-                Err(error) => fail(model, &format!("standard output: {error}"), 120),
-            },
-        ),
-        Parsed::Refused { code, text } => Err(report(&text, code)),
     }
 }
 
@@ -273,23 +323,36 @@ fn written(model: &Model, top: &Path, options: &Options, traces: &[Trace], rewri
         .and_then(|output| generate(model, top, &options.quint, &output, traces, rewrite));
     match outcome {
         Ok(()) => 0,
-        Err(message) => fail(model, &message, 1),
+        Err(message) => fail(model.tool, &message, 1),
     }
 }
 
-fn fail(model: &Model, message: &str, code: u8) -> u8 {
-    report(&format!("{}: {message}\n", model.tool), code)
+pub(super) fn options<T>(tool: &str, parsed: crate::args::Parsed<T>) -> Result<T, u8> {
+    match parsed {
+        Parsed::Run(options) => Ok(options),
+        Parsed::Help(text) => Err(
+            match catch_file_size_signal().and_then(|()| emit(io::stdout().as_fd(), &text)) {
+                Ok(()) => 0,
+                Err(error) => fail(tool, &format!("standard output: {error}"), 120),
+            },
+        ),
+        Parsed::Refused { code, text } => Err(report(&text, code)),
+    }
+}
+
+pub(super) fn fail(tool: &str, message: &str, code: u8) -> u8 {
+    report(&format!("{tool}: {message}\n"), code)
 }
 
 /// `report` returns `code` once `text` is written to standard error, and 120 when the write fails.
-fn report(text: &str, code: u8) -> u8 {
+pub(super) fn report(text: &str, code: u8) -> u8 {
     match catch_file_size_signal().and_then(|()| emit(io::stderr().as_fd(), text)) {
         Ok(()) => code,
         Err(_) => 120,
     }
 }
 
-fn at<E: fmt::Display>(path: &Path) -> impl FnOnce(E) -> String + '_ {
+pub(super) fn at<E: fmt::Display>(path: &Path) -> impl FnOnce(E) -> String + '_ {
     move |error| format!("{}: {error}", path.display())
 }
 
@@ -313,16 +376,14 @@ pub(crate) fn generate_closing(
     rewrite: Rewrite,
     mut close: impl FnMut(File) -> io::Result<()>,
 ) -> Result<(), String> {
-    let source = top.join("quint").join(format!("{}.qnt", model.name));
-    let bytes = File::open(&source)
-        .and_then(|opened| drained(opened, &mut close))
-        .map_err(at(&source))?;
+    let source = model_path(top, model);
+    let bytes = read_model(&source, &mut close)?;
     let digest = crate::python::hexdigest(&bytes);
     // Every copy holds the model's bytes unchanged. A model that is not UTF-8 fails at the first trace, once
     // its directory exists.
     let copy = io::read_to_string(bytes.as_slice());
     for trace in traces {
-        if model.style == Style::Recipe && trace.recipe.is_none() {
+        if matches!(model.style, Style::Recipe | Style::Kept { .. }) && trace.recipe.is_none() {
             return Err(format!(
                 "{}: a trace of this style follows a recipe",
                 trace.name
@@ -333,20 +394,7 @@ pub(crate) fn generate_closing(
         let directory = output.join(&trace.name);
         create(&directory).map_err(at(&directory))?;
         let text = copy.as_deref().map_err(at(&source))?;
-        for (name, text) in [
-            (format!("{}.qnt", model.name), text),
-            ("case.qnt".to_owned(), &trace.case),
-        ] {
-            let path = directory.join(name);
-            fits(text.len())
-                .and_then(|()| File::create(&path))
-                .and_then(|mut new| {
-                    let written = new.write_all(text.as_bytes());
-                    let closed = close(new);
-                    written.and(closed)
-                })
-                .map_err(at(&path))?;
-        }
+        write_inputs(model, trace, &directory, text, &mut close)?;
         clear(&file).map_err(at(&file))?;
         let args = arguments(model, trace, &Path::new("..").join(&leaf));
         quint::run(
@@ -357,33 +405,23 @@ pub(crate) fn generate_closing(
             model.limit,
         )
         .map_err(|failure| format!("{}: {failure}", trace.name))?;
-        let (mut data, mode) = read_trace(&file, trace, &mut close)?;
+        let (mut data, mode) = read_trace(&file, trace, model.style, &mut close)?;
         let states = data
             .get("states")
             .ok_or_else(|| format!("{}: the trace has no key 'states'", file.display()))?;
         let count = python::len(states)
             .ok_or_else(|| format!("{}: 'states' has no length", file.display()))?;
-        if trace.steps.checked_add(1) != Some(count) {
-            let stopped = match model.style {
-                Style::Recipe => "recipe",
-                Style::Format | Style::Record | Style::FormatRecord => "the trace",
-            };
-            return Err(match trace.declared {
-                None => format!("{}: {stopped} stopped before its final action", trace.name),
-                Some(_) => format!(
-                    "{}: the trace holds {} steps, not the {} declared",
-                    trace.name,
-                    count
-                        .checked_sub(1)
-                        .map_or_else(|| "-1".into(), |held| held.to_string()),
-                    trace.steps
-                ),
-            });
-        }
+        checked_style_length(model.style, trace, count)?;
         rewrite(&mut data, trace).map_err(at(&file))?;
+        let count = data
+            .get("states")
+            .and_then(python::len)
+            .ok_or_else(|| format!("{}: the rewritten 'states' has no length", file.display()))?;
+        checked_style_length(model.style, trace, count)?;
         // Quint's other `#meta` fields record the time of the run, so the written trace replaces them with
         // the writer's record, which depends on the model and the trace alone.
         let mut meta = Object::new();
+        let mut key = model.name;
         match model.style {
             Style::Format | Style::FormatRecord => {
                 let format = match data.get("#meta") {
@@ -399,16 +437,88 @@ pub(crate) fn generate_closing(
                 meta.insert("format", format);
             }
             Style::Record | Style::Recipe => {}
+            Style::Kept { key: kept, .. } => {
+                let Some(Value::Object(quint)) = data.get("#meta") else {
+                    return Err(format!(
+                        "{}: the trace has no '#meta' object",
+                        file.display()
+                    ));
+                };
+                meta = quint.clone();
+                key = kept;
+            }
         }
-        meta.insert(
-            model.name,
-            Value::Object(record(model.style, &digest, trace)),
-        );
+        meta.insert(key, Value::Object(record(model.style, &digest, trace)));
         data.insert("#meta", Value::Object(meta));
         let staged = directory.join(format!("{leaf}.new"));
         replace(&file, &staged, mode, &json::dump(&Value::Object(data)))?;
     }
     Ok(())
+}
+
+pub(super) fn model_path(top: &Path, model: &Model) -> PathBuf {
+    top.join("quint").join(format!("{}.qnt", model.name))
+}
+
+pub(super) fn read_model(
+    source: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> Result<Vec<u8>, String> {
+    File::open(source)
+        .and_then(|opened| drained(opened, close))
+        .map_err(at(source))
+}
+
+pub(super) fn write_inputs(
+    model: &Model,
+    trace: &Trace,
+    dir: &Path,
+    text: &str,
+    mut close: impl FnMut(File) -> io::Result<()>,
+) -> Result<(), String> {
+    for (path, text) in [
+        (dir.join(format!("{}.qnt", model.name)), text),
+        (dir.join("case.qnt"), &trace.case),
+    ] {
+        fits(text.len())
+            .and_then(|()| File::create_new(&path))
+            .and_then(|mut new| {
+                let written = new.write_all(text.as_bytes());
+                written.and(close(new))
+            })
+            .map_err(at(&path))?;
+    }
+    Ok(())
+}
+
+fn checked_style_length(style: Style, trace: &Trace, count: usize) -> Result<(), String> {
+    if trace.steps.checked_add(1) != Some(count)
+        && (matches!(style, Style::Kept { .. })
+            || style == Style::Recipe && trace.declared.is_none())
+    {
+        return Err(format!(
+            "{}: recipe stopped before its final action",
+            trace.name
+        ));
+    }
+    check_length(trace, count)
+}
+
+pub(super) fn check_length(trace: &Trace, count: usize) -> Result<(), String> {
+    if trace.steps.checked_add(1) == Some(count) {
+        return Ok(());
+    }
+    Err(match trace.declared {
+        None => format!("{}: the trace stopped before its final action", trace.name),
+        Some(_) => format!(
+            "{}: the trace holds {} steps, not the {} declared",
+            trace.name,
+            count
+                .checked_sub(1)
+                .map_or_else(|| "-1".into(), |held| held.to_string()),
+            trace.steps
+        ),
+    })
 }
 
 fn record(style: Style, digest: &str, trace: &Trace) -> Object {
@@ -426,7 +536,7 @@ fn record(style: Style, digest: &str, trace: &Trace) -> Object {
             fields(&mut record, trace);
             record.insert("model_sha256", Value::String(digest.into()));
         }
-        Style::Recipe => {
+        Style::Recipe | Style::Kept { .. } => {
             record.insert("recipe", actions(trace.recipe().unwrap_or_default()));
             given(&mut record, trace);
             record.insert("model_sha256", Value::String(digest.into()));
@@ -451,7 +561,7 @@ fn given(record: &mut Object, trace: &Trace) {
     }
 }
 
-fn actions(recipe: &[String]) -> Value {
+pub(super) fn actions(recipe: &[String]) -> Value {
     Value::Array(
         recipe
             .iter()
@@ -462,16 +572,30 @@ fn actions(recipe: &[String]) -> Value {
 
 /// `arguments` returns the `quint run` vector for `trace`, which writes the trace to `out`.
 pub(crate) fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsString> {
-    let main = format!("{}Case", model.name);
+    arguments_with_frame(model, trace, out, None, None)
+}
+
+pub(super) fn arguments_with_frame(
+    model: &Model,
+    trace: &Trace,
+    out: &Path,
+    main: Option<&str>,
+    init: Option<&str>,
+) -> Vec<OsString> {
+    let default_main = match model.style {
+        Style::Kept { main, .. } => main.to_owned(),
+        _ => format!("{}Case", model.name),
+    };
     let seed = format!("{:#x}", trace.seed);
     let steps = trace.declared.unwrap_or(trace.steps).to_string();
-    let step: &[&str] = match (&trace.recipe, trace.step, model.style) {
-        (Some(_), _, _) => &["--step", "recipe"],
-        (None, Some(step), _) => &["--step", step],
-        (None, None, Style::Record | Style::Recipe) => &["--step", "step"],
-        (None, None, Style::Format | Style::FormatRecord) => &[],
+    let step = if trace.recipe().is_some() {
+        Some("recipe")
+    } else {
+        trace
+            .step
+            .or((model.style == Style::Record).then_some("step"))
     };
-    let head = ["run", "case.qnt", "--main", &main];
+    let head = ["run", "case.qnt", "--main", main.unwrap_or(&default_main)];
     let tail = [
         "--backend",
         "typescript",
@@ -485,15 +609,18 @@ pub(crate) fn arguments(model: &Model, trace: &Trace, out: &Path) -> Vec<OsStrin
     ];
     let count: &[&str] = match model.style {
         Style::Recipe => &[],
-        Style::Format | Style::Record | Style::FormatRecord => &["--n-traces", "1"],
+        Style::Format | Style::Record | Style::FormatRecord | Style::Kept { .. } => {
+            &["--n-traces", "1"]
+        }
     };
     let mut args: Vec<OsString> = head
-        .iter()
-        .chain(step)
-        .chain(&tail)
-        .chain(&["--max-steps", &steps])
-        .chain(count)
-        .chain(&["--out-itf"])
+        .into_iter()
+        .chain(init.into_iter().flat_map(|name| ["--init", name]))
+        .chain(step.into_iter().flat_map(|name| ["--step", name]))
+        .chain(tail)
+        .chain(["--max-steps", &steps])
+        .chain(count.iter().copied())
+        .chain(["--out-itf"])
         .map(OsString::from)
         .collect();
     args.push(out.as_os_str().to_owned());
@@ -538,16 +665,19 @@ pub(crate) fn drained(
 pub(crate) fn read_trace(
     file: &Path,
     trace: &Trace,
+    style: Style,
     close: &mut impl FnMut(File) -> io::Result<()>,
 ) -> Result<(Object, u32), String> {
     let unreadable = |error: &dyn fmt::Display| {
-        if trace.unreadable {
+        if matches!(style, Style::Kept { .. }) {
+            format!("{}: Quint wrote no readable trace: {error}", trace.name)
+        } else if trace.unreadable {
             format!("{}: the trace is unreadable: {error}", trace.name)
         } else {
             format!("{}: {error}", file.display())
         }
     };
-    let opened = File::open(file).map_err(|e| unreadable(&e))?;
+    let opened = File::open(file).map_err(|error| unreadable(&error))?;
     let mode = match opened.metadata() {
         Ok(status) => status.permissions().mode() & 0o777,
         Err(error) => {
@@ -555,18 +685,20 @@ pub(crate) fn read_trace(
             return Err(unreadable(&error));
         }
     };
-    let bytes = drained(opened, close).map_err(|e| unreadable(&e))?;
+    let bytes = drained(opened, close).map_err(|error| unreadable(&error))?;
     let parsed = String::from_utf8(bytes)
         .map_err(|error| error.to_string())
         .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));
-    match (parsed, trace.declared) {
-        (Ok(Value::Object(data)), _) => Ok((data, mode)),
-        (Ok(_), _) => Err(format!(
+    match parsed {
+        Ok(Value::Object(data)) => Ok((data, mode)),
+        Ok(_) => Err(format!(
             "{}: the trace is a JSON value other than an object",
             file.display()
         )),
-        (Err(error), None) => Err(unreadable(&error)),
-        (Err(error), Some(_)) => Err(format!(
+        Err(error) if matches!(style, Style::Kept { .. }) || trace.declared.is_none() => {
+            Err(unreadable(&error))
+        }
+        Err(error) => Err(format!(
             "{}: the trace quint wrote is not JSON: {error}",
             trace.name
         )),
@@ -581,6 +713,13 @@ pub(crate) fn read_trace(
 /// names the failed step's path, `staged` or, for the rename, `file`, and the removal's error when the
 /// removal fails too.
 pub(crate) fn replace(file: &Path, staged: &Path, mode: u32, text: &str) -> Result<(), String> {
+    stage(staged, mode, text)?;
+    fs::rename(staged, file)
+        .map_err(at(file))
+        .map_err(|line| remove_staged(staged, line))
+}
+
+pub(super) fn stage(staged: &Path, mode: u32, text: &str) -> Result<(), String> {
     let mut new = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -592,13 +731,17 @@ pub(crate) fn replace(file: &Path, staged: &Path, mode: u32, text: &str) -> Resu
         .and_then(|()| new.set_permissions(fs::Permissions::from_mode(mode)))
         .and_then(|()| new.sync_all());
     let closed = close(new);
-    let written = prepared.and(closed).map_err(at(staged));
-    written
-        .and_then(|()| fs::rename(staged, file).map_err(at(file)))
-        .map_err(|line| match fs::remove_file(staged) {
-            Ok(()) => line,
-            Err(removal) => format!("{line}; removing {} failed: {removal}", staged.display()),
-        })
+    prepared
+        .and(closed)
+        .map_err(at(staged))
+        .map_err(|line| remove_staged(staged, line))
+}
+
+fn remove_staged(staged: &Path, line: String) -> String {
+    match fs::remove_file(staged) {
+        Ok(()) => line,
+        Err(removal) => format!("{line}; removing {} failed: {removal}", staged.display()),
+    }
 }
 
 /// `close` closes `file` once and returns the error `close(2)` reports. The descriptor is released even on

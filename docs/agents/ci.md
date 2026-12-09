@@ -1982,8 +1982,8 @@ the crate once its workflow is enabled, and no CI job runs them until then. The
 pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
-`crates/kestrike-tools/src/restart/` or `crates/kestrike-tools/tests/restart/`
-(the helper the judge's unit cases start their test executable through), or changes
+`crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/` or
+`crates/kestrike/src/restart/` (the restart helper and its shared token code), or changes
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -3066,7 +3066,7 @@ files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip whose checks include, on Linux, the game-day judge's cases, the host
 stop controller's cases, the suite tool's cases, the links check's cases or
-the cases of the TLC runner's library module gets
+the cases of the TLC runner's and the TLC judge's library modules gets
 its worktree under `target/pre-push.d` of the checkout in place of the scratch
 directory, and every check of that tip runs there; the bullet on those cases
 below states that directory's rules. On another host those rows are skipped,
@@ -3076,8 +3076,8 @@ runs in the hook. The chaos contract check, the receipt
 replay and the judges' test run in the hook and by hand; no CI job runs
 them. The hook also runs the host stop controller's Rust cases, which the
 `workspace` job runs with every case of the crate, and the Rust cases of the
-game-day judge, the links check, the suite tool and the TLC runner's library
-module; the `workspace` job runs
+game-day judge, the links check, the suite tool and the TLC runner's and
+the TLC judge's library modules; the `workspace` job runs
 them with every case of the crate once its workflow is enabled, and no CI job
 runs them until then.
 
@@ -3161,9 +3161,9 @@ require:
   `crates/kestrike-tools/tests/links/`,
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
-  cases read, at or under `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, which the library's test executable
-  compiles, to
+  cases read, at or under `crates/kestrike-tools/src/restart/`,
+  `crates/kestrike-tools/tests/restart/` or `crates/kestrike/src/restart/`, the
+  restart helper and its shared token code, to
   `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
@@ -3268,9 +3268,9 @@ require:
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`), or at or under
-  `crates/kestrike-tools/src/restart/` or
-  `crates/kestrike-tools/tests/restart/`, the helper through which the unit
-  cases start their test executable again. A push that removes the cases
+  `crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`
+  or `crates/kestrike/src/restart/`, the restart helper and its shared token
+  code. A push that removes the cases
   runs no row for them, and the weakened-test scan blocks the removal. On a
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
@@ -3660,8 +3660,9 @@ require:
   `process_support/`, `fis_support/` and `restart/` themselves run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
   scan reports the removal. The row's cases stand in the `tools` test
-  executable alone, which compiles `crates/kestrike-tools/tests/restart/` and
-  no file of `crates/kestrike-tools/src/restart/`. A change to a path under
+  executable alone, which uses the helper under
+  `crates/kestrike-tools/tests/restart/` and the shared token code under
+  `crates/kestrike/src/restart/`; a change under either runs them. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
   `verification/readiness/gamedays.json` or to a file that declares one of the
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
@@ -3684,7 +3685,8 @@ require:
   On a host other than Linux the row prints that the cases run on Linux alone
   and runs nothing;
 - the unit cases of the TLC runner's library module and of the TLC judge's,
-  `cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::`,
+  with the judge's and the receipt verifier's cases of the `tools` executable,
+  `cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::`,
   built into `target/tools` as the host stop controller's row above is, last
   in the run order. Each recorded document of the runner's module
   (`archive_recorded.json`, `case_recorded.json`, `command_recorded.json`,
@@ -3695,27 +3697,34 @@ require:
   rows read, and the cases refuse a tree that holds another blob, so an edit
   of the script fails them until each document is recorded again. Each
   recorded document of the judge's module (`registry_recorded.json` under
-  `crates/kestrike-tools/src/judge_tlc/`) names under `blobs` the blob of
-  `scripts/judge-tlc.py` and of `tla/check.py`, and its cases refuse a tree
-  that holds another blob of either. A change
-  at or under `crates/kestrike-tools/src/tla_check/` or
-  `crates/kestrike-tools/src/judge_tlc/`, which hold the two modules,
-  their cases and the recorded documents, runs them at any tip; at a tip that
+  `crates/kestrike-tools/src/judge_tlc/`) names under `blobs` the blobs of
+  the Python judge it was recorded from, which has left the tree, and of
+  `tla/check.py`; its cases compare neither, since no recorder of the
+  judge's documents can run. A change
+  at or under `crates/kestrike-tools/src/tla_check/`,
+  `crates/kestrike-tools/src/judge_tlc/`, `crates/kestrike-tools/tests/judge_tlc/`
+  or `crates/kestrike-tools/tests/verify_tlc/`, which hold the two modules,
+  their cases and the recorded documents, at or under
+  `crates/kestrike-tools/tests/restart/`, the helper through which the
+  verifier's cases start the verifier, or to the tool root
+  `crates/kestrike-tools/src/tools/judge_tlc.rs`, runs them at any tip; at a tip that
   holds the tools crate and lacks the cases, the library's test executable
   builds and the filter matches no case, and at a tip cut before the crate
   the row fails, as each Cargo row that runs at any tip does. A change to
-  `scripts/judge-tlc.py`, to `tla/check.py`, to
+  `tla/check.py`, to
   one of the four base configurations the generated configurations start
   from (`tla/Device.cfg`, `tla/Identity.cfg`, `tla/Lifecycle.cfg`,
   `tla/Recovery.cfg`), to one of the eight model files named by
   `crates/kestrike-tools/src/tla_check/definitions_recorded.json`, or to
   `verification/tlc/expected.json`, the checker's
-  declaration of its cases, runs them at a tip that holds
+  declaration of its cases, to `verification/obligations.json`, which a
+  runner case reads, or to `scripts/verify-receipts.py` or `scripts/tool.sh`,
+  which the verifier's cases start, runs them at a tip that holds
   `crates/kestrike-tools/src/tla_check/mod.rs`, so a branch cut before the
   module runs nothing for this row. Where the row's command exits other than
   0, its entry in the list of failures holds the command and behind it what a
   change of the script owes:
-  `pre-push: failed: cargo test --locked --package kestrike-tools --lib -- tla_check:: judge_tlc::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ and crates/kestrike-tools/src/judge_tlc/ again, and a change of scripts/judge-tlc.py each under crates/kestrike-tools/src/judge_tlc/, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
+  `pre-push: failed: cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::: a change of tla/check.py records each *_recorded.json under crates/kestrike-tools/src/tla_check/ again, with the recorder that document's head holds under command (python3 -I -B, from the top of a clean checkout); where a row's answer changes, the Rust module owes the same change in this pull request`.
   The recorder of a document is the string its head holds as
   `recorded.command`, decoded from the JSON and saved alone as a file outside
   the checkout. A writer commits the script's change and runs each recorder
@@ -3727,7 +3736,11 @@ require:
   `CAP_DAC_READ_SEARCH`, root among them, records other results. Every
   recorder refuses another interpreter release; the archive recorder also
   refuses another `zipfile.py` than
-  the one its text names by digest and another zlib than 1.2.11. Once every
+  the one its text names by digest and another zlib than 1.2.11, and reads
+  the blob of the judge's deleted script, so its saved text drops that
+  script from its list and its blob from its opening ahead of a new
+  recording. The judge's recorder ran on that script and records no rows
+  again. Once every
   recorder has run, the outputs take the documents' places; a recorder
   refuses a checkout that holds a change,
   so an output written over its document fails the next recorder. A
@@ -3774,10 +3787,11 @@ another case module neither selects the row nor is one of these three, and
 where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
-unit cases compile `crates/kestrike-tools/src/restart/`, which takes six files
-of `crates/kestrike-tools/tests/restart/` by path, so the links row and the
-game-day row, which run with `--lib`, name both directories, and the host stop
-row, which runs the `tools` test executable alone, names the second. The suite
+unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
+from `crates/kestrike-tools/tests/restart/` and shared token code from
+`crates/kestrike/src/restart/`. The links and game-day rows name all three
+directories. The host stop row runs only the `tools` test executable and
+names the latter two directories. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
@@ -3793,7 +3807,7 @@ executable again and use `crates/kestrike-tools/tests/process_support/`.
 The workspace test job covers changes to that helper. A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` reads the
 runner's script and the inputs each recorded document of the runner's module
-names, adds the judge's script, the registry and the base of each declared
+names, adds the registry and the base of each declared
 case, and fails where one of them does not select the row; it holds the
 files as a list of its own too, so a new file is added to that list and to
 the row's. A library
@@ -4029,8 +4043,8 @@ tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only
 at a tip that holds `chaos/ledger.json`, the replay only beside it, and the
 judges' test, the game-day judge's cases, the host stop controller's cases,
-the suite tool's cases and the cases of the TLC runner's library module each
-only at a tip that holds it; it also
+the suite tool's cases and the cases of the TLC runner's and the TLC judge's
+library modules each only at a tip that holds it; it also
 guards that tip's chaos records. A deleted ref needs no check, and a blank
 line is skipped. The tool asks whether a tip holds a row's file with
 `git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH`,
@@ -4448,7 +4462,9 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
-  holds a `..` step, is the checkout's top or holds a file Git tracks; a
+  holds a `..` step or a line feed in its name, is the checkout's top, holds
+  a file that a repository above it tracks, holds a Git work tree (a `.git`
+  entry at any depth) or holds a directory under a record's name; a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
   the directory's physical path for its judge, the tool `judge-quint`.
   `rust-lane.sh quint join` keeps the value the fold left and ends at an

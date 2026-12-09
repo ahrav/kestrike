@@ -1,10 +1,5 @@
 //! Model blob lists and row arrays require a complete recording header: the commit and the blob as whole
 //! Git object ids and the interpreter and the command as text.
-//!
-//! A family's recording names the blob of its module `quint/<family>_check.py`. For a family of
-//! [`RUN_TABLE`], the tests compare that blob with the frozen module's blob, which
-//! `sweep_recorded.json` records, and the files they read from the tree are the models. For every
-//! other family they compare it with the blob of the module in the tree.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -410,29 +405,84 @@ fn tree() -> std::path::PathBuf {
     top().join("quint")
 }
 
-/// The blob a recording's family module is held to: the frozen module's blob for a family of
-/// [`RUN_TABLE`], with no read, and the blob of the module `read` gives for every other family.
-fn module_blob(
-    name: &str,
-    path: &str,
-    read: impl Fn(&str) -> Result<Vec<u8>, String>,
-) -> Result<String, String> {
+const FROZEN_MODULES: &[(&str, &str)] = &[(
+    "quint/keyops_check.py",
+    "af881482c7dc6110d238c06469f39a79ceaf4c50",
+)];
+
+pub(super) fn frozen_module_blob(path: &str) -> Option<&'static str> {
+    FROZEN_MODULES
+        .iter()
+        .find_map(|&(name, id)| (name == path).then_some(id))
+}
+
+fn keyops_source_blob(top: &Path, path: &str) -> Result<String, String> {
+    match fs::read(top.join(path)) {
+        Ok(bytes) => Ok(blob_id::<sha1::Sha1>(&bytes)),
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::NotFound
+                && let Some(id) = frozen_module_blob(path)
+            {
+                return Ok(id.into());
+            }
+            Err(format!("{path}: {error}"))
+        }
+    }
+}
+
+#[test]
+fn keyops_checks_the_frozen_module_identity_after_the_script_leaves() {
+    let model = fs::read(top().join("quint/keyops.qnt")).unwrap();
+    let scratch = Scratch::new("keyops-frozen-module");
+    let path = "quint/keyops_check.py";
+    fs::create_dir(scratch.0.join("quint")).unwrap();
+    fs::write(scratch.0.join("quint/keyops.qnt"), &model).unwrap();
+    let document = include_str!("keyops_recorded.json");
+    let pairs = blobs(document).unwrap();
+    let model_id = pairs
+        .iter()
+        .find(|(path, _)| path == "quint/keyops.qnt")
+        .unwrap();
+    let matched = blob_id::<sha1::Sha1>(&model) == model_id.1;
+    assert!(!scratch.0.join(path).exists());
+    assert_eq!(model_matches(&pairs, "keyops", &scratch.0), Ok(matched));
+
+    let wanted = frozen_module_blob(path).unwrap();
+    let wrong = "0000000000000000000000000000000000000000";
+    let changed = blobs(&document.replacen(wanted, wrong, 1)).unwrap();
+    assert_eq!(
+        model_matches(&changed, "keyops", &scratch.0),
+        Err(format!("{path} is blob {wanted}, recorded {wrong}"))
+    );
+    let bytes = b"changed source";
+    fs::write(scratch.0.join(path), bytes).unwrap();
+    assert_eq!(
+        model_matches(&pairs, "keyops", &scratch.0),
+        Err(format!(
+            "{path} is blob {}, recorded {wanted}",
+            blob_id::<sha1::Sha1>(bytes)
+        ))
+    );
+}
+
+fn module_blob(name: &str, path: &str, top: &Path) -> Result<String, String> {
+    if name == "keyops" {
+        return keyops_source_blob(top, path);
+    }
     if RUN_TABLE.contains(&name) {
         return Ok(super::sweep_tests::frozen_blob(path).to_owned());
     }
-    Ok(blob_id::<sha1::Sha1>(&read(path)?))
+    fs::read(top.join(path))
+        .map(|bytes| blob_id::<sha1::Sha1>(&bytes))
+        .map_err(|error| format!("{path}: {error}"))
 }
 
 /// Returns whether `quint/<name>.qnt` has its recorded blob, and refuses a module blob that differs
 /// from [`module_blob`]. Before reading a file, `model_matches` checks that `pairs` names exactly
-/// `quint/<name>.qnt` and `quint/<name>_check.py`.
-fn model_matches(
-    pairs: &[(String, String)],
-    name: &str,
-    read: impl Fn(&str) -> Result<Vec<u8>, String>,
-) -> Result<bool, String> {
+/// `quint/<name>.qnt` and the path [`module_file`] gives.
+fn model_matches(pairs: &[(String, String)], name: &str, top: &Path) -> Result<bool, String> {
     let model_path = format!("quint/{name}.qnt");
-    let module_path = format!("quint/{name}_check.py");
+    let module_path = module_file(name);
     let named = |wanted: &String| pairs.iter().any(|(path, _)| path == wanted);
     if pairs.len() != 2 || !named(&model_path) || !named(&module_path) {
         return Err("recorded.blobs names other files than the model and the family module".into());
@@ -440,15 +490,24 @@ fn model_matches(
     let mut same = false;
     for (path, id) in pairs {
         if *path == model_path {
-            same = blob_id::<sha1::Sha1>(&read(path)?) == *id;
+            let bytes = fs::read(top.join(path)).map_err(|error| format!("{path}: {error}"))?;
+            same = blob_id::<sha1::Sha1>(&bytes) == *id;
             continue;
         }
-        let found = module_blob(name, path, &read)?;
+        let found = module_blob(name, path, top)?;
         if found != *id {
             return Err(format!("{path} is blob {found}, recorded {id}"));
         }
     }
     Ok(same)
+}
+
+/// The script's module of family `name`. The families `detect` and `route` share one module.
+fn module_file(name: &str) -> String {
+    match name {
+        "detect" | "route" => "quint/detect_route_check.py".into(),
+        _ => format!("quint/{name}_check.py"),
+    }
 }
 
 fn sixteen_fields(row: &Value) -> bool {
@@ -466,7 +525,7 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let read = |path: &str| fs::read(top.join(path)).map_err(|e| format!("{path}: {e}"));
     let cases = rows(document, "cases")?;
     let inputs = rows(document, "inputs")?;
-    let same = model_matches(&blobs(document)?, name, read)?;
+    let same = model_matches(&blobs(document)?, name, top)?;
     let model = format!("{name}.qnt");
     let model_path = format!("quint/{model}");
     let reads = entry.module.witness_model.is_some();
@@ -485,7 +544,8 @@ fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
         .map(|bytes| String::from_utf8(bytes).map_err(|e| format!("{model_path}: {e}")))
         .transpose()?
         .map(crate::text::newlines);
-    let own = (entry.module.cases)(text_of_model.as_deref()).map_err(|e| e.to_string())?;
+    let mut own = (entry.module.cases)(text_of_model.as_deref()).map_err(|e| e.to_string())?;
+    own.retain(|c| c.fields().family == name);
     if own != listed {
         return Err("the family's cases differ from the dispatch's listing".into());
     }
@@ -694,6 +754,31 @@ fn the_family_inputs_and_argv_refuse_each_recorded_probe() {
     }
 }
 
+/// `held` requires `count` rows that [`family`] accepts. Each `planted` entry replaces its first
+/// text once with its second, and `held` requires [`compare`] to refuse the copy with an error
+/// that ends in its third.
+pub(super) fn held(document: &str, name: &str, count: usize, planted: &[[&str; 3]]) {
+    let compared = family(document, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!(compared.rows, count, "{name}");
+    for [from, to, refusal] in planted {
+        let changed = document.replacen(from, to, 1);
+        assert_ne!(changed, document, "{name}: {from}");
+        let error = compare(&changed, name, &top()).unwrap_err();
+        assert!(error.ends_with(refusal), "{name}: {from}: {error}");
+    }
+    let digest = flipped(document, r#"["case.qnt", ""#);
+    let error = compare(&digest, name, &top()).unwrap_err();
+    let refusal = ": case.qnt differs from its recorded digest";
+    assert!(error.ends_with(refusal), "{name}: {error}");
+    let module = module_file(name);
+    let blob = flipped(document, &format!("\"{module}\": \""));
+    let error = compare(&blob, name, &top()).unwrap_err();
+    assert!(
+        error.starts_with(&format!("{module} is blob ")),
+        "{name}: {error}"
+    );
+}
+
 fn replaced_at(document: &str, key: &str, digit: &str) -> String {
     let at = document.find(key).unwrap() + key.len();
     format!("{}{digit}{}", &document[..at], &document[at + 1..])
@@ -864,8 +949,7 @@ fn controlled(
                 let wanted = if refusal.starts_with(&module) {
                     let pairs = blobs(&changed).unwrap();
                     let (_, id) = pairs.iter().find(|(path, _)| *path == module).unwrap();
-                    let read = |path: &str| fs::read(top.join(path)).map_err(|e| e.to_string());
-                    let found = module_blob(name, &module, read).unwrap();
+                    let found = module_blob(name, &module, &top).unwrap();
                     format!("{module} is blob {found}, recorded {id}")
                 } else {
                     refusal.clone()
@@ -1206,8 +1290,20 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
             matches!(family.binds_traces, Traces::None),
             !matches!(
                 name,
-                "binder" | "creation" | "detect" | "loss" | "route" | "standbys" | "tenure"
+                "binder"
+                    | "creation"
+                    | "detect"
+                    | "keyops"
+                    | "loss"
+                    | "route"
+                    | "standbys"
+                    | "tenure"
             ),
+            "{name}"
+        );
+        assert_eq!(
+            matches!(family.binds_traces, Traces::Pending),
+            matches!(name, "creation" | "standbys"),
             "{name}"
         );
     }

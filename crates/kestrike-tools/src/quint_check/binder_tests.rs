@@ -1,7 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use super::super::dispatch::DETECT_WITNESS_REPLAY;
+use super::super::recorded_tests::held;
 use super::super::{Case, DISPATCH, Expected};
 use super::*;
 
@@ -141,32 +141,6 @@ fn the_replay_binds_the_committed_traces_of_its_declaration() {
     );
 }
 
-/// A replay named [`DETECT_WITNESS_REPLAY`] takes its declaration from the family the table registers
-/// as `detect`, whatever family owns the case. A binder replay under that name so binds the detect
-/// witness traces and none of the binder's, which the binder replay under its own name binds.
-#[test]
-fn a_replay_under_the_detect_witness_name_binds_the_detect_witnesses_and_no_binder_trace() {
-    let own = DISPATCH
-        .replay_traces(&named("binder-replay"))
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (own.directory(), own.key()),
-        ("crates/kestrike/src/bind/replay_fixtures", "binder")
-    );
-    let mut f = named("binder-replay").fields().clone();
-    f.name = DETECT_WITNESS_REPLAY.into();
-    let reserved = Case::try_from(f).unwrap();
-    let declared = DISPATCH.replay_traces(&reserved).unwrap().unwrap();
-    assert_eq!(
-        (declared.directory(), declared.key()),
-        (
-            "crates/kestrike/src/failover/detect_witness_fixtures",
-            "cores"
-        )
-    );
-}
-
 #[test]
 fn a_check_with_no_invariant_named_and_a_simulation_are_refused() {
     let base = named("binder-safety").fields().clone();
@@ -258,4 +232,27 @@ fn the_reach_tables_and_the_campaign_name_every_action_and_outcome_of_the_model(
         .map(str::to_owned)
         .collect();
     assert_eq!(taken, ACTIONS.map(str::to_owned).into_iter().collect());
+}
+
+#[test]
+fn the_cases_texts_and_argv_are_the_rows_recorded_from_the_script_and_a_changed_row_fails() {
+    let differ = "the cases differ from the recorded rows";
+    let planted = [
+        [
+            "st.driver.nth(d) == 0 and st.overrides.nth(d) == 0",
+            "st.driver.nth(d) == 0",
+            differ,
+        ],
+        [
+            r#""invariant": "RollbackOnlyMoved""#,
+            r#""invariant": "safety""#,
+            differ,
+        ],
+        [
+            r#""--step", "recipe""#,
+            r#""--step", "step""#,
+            ": the argv differs from the recorded row",
+        ],
+    ];
+    held(include_str!("binder_recorded.json"), "binder", 67, &planted);
 }
