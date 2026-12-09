@@ -819,8 +819,11 @@ fn judged(
         let (descriptor, exit) = (libc::STDOUT_FILENO, INVALID.exit());
         armed_with(arming, descriptor, &faulted, exit, Some(cannot));
     }
+    // `interpreter::exhausted()` clears the thread's exhaustion flag so an earlier judgement
+    // cannot affect the check after `decided`.
+    let _ = interpreter::exhausted();
     let verdict = decided(start, &row_id, directory, family, &mut parts, descriptors);
-    // The parsed form of a document the script's interpreter holds can exceed the tool's room.
+    // The system can refuse the tool the parsed form of an evidence document.
     // The tool then ends as the script ends at a `MemoryError` outside its handler.
     if interpreter::exhausted() {
         return uncaught(err);
