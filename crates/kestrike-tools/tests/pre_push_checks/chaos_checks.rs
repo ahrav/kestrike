@@ -11,7 +11,8 @@ use super::push::{Fixture, STUB, ZERO};
 use super::sent::tracks_an_unrelated_root;
 
 pub const CONTRACT_CHECK: &str = "chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
-const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
+/// A Rust source the judges' cases read: its change runs them at a tip that holds [`JUDGES`].
+pub const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
 
 /// The root of the chaos judges' library; a tip that holds it holds their cases.
 pub const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
@@ -221,7 +222,7 @@ const SUITE_RUN: &str =
 #[test]
 fn a_suite_tool_input_push_runs_its_cases_and_their_failure_blocks() {
     let fx = Fixture::new();
-    let input = "scripts/test-inventory.json";
+    let input = "scripts/test-registry.json";
     let target = fs::canonicalize(&fx.top)
         .expect("the checkout's top resolves")
         .join("target/tools")
@@ -611,11 +612,7 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let fx = Fixture::new();
-    let every = [
-        "test-select-tests.py",
-        "verify-receipts.py admit",
-        "judge-verus.py reconcile",
-    ];
+    let every = ["verify-receipts.py admit"];
     let base = contract(&fx);
     let mut tips = vec![base.clone()];
     let mut expected: Vec<String> = every.iter().map(|line| (*line).to_owned()).collect();
@@ -635,6 +632,15 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), expected);
+    for tip in &tips {
+        let line = super::push::reconcile_line(tip);
+        assert_eq!(
+            run.stderr.matches(&line).count(),
+            1,
+            "{tip}: {}",
+            run.stderr
+        );
+    }
 }
 
 /// The host stop controller's row runs with a sticky, world-writable `TMPDIR` because the row's worktree is under the checkout.
