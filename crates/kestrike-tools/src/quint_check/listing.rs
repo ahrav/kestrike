@@ -10,10 +10,8 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 
-#[cfg(doc)]
-use super::Command;
 use super::dispatch::ORDER;
-use super::{Case, DISPATCH, Expected, InputTexts, RUN_TABLE, bridge};
+use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE, bridge};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::stream::emit;
 
@@ -81,15 +79,18 @@ pub fn run(top: &Path) -> u8 {
 }
 
 pub(crate) fn listed(top: &Path) -> Result<Vec<Value>, Unlisted> {
-    let script = match bridge::made(top).map_err(Unlisted::Failed)? {
-        bridge::Made::Cases(cases) => cases,
-        bridge::Made::Refused(sentence) => return Err(Unlisted::Refused(sentence)),
-    };
-    let script = script
+    let script = if super::run_table::all_native(RUN_TABLE) {
+        Vec::new()
+    } else {
+        match bridge::made(top, RUN_TABLE).map_err(Unlisted::Failed)? {
+            bridge::Made::Cases(cases) => cases,
+            bridge::Made::Refused(sentence) => return Err(Unlisted::Refused(sentence)),
+        }
         .into_iter()
         .map(checked)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(Unlisted::Failed)?;
+        .map_err(Unlisted::Failed)?
+    };
     let mut library = Vec::new();
     if !RUN_TABLE.is_empty() {
         let source = top.join("quint");
@@ -155,20 +156,19 @@ fn checked(case: Value) -> Result<Value, String> {
 
 /// `case_value` writes `case` and its `inputs` as a listed case: [`Command`] and [`Expected`] as
 /// their lower-case names, `settings` and `inputs` as objects in entry order, each mutation as a
-/// two-text array and `module` as null.
+/// two-text array. For a projected join case, `module` names the projection.
 ///
 /// # Errors
 ///
-/// `case_value` returns an error when `depth` has more digits than [`Integer`] can hold, and for a
-/// case whose `family` is `join`.
+/// `case_value` returns an error when `depth` has more digits than [`Integer`] can hold.
+/// `case_value` rejects a join case that names an unknown projection.
 fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     let f = case.fields();
-    if f.family == "join" {
-        return Err(format!(
-            "the case {:?} is a join case, which the library lists without its projection module",
-            f.name
-        ));
-    }
+    let module = if f.family == "join" && f.command != Command::Typecheck {
+        Some(super::join::projection_module(case).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
     let text = |text: &str| Value::String(Text::from(text));
     let optional = |held: &Option<String>| held.as_deref().map_or(Value::Null, text);
     let integer = |held: &Option<Integer>| held.clone().map_or(Value::Null, Value::Integer);
@@ -214,7 +214,7 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
         integer(&f.after),
         integer(&f.deadline),
         Value::Object(texts),
-        Value::Null,
+        module.map_or(Value::Null, text),
     ];
     let mut listed = Object::new();
     for ((field, _), value) in FIELDS.iter().zip(values) {
@@ -224,21 +224,18 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
 }
 
 /// `group` indexes the [`ORDER`] group containing `family`.
-struct Ranked {
+struct Ranked<T> {
     group: usize,
     family: String,
-    case: Value,
+    case: T,
 }
 
 /// `ranked` requires each case's [`ORDER`] group to match or follow the preceding case's group.
-fn ranked(cases: Vec<Value>) -> Result<Vec<Ranked>, String> {
+fn ranked<T>(cases: Vec<T>, key: impl Fn(&T) -> (&str, &str)) -> Result<Vec<Ranked<T>>, String> {
     let mut last = 0;
     let mut ranked = Vec::with_capacity(cases.len());
     for case in cases {
-        let Value::Object(members) = &case else {
-            return Err("a listed case is no object".into());
-        };
-        let (name, family) = (text_of(members, "name"), text_of(members, "family"));
+        let (name, family) = key(&case);
         let Some(group) = ORDER.iter().position(|group| group.contains(&family)) else {
             return Err(format!(
                 "the case {name:?} names the family {family:?}, which no group of the runner's order holds"
@@ -267,12 +264,28 @@ fn merged(
     library: Vec<Value>,
     registered: &[&str],
 ) -> Result<Vec<Value>, String> {
-    let mut script = ranked(script)?
+    merged_by(script, library, registered, listed_key)
+}
+
+fn listed_key(case: &Value) -> (&str, &str) {
+    match case {
+        Value::Object(members) => (text_of(members, "name"), text_of(members, "family")),
+        _ => ("", ""),
+    }
+}
+
+pub(super) fn merged_by<T>(
+    script: Vec<T>,
+    library: Vec<T>,
+    registered: &[&str],
+    key: impl Copy + Fn(&T) -> (&str, &str),
+) -> Result<Vec<T>, String> {
+    let mut script = ranked(script, key)?
         .into_iter()
         .filter(|case| !registered.contains(&case.family.as_str()))
         .peekable();
     let mut listed = Vec::new();
-    for case in ranked(library)? {
+    for case in ranked(library, key)? {
         if !registered.contains(&case.family.as_str()) {
             return Err(format!(
                 "the library lists a case of the family {}, which the run table leaves out",

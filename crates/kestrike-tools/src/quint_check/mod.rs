@@ -49,6 +49,8 @@ pub(crate) mod read;
 mod reclaim;
 mod register;
 mod report;
+#[cfg(target_os = "linux")]
+mod run;
 mod run_table;
 mod saturation;
 #[cfg(target_os = "linux")]
@@ -79,6 +81,8 @@ mod recorded_tests;
 mod served_tests;
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod sweep_tests;
 
 pub(crate) use binder::{fixture_recipes as binder_recipes, trace_case as binder_trace_case};
 pub use case::{Case, CaseFields, Command, Depth, Expected, Refusal};

@@ -56,7 +56,6 @@ fn argv(
             ]);
         }
         HardwareKind::Episode => {
-            let lane = super::target::quoted_lane(&target.lane)?;
             argv.extend([
                 "bash".into(),
                 target.fis.clone().into(),
@@ -88,9 +87,11 @@ fn argv(
                 observer.into(),
                 "--kill-grace-seconds".into(),
                 grace.into(),
-                "--lane".into(),
-                lane.into(),
             ]);
+            if target.lane_given {
+                let lane = super::target::quoted_lane(&target.lane)?;
+                argv.extend(["--lane".into(), lane.into()]);
+            }
         }
         HardwareKind::Sweep => {
             argv.extend([
