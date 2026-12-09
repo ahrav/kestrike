@@ -257,7 +257,8 @@ fn bodies(reply: &[u8], ids: &[String]) -> Result<Vec<Range<usize>>, String> {
 ///
 /// # Errors
 ///
-/// `materialize` returns `Ok(())` if `git ls-tree` fails. It returns an error for a malformed
+/// `materialize` returns the error of a `git ls-tree` that cannot start or exits other than 0. An
+/// empty listing contributes no entries. `materialize` returns an error for a malformed
 /// listing, for a batch reply it cannot read, for a name that [`components`] refuses, for a name
 /// that is taken or that stands below an entry other than a directory, for a failed write, and for
 /// a link under `src/` whose target is absolute, leaves `before` by its text, or resolves outside
@@ -265,9 +266,7 @@ fn bodies(reply: &[u8], ids: &[String]) -> Result<Vec<Range<usize>>, String> {
 /// the caller to remove.
 pub(super) fn materialize(top: &Path, commit: &str, before: &Path) -> Result<(), String> {
     let listing = ["ls-tree", "-r", "-z", "--full-tree", commit, "--", LIBRARY];
-    let Ok(records) = super::git(top, &listing) else {
-        return Ok(());
-    };
+    let records = super::git(top, &listing)?;
     let source = format!("{LIBRARY}/src/");
     let mut entries = Vec::new();
     for entry in listed(&records)? {
