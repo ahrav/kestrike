@@ -77,6 +77,9 @@ const MAKERS: &[(&str, &str)] = &[
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
     ("src/tools/measure_judge.rs", "collected"),
+    ("src/tools/measure_trace/linux/evidence.rs", "read"),
+    ("src/tools/measure_trace/linux/evidence.rs", "tree"),
+    ("src/tools/measure_trace/linux/trace.rs", "run"),
 ];
 
 fn ident(token: Option<&Token>, name: &str) -> bool {

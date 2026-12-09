@@ -29,6 +29,7 @@ impl Identity {
                 "HEAD",
             ])
             .current_dir(&run.checkout)
+            .env_clear()
             .stdin(Stdio::null())
             .output()?;
         if !output.status.success() {
