@@ -66,6 +66,7 @@ fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
 fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
     let Some(host) = tool::host() else { return };
     let lane = Lane::new();
+    tool::stand_in_peak(lane.dir(), &host, None);
     executable(
         &lane.bin().join("rustc"),
         &format!(
