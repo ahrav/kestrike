@@ -14,15 +14,32 @@ mod harness {
     use std::path::Path;
 
     use super::NAME;
-    use crate::chaos_harness::{Judge, Start, run_scenario};
+    use crate::chaos_harness::run::run_scenario_on;
+    use crate::chaos_harness::{Judge, Start};
     use crate::judges;
     use crate::process::ignore_file_size_signal;
     use crate::stream::emit;
 
+    /// `terminal` asks the terminal on descriptor 1 for its window size and gives its columns, or
+    /// `None` where the descriptor is no terminal.
+    fn terminal() -> Option<u16> {
+        let mut size = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: `TIOCGWINSZ` writes one `winsize` through the pointer, which names `size` for
+        // the length of the call.
+        let answered = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut size) };
+        (answered == 0).then_some(size.ws_col)
+    }
+
     /// `run` ignores SIGXFSZ, as the script's interpreter does, so a write past the soft file size
     /// limit fails with `EFBIG`. The harness starts each campaign command and each judge with the
     /// signal at its default action, and each judge as `/proc/self/exe` with the resolved `top` and
-    /// the judge tool's name.
+    /// the judge tool's name. The usage and the help wrap for the terminal on standard output
+    /// where `COLUMNS` names no width, as the script's argument reader wraps them.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
         let refused = |line: String| emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
         if let Err(error) = ignore_file_size_signal() {
@@ -54,10 +71,11 @@ mod harness {
             program: &program,
         };
         let environ: crate::environ::Environ = std::env::vars_os().collect();
-        run_scenario(
+        run_scenario_on(
             &start,
             args,
             &environ,
+            terminal(),
             &mut io::stdout().lock(),
             &mut io::stderr().lock(),
         )
