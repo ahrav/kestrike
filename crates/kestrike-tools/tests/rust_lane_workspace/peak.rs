@@ -19,7 +19,10 @@ fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
     let ready = lane.path("ready");
     executable(
         &binary,
-        &format!("{LIBRARY}: > {}\nsleep 600 &\nwait\n", shell_word(&ready)),
+        &format!(
+            "{LIBRARY}until read -r group < <(ps -o pgid= -p \"$PPID\") && [ \"$group\" = \"$PPID\" ]; do sleep 0.05; done\n: > {}\nsleep 600 &\nwait\n",
+            shell_word(&ready)
+        ),
     );
     let leader = lane.path("leader");
     executable(
