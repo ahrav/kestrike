@@ -1,5 +1,8 @@
 //! The batch cases check the lane's judge calls, evidence, deadlines and stops.
 
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -618,52 +621,78 @@ fn the_kani_run_record_holds_each_batch_as_its_child_exits() {
 
 #[test]
 fn a_stop_while_a_finished_batch_drains_leaves_no_process() {
-    const SIGINT_GRACE: Duration = Duration::from_millis(7500);
     for stop in [libc::SIGINT, libc::SIGTERM] {
-        let fixture = BatchLane::new();
-        let mut command =
-            fixture.command("scheduled", &[("STUB_LINGER", &fixture.scheduled[0][0])]);
-        defaulted(&mut command, &[libc::SIGINT]);
-        let child = fixture.lane.start(command);
-        let left = wait_for_batch(&fixture, &child);
-        let leader = Stat::read(left)
-            .expect("the process table is readable")
-            .expect("the lingering process exists")
-            .group;
-        assert!(
-            leader > 0 && leader != left,
-            "{left} belongs to the batch's group"
-        );
-        let begun = Instant::now();
-        loop {
-            assert!(begun.elapsed() < HANG, "batch 1 did not record drain TERM");
-            assert!(!child.ended(), "the lane exited before the drain marker");
-            if let Some(termed) = pid_record(&fixture.lane, "pids.drain")
-                && !termed.is_empty()
-            {
-                assert_eq!(termed, [left], "the owned member acknowledges drain TERM");
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        assert!(
-            !exists(&fixture.evidence.join("kani-1.exit")),
-            "the drain ended before the stop"
-        );
-        assert_eq!(
-            tracked(&fixture.lane)
-                .iter()
-                .filter_map(|(pid, _)| (*pid == left).then_some(*pid))
-                .collect::<Vec<_>>(),
-            [left],
-            "the process left the group before the stop"
-        );
-        assert!(!child.ended(), "the lane ended before the stop");
-        signal(child.pid(), stop);
-        observe_stop(&fixture, child, SIGINT_GRACE);
-        assert!(
-            !exists(&fixture.evidence.join("kani-1.exit"))
-                && !exists(&fixture.evidence.join("report.json"))
-        );
+        stop_during_drain(stop, false);
     }
+}
+
+#[test]
+fn a_stop_during_a_drain_leaves_no_process_where_the_test_inherits_sigterm_ignored() {
+    for stop in [libc::SIGINT, libc::SIGTERM] {
+        stop_during_drain(stop, true);
+    }
+}
+
+fn ignoring_term(command: &mut Command) {
+    // SAFETY: Between fork and `execve`, the closure uses async-signal-safe `libc::signal`. On
+    // `SIG_ERR`, `io::Error::last_os_error()` captures `errno` without allocating.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGTERM, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+fn stop_during_drain(stop: libc::c_int, ignored: bool) {
+    const SIGINT_GRACE: Duration = Duration::from_millis(7500);
+    let fixture = BatchLane::new();
+    let mut command = fixture.command("scheduled", &[("STUB_LINGER", &fixture.scheduled[0][0])]);
+    if ignored {
+        ignoring_term(&mut command);
+    }
+    defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM]);
+    let child = fixture.lane.start(command);
+    let left = wait_for_batch(&fixture, &child);
+    let leader = Stat::read(left)
+        .expect("the process table is readable")
+        .expect("the lingering process exists")
+        .group;
+    assert!(
+        leader > 0 && leader != left,
+        "{left} belongs to the batch's group"
+    );
+    let begun = Instant::now();
+    loop {
+        assert!(begun.elapsed() < HANG, "batch 1 did not record drain TERM");
+        assert!(!child.ended(), "the lane exited before the drain marker");
+        if let Some(termed) = pid_record(&fixture.lane, "pids.drain")
+            && !termed.is_empty()
+        {
+            assert_eq!(termed, [left], "the owned member acknowledges drain TERM");
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !exists(&fixture.evidence.join("kani-1.exit")),
+        "the drain ended before the stop"
+    );
+    assert_eq!(
+        tracked(&fixture.lane)
+            .iter()
+            .filter_map(|(pid, _)| (*pid == left).then_some(*pid))
+            .collect::<Vec<_>>(),
+        [left],
+        "the process left the group before the stop"
+    );
+    assert!(!child.ended(), "the lane ended before the stop");
+    signal(child.pid(), stop);
+    observe_stop(&fixture, child, SIGINT_GRACE);
+    assert!(
+        !exists(&fixture.evidence.join("kani-1.exit"))
+            && !exists(&fixture.evidence.join("report.json"))
+    );
 }
