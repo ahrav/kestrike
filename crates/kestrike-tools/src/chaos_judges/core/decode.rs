@@ -106,6 +106,12 @@ impl Scan<'_> {
     fn term(&self, at: usize, open: usize) -> Result<usize, Fault> {
         let rest = self.s.get(at..).unwrap_or_default();
         let constant = |word: &[u8]| rest.starts_with(word).then_some(at + word.len());
+        // The scanner converts `NaN`, `Infinity` and `-Infinity` through a call, which takes one
+        // call level.
+        let called = |word: &[u8]| match constant(word) {
+            Some(_) if open + 1 > self.levels => Err(Fault::Deep),
+            found => Ok(found),
+        };
         let found = match rest.first() {
             None => return Err(Fault::Decode(VALUE, at)),
             Some(b'"') => return self.string(at + 1, open, None),
@@ -115,9 +121,9 @@ impl Scan<'_> {
             Some(b'n') => constant(b"null"),
             Some(b't') => constant(b"true"),
             Some(b'f') => constant(b"false"),
-            Some(b'N') => constant(b"NaN"),
-            Some(b'I') => constant(b"Infinity"),
-            Some(b'-') => constant(b"-Infinity"),
+            Some(b'N') => called(b"NaN")?,
+            Some(b'I') => called(b"Infinity")?,
+            Some(b'-') => called(b"-Infinity")?,
             Some(_) => None,
         };
         match found {
@@ -251,7 +257,8 @@ impl Scan<'_> {
                     return Err(self.raised(NAME, at, open));
                 }
                 let mut name = Vec::new();
-                at = self.skip(self.string(at + 1, open, Some(&mut name))?);
+                let wanted = twice.is_none().then_some(&mut name);
+                at = self.skip(self.string(at + 1, open, wanted)?);
                 if twice.is_none() && names.contains(&name) {
                     twice = Some(name);
                 } else {

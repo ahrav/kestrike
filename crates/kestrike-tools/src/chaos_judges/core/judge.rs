@@ -114,7 +114,7 @@ const OPTIONS: [Opt; 3] = [
 fn usage(tool: &str, width: usize) -> String {
     let (prefix, options, row) = (
         "usage: ",
-        ["--evidence EVIDENCE", "[--receipt RECEIPT]"],
+        ["--evidence", "EVIDENCE", "[--receipt RECEIPT]"],
         "row",
     );
     let whole = format!("{prefix}{tool} {} {row}", options.join(" "));
@@ -141,14 +141,18 @@ fn usage(tool: &str, width: usize) -> String {
     let name = prefix.len() + tool.chars().count();
     let (indent, wrapped) = if 4 * name <= 3 * width {
         let mut wrapped = lines(
-            &[tool, options[0], options[1]],
+            &[tool, options[0], options[1], options[2]],
             name + 1,
             Some(prefix.len()),
         );
         wrapped.push(row.to_owned());
         (name + 1, wrapped)
     } else {
-        let mut wrapped = lines(&[options[0], options[1], row], prefix.len(), None);
+        let mut wrapped = lines(
+            &[options[0], options[1], options[2], row],
+            prefix.len(),
+            None,
+        );
         if wrapped.len() > 1 {
             wrapped = lines(&options, prefix.len(), None);
             wrapped.push(row.to_owned());
@@ -307,16 +311,22 @@ struct Parts {
 fn decided(
     start: &Start<'_>,
     row_id: &Text,
-    directory: &Path,
+    directory: Option<&Path>,
     family: &mut dyn Family,
     parts: &mut Parts,
-    descriptor: usize,
+    descriptors: (usize, usize),
 ) -> Result<(Code, Text), Verdict> {
     let section = family.section();
-    let (row, scenarios) = rows_under(start.top, section, row_id, descriptor)?;
+    let (row, scenarios) = rows_under(start.top, section, row_id, descriptors.0)?;
     let row = parts.row.insert(row);
+    // The script's parser reads `--evidence=--` as an empty list, which is no path.
+    let Some(directory) = directory else {
+        let words = "TypeError: expected str, bytes or os.PathLike object, not list";
+        return Err(fault(words));
+    };
     let evidence = parts.evidence.insert(Evidence::open(directory)?);
     evidence.status_frame = family.status_frame();
+    evidence.file_descriptor = descriptors.1;
     let names = held(evidence.run(), "scenario").clone();
     let unhashable = match &names {
         Value::Array(_) => Some("list"),
@@ -468,7 +478,7 @@ fn judge_hashed(
                 && let Some(error) = text.strip_prefix(block.as_str())
             {
                 warn(Text::from(block.trim_end_matches('\n')));
-                warn(Text::from(error.trim_end_matches('\n')));
+                warn(Text::from(error.strip_suffix('\n').unwrap_or(error)));
             }
             warn(Text::from(started.as_str()));
             return INVALID.exit();
@@ -485,7 +495,8 @@ fn judge_hashed(
     }
     let directory = values.get("--evidence").expect("--evidence is required");
     let asked = values.get("--receipt").map(Text::from_os);
-    let folder = match asked.filter(|path| !path.is_empty()) {
+    // The script's parser reads `--receipt=--` as an empty list, which asks for no receipt.
+    let folder = match asked.filter(|path| !path.is_empty() && *path != "--") {
         None => None,
         Some(path) => match receipt_place(start.top, &path) {
             Ok((folder, name, depth)) => Some(((folder, name), depth)),
@@ -504,9 +515,11 @@ fn judge_hashed(
         Some((_, depth)) if depth % 2 == 0 => 4,
         _ => 3,
     };
+    let file_descriptor = 4 + usize::from(folder.is_some());
     let folder = folder.map(|(folder, _)| folder);
-    let directory = Path::new(directory);
-    let verdict = decided(start, &row_id, directory, family, &mut parts, descriptor);
+    let directory = Some(Path::new(directory)).filter(|path| path.as_os_str() != "--");
+    let descriptors = (descriptor, file_descriptor);
+    let verdict = decided(start, &row_id, directory, family, &mut parts, descriptors);
     let (mut code, mut detail) = match verdict {
         Ok(decided) => decided,
         Err(verdict) => (verdict.code(), verdict.detail().clone()),

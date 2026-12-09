@@ -360,6 +360,25 @@ const RECORDED: &[(usize, &[u8], &str)] = &[
         b"[1]]",
         "JSONDecodeError: Extra data: line 1 column 1986 (char 1985)",
     ),
+    (
+        992,
+        b"NaN",
+        "ValueError: the document nests deeper than the parser reads",
+    ),
+    (991, b"NaN", "TypeError: the ledger is no JSON object"),
+    (
+        992,
+        b"Infinity",
+        "ValueError: the document nests deeper than the parser reads",
+    ),
+    (
+        992,
+        b"-Infinity",
+        "ValueError: the document nests deeper than the parser reads",
+    ),
+    (991, b"-Infinity", "TypeError: the ledger is no JSON object"),
+    (992, b"null", "TypeError: the ledger is no JSON object"),
+    (992, b"1", "TypeError: the ledger is no JSON object"),
 ];
 
 #[test]
